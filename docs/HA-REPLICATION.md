@@ -50,12 +50,16 @@ A node powers a silent peer off only when the two nodes of this pair are known t
 
 ### Taking over by hand
 
-A standby that waits because nothing confirms that its silent peer is off becomes active when a person says so. The person types `THE OTHER NODE IS POWERED OFF`: on the Maintenance page of the standby, with `POST /v1/ha/takeover` or `api ha takeover` (administrators; audited), or with `osbc-ha takeover` as root on the host, which does not need the management service. The command on the host is recorded in the journal of `osbc-ha`, not in the audit log. **A wrong statement gives two active nodes.** The node does what it can to find that out:
+A standby that waits because nothing confirms that its silent peer is off becomes active when a person says so. The person types `THE OTHER NODE IS POWERED OFF`: on the Maintenance page of the standby, with `POST /v1/ha/takeover` or `api ha takeover` (administrators; audited), or with `osbc-ha takeover` as root on the host, which does not need the management service. The takeover runs also when the audit log cannot take records: a site without an active node does not wait for a disk. The journal of `osbc-ha` has every request, from the page, the API or the host, and what came of it; the command on the host is only there. **A wrong statement gives two active nodes.** The node does what it can to find that out:
 
 1. It is refused, with the reason, on the active node, on a node that has not listened for a dead time since its start, on a quiesced node (resume it first), without the gateway, and while there is any sign of life of the peer: a path that is up, or one authentic heartbeat within the last dead time, also one that arrives in one direction only.
 2. It listens for one more dead time, counted again when the gateway was away meanwhile. One authentic heartbeat ends it.
-3. **The fence comes first.** If there is one and the pair has formed, it is tried (also when it failed before), and the statement counts only when it fails. If the pair has not formed, the controller is only **asked**: "off" is a confirmation, "on" ends the takeover ("power it off first"), and no answer leaves it to the statement. Nothing is powered off.
+3. **The fence comes first.** If there is one and the pair has formed, it is tried (also when it failed before). The statement counts only when that gives **no usable power state**: no answer, or a power state that is not known. A controller that says "on", also after a power off that had no effect, ends the takeover, and before the next statement counts it is asked again, however short ago that was. If the pair has not formed, the controller is only **asked**: "off" is a confirmation, "on" ends the takeover ("power it off first"), and no answer leaves it to the statement. Nothing is powered off.
 4. The service addresses are taken as at every promotion. `ha.failover` says that it was done by hand.
+
+A second request while a statement stands is accepted and changes nothing: neither the listening nor the end begins again.
+
+A controller that wrongly says "on" is taken out of the configuration: `ha.fence` is the node's own part, so a standby can remove it, and then the statement stands alone ([OPERATIONS.md](OPERATIONS.md#take-over-by-hand)).
 
 The statement is about this loss of the peer. It is kept in memory only and ends when the peer is heard, when the role changes, when the node is quiesced, when `osbc-ha` starts again, and 90 seconds after the dead time. `on_fence_failure` does not change. `ha.takeover` in `GET /v1/overview` says `offered`, `in_progress` or `failed` with the reason.
 
@@ -63,7 +67,7 @@ When the other node comes back it starts as a standby, hears the active node, an
 
 ### Heartbeats that are refused
 
-`ha.heartbeat.refused` is raised when packets from the peer's own address and port go on for 30 seconds and none is authentic: another key, or the id of this node (a copied configuration). A single packet or a burst raises nothing, nor does anything that comes while the peer is heard. It clears when the peer is heard, or after a minute without such packets. A host on the heartbeat network that forges the address of the peer for half a minute can raise it while the peer is silent; it changes nothing but the alarm.
+`ha.heartbeat.refused` is raised when packets from the peer's own address and port go on for 30 seconds and none is authentic: another key, or the id of this node (a copied configuration). A single packet or a burst raises nothing, nor does anything that comes while the peer is heard. It clears when the peer is heard, or after a minute without such packets. A host on the heartbeat network that forges the address of the peer for half a minute can raise it while the peer is silent; it changes nothing but the alarm. **Refused packets do not hold a fence back**: they are no proof that the peer lives, and anybody on that network could otherwise keep a site without an active node. So a change of the key needs the fence removed first: a node that starts again on the old key has the record of its pair, hears nobody, and can power off the healthy active node ([OPERATIONS.md](OPERATIONS.md#change-the-key-of-a-pair)).
 
 ### Known limits
 

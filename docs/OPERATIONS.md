@@ -55,13 +55,24 @@ The rules behind these steps are in [HA-REPLICATION.md](HA-REPLICATION.md#formin
 ### Form a pair: the fence comes last
 
 1. Make the key on one node, as the user of the HA service (`runuser -u osbc-ha -- osbc-ha genkey /etc/osbc-ha/key`), and copy it to the same place on the other node over a channel you trust (owner `osbc-ha`, mode 0600). Both nodes need the same key.
-2. Commit the `ha` section on both nodes **without `fence`** and with `on_fence_failure: hold`. The lower id becomes the active node.
-3. Look at the Pair panel of the dashboard on **both** nodes: the other node must be `online` with both heartbeat paths up. `ha.heartbeat.refused` means that the keys differ or that both nodes have the same `node_id`.
-4. Now add `fence` on each node, with the controller of the **other** one, and commit.
-5. Check on both nodes that `ha.pair.unformed` is not raised. From then on a node that goes silent is powered off and the other one takes over by itself.
-6. Test it once before calls run: switch the active node off, and see the standby become active.
+2. On **node 1**: commit the `ha` section **without `fence`** and with `on_fence_failure: hold`, and **confirm the commit**. Check that no commit waits for its confirmation any more, and that the node is active. A commit that is not confirmed goes back by itself: node 1 is then a single node again and uses its addresses as before, beside a node 2 that takes the same ones. Two machines with one address break the calls.
+3. Only then, on **node 2**: commit its `ha` section, also without `fence`, and confirm it.
+4. Look at the Pair panel of the dashboard on **both** nodes: the other node must be `online` with both heartbeat paths up. `ha.heartbeat.refused` means that the keys differ or that both nodes have the same `node_id`.
+5. Now add `fence` on each node, with the controller of the **other** one, and commit.
+6. Check on both nodes that `ha.pair.unformed` is not raised. From then on a node that goes silent is powered off and the other one takes over by itself.
+7. Test it once before calls run: switch the active node off, and see the standby become active.
 
-If the order is not kept, nothing is lost: a node does not power off a peer that it never heard, and says so with `ha.pair.unformed`.
+If the fence is there too early, no healthy node is lost: a node does not power off a peer that it never heard, and says so with `ha.pair.unformed`. The order of steps 2 and 3 has no such net: keep it.
+
+### Change the key of a pair
+
+Remove the fence first. A node that starts again on the **old** key knows its pair from before, does not hear the other node, which has the new key, and can power it off although it is healthy and carries the calls. Refused heartbeats are no proof of life, so they do not hold a fence back. Do this in a quiet hour: calls may be refused for some seconds in step 3.
+
+1. Set `on_fence_failure: hold` (on the active node, if it is not so already), remove `fence` on **both** nodes, and confirm the commits. Wait until both run without it: about a minute, and `ha.settings.pending` is not raised.
+2. Put the new key in `/etc/osbc-ha/key` on **both** nodes (owner `osbc-ha`, mode 0600).
+3. Restart the HA service (`systemctl restart osbc-ha`) on the standby, and right after that on the active node.
+4. See on **both** nodes that the other one is `online` with both heartbeat paths up. `ha.heartbeat.refused` means that a node still runs on the old key.
+5. Add `fence` again on each node, and set `on_fence_failure` back if you changed it. Check that `ha.pair.unformed` and `ha.sessions.unwritable` are not raised.
 
 ### Take over by hand
 
@@ -71,15 +82,25 @@ When: the active node is dead, and the standby raises `ha.fence.hold` or `ha.pai
 2. Open the standby's **own** management address (the management address of the pair was on the dead node) and log in as an administrator.
 3. Maintenance, **Take over by hand**: type `THE OTHER NODE IS POWERED OFF` and press the button. From the CLI: `api ha takeover {"confirm":"THE OTHER NODE IS POWERED OFF"}`.
 4. If the management service does not run: `osbc-ha takeover` as root on the host. It asks for the same words.
-5. The node listens for the other one once more (3 seconds by default), tries the fence if there is one (up to 45 seconds), and becomes the active node. The page and the command say so, or say why not.
+5. The node listens for the other one once more (3 seconds by default), tries the fence if there is one (up to 45 seconds), and becomes the active node. The page and the command say so, or say why not. To ask again while a takeover is under way changes nothing: it ends when the first one would have.
 6. Keep the other node off until it is repaired. Check its heartbeat cables before you switch it on. It comes back as the standby.
 
 | The answer | What to do |
 |---|---|
 | node N is heard, or heartbeats of node N still arrive | it runs. If it is healthy, ask for a switchover; if not, power it off first |
-| the controller of node N says that it is powered on | power it off, then take over again |
+| the controller of node N says that it is powered on | power it off, then take over again. If you stand in front of the machine and it **is** off, the controller is wrong: see below |
 | this node is quiesced | Take calls again (`osbc-maint resume` on the host), then take over |
 | this node does not reach its gateway | repair its network: it could not carry calls |
+
+**The controller says "on" and the machine is off.** The words of a person do not count against a controller that says "on". The way out is to take the controller out of the configuration of **this** node:
+
+1. Look again: the right machine, no power. If it runs, the next steps give two active nodes.
+2. On this node, the standby, remove `ha.fence` and commit. A standby takes that commit: the fence is its own part. Leave `on_fence_failure` as it is.
+3. Wait until the HA service has started again without the fence. With a silent partner that takes about 30 seconds, and `ha.fence.failed` is gone then.
+4. Take over by hand. If the answer still names the controller, wait a little and ask again.
+5. Put `ha.fence` back when the other node is repaired and both nodes hear each other.
+
+**The record.** `api ha takeover` and the page are in the audit log. A takeover is not held up when the audit log cannot take records (a full disk, for example): it is then missing there. The journal of the HA service (`journalctl -u osbc-ha`) has every takeover that was asked, also the ones from the host, and what came of it.
 
 If `osbc-ha` starts again on this node while the other one is still off, take over again: the statement is not kept.
 

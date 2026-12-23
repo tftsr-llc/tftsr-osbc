@@ -11,7 +11,8 @@ The rules and their reasons are in `docs/HA-REPLICATION.md` ("Forming a pair, an
 ## Acceptance Criteria
 - A standby that waits becomes active after a person typed `THE OTHER NODE IS POWERED OFF`, from the web interface, the API, the CLI, or as root on the host. `on_fence_failure` stays as it is.
 - It is refused while the other node shows any sign of life, on a quiesced node, without the gateway, and right after a start. One heartbeat in the dead time after the request ends it.
-- A fence that is there is tried first. For a peer that was never heard its controller is only asked, and "on" ends the takeover.
+- A fence that is there is tried first. For a peer that was never heard its controller is only asked. **"On" ends the takeover in both cases**, and the next statement counts only after another try. The statement counts when no usable power state could be read.
+- The command on the host and the page do not show the end of an earlier takeover as the result of a new one.
 - No peer is powered off before the two nodes have heard each other once with this key. That is remembered across restarts. The alarm `ha.pair.unformed` says why the node waits, and the way out.
 - After a power failure of the whole site, a node that knows its pair fences the dead one and becomes active by itself, as before.
 - An existing pair keeps automatic failover at the upgrade, once the nodes have heard each other (about a second).
@@ -22,6 +23,7 @@ The rules and their reasons are in `docs/HA-REPLICATION.md` ("Forming a pair, an
 - `internal/ha`: the rules (`arbiter.go`), the record of the pair (`heard.go`), the takeover (`takeover.go`), the refused heartbeats (`refused.go`), the question to the controller without an order (ipmi, redfish, proxmox), the control socket (also for root, for the takeover only), the status file.
 - `osbc-ha takeover`; `POST /v1/ha/takeover` (administrators, audited); `ha.takeover` in `GET /v1/overview`; Maintenance, Take over by hand.
 - The alarm `ha.pair.unformed`; the texts of `ha.fence.hold`, `ha.heartbeat.refused`, `ha.peer.lost`, of the help for `ha.fence` and `ha.on_fence_failure`, and of the 503 answer of the switchover on a standby.
+- After the safety review: the three fences say when their controller saw the peer on after the order; a pair that has formed no longer takes over against that; an old failure is not reported as a new result; the docs have the order for forming a pair (confirm on node 1 first), for a new key, and the way out when a controller wrongly says "on".
 - Tests: every combination of the inputs of the rules; two real nodes under simulated time with random faults, restarts, key changes and takeovers; two real services over loopback; the record, the socket, the API, the CLI, the command on the host and the page.
 
 ## Testing Needed
@@ -32,9 +34,10 @@ On the lab pair, with no calls that matter:
 3. **No fence, hold.** Remove `fence` on both, cut the power of the active node. Expect `ha.fence.hold`, no takeover, and the panel on the Maintenance page of the standby. Type the words. Expect it active after about 4 seconds, calls through it, and `ha.takeover` in the audit log.
 4. **The other node returns.** Switch it on. Expect it to be the standby, and the active node unchanged.
 5. **Dead controller.** With `fence` set, block the controller's address on the standby and cut the power of the active node. Expect `ha.fence.failed`, then a takeover by hand after one more try of the fence (up to 45 seconds).
-6. **It still runs.** With both nodes healthy, `osbc-ha takeover` on the standby must be refused ("is heard").
-7. **The host command alone.** Repeat 3 with `osbc-api` stopped on the standby, with `osbc-ha takeover` as root.
-8. **A new key on one node.** Put another key on the standby and start its `osbc-ha` again. Expect no power off by the standby, `ha.pair.unformed` there, and `ha.heartbeat.refused` on both within a minute. **The active node knows the pair, but it is active and fences nobody.** Put the key back.
-9. **Power failure of the site.** Cut both nodes, start only one. Expect it to fence the other and become active by itself.
+6. **The power off has no effect.** With a controller (or an emulator) that takes the order, does nothing and says "on": cut both heartbeat paths while both nodes run, and take over by hand on the standby. Expect it to stay the standby, and "says that it is powered on". Then remove `ha.fence` on the standby, **really switch the active node off**, wait 40 seconds, and take over. Expect it active.
+7. **It still runs.** With both nodes healthy, `osbc-ha takeover` on the standby must be refused ("is heard").
+8. **The host command alone.** Repeat 3 with `osbc-api` stopped on the standby, with `osbc-ha takeover` as root.
+9. **A new key on one node.** Remove `fence` on both nodes first (docs/OPERATIONS.md, "Change the key of a pair"). Put another key on the standby and start its `osbc-ha` again. Expect `ha.pair.unformed` there, and `ha.heartbeat.refused` on both within a minute. Put the key back, see both online, and add `fence` again.
+10. **Power failure of the site.** Cut both nodes, start only one. Expect it to fence the other and become active by itself.
 
 Also: the integration tests (`TestRealRedfishServiceIsFenced` now also asks without an order), and a security review of the change.
