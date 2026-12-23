@@ -56,13 +56,25 @@ Every refusal and stop is on record (`upgrade-refused reason=...`, with the mani
 - **Audit:** every event is one clean line (printable ASCII, cut) in the journal, `osbc-upgrade: <event> key="value" ...`, with every value quoted. A terminal that drops does not end an upgrade (SIGHUP is ignored).
 - **Recovery at boot:** `osbc-upgrade-recover.service` (ordered after the services it restarts; without `NoNewPrivileges` and the address-family restriction, which the package manager and its scriptlets need under SELinux) runs `osbc-upgrade recover` only when `/var/lib/osbc-upgrade/upgrade.journal` exists. The image creates `/var/lib/osbc-upgrade` (0700) and `/etc/osbc/upgrade-keys`; the image build must place the first `previous/` (the signed medium of the release installed, staged) and the public key there.
 
+## Built: the package `osbc`
+
+Everything of this repository that an SBC has is one RPM, `osbc-X.Y.Z-1.x86_64`: the programs, the units, the drop-ins of the units of other packages, the settings of the host and the license texts. The image installs it in one transaction with the signalling service, the media relay and the other packages, so an image and an upgraded host hold the same files. `make osbc-rpm OSBC_VERSION=X.Y.Z OSBC_RELEASE_DATE=YYYY-MM-DD` makes it alone.
+
+- **`packaging/osbc/files.list`** says what is in it (mode, source, target), and `units-enabled` which units start at boot. A new file of `packaging/sbc` that is not in the list fails a test.
+- **The users** have fixed ids and are made before the files are put in place; one that is there is left alone.
+- **`/usr/libexec/osbc-settle`** runs when a transaction has ended, after the scripts of every other package, and puts back what an upgrade of the signalling service, the session database or the time service undoes: `/etc/kamailio` and `/etc/valkey` belong to root, the time sources are the two the license requires, the units are enabled. It changes only what the service users own there, restarts nothing, and can be run by hand.
+- An upgrade moves `osbc`, `kamailio`, `kamailio-tls`, `kamailio-http_client`, `ngcp-rtpengine` and `ngcp-rtpengine-kmod-src`. A build without a version is `0.0.0-0.dev`, older than every release.
+- **An SBC made before this has no package `osbc`**, and `osbc-upgrade` refuses it: it is installed again from the new image.
+
+Open: the boot layer of the appliance (kernel, GRUB, the journal and log drive scripts) is not in a package yet, and the kernel module of the relay is built for one kernel, so an upgrade that changes the relay's kernel interface falls back to userspace forwarding.
+
 ## Not built yet
 
 - The ISO itself (Kickstart, the same medium installs a new SBC), signing the RPMs (the manifest hash covers them meanwhile), and placing the public key and `osbc-upgrade` in the image.
 - Checked on the real host only (the lab pair, once the image carries the tool): a live test on Rocky 9 dnf (the `--setopt=osbc-upgrade.gpgcheck=0` on a `--repofrompath` repository, the cache under a reused repository id, `SYSTEMD_OFFLINE=1` keeping the service process unchanged, `distro-sync` from the kept repository, a power loss during the transaction).
 - From the review of the command, to settle on the lab pair: `osbc-render` runs as root with no sandbox here (the same input reaches it through `osbc-apply.service`, which is sandboxed): run it in a scope with the same restrictions; an enforcing SELinux Rocky 9 host with a power cut during the transaction; whether restarting `osbc-firewall.service` reloads the rules atomically; an audit line when the HA peer is lost during the run.
 - The self-test calls: the health check is the services up, none failed, and the control socket answering about the dialogs. A self-test OPTIONS needs the listen address of the SBC, and a self-test INVITE cannot pass while the node is quiesced (it refuses new calls): both belong to the lab test, and the INVITE is made after the resume by the operator's own check.
-- The hardening a package upgrade undoes (the signalling service's configuration folder is service-owned again, its unit restored): a `%posttrans` of the package and a check before the service starts, in the spec (not in this repository yet). The license check. The mount flags should also be taken from `fstatvfs` of the opened medium and its device number, not from the path alone.
+- The license check. The mount flags should also be taken from `fstatvfs` of the opened medium and its device number, not from the path alone.
 - RPM signing: then `gpgcheck=1` with a key file that is already on the host (never a key from the medium or the staged copy; `-y` would import it), and the repository metadata must be checked to point only inside the tree.
 - Reaching it from the CLI, the API and the GUI.
 
