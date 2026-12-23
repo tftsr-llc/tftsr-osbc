@@ -176,7 +176,7 @@ func TestOnlyTheServicesOfTheSBCAreRestartedAndKamailioInACommandOfItsOwnLast(t 
 		}
 	}
 	want := [][]string{{"osbc-api.service", "osbc-ha.service", "osbc-msrp-setup.service", "rtpengine.service"}, {"kamailio.service"}}
-	if len(restarts) != 3 || strings.Join(restarts[0], " ") != strings.Join(want[0], " ") || strings.Join(restarts[1], " ") != "kamailio.service" {
+	if len(restarts) != 4 || strings.Join(restarts[0], " ") != strings.Join(want[0], " ") || strings.Join(restarts[1], " ") != "kamailio.service" {
 		t.Errorf("restarted %v, want %v", restarts, want)
 	}
 	r = newEnvRig(t)
@@ -405,20 +405,40 @@ func TestTheUnitsOfTheNewReleaseAreReadAndStarted(t *testing.T) {
 		t.Errorf("systemd was not told first: %v", r.log)
 	}
 	last := r.idx("systemctl restart kamailio.service")
-	if a, b := r.idx("systemctl restart osbc-tick.timer osbc-look.path"), r.idx("systemctl start osbc-new.service osbc-port.socket"); a < last || b < a {
-		t.Errorf("%v", r.log)
+	for _, c := range []string{"systemctl restart osbc-tick.timer", "systemctl restart osbc-look.path", "systemctl start osbc-new.service", "systemctl start osbc-port.socket"} {
+		if r.idx(c) < last || last < 0 {
+			t.Errorf("%s: %v", c, r.log)
+		}
 	}
 	for _, c := range r.log {
 		if strings.Contains(c, "osbc-once") || strings.Contains(c, "osbc-masked") {
 			t.Errorf("started: %s", c)
 		}
 	}
-	for _, bad := range []string{"systemctl daemon-reload", "systemctl start", "systemctl restart osbc-tick"} {
-		r = newEnvRig(t)
-		r.errs[bad] = errors.New("failed")
-		if err := r.env(false).Restart(); err == nil {
-			t.Errorf("%s failed and was taken", bad)
+	r = newEnvRig(t)
+	r.errs["systemctl daemon-reload"] = errors.New("failed")
+	if err := r.env(false).Restart(); err == nil {
+		t.Error("units that were not read again were taken")
+	}
+	// a helper that does not start is said, keeps no other from starting, and decides nothing: it may have been broken before, and the way back must not fail for it
+	r = newEnvRig(t)
+	r.errs["systemctl start osbc-new"] = errors.New("failed")
+	r.errs["systemctl restart osbc-tick"] = errors.New("failed")
+	r.errs["systemctl is-failed --quiet osbc-port"] = errors.New("not failed")
+	e := r.env(false)
+	if err := e.Restart(); err != nil || r.idx("systemctl restart osbc-look.path") < 0 || r.idx("systemctl start osbc-port.socket") < 0 {
+		t.Errorf("%v %v", err, r.log)
+	}
+	if err := e.Health(); err != nil {
+		t.Error(err)
+	}
+	for _, want := range []string{`units-not-started units="osbc-new.service"`, `units-not-started units="osbc-tick.timer"`, `units-failed units="osbc-new.service"`} {
+		if !strings.Contains(r.out.String(), want) {
+			t.Errorf("not said: %s in %s", want, r.out.String())
 		}
+	}
+	if strings.Contains(r.out.String(), `units-failed units="osbc-port.socket"`) {
+		t.Error("one that runs is said to have failed")
 	}
 	r = newEnvRig(t)
 	if err := r.env(false).Settle(); err != nil || r.idx("osbc-settle") < 0 {
@@ -427,5 +447,27 @@ func TestTheUnitsOfTheNewReleaseAreReadAndStarted(t *testing.T) {
 	r.errs["osbc-settle"] = errors.New("failed")
 	if err := r.env(false).Settle(); err == nil {
 		t.Error("a host that is not settled was taken")
+	}
+}
+
+// A unit of the other release that runs without its file cannot be restarted: it is stopped, and the restart of the rest does not name it.
+func TestAUnitThatOnlyTheOtherReleaseHasIsStoppedAndNotRestarted(t *testing.T) {
+	r := newEnvRig(t)
+	r.outs["systemctl list-units --type=service,"] = "osbc-upgrade-web.service not-found activating start osbc-upgrade-web.service\nosbc-old.service not-found active running osbc-old.service\nosbc-old.timer not-found active waiting osbc-old.timer\nosbc-api.service loaded active running The API\n"
+	r.outs["systemctl list-units --type=service "] = "osbc-api.service loaded active running The API\nosbc-old.service not-found active running osbc-old.service\n"
+	r.errs["systemctl stop"] = errors.New("it hangs") // said, and the node still comes back
+	if err := r.env(false).Restart(); err != nil {
+		t.Fatal(err)
+	}
+	if a, b := r.idx("systemctl stop osbc-old.service osbc-old.timer"), r.idx("systemctl restart osbc-api.service rtpengine.service"); a < 0 || b < a {
+		t.Errorf("%v", r.log)
+	}
+	for _, c := range r.log {
+		if strings.HasPrefix(c, "systemctl stop") && strings.Contains(c, "osbc-upgrade-web") {
+			t.Error("the service this program runs in is stopped")
+		}
+	}
+	if !strings.Contains(r.out.String(), "units-not-stopped") {
+		t.Error("a unit that did not stop is not said")
 	}
 }

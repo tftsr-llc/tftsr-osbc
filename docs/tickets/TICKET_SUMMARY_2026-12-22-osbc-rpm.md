@@ -23,3 +23,7 @@
 - Unit tests; the image build, which fails when a file, an owner or a unit is not as it should be.
 - In a container of the image: upgrade to a newer version, downgrade, reinstallation of `kamailio` and `valkey`.
 - On the lab: `osbc-upgrade apply` from a real medium, with the ISO.
+
+## Security review
+
+Two rounds. Fixed: systemd was never told to read the units of the new release; the way back could leave the configuration folder of the signalling service to its user and the node quiesced; a medium that lacks a package was taken, and a later way back would have been called done with a package at the wrong version; a failure of the setup script was not seen; a unit that only one release has, or a helper that was broken before, made the restart fail and the way back with it; a race in the setup script. Open (low): SELinux labels and the scripts of the other packages are to be looked at on an enforcing host, with the first real medium.

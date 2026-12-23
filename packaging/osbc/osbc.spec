@@ -65,7 +65,7 @@ getent passwd osbc-trace >/dev/null || useradd --system --uid 262 --gid 262 --gr
 # The last copy goes: nothing of it runs on, and no link to a unit that is gone stays.
 %preun
 if [ "$1" -eq 0 ]; then
-	systemctl --quiet disable --now $(grep -v '^#' /usr/share/osbc/units-enabled | grep '^osbc-') || :
+	systemctl --quiet disable --now osbc-api.service osbc-ha.service osbc-apply.path $(grep -v '^#' /usr/share/osbc/units-enabled | grep '^osbc-') || :
 fi
 
 %posttrans

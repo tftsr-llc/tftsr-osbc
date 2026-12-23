@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -145,15 +146,27 @@ func newEnv(o options) upgrade.Env {
 		return nil
 	}
 	var restarted []string // the services this run restarted: they are the ones whose health says the upgrade worked
+	var helpers []string   // the services and sockets it started at the end
 	env.Restart = func() error {
 		// the packages were changed with systemd told nothing: without this the services come up again with the units and drop-ins of the other release
 		if _, err := o.Run("systemctl", "daemon-reload"); err != nil {
 			return errors.New("systemd did not read the units again")
 		}
+		// a unit that only the other release has still runs, with no file any more: it cannot be restarted, and would fail the restart of all the others
+		gone, err := goneUnits(o)
+		if err != nil {
+			return err
+		}
+		if len(gone) > 0 {
+			if _, err := o.Run("systemctl", append([]string{"stop"}, gone...)...); err != nil {
+				env.Audit("units-not-stopped", "units="+strings.Join(gone, ","))
+			}
+		}
 		units, err := activeUnits(o)
 		if err != nil {
 			return err
 		}
+		units = slices.DeleteFunc(units, func(u string) bool { return slices.Contains(gone, u) })
 		// systemd orders the jobs of one command by the units' own dependencies, not by the order of the names: two commands make the signalling service the
 		// last to come up
 		first := append(append([]string{"restart"}, units...), "rtpengine.service")
@@ -164,18 +177,18 @@ func newEnv(o options) upgrade.Env {
 			return errors.New("the signalling service did not restart")
 		}
 		restarted = append(append([]string{}, units...), "rtpengine.service", "kamailio.service")
+		// what helps the calls and does not carry them never decides whether a release stays, nor whether the way back succeeds: one may have been broken for long
 		again, start, err := enabledUnits(o)
 		if err != nil {
-			return err
+			env.Audit("units-not-started", "error="+upgrade.CleanLine(err.Error(), 200))
+			return nil
 		}
-		if len(again) > 0 {
-			if _, err := o.Run("systemctl", append([]string{"restart"}, again...)...); err != nil {
-				return errors.New("the timers and paths did not restart")
-			}
-		}
-		if len(start) > 0 {
-			if _, err := o.Run("systemctl", append([]string{"start"}, start...)...); err != nil {
-				return errors.New("the services that start at boot did not start")
+		helpers = start
+		for verb, list := range map[string][]string{"restart": again, "start": start} {
+			for _, u := range list { // one at a time: one that fails keeps no other from starting
+				if _, err := o.Run("systemctl", verb, u); err != nil {
+					env.Audit("units-not-started", "units="+u)
+				}
 			}
 		}
 		return nil
@@ -184,6 +197,11 @@ func newEnv(o options) upgrade.Env {
 		var last error
 		for end := o.Now().Add(healthWait); ; {
 			if last = healthy(o, restarted); last == nil {
+				for _, u := range helpers { // is-failed succeeds for one that failed
+					if _, err := o.Run("systemctl", "is-failed", "--quiet", u); err == nil {
+						env.Audit("units-failed", "units="+u)
+					}
+				}
 				return nil
 			}
 			if !o.Now().Before(end) {
@@ -245,6 +263,24 @@ func enabledUnits(o options) (again, start []string, err error) {
 func activeUnits(o options) ([]string, error) {
 	return listUnits(o, "active")
 }
+
+// goneUnits are the units of ours that run and have no unit file any more.
+// Not the ones that are never restarted: this program may run in one of them, and would stop itself.
+func goneUnits(o options) ([]string, error) {
+	out, err := o.Run("systemctl", "list-units", "--type=service,socket,timer,path", "--state=active,activating", "--plain", "--no-legend", "--no-pager", "osbc-*")
+	if err != nil {
+		return nil, errors.New("the units cannot be listed")
+	}
+	var units []string
+	for _, l := range strings.Split(string(out), "\n") {
+		if f := strings.Fields(l); len(f) > 1 && f[1] == "not-found" && anyUnitRE.MatchString(f[0]) && !notRestarted[f[0]] {
+			units = append(units, f[0])
+		}
+	}
+	return units, nil
+}
+
+var anyUnitRE = regexp.MustCompile(`^osbc-[a-z0-9-]+\.(service|socket|timer|path)$`)
 
 func listUnits(o options, state string) ([]string, error) {
 	out, err := o.Run("systemctl", "list-units", "--type=service", "--state="+state, "--plain", "--no-legend", "--no-pager", "osbc-*.service")
