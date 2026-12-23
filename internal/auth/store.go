@@ -177,6 +177,9 @@ type Store struct {
 	revoked map[string]time.Time // sessions ended here that the active node may still list, until they would have expired
 	joined  *Joined              // whose the users are and what the pair did to this node's own; nil when not known
 
+	sshKeys []SSHKey // the SSH keys of the users (sshkeys.go), those of users that are gone too
+	sshRev  uint64
+
 	// beforeVerified runs between the password check and the final step of a login (tests change the password there).
 	beforeVerified func()
 }
@@ -226,6 +229,7 @@ func open(path string, iter int) (*Store, error) {
 		return fail(err)
 	}
 	s.joined = readJoined(path)
+	s.loadSSHKeys()
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0) //nolint:gosec // the service's own directory
 	if errors.Is(err, os.ErrNotExist) {
 		s.setJoined(Joined{Own: true}) // a new store: what is made here is this node's own
@@ -919,6 +923,7 @@ func (s *Store) ResetPassword(actor Principal, name, newPassword string) error {
 	if err != nil {
 		return err
 	}
+	s.dropSSHKeys(name)
 	key := strings.ToLower(capKey(name))
 	delete(s.byName, key)
 	for k := range s.byPair {
