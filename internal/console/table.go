@@ -1,0 +1,264 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package console
+
+import (
+	"strings"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
+)
+
+// The limits of a capture.
+const (
+	MaxCaptureSeconds = 600
+	MaxCaptureBytes   = 32 << 20
+)
+
+// Param is one argument. With Word it is optional and follows that word (or is only the word, when Kind is empty); without it, it is required and has its place.
+type Param struct{ Name, Word, Kind string }
+
+// Who may use a command: a permission of the web interface, or one of these for what the web interface does not have.
+const (
+	anyone       = auth.PermMaintenanceRead // every role has it
+	adminOnly    = auth.PermFiles           // only an administrator has it
+	operatorOnly = auth.PermTrace           // operators and administrators
+)
+
+// Asks is what the console asks for beside the line, never shown and never in the audit log.
+type Asks string
+
+// What a command can ask.
+const (
+	AskNothing     Asks = ""
+	AskNewPassword Asks = "password"   // twice
+	AskNewPhrase   Asks = "passphrase" // twice, of a backup
+	AskPhrase      Asks = "phrase"     // once, of a backup
+	AskKey         Asks = "key"        // the key of the pair
+	AskTakeover    Asks = "takeover"   // the sentence that says the other node is off
+)
+
+// Command is an entry of the table.
+type Command struct {
+	Name   string
+	Params []Param
+	Help   string
+	Perm   auth.Permission
+	// Warning is what the operator confirms before the command runs: with y, or with the word confirm at the end of the line.
+	Warning string
+	Asks    Asks
+	// Paste says that the command takes a text: lines pasted at the prompt, or the standard input of ssh.
+	Paste bool
+	// WithLogin says that the command ends when the login ends or Ctrl-C is pressed; every other one goes on to its end.
+	WithLogin bool
+	// Local commands are the login program's own and never reach the helper.
+	Local bool
+	Check func(map[string]string) error
+}
+
+// Groups are the first words, in the order help shows them.
+var Groups = []struct{ Name, What string }{
+	{"show", "what the SBC is and does"}, {"service", "restart a service"}, {"maintenance", "refuse new calls, take calls again"}, {"upgrade", "a new release"},
+	{"license", "the license"}, {"ha", "the pair of nodes"}, {"certificate", "the certificate of the web interface"}, {"user", "the users of the web interface"},
+	{"config", "the configuration of the SBC"}, {"backup", "an encrypted backup on a USB medium"}, {"network", "repair when the web interface cannot be reached"},
+	{"net", "network tools"}, {"time", "the clock"}, {"logdisk", "a disk of its own for the logs"}, {"audit", "the audit log"},
+	{"support", "a bundle for the support"}, {"console", "the password and the SSH keys of osbcadmin"},
+}
+
+func p(name, kind string) Param { return Param{Name: name, Kind: kind} }
+func o(word, kind string) Param { return Param{Name: word, Word: word, Kind: kind} }
+func flag(word string) Param    { return Param{Name: word, Word: word} }
+func ps(list ...Param) []Param  { return list }
+
+// Table is every command there is.
+var Table = []*Command{
+	{Name: "help", Help: "the commands; help GROUP or help COMMAND shows more", Perm: anyone, Local: true},
+	{Name: "exit", Help: "end the login", Perm: anyone, Local: true},
+	{Name: "setup", Help: "set up an SBC that was started from the virtual machine image and has no configuration yet", Perm: adminOnly},
+
+	{Name: "show status", Help: "the state of the SBC: release, role, services, calls, disk, clock", Perm: auth.PermStatusRead},
+	{Name: "show services", Help: "every service and its state", Perm: auth.PermStatusRead},
+	{Name: "show logs", Params: ps(p("service", "service"), o("lines", "lines"), o("since", "moment"), o("until", "moment"), flag("follow")), Help: "the log of a service; follow shows new lines until Ctrl-C", Perm: adminOnly, WithLogin: true},
+	{Name: "show version", Help: "the release", Perm: anyone},
+	{Name: "show links", Help: "the network links", Perm: auth.PermConfigRead},
+	{Name: "show addresses", Help: "the addresses of the links", Perm: auth.PermConfigRead},
+	{Name: "show routes", Help: "the routes", Perm: auth.PermConfigRead},
+	{Name: "show ports", Help: "the ports the SBC listens on", Perm: auth.PermConfigRead},
+	{Name: "show firewall", Help: "the firewall rules that are loaded", Perm: auth.PermConfigRead},
+	{Name: "show disk", Help: "the room on the disks", Perm: auth.PermStatusRead},
+	{Name: "show media", Help: "the USB media and discs the SBC sees", Perm: adminOnly},
+	{Name: "show notices", Params: ps(o("of", "notice"), o("file", "notice")), Help: "the licenses and notices of the open source software in this product, and where its source is offered", Perm: anyone},
+
+	{Name: "service restart", Params: ps(p("service", "restarts")), Help: "restart a service", Perm: adminOnly, Warning: "The service restarts now."},
+
+	{Name: "maintenance status", Help: "whether the SBC takes calls", Perm: auth.PermMaintenanceRead},
+	{Name: "maintenance quiesce", Params: ps(o("answer", "code")), Help: "refuse new calls and let the ones that are up go on (drain)", Perm: auth.PermMaintenance, Warning: "THIS SBC WILL REFUSE EVERY NEW CALL, 911 CALLS TOO, until maintenance resume."},
+	{Name: "maintenance resume", Help: "take calls again", Perm: auth.PermMaintenance},
+
+	{Name: "upgrade status", Help: "the release that runs, and what the last upgrade did", Perm: auth.PermStatusRead},
+	{Name: "upgrade verify usb", Help: "check the release on the USB medium or disc; changes nothing", Perm: auth.PermUpgrade},
+	{Name: "upgrade verify upload", Help: "check the release that was uploaded in the web interface; changes nothing", Perm: auth.PermUpgrade},
+	{Name: "upgrade apply usb", Help: "install the release from the USB medium or disc", Perm: auth.PermUpgrade, Warning: "The SBC is quiesced, waits up to 30 minutes for the calls to end, installs the release and restarts its services. New calls are refused meanwhile."},
+	{Name: "upgrade apply upload", Help: "install the release that was uploaded in the web interface", Perm: auth.PermUpgrade, Warning: "The SBC is quiesced, waits up to 30 minutes for the calls to end, installs the release and restarts its services. New calls are refused meanwhile."},
+	{Name: "upgrade recover", Help: "finish or take back an upgrade that was interrupted", Perm: auth.PermUpgrade, Warning: "The services of the SBC restart."},
+
+	{Name: "license show", Help: "the license and what it allows", Perm: auth.PermStatusRead},
+	{Name: "license host-id", Help: "the id a license is made for", Perm: auth.PermStatusRead},
+	{Name: "license install paste", Help: "put a license in place: paste the text of the file", Perm: auth.PermLicenseManage, Paste: true},
+	{Name: "license install usb", Params: ps(p("file", "file")), Help: "put a license in place from a USB medium", Perm: auth.PermLicenseManage},
+
+	{Name: "ha status", Help: "the role of this node and what it knows of the other one", Perm: auth.PermStatusRead},
+	{Name: "ha switchover", Help: "hand the active role to the other node", Perm: auth.PermMaintenance, Warning: "The active role goes to the other node, with the calls that are up."},
+	{Name: "ha takeover", Help: "make this node active when the other one is dead and cannot be powered off by the SBC", Perm: auth.PermMaintenance, Asks: AskTakeover, Warning: "If the other node still runs, TWO ACTIVE NODES BREAK EVERY CALL. Go on only when it is powered off."},
+	{Name: "ha key create", Help: "make a new key of the pair on this node", Perm: adminOnly, Warning: "The other node needs the same key: until it has it the nodes do not hear each other."},
+	{Name: "ha key show", Help: "show the key of the pair once, to enter it on the other node", Perm: adminOnly, Warning: "The key is shown on this screen. Whoever has it can act as a node of the pair."},
+	{Name: "ha key enter", Help: "enter the key that the other node shows", Perm: adminOnly, Asks: AskKey},
+	{Name: "ha leave", Help: "stop the pair service of this node, so that it stays off", Perm: adminOnly, Warning: "This node leaves the pair and stays out of it, also after a restart, until ha join."},
+	{Name: "ha join", Help: "start the pair service of this node again", Perm: adminOnly},
+
+	{Name: "certificate show", Help: "the certificate of the web interface, as text to import in a browser or in osbc-cli", Perm: anyone},
+	{Name: "certificate check", Help: "whether the certificate fits its key, its names and the date", Perm: auth.PermConfigRead},
+	{Name: "certificate request", Params: ps(o("names", "names")), Help: "make a request for your certificate authority", Perm: auth.PermFiles},
+	{Name: "certificate self-signed", Params: ps(o("names", "names")), Help: "make a certificate signed by itself and use it", Perm: auth.PermFiles, Warning: "The web interface restarts, and every browser has to accept the new certificate."},
+	{Name: "certificate install paste", Help: "use a certificate: paste its text and the text of its issuers (its key stays the one of the request)", Perm: auth.PermFiles, Paste: true, Warning: "The web interface restarts."},
+	{Name: "certificate install usb", Params: ps(p("certificate", "file"), o("key", "file")), Help: "use a certificate, and its key, from a USB medium", Perm: auth.PermFiles, Warning: "The web interface restarts."},
+
+	{Name: "user list", Help: "the users of the web interface", Perm: auth.PermUsersManage, Warning: "The web interface is stopped for a few seconds."},
+	{Name: "user reset", Params: ps(p("user", "user")), Help: "give a user a new password when nobody can log in to do it", Perm: auth.PermUsersManage, Asks: AskNewPassword, Warning: "The web interface is stopped for a few seconds, and the user is logged out."},
+
+	{Name: "config versions", Help: "the configurations this SBC had", Perm: auth.PermConfigRead},
+	{Name: "config export screen", Help: "show the configuration as a document (no secrets are in it); ssh osbcadmin@SBC config export screen > FILE saves it", Perm: auth.PermConfigRead},
+	{Name: "config export usb", Help: "write the configuration to a USB medium", Perm: adminOnly},
+	{Name: "config import paste", Params: ps(flag("host-settings")), Help: "put a configuration into force; host-settings takes the addresses of the document too", Perm: auth.PermConfigCommit, Paste: true, Warning: "The configuration of the SBC is replaced now."},
+	{Name: "config import usb", Params: ps(p("file", "file"), flag("host-settings")), Help: "put a configuration into force from a USB medium", Perm: auth.PermConfigCommit, Warning: "The configuration of the SBC is replaced now."},
+	{Name: "config rollback", Params: ps(p("version", "version")), Help: "go back to an earlier configuration, its network too", Perm: auth.PermConfigCommit, Warning: "The configuration of the SBC is replaced now. If its network differs, this login may end."},
+
+	{Name: "backup create", Help: "write a backup to a USB medium: configuration, certificates, keys, passwords of the SBC, encrypted with a passphrase", Perm: adminOnly, Asks: AskNewPhrase},
+	{Name: "backup restore", Params: ps(p("file", "file")), Help: "put a backup back on a system that was installed again", Perm: adminOnly, Asks: AskPhrase, Warning: "The configuration, certificates and keys of this SBC are replaced by those of the backup, and its services restart."},
+
+	{Name: "network revert", Help: "take back a change of the network that waits for its confirmation", Perm: adminOnly, Warning: "The network goes back to what it was before the last change."},
+	{Name: "network set-address", Params: ps(p("link", "link"), p("address", "prefix"), o("gateway", "address")), Help: "change the address of the management link", Perm: adminOnly, Warning: "The web interface and SSH move to the new address now, and an SSH login ends.", Check: func(a map[string]string) error { return checkGateway(a) }},
+	{Name: "network web-address", Params: ps(p("address", "address"), o("port", "port")), Help: "the address and port the web interface listens on", Perm: adminOnly, Warning: "The web interface restarts on the new address."},
+	{Name: "network web-allow", Params: ps(p("sources", "sources")), Help: "the networks that may open the web interface and SSH", Perm: adminOnly, Warning: "Everybody outside these networks is locked out, and the web interface restarts."},
+
+	{Name: "net ping", Params: ps(p("host", "host"), o("count", "count"), o("link", "link")), Help: "send echo requests to a host", Perm: operatorOnly, WithLogin: true},
+	{Name: "net trace-route", Params: ps(p("host", "host"), o("link", "link")), Help: "show the routers on the way to a host", Perm: operatorOnly, WithLogin: true},
+	{Name: "net lookup", Params: ps(p("name", "host"), o("type", "record"), o("server", "address"), o("link", "link")), Help: "ask the name servers (DNS)", Perm: operatorOnly, WithLogin: true},
+	{Name: "net port-check", Params: ps(p("host", "host"), p("port", "port"), flag("udp"), flag("tls"), flag("sip"), o("link", "link")), Help: "see whether a port of a host answers (TCP; udp, or tls with its certificate)", Perm: operatorOnly, WithLogin: true, Check: checkPortCheck},
+	{Name: "net sip-check trunk", Params: ps(p("trunk", "trunk")), Help: "send one SIP OPTIONS to a trunk of the configuration", Perm: operatorOnly, WithLogin: true},
+	{Name: "net sip-check host", Params: ps(p("host", "host"), o("port", "port"), o("transport", "transport"), o("link", "link")), Help: "send one SIP OPTIONS to a host (UDP unless told otherwise)", Perm: operatorOnly, WithLogin: true},
+	{Name: "net scan", Params: ps(p("target", "target"), p("ports", "ports"), flag("udp"), o("link", "link")), Help: "see which ports of a host or a small network answer", Perm: adminOnly, WithLogin: true, Check: checkScan,
+		Warning: "A scan can set off the security systems of the network it goes to. Scan only what you may scan."},
+	{Name: "net capture", Params: ps(p("link", "link"), o("host", "address"), o("port", "port"), o("protocol", "protocol"), o("seconds", "seconds"), flag("save")), Help: "show the packets of a link: headers and SIP, never the audio or a key; save keeps a file", Perm: adminOnly, WithLogin: true},
+	{Name: "net capture-list", Help: "the captures that were saved (each is deleted after 24 hours)", Perm: adminOnly},
+	{Name: "net capture-export", Params: ps(p("file", "file")), Help: "copy a saved capture to a USB medium", Perm: adminOnly},
+	{Name: "net capture-delete", Params: ps(p("file", "file")), Help: "delete a saved capture", Perm: adminOnly},
+
+	{Name: "time show", Help: "the clock and its time servers (which are fixed by the license)", Perm: auth.PermStatusRead},
+	{Name: "time sync", Help: "set the clock from the time servers at once", Perm: adminOnly, Warning: "The clock jumps."},
+	{Name: "time set", Params: ps(p("time", "clock")), Help: "set the clock by hand (UTC), when no time server can be reached", Perm: adminOnly, Warning: "The clock jumps. A wrong clock breaks certificates, the license and the records of the calls."},
+
+	{Name: "logdisk list", Help: "the disks, and which one holds the logs", Perm: adminOnly},
+	{Name: "logdisk use", Params: ps(p("disk", "disk")), Help: "put the logs on a disk of their own", Perm: adminOnly, Warning: "EVERYTHING ON THE DISK IS ERASED."},
+	{Name: "logdisk key show", Help: "show the key that proves that the journal was not changed, to keep it elsewhere", Perm: adminOnly, Warning: "The key is shown on this screen."},
+	{Name: "logdisk key delete", Help: "delete that key from the SBC, once it is kept elsewhere", Perm: adminOnly, Warning: "The SBC does not show the key again."},
+
+	{Name: "audit verify", Help: "check that the audit log was not changed", Perm: auth.PermAuditRead},
+	{Name: "audit segments", Help: "the files of the audit log", Perm: auth.PermAuditRead},
+	{Name: "audit prune", Params: ps(p("keep", "segments")), Help: "delete the oldest files of the audit log and keep this many", Perm: adminOnly, Warning: "The oldest records are deleted for good, and the web interface is stopped for a few seconds."},
+
+	{Name: "support bundle", Help: "write the state, the logs and the configuration to a USB medium, without passwords and keys", Perm: adminOnly},
+
+	{Name: "console password", Help: "change the password of osbcadmin on the local console", Perm: adminOnly, Asks: AskNewPassword},
+	{Name: "console key list", Help: "the SSH keys of osbcadmin", Perm: adminOnly},
+	{Name: "console key add", Help: "add an SSH key of osbcadmin: paste one public key", Perm: adminOnly, Paste: true},
+	{Name: "console key remove", Params: ps(p("number", "index")), Help: "remove an SSH key of osbcadmin", Perm: adminOnly, Warning: "Whoever has only this key can no longer log in."},
+
+	{Name: "restart", Help: "restart the SBC", Perm: adminOnly, Warning: "EVERY CALL OF THIS SBC ENDS, unless it is a standby or hands them to its standby."},
+	{Name: "poweroff", Help: "power the SBC off", Perm: adminOnly, Warning: "EVERY CALL OF THIS SBC ENDS, unless it is a standby or hands them to its standby. Somebody has to power it on again."},
+}
+
+const maxNameWords = 3
+
+var byName = func() map[string]*Command {
+	m := map[string]*Command{}
+	for _, c := range Table {
+		m[c.Name] = c
+	}
+	return m
+}()
+
+func (c *Command) option(word string) *Param {
+	for i := range c.Params {
+		if c.Params[i].Word == word && word != "" {
+			return &c.Params[i]
+		}
+	}
+	return nil
+}
+
+// Usage is the line of the command with its arguments.
+func (c *Command) Usage() string {
+	var b strings.Builder
+	b.WriteString(c.Name)
+	for _, p := range c.Params {
+		switch {
+		case p.Word == "":
+			b.WriteString(" " + strings.ToUpper(p.Name))
+		case p.Kind == "":
+			b.WriteString(" [" + p.Word + "]")
+		default:
+			b.WriteString(" [" + p.Word + " " + strings.ToUpper(p.Kind) + "]")
+		}
+	}
+	return b.String()
+}
+
+// Allowed says whether a role may use the command.
+func (c *Command) Allowed(r auth.Role) bool { return r.Has(c.Perm) }
+
+// Complete gives what the last word of a line may become, for the Tab key.
+func Complete(before string, role auth.Role) (start int, candidates []string) {
+	start = strings.LastIndexByte(before, ' ') + 1
+	done, part := strings.Fields(before[:start]), before[start:]
+	seen := map[string]bool{}
+	add := func(w string) {
+		if strings.HasPrefix(w, part) && !seen[w] {
+			seen[w] = true
+			candidates = append(candidates, w)
+		}
+	}
+	if len(done) > 0 && done[0] == "help" {
+		done = done[1:]
+	}
+	for _, c := range Table {
+		w := strings.Fields(c.Name)
+		if len(w) > len(done) && strings.Join(w[:len(done)], " ") == strings.Join(done, " ") && c.Allowed(role) {
+			add(w[len(done)])
+		}
+	}
+	if c, rest := Find(done); c != nil && c.Allowed(role) {
+		if len(rest) < len(c.Params) && c.Params[len(rest)].Word == "" {
+			for _, v := range kinds[c.Params[len(rest)].Kind].list {
+				add(v)
+			}
+			return start, candidates
+		}
+		if len(rest) > 0 {
+			if p := c.option(rest[len(rest)-1]); p != nil && p.Kind != "" {
+				for _, v := range kinds[p.Kind].list {
+					add(v)
+				}
+				return start, candidates
+			}
+		}
+		for _, p := range c.Params {
+			if p.Word != "" {
+				add(p.Word)
+			}
+		}
+		if c.Warning != "" {
+			add("confirm")
+		}
+	}
+	return start, candidates
+}
