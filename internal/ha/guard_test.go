@@ -22,7 +22,8 @@ func TestTheTableOfTheGuardAndTheTakeover(t *testing.T) {
 	}{
 		{"never heard, a fence: waits and powers nobody off", unformed(FenceNotTried, HoldOnFenceFailure), Wait},
 		{"never heard, a fence, promote: waits too (the fence was not tried, so it did not fail)", unformed(FenceNotTried, PromoteOnFenceFailure), Wait},
-		{"never heard, no fence, promote: as the site chose", unformed(FenceNone, PromoteOnFenceFailure), Promote},
+		{"never heard, no fence, promote: waits for a person", unformed(FenceNone, PromoteOnFenceFailure), Wait},
+		{"never heard, no fence, promote, a person says it is off: takes over", taken(unformed(FenceNone, PromoteOnFenceFailure)), Promote},
 		{"never heard, no fence, hold: waits", unformed(FenceNone, HoldOnFenceFailure), Wait},
 		{"never heard, a person says it is off: the controller is asked, and powers nobody off", taken(unformed(FenceNotTried, HoldOnFenceFailure)), AskThenPromote},
 		{"never heard, a person says it is off, the controller does not answer: takes over", taken(unformed(FenceFailed, HoldOnFenceFailure)), Promote},
@@ -52,10 +53,13 @@ func TestNoInputBreaksTheRulesOfTheGuardAndTheTakeover(t *testing.T) {
 		for _, p := range []Peer{gone, seen(Active, 3), seen(Standby, 0), seen(Promoting, 4), {OnSecond: true, Role: Active, Term: 9}} {
 			for _, f := range []FenceState{FenceUnknown, FenceNone, FenceNotTried, FenceRunning, FenceDone, FenceFailed} {
 				for _, pol := range []FencePolicy{PolicyUnset, HoldOnFenceFailure, PromoteOnFenceFailure} {
-					for bits := 0; bits < 1<<8; bits++ {
+					for bits := 0; bits < 1<<9; bits++ {
 						b := func(i int) bool { return bools[bits>>i&1] }
 						in := Input{Role: role, Term: 5, Peer: p, Gateway: b(0), Settled: b(1), Formed: b(2), Takeover: b(3), Quiesced: b(4), PeerHeard: b(5), Grace: b(6),
 							Fence: f, FenceFor: 7, Episode: 7, OnFenceFailure: pol, ID: 1, PeerID: 2}
+						if b(8) {
+							in.ID, in.PeerID = 2, 1
+						}
 						if b(7) {
 							in.FenceFor = 6 // the result of another loss of the peer
 						}
@@ -66,13 +70,16 @@ func TestNoInputBreaksTheRulesOfTheGuardAndTheTakeover(t *testing.T) {
 						if a == FenceThenPromote && !in.Formed {
 							t.Fatalf("a peer that was never heard is powered off: %+v", in)
 						}
+						if a == FenceThenPromote && in.ID == 2 && !in.PeerHeard && !in.Grace && !in.Takeover {
+							t.Fatalf("the higher id does not leave the lower one its time: %+v", in)
+						}
 						if a == AskThenPromote && (in.Formed || !in.Takeover || !silent) {
 							t.Fatalf("the controller is asked with no reason: %+v", in)
 						}
 						if a == Promote && silent && in.Role != Active {
 							confirmed := f == FenceDone && fresh
 							noWay := f == FenceNone || f == FenceFailed && fresh
-							if !in.Gateway || !in.Settled || in.Quiesced || !confirmed && (!noWay || !in.Takeover && pol != PromoteOnFenceFailure) {
+							if !in.Gateway || !in.Settled || in.Quiesced || !confirmed && (!noWay || !in.Takeover && (pol != PromoteOnFenceFailure || !in.Formed)) {
 								t.Fatalf("active over a silent peer with no ground: %+v", in)
 							}
 						}
@@ -88,7 +95,7 @@ func TestNoInputBreaksTheRulesOfTheGuardAndTheTakeover(t *testing.T) {
 			}
 		}
 	}
-	if n != 3*5*6*3*256 {
+	if n != 3*5*6*3*512 {
 		t.Errorf("%d combinations", n)
 	}
 }

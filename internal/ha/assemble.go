@@ -40,6 +40,8 @@ type Wiring struct {
 	RuntimePath string
 	// RecordPath, when set, is the file that remembers that the two nodes of the pair have heard each other (heard.go).
 	RecordPath string
+	// ActivePath, when set, is the file in which the active node notes that it is active, for its next start (firstfence.go).
+	ActivePath string
 }
 
 // fill puts the real thing where the wiring has nothing.
@@ -155,6 +157,9 @@ func Assemble(rt Runtime, w Wiring) (*Service, io.Closer, error) {
 		if !rec.Formed() {
 			w.Logf("osbc-ha: node %d is not powered off before the two nodes have heard each other: %s", n.PeerID, rec.Why())
 		}
+	}
+	if w.ActivePath != "" {
+		n.Recent = OpenActiveNote(w.ActivePath, bootID(), w.Now())
 	}
 	report := reporter(w.Logf, w.Now)
 	r := &Runner{

@@ -32,6 +32,7 @@ const (
 	defaultEpoch   = "/var/lib/osbc-ha/epoch"
 	defaultRecord  = "/var/lib/osbc-ha/peer-heard"
 	defaultStatus  = "/run/osbc-ha/status.json"
+	defaultActive  = "/run/osbc-ha/last-active"
 	// the sockets of the replication: this program serves the first (the management service calls it), the management service serves the second
 	defaultOutSocket = "/run/osbc-ha-sync/sync.sock"
 	defaultInSocket  = "/run/osbc-replica/replica.sock"
@@ -239,6 +240,7 @@ func runService(args []string, stderr io.Writer, e env) int {
 	keyPath := fs.String("key", defaultKey, "the key of the pair")
 	epochPath := fs.String("epoch", defaultEpoch, "the file of the last epoch")
 	recordPath := fs.String("pair-record", defaultRecord, "the file that remembers that the two nodes of the pair have heard each other")
+	activePath := fs.String("active-note", defaultActive, "the file in which the active node notes that it is active (gone when the machine starts)")
 	statusPath := fs.String("status", defaultStatus, "the status file for the management service")
 	apiUser := fs.String("api-user", defaultAPIUser, "the user of the management service, which the replication relay serves (empty: no relay)")
 	outSocket := fs.String("out-socket", defaultOutSocket, "the socket this program serves for the management service")
@@ -268,7 +270,7 @@ func runService(args []string, stderr io.Writer, e env) int {
 		return fail(fmt.Errorf("the epoch file: %w", err))
 	}
 	logf := func(format string, a ...any) { _, _ = fmt.Fprintf(stderr, format+"\n", a...) } // the lines say where they come from
-	w := ha.Wiring{Key: key, Epoch: epoch, Now: e.now, Alarms: status, Logf: logf, RuntimePath: *runtimePath, RecordPath: *recordPath}
+	w := ha.Wiring{Key: key, Epoch: epoch, Now: e.now, Alarms: status, Logf: logf, RuntimePath: *runtimePath, RecordPath: *recordPath, ActivePath: *activePath}
 	w.Control = &ha.ControlSetup{UID: 0, Socket: *ctlSocket} // without a management service the takeover by root on the host still works
 	if *apiUser != "" {
 		// the replication is not what a node fails over by: a missing user is a line in the log, and the node runs without the relay

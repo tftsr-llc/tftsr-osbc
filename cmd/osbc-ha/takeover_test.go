@@ -68,7 +68,7 @@ func TestTheTakeoverOnTheHost(t *testing.T) {
 func TestTheControlSocketIsThereWithoutAManagementService(t *testing.T) {
 	_, args := lab(t)
 	s := &served{uidErr: errors.New("no such user")}
-	if code, out := exec(t, s, args...); code != 0 || s.w.Control == nil || s.w.Control.UID != 0 || s.w.Relay != nil || s.w.RecordPath != defaultRecord {
+	if code, out := exec(t, s, args...); code != 0 || s.w.Control == nil || s.w.Control.UID != 0 || s.w.Relay != nil || s.w.RecordPath != defaultRecord || s.w.ActivePath != defaultActive {
 		t.Errorf("%d %s %+v", code, out, s.w)
 	}
 	s = &served{uid: 4242}

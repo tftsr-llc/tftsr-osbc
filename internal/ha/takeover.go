@@ -150,7 +150,7 @@ func (n *Node) unformedAlarm(seen, settled bool) string {
 		if n.Memory != nil {
 			why = n.Memory.Why()
 		}
-		return fmt.Sprintf("node %d does not power node %d off and does not take over by itself, because the two nodes are not known to have formed a pair: %s. If node %d runs, find out why it is not heard (its service, the cables, the same key on both). %s", n.ID, n.PeerID, why, n.PeerID, n.byHand())
+		return fmt.Sprintf("node %d does not power node %d off and does not take over by itself, because the two nodes are not known to have formed a pair: %s. If node %d runs, find out why it is not heard (its service, the cables, the same key on both). If it is not installed yet, this node waits for it, and does so again each time this service starts. %s", n.ID, n.PeerID, why, n.PeerID, n.byHand())
 	case n.formed && n.keepErr != "":
 		return fmt.Sprintf("node %d and node %d have heard each other, but that cannot be written down (%s): if this service starts again while node %d is dead, it waits for a person instead of taking over", n.ID, n.PeerID, n.keepErr, n.PeerID)
 	}

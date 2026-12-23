@@ -9,6 +9,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -51,8 +52,22 @@ type worldNode struct {
 	vlog   []string
 	al     *fakeAlarms
 	path   string
+	slow   time.Duration // how long an order to power this node off takes to work
+	offAt  []time.Time   // the orders on their way
+	busy   bool          // it is in a step (a fence that takes its time)
+	last   time.Time     // when it was last active, as its note in /run says: a power off wipes that
+	ctx    context.Context
+	kill   context.CancelFunc
 	heard  map[byte]bool // the keys with which this node has heard the other: the truth, kept by the test
 }
+
+type worldNote struct {
+	x   *worldNode
+	was bool
+}
+
+func (n *worldNote) WasActive() bool          { return n.was }
+func (n *worldNote) Keep(now time.Time) error { n.x.last = now; return nil }
 
 const worldTick, worldBeat = 250 * time.Millisecond, 500 * time.Millisecond
 
@@ -102,7 +117,9 @@ func (x *worldNode) boot() {
 		x.n.Fence = x.powerOffOther
 	}
 	x.n.Memory = OpenPairRecord(x.path, worldKey(x.key), rt)
-	must(w.t, x.n.Start(context.Background()))
+	x.n.Recent = &worldNote{x: x, was: !x.last.IsZero() && w.now.Sub(x.last) <= activeNoteFor}
+	x.ctx, x.kill = context.WithCancel(context.Background())
+	must(w.t, x.n.Start(x.ctx))
 	w.note("node %d starts", x.id)
 }
 
@@ -130,14 +147,27 @@ func (x *worldNode) powerOffOther(ctx context.Context) error {
 		x.w.note("the power off of node %d has no effect", o.id)
 		return peerStillOn(true, errors.New("no effect"))
 	}
-	o.powerOff()
+	if o.on && o.slow > 0 {
+		x.w.note("node %d orders the power off of node %d, which takes %v", x.id, o.id, o.slow)
+		o.offAt = append(o.offAt, x.w.now.Add(o.slow))
+		for o.on && x.on { // the world goes on meanwhile, and this node stays in its step
+			x.w.tick()
+		}
+		if !x.on {
+			return errors.New("this node has no power")
+		}
+	}
+	if o.on {
+		o.powerOff()
+	}
 	x.saidOn = false
 	return nil
 }
 
 func (x *worldNode) powerOff() {
 	x.w.note("node %d is off", x.id)
-	x.on, x.vip.held = false, false
+	x.on, x.vip.held, x.offAt, x.last = false, false, nil, time.Time{}
+	x.kill()
 }
 
 func (w *world) fail(f string, a ...any) {
@@ -172,10 +202,20 @@ func (w *world) beat() {
 func (w *world) tick() {
 	w.now = w.now.Add(worldTick)
 	w.beat()
+	for _, x := range w.nodes {
+		if x.on && slices.ContainsFunc(x.offAt, func(at time.Time) bool { return !w.now.Before(at) }) {
+			x.powerOff()
+		}
+	}
 	for _, i := range w.rng.Perm(2) {
-		if x := w.nodes[i]; x.on {
+		if x := w.nodes[i]; x.on && !x.busy {
 			was := x.n.State().Role
-			_ = x.n.Step(context.Background())
+			x.busy = true
+			_ = x.n.Step(x.ctx)
+			x.busy = false
+			if !x.on { // it was powered off in its step
+				continue
+			}
 			if is := x.n.State().Role; is != was {
 				w.note("node %d is %s, was %s", x.id, roleName(is), roleName(was))
 				if is == Active && strings.Contains(x.n.failoverText, "a person said") {
@@ -309,6 +349,9 @@ func TestWhateverHappensToAPairTheRulesHold(t *testing.T) {
 			policy = PromoteOnFenceFailure
 		}
 		w := newWorld(t, seed, policy, seed%4 != 0)
+		if seed%4 == 1 { // a power off takes its time
+			w.nodes[0].slow, w.nodes[1].slow = time.Duration(w.rng.Intn(40))*time.Second, time.Duration(w.rng.Intn(40))*time.Second
+		}
 		if seed%3 == 0 {
 			w.nodes[1].powerOff() // a pair of which only one node was ever started
 		}

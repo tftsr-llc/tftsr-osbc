@@ -119,6 +119,50 @@ func TestAPeerThatWasNeverHeardIsNotPoweredOffAndTheAlarmSaysWhy(t *testing.T) {
 	}
 }
 
+// The first node of a pair, installed alone and with no fence, waits for a person whatever the site chose for a fence that fails. Once the pair has formed the
+// choice of the site holds, also after this service has started again.
+func TestWithNoFenceANodeThatNeverHeardItsPeerWaitsForAPerson(t *testing.T) {
+	for _, id := range []int{1, 2} {
+		for _, pol := range []FencePolicy{HoldOnFenceFailure, PromoteOnFenceFailure} {
+			r := handNode(t, id, false, nil)
+			r.n.Policy = pol
+			r.run(time.Hour)
+			if r.n.State().Role != Standby || r.vip.held {
+				t.Fatalf("node %d took the role beside a peer that it never heard", id)
+			}
+			d := r.detail("ha.pair.unformed")
+			for _, want := range []string{"does not take over by itself", "not installed yet", "osbc-ha takeover", "Take over by hand"} {
+				if !strings.Contains(d, want) {
+					t.Errorf("node %d: the alarm does not say %q: %q", id, want, d)
+				}
+			}
+			if r.al.has("ha.fence.hold") {
+				t.Errorf("node %d, policy %v: the alarm of a pair that chose to hold: %q", id, pol, r.detail("ha.fence.hold"))
+			}
+			if tk := r.n.Pair().Takeover; tk == nil || tk.State != "offered" {
+				t.Errorf("the takeover is not offered: %+v", tk)
+			}
+			must(t, r.n.RequestTakeover())
+			r.run(5 * time.Second)
+			if r.n.State().Role != Active || r.al.has("ha.pair.unformed") {
+				t.Errorf("node %d: %v after a person took over", id, r.n.State().Role)
+			}
+			r.peers.p = seenStandby() // the other node is installed and joins: this one stays active
+			r.run(5 * time.Second)
+			if r.n.State().Role != Active || r.mem.kept != 1 {
+				t.Errorf("node %d: %v, %d records", id, r.n.State().Role, r.mem.kept)
+			}
+
+			r = handNode(t, id, true, nil)
+			r.n.Policy = pol
+			r.run(time.Minute)
+			if got := r.n.State().Role; (got == Active) != (pol == PromoteOnFenceFailure) {
+				t.Errorf("node %d of a pair that formed, policy %v: %v", id, pol, got)
+			}
+		}
+	}
+}
+
 func TestOnceTheNodesHaveHeardEachOtherTheFenceWorksAsBefore(t *testing.T) {
 	b := &bmc{on: true}
 	r := handNode(t, 1, false, b)
@@ -142,7 +186,7 @@ func TestOnceTheNodesHaveHeardEachOtherTheFenceWorksAsBefore(t *testing.T) {
 
 // The power of the whole site failed: this node comes back, its peer does not. The record lets it act alone.
 func TestAfterAPowerFailureTheNodeThatComesBackFencesTheOther(t *testing.T) {
-	for id, within := range map[int]time.Duration{1: 4 * time.Second, 2: 7 * time.Second} {
+	for id, within := range map[int]time.Duration{1: 4 * time.Second, 2: 2*simDead + fenceTotalTime + time.Second} {
 		b := &bmc{}
 		r := handNode(t, id, true, b)
 		r.run(within)
