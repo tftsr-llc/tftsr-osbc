@@ -188,7 +188,7 @@ func TestWarnsOnceForEachConfiguredNumberWithNoRoute(t *testing.T) {
 	c.Routes = []Route{{Name: "sos", Prefix: "911", Trunk: "a"}}
 	c.Emergency = &Emergency{Numbers: []string{"112"}}
 	w := c.Warnings()
-	if len(w) != 1 || !strings.Contains(w[0].Text, "112") {
+	if got := codes(w); !slices.Equal(got, []string{WarnEmergencyNoRoute, WarnEmergencyBack}) || !strings.Contains(w[0].Text, "112") || strings.Contains(w[0].Text, "911") {
 		t.Errorf("%v", w)
 	}
 }

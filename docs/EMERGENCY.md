@@ -38,11 +38,21 @@ They are shown when a configuration is saved, before it is committed and in the 
 | `code` | Level | When | What to do |
 |---|---|---|---|
 | `emergency_no_route` | warning | No route and no rule is written for 911 (or a number of `emergency.numbers`). The trunks are then tried in the order they are written, and a call that came in from the first of them is offered back to it first. Not told where `lost` routes the call of every source by location. | Write a route for the number, and a rule for the trunk that sends such calls in. |
-| `emergency_back_to_source` | warning | A rule or route for the number exists, but a call that comes in from one trunk is offered back to that trunk first: a rule written for the trunk says so, or (with the `emergency` section) no rule is written for its emergency calls while a rule sends its other calls elsewhere. | The rule to add is in the text. |
-| `emergency_back_to_source` | note | The same without the `emergency` section, when no rule is written for the trunk's emergency calls. A business whose carrier takes its 911 calls looks the same, and its carrier never sends it one. | Nothing, if the trunk never sends such calls; else the rule in the text. |
+| `emergency_back_to_source` | warning | A call to the number that comes in from one trunk is offered back to that trunk first, because a rule written for the trunk says so; or, with the `emergency` section, because no rule is written for its emergency calls while a rule sends its other calls elsewhere. | The rule to add or to change is in the text. |
+| `emergency_back_to_source` | note | The same without the `emergency` section, when no rule is written for the trunk's emergency calls (a business whose carrier takes its 911 calls looks the same, and its carrier never sends it one); and, with that section, for a trunk whose calls no rule mentions, such as the call handling system when 911 is dialled there. | Nothing, if the trunk never sends such calls; else the rule in the text. |
+| `emergency_back_to_source` | warning or note | `lost.default_trunk` is the trunk the call came from: the call goes back to it when the location query gives no answer. A warning when a rule sends the trunk's other calls elsewhere, else a note. | Name another trunk there. No rule takes a call that is routed by location. |
+| `emergency_marked_no_route` | warning; a note when `routes[]` covers some numbers | With the `emergency` section: a call that is **marked** as an emergency (`Resource-Priority`, `Priority`) and asks for an ordinary number is not taken by a rule without a prefix. It goes by `routes[]`, and gets `404` when nothing is there for its number. Told for the trunks whose calls such a rule takes. | Write routes for the numbers such calls ask for (the prefixes 0 to 9 take them all). A routing rule does not help. Mind that a route whose prefix 911 begins with (`9`) also takes calls to 911 that no rule takes. |
 | `emergency_no_fallback` | note | A call that its first trunk does not take cannot move on to some trunk: its codecs, media security, media address or address family differ, or 8 trunks come before it. | Nothing, if it should not go there. |
 
-**What they do not see.** A trunk whose addresses are not told apart (two trunks at one address); a call marked as an emergency whose number is not one of the emergency numbers (it goes by `routes[]`); a trunk whose calls no rule mentions at all (a call to 911 dialled at the call handling system may go back to it: write a route or a rule for it too); and with `lost`, a `default_trunk` that is the trunk the call came from.
+A rule with `from_rules` counts for a trunk only as far as the classification rules do: each address of the trunk is followed to the first rule that holds it, and a rule with a `transport`, `local_address` or `tls_peer_name` may pass the call on, so what happens then is looked at too. One address whose calls go back is enough for a warning.
+
+**What they do not see.**
+
+- Without the `emergency` section, a trunk that no rule sends elsewhere: a call to 911 from it may go back to it, and nothing is said, because every business with a carrier and a PBX has a trunk like that.
+- A call from an address that a trunk's host name resolved to: `from_trunks` does not match it. List the trunk's `sources`.
+- A call from a trunk's address that arrives on another listener than the trunk's own.
+- A marked call that a rule **with** a prefix would have taken (a rule for `1555`): it too goes by `routes[]`.
+- What a trunk does with a call that comes back to it, and a trunk that is down.
 
 ### Tested live
 
