@@ -13,6 +13,9 @@ import (
 	"time"
 )
 
+// bothPaths is a pair that heard each other on the link and on the second path.
+var bothPaths = [2]bool{true, true}
+
 func fenced(uuid string) Runtime {
 	return Runtime{NodeID: 1, Fence: &RuntimeFence{Method: "redfish", SystemUUID: uuid}}
 }
@@ -24,7 +27,7 @@ func TestThePairThatHasHeardEachOtherIsRememberedAcrossARestart(t *testing.T) {
 	if r.Formed() || !strings.Contains(r.Why(), "no record") {
 		t.Fatalf("formed with no record: %q", r.Why())
 	}
-	must(t, r.Keep())
+	must(t, r.Keep(bothPaths))
 	if !r.Formed() {
 		t.Error("not formed after it was kept")
 	}
@@ -47,7 +50,7 @@ func TestThePairThatHasHeardEachOtherIsRememberedAcrossARestart(t *testing.T) {
 // "Heard once" belongs to one pair: another key, this node with the other id or another machine behind the fence starts it again.
 func TestARecordOfAnotherPairDoesNotCount(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "peer-heard")
-	must(t, OpenPairRecord(p, key, fenced(testUUID)).Keep())
+	must(t, OpenPairRecord(p, key, fenced(testUUID)).Keep(bothPaths))
 	other := append([]byte(nil), key...)
 	other[0]++
 	node2 := fenced(testUUID)
@@ -79,7 +82,7 @@ func TestARecordOfAnotherPairDoesNotCount(t *testing.T) {
 func TestAFenceThatIsRemovedDoesNotMakeANewPair(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "peer-heard")
 	none := Runtime{NodeID: 1}
-	must(t, OpenPairRecord(p, key, fenced(testUUID)).Keep())
+	must(t, OpenPairRecord(p, key, fenced(testUUID)).Keep(bothPaths))
 	if r := OpenPairRecord(p, key, none); !r.Formed() || r.Why() != "" {
 		t.Errorf("the fence is removed: %q", r.Why())
 	}
@@ -92,7 +95,7 @@ func TestAFenceThatIsRemovedDoesNotMakeANewPair(t *testing.T) {
 	if !OpenPairRecord(p, key, fenced(testUUID)).Formed() {
 		t.Error("the same fence again")
 	}
-	must(t, OpenPairRecord(p, key, none).Keep())
+	must(t, OpenPairRecord(p, key, none).Keep(bothPaths))
 	if !OpenPairRecord(p, key, none).Formed() {
 		t.Error("a pair with no fence is not remembered")
 	}
@@ -112,7 +115,7 @@ func TestAFenceThatIsRemovedDoesNotMakeANewPair(t *testing.T) {
 func TestADamagedRecordIsNotBelievedAndIsReplaced(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "peer-heard")
-	must(t, OpenPairRecord(p, key, fenced(testUUID)).Keep())
+	must(t, OpenPairRecord(p, key, fenced(testUUID)).Keep(bothPaths))
 	good, _ := os.ReadFile(p) //nolint:gosec // a test path
 	for name, mk := range map[string]func(){
 		"empty":              func() { must(t, os.WriteFile(p, nil, 0o600)) },
@@ -131,7 +134,7 @@ func TestADamagedRecordIsNotBelievedAndIsReplaced(t *testing.T) {
 			t.Errorf("%s: believed", name)
 		}
 		_ = os.Chmod(dir, 0o700) //nolint:gosec // a folder
-		must(t, r.Keep())
+		must(t, r.Keep(bothPaths))
 		if !OpenPairRecord(p, key, fenced(testUUID)).Formed() {
 			t.Errorf("%s: not replaced", name)
 		}
@@ -143,7 +146,7 @@ func TestARecordThatCannotBeWrittenIsAnError(t *testing.T) {
 	if r.Formed() {
 		t.Error("formed")
 	}
-	if r.Keep() == nil || r.Formed() {
+	if r.Keep(bothPaths) == nil || r.Formed() {
 		t.Error("kept in a folder that is not there")
 	}
 }

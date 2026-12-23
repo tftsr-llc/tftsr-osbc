@@ -54,6 +54,8 @@ const (
 	// older version (which sets neither) is "not known" and not "not quiesced". Both are under the MAC.
 	flagQuiesced     = 32
 	flagQuiesceKnown = 64
+	// flagMoves says that the node ends and starts again on other addresses of the paths (an older version neither says nor knows it).
+	flagMoves = 128
 )
 
 func pathFlag(p Path) byte {
@@ -81,6 +83,7 @@ type State struct {
 	HandedOver bool
 	// Quiesced is whether an operator has quiesced the node (it refuses new calls). It is always sent, so the peer knows it.
 	Quiesced bool
+	Moves    bool // it ends, and starts again on other addresses of the paths
 }
 
 type lastHeard struct {
@@ -226,6 +229,9 @@ func (t *Tracker) BuildFor(p Path, s State, now time.Time) []byte {
 	if s.Quiesced {
 		flags |= flagQuiesced
 	}
+	if s.Moves {
+		flags |= flagMoves
+	}
 	b = append(b, version, nodeByte(t.id), roleByte(s.Role), flags)
 	for _, v := range []uint64{t.epoch, t.seq, s.Term, t.news.epoch, t.news.seq} {
 		b = binary.BigEndian.AppendUint64(b, v)
@@ -315,7 +321,7 @@ func (t *Tracker) Receive(p Path, b []byte, now time.Time) error {
 	if !t.news.have || seq > t.news.seq {
 		t.news = newest{have: true, epoch: epoch, seq: seq, echoEpoch: echoEpoch, echoSeq: echoSeq,
 			st: State{Role: role, Term: term, Gateway: flags&flagGateway != 0, Ready: flags&flagReady != 0, HandedOver: flags&flagHandedOver != 0,
-				Quiesced: flags&flagQuiesced != 0}, quiesceKnown: flags&flagQuiesceKnown != 0}
+				Quiesced: flags&flagQuiesced != 0, Moves: flags&flagMoves != 0}, quiesceKnown: flags&flagQuiesceKnown != 0}
 	}
 	return nil
 }
@@ -369,7 +375,7 @@ func (t *Tracker) Peer(now time.Time) Peer {
 	}
 	n := t.news
 	p.Role, p.Term, p.Gateway, p.GatewayKnown, p.Ready, p.HandedOver = n.st.Role, n.st.Term, n.st.Gateway, true, n.st.Ready, n.st.HandedOver
-	p.Quiesced, p.QuiescedKnown = n.st.Quiesced, n.quiesceKnown
+	p.Quiesced, p.QuiescedKnown, p.Moves = n.st.Quiesced, n.quiesceKnown, n.st.Moves
 	p.Fresh = t.lostSeq == 0 || (n.echoEpoch == t.epoch && n.echoSeq >= t.lostSeq)
 	return p
 }

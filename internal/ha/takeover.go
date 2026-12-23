@@ -117,42 +117,101 @@ func (n *Node) logf(format string, args ...any) {
 // keepAgain is how long the node waits before it tries again to write down that the pair has formed.
 const keepAgain = 10 * time.Second
 
-// nowFormed is called while the peer is heard: the pair has formed. The first time it is written down, so that a node that starts and does not hear its peer knows
-// that there is a pair.
-func (n *Node) nowFormed(now time.Time) {
-	first := !n.formed
-	n.formed = true
-	if n.Memory == nil || n.Memory.Formed() || now.Before(n.keepAt) {
+// remember keeps on which paths the two nodes have heard each other (heard.go). The pair is formed when that is both of them; it is written down, so that a node that
+// starts and does not hear its peer knows that there is a pair. A peer that says that it goes to other addresses is forgotten: it will be silent here and may be healthy.
+func (n *Node) remember(now time.Time, p Peer) {
+	seen := p.OnLink || p.OnSecond
+	was := n.formed
+	switch {
+	case seen && p.Moves:
+		if n.formed || n.heardOn != [2]bool{} || n.proven() != [2]bool{} {
+			n.logf("osbc-ha: node %d starts again on other addresses of the heartbeat paths: it is not powered off before the two nodes have heard each other again on both paths", n.PeerID)
+		}
+		n.formed, n.heardOn = false, [2]bool{}
+		if n.Memory != nil {
+			n.Memory.Forget()
+		}
+		if n.Fence != nil {
+			n.fence, n.fenceFails, n.fenceCause, n.fenceHeard = FenceNotTried, 0, "", false // what the controller said was about the time before
+		}
+	case seen:
+		n.heardOn[PathLink] = n.heardOn[PathLink] || p.OnLink
+		n.heardOn[PathSecond] = n.heardOn[PathSecond] || p.OnSecond
+		n.formed = n.formed || n.proven() == [2]bool{true, true}
+	}
+	n.sayUnproven()
+	if n.Memory == nil || (!n.Memory.Stale() && (!seen || n.Memory.Formed())) || now.Before(n.keepAt) {
 		return
 	}
-	err := n.Memory.Keep()
-	if err == nil {
-		n.keepErr = ""
+	if err := n.Memory.Keep(n.heardOn); err != nil {
+		n.keepAt = now.Add(keepAgain)
+		if first := n.keepErr == ""; first {
+			n.logf("osbc-ha: it could not be written down on which addresses the two nodes have heard each other: %s", oneLine(err.Error()))
+		}
+		n.keepErr = oneLine(err.Error())
+		return
+	}
+	n.keepErr = ""
+	if n.formed && !was {
 		n.logf("osbc-ha: node %d and node %d have heard each other: the pair is formed, and a fence of a silent peer is allowed from now on", n.ID, n.PeerID)
-		return
-	}
-	n.keepAt = now.Add(keepAgain)
-	if n.keepErr = oneLine(err.Error()); first {
-		n.logf("osbc-ha: it could not be written down that the pair is formed: %s", n.keepErr)
 	}
 }
+
+// lastLook is called by the service when the last heartbeats are out: a peer that ends at the same time may have said since the last step that it goes to other addresses.
+func (n *Node) lastLook() {
+	now := n.Now()
+	if p := n.Peers.Peer(now); (p.OnLink || p.OnSecond) && p.Moves {
+		n.remember(now, p)
+	}
+}
+
+// proven says on which paths the two nodes have heard each other, with the addresses of now.
+func (n *Node) proven() [2]bool {
+	out := n.heardOn
+	if n.Memory != nil {
+		for i, ok := range n.Memory.Proved() {
+			out[i] = out[i] || ok
+		}
+	}
+	return out
+}
+
+// sayUnproven keeps for the status of the pair (another goroutine reads it) which paths are not proven.
+func (n *Node) sayUnproven() {
+	p := n.proven()
+	n.mu.Lock()
+	n.unproven = [2]bool{!p[0], !p[1]}
+	n.mu.Unlock()
+}
+
+// Leaving is called by the service when it ends, before Stop: whether it starts again on other addresses of the heartbeat paths, which the last heartbeats then say.
+func (n *Node) Leaving(other bool) { n.leaving = other }
 
 // byHand is the way out in an alarm of a node that waits for a person.
 func (n *Node) byHand() string {
 	return fmt.Sprintf("If node %d is dead, power it off, make sure that it is, and take over by hand on this node: Maintenance, Take over by hand, at this node's own management address, or `osbc-ha takeover` as root on this host", n.PeerID)
 }
 
-// unformedAlarm is why the guard holds this node, with the way out (empty: it does not).
+// unformedAlarm is why the guard holds this node, or would when the peer goes silent now, with the way out (empty: it does not).
 func (n *Node) unformedAlarm(seen, settled bool) string {
-	switch {
-	case !n.formed && !seen && settled && n.role != Active:
-		why := "they have not heard each other since this service started"
-		if n.Memory != nil {
-			why = n.Memory.Why()
+	if n.formed {
+		if n.keepErr == "" {
+			return ""
 		}
-		return fmt.Sprintf("node %d does not power node %d off and does not take over by itself, because the two nodes are not known to have formed a pair: %s. If node %d runs, find out why it is not heard (its service, the cables, the same key on both). If it is not installed yet, this node waits for it, and does so again each time this service starts. %s", n.ID, n.PeerID, why, n.PeerID, n.byHand())
-	case n.formed && n.keepErr != "":
 		return fmt.Sprintf("node %d and node %d have heard each other, but that cannot be written down (%s): if this service starts again while node %d is dead, it waits for a person instead of taking over", n.ID, n.PeerID, n.keepErr, n.PeerID)
 	}
-	return ""
+	if !settled || (!seen && n.role == Active) {
+		return ""
+	}
+	why := "they have not heard each other on both paths since this service started"
+	if n.Memory != nil {
+		why = n.Memory.Why()
+	}
+	if n.keepErr != "" {
+		why += " (and that cannot be written down: " + n.keepErr + ")"
+	}
+	if seen {
+		return fmt.Sprintf("node %d hears node %d on one path only, and does not power it off or take over by itself if it goes silent now: %s. A new address must be set on both nodes: compare ha.link and ha.second of the two, and look at the cables. This ends by itself when the two nodes hear each other on both paths. Until then a person has to take over by hand if node %d dies", n.ID, n.PeerID, why, n.PeerID)
+	}
+	return fmt.Sprintf("node %d does not power node %d off and does not take over by itself, because the two nodes are not known to have formed a pair: %s. If node %d runs, find out why it is not heard (the addresses of ha.link and ha.second on both nodes, its service, the cables, the same key on both). If it is not installed yet, this node waits for it, and does so again each time this service starts. %s", n.ID, n.PeerID, why, n.PeerID, n.byHand())
 }

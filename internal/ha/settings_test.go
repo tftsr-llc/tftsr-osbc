@@ -700,7 +700,7 @@ func TestTheAlarmOffersARestartOnNewPathsOnlyWhenTheOtherPathIsUp(t *testing.T) 
 	}{
 		{"the other path up", func(*Peer) {}, "systemctl restart osbc-ha on the standby, and then", "do not restart"},
 		{"the other path down", func(p *Peer) { p.OnSecond = false }, "do not restart osbc-ha", "systemctl"},
-		{"nobody heard", func(p *Peer) { *p = Peer{} }, "only if the peer is known to be off and its BMC answers", "on the standby, and then"},
+		{"nobody heard", func(p *Peer) { *p = Peer{} }, "then waits as a standby until it hears the peer on them or a person takes over by hand", "on the standby, and then"},
 	} {
 		r, s, path := settingsRig(t)
 		r.makeActive(t)

@@ -784,7 +784,7 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `"10.255.0.1"`,
 	},
 	"ha.link.peer": {
-		Help:    "The peer node's address on the HA link: in the same network as the local address, and not the network, broadcast or a router address.",
+		Help:    "The peer node's address on the HA link: in the same network as the local address, and not the network, broadcast or a router address. After a change of an address of ha.link or ha.second neither node powers the other off or takes over by itself until they have heard each other on the new addresses: make the change on both nodes, one path at a time.",
 		Example: `"10.255.0.2"`,
 	},
 	"ha.second": {
@@ -796,7 +796,7 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `"192.0.2.11"`,
 	},
 	"ha.second.peer": {
-		Help:    "The peer node's address on the management network, in the same network as the local address.",
+		Help:    "The peer node's address on the management network, in the same network as the local address. After a change, see ha.link.peer.",
 		Example: `"192.0.2.12"`,
 	},
 	"ha.vips": {

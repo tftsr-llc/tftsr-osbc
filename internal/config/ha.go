@@ -152,10 +152,10 @@ func (h HA) PathsChanged(to HA) (link, second bool) {
 }
 
 // PathStep refuses a change of the addresses of both heartbeat paths at once: a node that starts again on them does not hear its peer, which still uses the ones of
-// before, takes it for dead and powers it off.
+// before, and neither takes over by itself until they hear each other again.
 func (h HA) PathStep(to HA) error {
 	if link, second := h.PathsChanged(to); link && second {
-		return bad("ha.link and ha.second: the addresses of both heartbeat paths are not changed in one commit: this node would not hear its peer and could power it off while it is healthy. Change one path on both nodes, wait until it is up, and then the other")
+		return bad("ha.link and ha.second: the addresses of both heartbeat paths are not changed in one commit: this node would not hear its peer, and neither would take over by itself until they hear each other again. Change one path on both nodes, wait until it is up, and then the other")
 	}
 	return nil
 }

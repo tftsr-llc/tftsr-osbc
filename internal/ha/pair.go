@@ -37,6 +37,9 @@ type PairPath struct {
 	Up   bool   `json:"up"`
 	// HeardAgoMS is how long ago a heartbeat last arrived on it, in milliseconds; absent when none has since the peer's process began.
 	HeardAgoMS *int64 `json:"last_heard_ms,omitempty"`
+	// Unproven: the two nodes have not heard each other yet on the addresses that this path has now. As long as that is so for a path, this node does not power a silent
+	// peer off and does not take over by itself (heard.go).
+	Unproven bool `json:"unproven,omitempty"`
 }
 
 // PairSwitch is the operator's request for a switchover: idle, in_progress (asked, the standby has not taken over yet) or failed (the request ended with no
@@ -101,10 +104,13 @@ func (n *Node) Pair() PairStatus {
 			}
 		}
 	}
+	n.mu.Lock()
+	unproven := n.unproven
+	n.mu.Unlock()
 	if pr, ok := n.Peers.(PathReporter); ok {
 		v := pr.Paths(now)
 		for i, name := range []string{"link", "second"} {
-			pp := PairPath{Name: name, Up: v[i].Up}
+			pp := PairPath{Name: name, Up: v[i].Up, Unproven: unproven[i]}
 			if v[i].Heard {
 				ms := v[i].Ago.Milliseconds()
 				pp.HeardAgoMS = &ms

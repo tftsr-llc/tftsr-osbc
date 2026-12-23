@@ -87,6 +87,8 @@ type HAPathView struct {
 	Name        string `json:"name"`
 	Up          bool   `json:"up"`
 	LastHeardMS *int64 `json:"last_heard_ms,omitempty"`
+	// Unproven: the two nodes have not heard each other yet on the addresses this path has now, so this node does not take over by itself (docs/HA-REPLICATION.md).
+	Unproven bool `json:"unproven,omitempty"`
 }
 
 // HAFence says whether a way to power the peer off is configured, and which.
@@ -266,7 +268,7 @@ func fillHA(out *OverviewResponse, in HAInfo) {
 		}
 		up := 0
 		for _, pp := range p.Peer.Paths {
-			peer.Paths = append(peer.Paths, HAPathView{Name: pp.Name, Up: pp.Up, LastHeardMS: pp.HeardAgoMS})
+			peer.Paths = append(peer.Paths, HAPathView{Name: pp.Name, Up: pp.Up, LastHeardMS: pp.HeardAgoMS, Unproven: pp.Unproven})
 			if pp.Up {
 				up++
 			}

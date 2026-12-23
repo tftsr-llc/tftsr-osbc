@@ -94,7 +94,7 @@ The rules behind these steps are in [HA-REPLICATION.md](HA-REPLICATION.md#formin
 3. Only then, on **node 2**: commit its `ha` section, also without `fence`, and confirm it.
 4. Look at the Pair panel of the dashboard on **both** nodes: the other node must be `online` with both heartbeat paths up, and after a few seconds node 1 is active (or the node that was taken over on). `ha.heartbeat.refused` means that the keys differ or that both nodes have the same `node_id`.
 5. Now add `fence` on each node, with the controller of the **other** one, and commit: first on the standby, wait until both paths are up again, and then on the active node. The active node hands its role over to take the setting (15 seconds to 2 minutes later). If you want `on_fence_failure: promote`, set it now.
-6. Check on both nodes that `ha.pair.unformed` is not raised. From then on a node that goes silent is powered off and the other one takes over by itself.
+6. Check on both nodes that `ha.pair.unformed` is not raised. It stays until the two have heard each other on **both** paths. From then on a node that goes silent is powered off and the other one takes over by itself.
 7. **Test the power-off itself, in both directions, before calls run.** Switching the active node off by hand proves neither that the standby may power it off nor that it names the right machine. So, with both nodes running and no calls:
    1. Pull both heartbeat cables (the HA link and the second path) **at the active node**. The standby must keep its own cables, because it reaches the controller through them. On a virtual machine, disconnect the two network cards of the active node.
    2. The **active node must lose its power** within seconds, without anybody touching it, and then the standby must become active. Its journal says "is powered off: its controller confirms it".
@@ -104,6 +104,18 @@ The rules behind these steps are in [HA-REPLICATION.md](HA-REPLICATION.md#formin
    What it finds: if the **standby** goes dark instead, its `ha.fence` names its **own** controller and its own GUID or UUID, and it powers itself off when it is needed. The values in `ha.fence` are always those of the **other** node. A commit whose `system_uuid` or `system_guid` is that of the node itself is refused when the node can tell. When it cannot tell, the answer of the commit says so, and this test is what is left. (Only a commit that brings another machine or another type of fence is refused: a node that runs with such a fence already takes every other change, a new address of the controller too, and each apply writes a warning to the journal of `osbc-apply`.) **Two machines with the same UUID**, for example cloned VMs, cannot have a fence of this kind: give one of them another UUID (on Proxmox `qm set <vmid> --smbios1 uuid=...`, with the VM off), or, if that cannot be done, run the pair without a fence and take over by hand. Not every controller shows the same id as the machine, so the test stays necessary. If nothing loses its power, look at `ha.fence.failed` and its reason in the journal (rights, address, certificate).
 
 If the fence or `promote` is there too early, no healthy node is lost and there are no two active nodes: a node does nothing about a peer that it never heard, and says so with `ha.pair.unformed`. The order of steps 2 and 3 has no such net: keep it.
+
+### Change the addresses the pair talks over
+
+For `ha.link` and `ha.second` (this node's address, or the peer's). From the first commit until the two nodes have heard each other on the new addresses, **neither node takes over by itself**: `ha.pair.unformed` is raised on both and names the path. If the active node dies in that time, a person has to [take over by hand](#take-over-by-hand). So have both changes ready, and do not leave the pair in between.
+
+1. See on **both** nodes that the other one is `online` with both paths up, and that `ha.settings.pending` is not raised.
+2. Change **one** path, on the **standby** first: its own address on the link, `local` and `peer`. Commit and confirm. The HA service starts again by itself; the other path must come up again.
+3. Make the matching change on the **active** node, commit and confirm. It hands its role over (15 seconds to 2 minutes later) and starts again on the new addresses.
+4. See both paths up on both nodes, and `ha.pair.unformed` gone. From then on the pair takes over by itself again.
+5. Only then change the other path, in the same way.
+
+If the changed path does not come up, one of the four addresses is wrong. `ha.pair.unformed` shows the addresses each node uses: `local` of the one must be `peer` of the other. Nobody is powered off meanwhile.
 
 ### Change the key of a pair
 
@@ -125,6 +137,8 @@ When: the active node is dead, and the standby raises `ha.fence.hold` or `ha.pai
 4. If the management service does not run: `osbc-ha takeover` as root on the host. It asks for the same words.
 5. The node listens for the other one once more (3 seconds by default), tries the fence if there is one (up to 45 seconds), and becomes the active node. The page and the command say so, or say why not. To ask again while a takeover is under way changes nothing: it ends when the first one would have.
 6. Keep the other node off until it is repaired. Check its heartbeat cables before you switch it on. It comes back as the standby.
+
+If the standby raises `ha.pair.unformed` because it was not heard on the addresses set now, compare `ha.link` and `ha.second` of the two nodes before step 1: with a wrong address a **healthy** node is silent.
 
 | The answer | What to do |
 |---|---|

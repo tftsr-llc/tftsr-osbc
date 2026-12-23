@@ -114,20 +114,21 @@ loop:
 	sctx, scancel := context.WithTimeout(context.WithoutCancel(ctx), stopTime)
 	defer scancel()
 	pcancel()
+	s.Node.Leaving(s.Settings != nil && s.Settings.otherPaths())
 	stopErr := s.Node.Stop(sctx)
 	if stopErr != nil {
 		out = errors.Join(out, fmt.Errorf("ha: the addresses could not be released at stop: %w", stopErr))
 	}
-	if !runnerDone && s.Node.State().HandedOver {
+	if last := s.Node.State(); !runnerDone && (last.HandedOver || last.Moves) {
 		// The peer hears the hand-over in the heartbeats of the next moments and looks at them every tick: they go on for that long, and then until the peer says it
 		// is active (a node that restarts at once, before the peer has acted, would wipe the news and the pair would be two standbys), but not for longer than a tick and
-		// the dead time.
+		// the dead time. A node that goes to other addresses says that too, and has nothing to wait for.
 		start := time.Now()
 		for done := false; !done; {
 			select {
 			case <-time.After(20 * time.Millisecond):
 				el := time.Since(start)
-				done = el >= s.Tick+s.Node.Dead || (el >= s.Tick+2*s.Runner.Interval && s.Node.PeerTookOver())
+				done = el >= s.Tick+s.Node.Dead || (el >= s.Tick+2*s.Runner.Interval && (!last.HandedOver || s.Node.PeerTookOver()))
 			case err := <-runErr:
 				runnerDone = true
 				out = errors.Join(out, err)
@@ -135,6 +136,7 @@ loop:
 			}
 		}
 	}
+	s.Node.lastLook()
 	if s.Node.State().HandedOver && s.Node.PeerTookOver() {
 		s.Node.gaveUp()
 	}

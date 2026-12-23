@@ -62,6 +62,7 @@ type Peer struct {
 	HandedOver       bool // it says it handed over on gateway loss and is the last active node
 	Quiesced         bool // it says an operator has quiesced it ...
 	QuiescedKnown    bool // ... and whether the heartbeat said so at all (an older version does not: that is not "not quiesced")
+	Moves            bool // it says that it ends and starts again on other addresses of the paths: it will be silent here and may be healthy
 	Fresh            bool // the heartbeat was sent after this node last lost the gateway (the caller echoes a probe sequence number)
 }
 
@@ -76,7 +77,7 @@ type Input struct {
 	GatewayRecent  bool
 	Settled        bool // this process has listened for at least the dead interval
 	PeerHeard      bool // the peer has been heard at least once since this process started
-	Formed         bool // the two nodes of this pair have heard each other at least once, in this process or an earlier one: only then is a silent peer powered off, or its role taken by the policy of the site
+	Formed         bool // the two nodes of this pair have heard each other on the addresses that both paths have now, in this process or an earlier one: only then is a silent peer powered off, or its role taken by the policy of the site
 	Takeover       bool // a person said that the peer is powered off, for this loss of the peer, and this node has listened since (takeover.go)
 	Quiesced       bool // this node is quiesced by an operator: a standby does not take over, whatever its peer does (owner decision, docs/MAINTENANCE.md)
 	Switchover     bool // an operator asked this node to hand the role to a ready standby (the request is recent)

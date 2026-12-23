@@ -758,6 +758,24 @@ test('a switchover in progress or failed is a banner, and a peer that was not he
   assert.equal(nul.mine.rows.find(r => r.label === 'Calls up').value, 'not known');
 });
 
+test('a path whose addresses were never heard is named, and so is what follows from it', () => {
+  const paths = [{ name: 'link', up: false, unproven: true }, { name: 'second', up: true, last_heard_ms: 300 }];
+  const n = nodeLines(HA({ role: 'standby', peer: { state: 'degraded', role: 'active', paths } }), 0);
+  const row = l => n.peer.rows.find(r => r.label === l);
+  assert.match(row('Heartbeat link').value, /not heard yet on the addresses set now/);
+  assert.equal(row('Heartbeat link').level, 'bad');
+  assert.equal(row('Heartbeat second').value, 'up, last heard 300 ms ago');
+  assert.equal(n.banner.level, 'warn');
+  for (const w of [/the HA link/, /on both nodes/, /by hand/]) assert.match(n.banner.text, w);
+  assert.doesNotMatch(n.banner.text, /second path/);
+  // a switchover is said first, and nothing is said when all is proven or an older service does not know
+  assert.match(nodeLines(HA({ switchover: { state: 'failed' }, peer: { paths } }), 0).banner.text, /Switchover failed/);
+  assert.equal(nodeLines(HA(), 0).banner, null);
+  const tk = takeoverPlan(HA({ role: 'standby', takeover: { state: 'offered' }, peer: { state: 'offline', paths: [{ name: 'link', unproven: true }, { name: 'second', unproven: true }] } }));
+  assert.match(tk.intro, /not heard .* on the addresses set now for the HA link and the second path/);
+  assert.doesNotMatch(takeoverPlan(HA({ role: 'standby', takeover: { state: 'offered' } })).intro, /addresses/);
+});
+
 test('the holder of the addresses is not guessed for the peer', () => {
   const n = nodeLines(HA({ holds_vips: false }), 0);
   assert.equal(n.mine.rows.find(r => r.label === 'Holds the service address').value, 'no');

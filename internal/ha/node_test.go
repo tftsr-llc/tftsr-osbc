@@ -91,15 +91,26 @@ func (f *fakeAlarms) has(id string) bool {
 // fakeMemory is the record of the pair: the rigs are pairs that formed before, as the nodes of a site are.
 type fakeMemory struct {
 	formed bool
+	proved [2]bool
 	err    error
 	kept   int
 }
 
 func (m *fakeMemory) Formed() bool { return m.formed }
 func (m *fakeMemory) Why() string  { return "there is no record" }
-func (m *fakeMemory) Keep() error {
+func (m *fakeMemory) Stale() bool  { return false }
+func (m *fakeMemory) Forget()      { m.formed, m.proved = false, [2]bool{} }
+func (m *fakeMemory) Proved() [2]bool {
+	if m.formed {
+		return [2]bool{true, true}
+	}
+	return m.proved
+}
+
+func (m *fakeMemory) Keep(heard [2]bool) error {
 	if m.err == nil {
-		m.formed = true
+		m.proved[0], m.proved[1] = m.proved[0] || heard[0], m.proved[1] || heard[1]
+		m.formed = m.formed || m.proved[0] && m.proved[1]
 		m.kept++
 	}
 	return m.err

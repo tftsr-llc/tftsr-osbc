@@ -878,6 +878,12 @@ export function pairStrip(ha, origin) {
   return { mode: 'pair', level: flags.reduce((l, f) => worseOf(l, f.level), 'ok'), text, where, flags };
 }
 
+// The paths on whose addresses the two nodes have not heard each other yet, for a sentence ('' when there is none): until they have, neither node takes over by itself.
+function unprovenPaths(ha) {
+  const paths = Array.isArray(peerOf(ha).paths) ? peerOf(ha).paths.filter(isObj) : [];
+  return [['link', 'the HA link'], ['second', 'the second path']].filter(([k]) => paths.some(p => p.name === k && p.unproven === true)).map(([, w]) => w).join(' and ');
+}
+
 // The two nodes of the pair side by side, for the panel of the dashboard. `calls` is the number of calls up on this node: the service gives none for the peer.
 export function nodeLines(ha, calls) {
   const h0 = isObj(ha) ? ha : {};
@@ -894,6 +900,7 @@ export function nodeLines(ha, calls) {
   const pathRows = paths.length ? paths.map(p => {
     const age = ageText(p.last_heard_ms);
     const up = p.up === true ? 'up' : p.up === false ? 'down' : 'not known';
+    if (p.unproven === true && p.up !== true) return { label: `Heartbeat ${plain(p.name, 24) || 'path'}`, value: `${up}, not heard yet on the addresses set now`, level: 'bad' };
     return { label: `Heartbeat ${plain(p.name, 24) || 'path'}`, value: age === 'age not known' ? `${up}, age not known` : `${up}, last heard ${age}`, level: p.up === true ? 'ok' : p.up === false ? 'bad' : 'unknown' };
   }) : [{ label: 'Heartbeat', value: 'not reported', level: 'unknown' }];
   if (allPaths.length > paths.length) pathRows.push({ label: 'Heartbeat', value: `and ${allPaths.length - paths.length} more`, level: 'none' });
@@ -904,6 +911,7 @@ export function nodeLines(ha, calls) {
   let banner = null;
   if (sw.state === 'in_progress') banner = { level: 'warn', text: `Switchover in progress${typeof sw.since === 'string' && formatTime(sw.since) !== '—' ? ` since ${formatTime(sw.since)}` : ''}: the active role is moving to the other node.` };
   else if (sw.state === 'failed') banner = { level: 'bad', text: `Switchover failed${typeof sw.since === 'string' && formatTime(sw.since) !== '—' ? ` (started ${formatTime(sw.since)})` : ''}: look at the alarms.` };
+  else if (unprovenPaths(h0)) banner = { level: 'warn', text: `The two nodes have not heard each other on the addresses set now for ${unprovenPaths(h0)}. Until they have, neither node powers the other off or takes over by itself: if the active node dies, a person has to take over by hand. Set the same change on both nodes, and look at the cables.` };
   const f = isObj(h0.fence) ? h0.fence : null;
   let fence = 'fence: not reported';
   if (f && f.configured === true) fence = `Fence configured${plain(f.method, 40) ? `: ${plain(f.method, 40)}` : ''}.`;
@@ -981,7 +989,7 @@ export function takeoverPlan(ha) {
   const me = nodeName(ha), other = otherName(ha), tk = ha.takeover;
   return {
     me, other, running: tk.state === 'in_progress',
-    intro: `${other} is silent, and ${me} does not take over by itself: nothing confirms that ${other} is off. If ${other} is dead, power it off, go and see that it is off, and then make ${me} the active node here.`,
+    intro: `${other} is silent, and ${me} does not take over by itself: nothing confirms that ${other} is off. If ${other} is dead, power it off, go and see that it is off, and then make ${me} the active node here.${unprovenPaths(ha) ? ` ${me} has not heard ${other} on the addresses set now for ${unprovenPaths(ha)}: a wrong address in ha.link or ha.second makes a healthy node silent, so compare them on both nodes first.` : ''}`,
     warning: `If ${other} still runs, two nodes are active at once and calls fail, 911 CALLS TOO. A node that is only silent may still run: a cut cable looks the same from here.`,
     last: tk.state === 'failed' ? `The last takeover did not happen: ${plain(tk.reason, 300) || 'the reason is not known'}.` : '',
   };
