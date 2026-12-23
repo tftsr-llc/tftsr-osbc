@@ -106,6 +106,9 @@ func (v Version) Compare(o Version) int {
 	return 0
 }
 
+// SignedBytes is what a signature of a manifest covers: for a signer that holds the private key itself (a key service).
+func SignedBytes(manifest []byte) []byte { return append([]byte(signContext), manifest...) }
+
 // Sign signs the bytes of a manifest (used by the release pipeline's tool, never by the SBC).
 func Sign(priv ed25519.PrivateKey, manifest []byte) []byte {
 	return ed25519.Sign(priv, append([]byte(signContext), manifest...))
@@ -445,6 +448,25 @@ func check(r *os.Root, keys []ed25519.PublicKey) (Manifest, error) {
 	return m, nil
 }
 
+// CheckTree says nil when the medium at root holds exactly the files of m, whole. It says nothing about who made it: the release tool asks before it has a
+// signature made. A host uses Open or Stage.
+func CheckTree(root string, m Manifest) error {
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		return errors.New("upgrade: the medium cannot be opened")
+	}
+	defer func() { _ = r.Close() }()
+	if err := noExtras(r, m); err != nil {
+		return err
+	}
+	for _, f := range m.Files {
+		if err := copyVerified(r, f, io.Discard); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Open reads the medium mounted at root: the signature against keys, the manifest, the layout, and every package against the manifest. It is for saying "this
 // medium is good"; what is installed must not be read from the medium again (the medium can change under the reader): use Stage.
 func Open(root string, keys []ed25519.PublicKey) (Manifest, error) {
@@ -628,11 +650,33 @@ func readKey(r *os.Root, name string) (ed25519.PublicKey, error) {
 	if err != nil {
 		return nil, errors.New("cannot be read")
 	}
+	return ParseKey(b)
+}
+
+// ParseKey reads the content of a public key file as a host does: 64 hex digits, not all zero.
+func ParseKey(b []byte) (ed25519.PublicKey, error) {
+	if len(b) > maxKeyFile {
+		return nil, errors.New("is too big for a key file")
+	}
 	raw, err := hex.DecodeString(strings.TrimSpace(string(b)))
 	if err != nil || len(raw) != ed25519.PublicKeySize || allZero(raw) {
 		return nil, errors.New("does not hold a key of 64 hex digits")
 	}
 	return ed25519.PublicKey(raw), nil
+}
+
+// ReadPlain reads a plain file of at most max bytes: a link, a pipe or a device is refused without being opened for good.
+func ReadPlain(path string, max int64) ([]byte, error) {
+	r, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = r.Close() }()
+	b, err := readSmall(r, filepath.Base(path), max)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return b, nil
 }
 
 func allZero(b []byte) bool {
