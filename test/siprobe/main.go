@@ -2917,6 +2917,10 @@ func main() {
 		fmt.Println("RESULT " + res)
 		return
 	}
+	if res, ok := e.sosFromScenario(os.Args[2]); ok {
+		fmt.Println("RESULT " + res)
+		return
+	}
 	if res, ok := e.forkScenario(os.Args[2]); ok {
 		fmt.Println("RESULT " + res)
 		return
