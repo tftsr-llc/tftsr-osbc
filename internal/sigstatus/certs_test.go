@@ -214,7 +214,8 @@ func TestAPairThatDoesNotMatchIsSaidSoBesideTheEndDate(t *testing.T) {
 	}{
 		"a pair":      {map[string][]byte{"s.crt": cert, "s.key": key}, ""},
 		"another key": {map[string][]byte{"s.crt": pemCert(t, "x", time.Now().Add(time.Hour)), "s.key": key}, PairMismatch},
-		"not judged":  {map[string][]byte{"s.crt": cert, "s.key": []byte("a form of its own")}, ""},
+		"not judged":  {map[string][]byte{"s.crt": cert, "s.key": []byte("-----BEGIN A FORM OF ITS OWN-----\n")}, ""},
+		"empty key":   {map[string][]byte{"s.crt": cert, "s.key": {}}, PairNoBlock},
 		"no key":      {map[string][]byte{"s.crt": cert}, PairNoKey},
 	} {
 		dir := t.TempDir()

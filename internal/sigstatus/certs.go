@@ -28,7 +28,7 @@ var (
 
 // CertInfo is one certificate of a file the TLS configuration names: when it ends, so that the management service can alarm before it does.
 // Errors are a fixed set of words (missing, permission denied, not a regular file, too large, no certificate, malformed certificate, cannot be read,
-// too many certificates, and the two words of a pair, PairMismatch and PairNoKey): the status is readable by every local user, and a system error text names paths.
+// too many certificates, and the words of a pair, PairMismatch, PairNoKey and PairNoBlock): the status is readable by every local user, and a system error text names paths.
 type CertInfo struct {
 	File        string    `json:"file"`
 	Role        string    `json:"role"` // "certificate" (the SBC's own, and its chain) or "ca" (what it trusts)
@@ -39,10 +39,11 @@ type CertInfo struct {
 	Error       string    `json:"error,omitempty"`
 }
 
-// The words of a certificate whose key is not there or is another one's: the signalling service would not start with it.
+// The words of a certificate whose key is not there or is another one's, or where one of the two files is empty: the signalling service would not start with it.
 const (
 	PairMismatch = "does not match its private key"
 	PairNoKey    = "its private key is missing"
+	PairNoBlock  = "the file or that of its private key holds no certificate or key"
 )
 
 const (
@@ -150,8 +151,12 @@ func pairWord(p tlspair.Pair, dir string) string {
 		return PairNoKey
 	case word != "":
 		return ""
-	case errors.Is(tlspair.Check(cert, key), tlspair.ErrMismatch):
+	}
+	switch err := tlspair.Check(cert, key); {
+	case errors.Is(err, tlspair.ErrMismatch):
 		return PairMismatch
+	case errors.Is(err, tlspair.ErrNoBlock):
+		return PairNoBlock
 	}
 	return ""
 }
