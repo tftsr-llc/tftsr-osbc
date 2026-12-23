@@ -833,7 +833,7 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `"/etc/osbc-ha/fence.cred"`,
 	},
 	"ha.fence.system_guid": {
-		Help:    "ipmi only: the identity of the peer's BMC (ipmitool mc guid), lower case. The fence refuses to act on a BMC that reports another, so a typo or reassigned address cannot power off the wrong machine. Not a secret. Read it on the peer itself with 'Read this node's BMC GUID', or from this form with 'Read the GUID from the BMC address' (over the network, with the address, user, cipher suite and the uploaded credential file); a virtual machine whose guest cannot read its own BMC can use the network read, or redfish or proxmox.",
+		Help:    "ipmi only: the identity of the peer's BMC (ipmitool mc guid), lower case. The fence refuses to act on a BMC that reports another, so a typo or reassigned address cannot power off the wrong machine. It must not be this node's own: the node would power itself off (refused at the commit when this node can tell). Not a secret. Read it on the peer itself with 'Read this node's BMC GUID', or from this form with 'Read the GUID from the BMC address' (over the network, with the address, user, cipher suite and the uploaded credential file); a virtual machine whose guest cannot read its own BMC can use the network read, or redfish or proxmox.",
 		Example: `"6d1c2b9a-3f4e-4a5b-8c7d-0123456789ab"`,
 	},
 	"ha.fence.cipher_suite": {
@@ -849,7 +849,7 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `"System.Embedded.1"`,
 	},
 	"ha.fence.system_uuid": {
-		Help:    "redfish and proxmox: the SMBIOS system UUID of the peer, in lower case. For redfish it is the UUID property of the peer's system (/redfish/v1/Systems/<id>); for proxmox the smbios1 uuid of the peer's virtual machine. The fence refuses to power off a machine that reports another UUID, so a typo or a reassigned address cannot power off the wrong machine. Not a secret. Read it on the peer itself with 'Read this node's system UUID' in the form.",
+		Help:    "redfish and proxmox: the SMBIOS system UUID of the peer, in lower case. For redfish it is the UUID property of the peer's system (/redfish/v1/Systems/<id>); for proxmox the smbios1 uuid of the peer's virtual machine. The UUID of this node itself is refused: the node would power itself off. The fence refuses to power off a machine that reports another UUID, so a typo or a reassigned address cannot power off the wrong machine. Not a secret. Read it on the peer itself with 'Read this node's system UUID' in the form.",
 		Example: `"4c4c4544-0042-5710-8052-b4c04f4d3332"`,
 	},
 	"ha.fence.ca_file": {

@@ -84,7 +84,10 @@ Open: the boot layer of the appliance (kernel, GRUB, the journal and log drive s
 
 ## Built: the rolling upgrade of a pair (M4.8g)
 
-Each node is upgraded from **its own** mounted ISO (a node never installs from its peer), one after the other, with no switch back:
+Each node is upgraded from **its own** mounted ISO (a node never installs from its peer), one after the other, with no switch back.
+
+**Do not upgrade while the other node is dead or not heard.** See on both nodes that the other one is `online` with both paths up before you begin, and again before step 3. The active node of a pair refuses the upgrade; do not get round that by stopping its HA service or by installing the packages by hand. The upgrade starts the HA service again, and with a dead partner nobody carries the calls meanwhile. After it, a node that has no record of its pair (the first upgrade to a release that keeps one) does not take the role by itself but waits for a takeover by hand, and node 2 can wait 51 seconds and a fence longer. Repair the other node first.
+
 
 1. On the **standby**: `osbc-upgrade apply -iso <dir>`. It quiesces the standby (the active node of a pair is refused, MAINTENANCE.md decision 5), installs, checks, restarts, tests health, and resumes it.
    When the output says that the session database was started again (its file is another one in the new release), or the node was started again, the calls that were up at that moment are not in it: wait until they ended before step 2, or they lose their media.
