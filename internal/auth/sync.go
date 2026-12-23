@@ -89,6 +89,7 @@ type Sync struct {
 type AdoptResult struct {
 	Changed  bool     // the users, the tokens or the tombstones changed
 	Dropped  []string // users this node had and the document did not
+	SetAside int      // how many of them nobody had deleted (the document has no tombstone of them)
 	Kept     bool     // the store with those users was copied to the file .dropped now (it is written once: a file from an earlier time has not these users)
 	Users    int
 	Tokens   int
@@ -141,13 +142,8 @@ func readJoined(path string) *Joined {
 // nobody deleted (this node was joined to another pair, or both nodes changed users while they did not hear each other). The caller holds s.mu. A note that
 // cannot be written is only kept until the restart: it must not keep the users of the pair from being taken.
 func (s *Store) noteJoined(before map[string]*user, res AdoptResult) {
-	j := Joined{At: s.wall().UTC(), Kept: res.Kept}
+	j := Joined{At: s.wall().UTC(), SetAside: res.SetAside, Kept: res.Kept}
 	first := s.joined == nil || s.joined.Own
-	for _, name := range res.Dropped {
-		if _, deleted := s.tombs[name]; !deleted {
-			j.SetAside++
-		}
-	}
 	if !first && j.SetAside == 0 {
 		return
 	}
@@ -419,8 +415,8 @@ func (s *Store) checkSync(x Sync, now time.Time) (users map[string]*user, tokens
 
 // Adopt makes the document of the active node this node's: its users, tokens and tombstones replace this node's own, and its sessions replace this node's, except
 // the ones this node made and has not told the other. A document that cannot be right (no administrator, a bad record, over the caps, older than one already taken
-// from the same run) is refused whole and nothing changes. The users this node had that the document has not are listed in the result and the store as it was is
-// kept once in a file of its own (`.dropped`, mode 0600) before they go.
+// from the same run) is refused whole and nothing changes. The users this node had that the document has not are listed in the result, and when there is one that nobody
+// deleted the store as it was is kept once in a file of its own (`.dropped`, mode 0600) before they go.
 func (s *Store) Adopt(x Sync) (AdoptResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -439,6 +435,9 @@ func (s *Store) Adopt(x Sync) (AdoptResult, error) {
 	for name := range s.users {
 		if _, ok := users[name]; !ok {
 			res.Dropped = append(res.Dropped, name)
+			if _, deleted := tombs[name]; !deleted {
+				res.SetAside++
+			}
 		}
 	}
 	sort.Strings(res.Dropped)
@@ -463,7 +462,7 @@ func (s *Store) Adopt(x Sync) (AdoptResult, error) {
 	res.Changed = !bytes.Equal(a, b)
 	if res.Changed {
 		sn := s.snap()
-		if len(res.Dropped) > 0 {
+		if res.SetAside > 0 { // a deleted user is not kept, and does not use up the one copy
 			if res.Kept, err = s.keepDropped(); err != nil {
 				return AdoptResult{}, err
 			}

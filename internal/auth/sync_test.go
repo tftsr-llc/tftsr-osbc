@@ -847,3 +847,29 @@ func TestTheCopyOfAFailedSyncDoesNotStay(t *testing.T) {
 		t.Errorf("%+v %v", r, err)
 	}
 }
+
+// A user deleted on the active node is no user set aside: its hash is not kept, and the one copy there is stays free for a user nobody deleted.
+func TestADeletedUserDoesNotUseUpTheCopy(t *testing.T) {
+	a, b, _, _, pb := pair(t)
+	mustCreate(t, a, "admin", RoleAdmin)
+	mustCreate(t, a, "ops", RoleOperator)
+	replicate(t, a, b)
+	if err := a.DeleteUser(System, "ops"); err != nil {
+		t.Fatal(err)
+	}
+	r := replicate(t, a, b)
+	if len(r.Dropped) != 1 || r.SetAside != 0 || r.Kept {
+		t.Errorf("a deletion: %+v", r)
+	}
+	if _, err := os.Stat(pb + ".dropped"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the deleted user's hash is kept: %v", err)
+	}
+	mustCreate(t, b, "apart", RoleViewer)
+	r = replicate(t, a, b)
+	if len(r.Dropped) != 1 || r.SetAside != 1 || !r.Kept {
+		t.Errorf("a user nobody deleted: %+v", r)
+	}
+	if doc, err := os.ReadFile(pb + ".dropped"); err != nil || !strings.Contains(string(doc), `"apart"`) { //nolint:gosec // a test file
+		t.Errorf("the user is not in the copy: %v", err)
+	}
+}
