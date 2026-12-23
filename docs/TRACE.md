@@ -48,6 +48,8 @@ One trace at a time on a node. The time limit is 1 to 60 minutes (10 by default)
 
 The filter of the signalling service, and the copies in its queue, hold what is not yet cut: they are in its memory for a fifth of a second, are emptied when a trace ends, and can be read by whoever can read that memory already.
 
+The answers the SBC gives by itself, such as the refusal of a call, are in the trace. The capture feeds do not have them (CAPTURE.md).
+
 ## API
 
 | Route | Role | |

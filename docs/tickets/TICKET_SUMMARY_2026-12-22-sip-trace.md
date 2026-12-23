@@ -26,4 +26,14 @@ An operator who looks into a call that fails had to have a capture feed and a co
 - Unit tests with a fuzz test of the part that cuts; the script's hooks in each combination of features.
 - Against the real signalling service (`-tags integration`): a whole call by number, by trunk, by Call-ID, none of another number, nothing copied once ended; an emergency call with a location beside i3 logging.
 - The capture, i3, LoST and pair integration tests again, because their hooks moved.
-- Live on the lab pair: a trace from the page during a test call; the page by eye in light and dark.
+- Live on the lab pair: a trace during the 911 scenarios; the page by eye in light and dark.
+
+## Results, 2026-12-22
+
+- Live on the pair, through the API: the 11 emergency scenarios of set 1 pass with a trace running; it caught all 10 calls to 911 with their ladders, among them one with a location, a location reference, an SRTP key and a password in it, of which nothing was shown. The first run showed that the answers the SBC gives by itself (403, 488) were missing: they are in the trace now (`event_route[sl:local-response]`), checked in a second run.
+- The page was looked at in a browser with made-up data in light and dark, not yet against the lab.
+- Two LoST integration tests fail on the machine they were run on, on `main` too: one because the emulator of that machine stops in the sandbox of the unit, one because its local image has an older `osbc-lost`. The other capture, i3, LoST and pair tests pass.
+
+## Security review
+
+Three rounds. Fixed after the first: parameters of the authentication headers, addresses in `Geolocation` with broken brackets, encoded and folded places, keys in unusual SDP attributes (what is shown is now a list of what is known to be safe), and a pace for opening calls. Fixed after the second: a password inside a SIP address, the cell of a mobile caller in any header, and useful text that was cut without need.
