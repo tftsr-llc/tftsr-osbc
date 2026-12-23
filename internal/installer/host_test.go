@@ -121,3 +121,23 @@ func TestThePortsAreSwitchedOnToReadTheirLink(t *testing.T) {
 		t.Errorf("%+v after %d", ns, waits)
 	}
 }
+
+// Some makers leave the world wide name at zero, or give every disk the same: the serial numbers then tell the disks apart.
+func TestAWorthlessWWNDoesNotRefuseADisk(t *testing.T) {
+	ds, err := parseDisks([]byte(`{"blockdevices":[
+ {"path":"/dev/nvme0n1","type":"disk","size":68719476736,"serial":"A","wwn":"eui.0000000000000000","mountpoints":[null]},
+ {"path":"/dev/nvme1n1","type":"disk","size":68719476736,"wwn":"eui.0000000000000000","mountpoints":[null]},
+ {"path":"/dev/sda","type":"disk","size":68719476736,"serial":"C","wwn":"0x5000","mountpoints":[null]},
+ {"path":"/dev/sdb","type":"disk","size":68719476736,"serial":"D","wwn":"0x5000","mountpoints":[null]}]}`))
+	if err != nil || len(ds) != 4 {
+		t.Fatal(ds, err)
+	}
+	for _, d := range ds {
+		if !d.usable() {
+			t.Errorf("%+v", d)
+		}
+	}
+	if !strings.Contains(describe(ds[1]), "no serial number") {
+		t.Error(describe(ds[1]))
+	}
+}

@@ -16,15 +16,19 @@ rm -rf "$out"
 mkdir -p "$out/medium/repo"
 cp "$RELEASE_PUB" "$out/release.pub"
 build() { docker build -q --platform linux/amd64 --network=none "$@"; }
+# One image is checked, compared with the packages and put on the ISO: a tag can move between the three.
+image=$(docker image inspect --format '{{.Id}}' osbc-appliance:dev)
+pinned=osbc-appliance:iso-$(printf '%s' "${image#sha256:}" | cut -c1-16)
+docker tag "$image" "$pinned"
 
 # The checks of the appliance on the very system that goes on the ISO (/.dockerenv is the running container's and is looked for in the image by the Containerfile; /proc is for an emulated x86-64; as a child of the container's first process: the script wants a mount namespace of its own): the container's own root, without what the engine mounts over it.
-tar -cf - packaging scripts internal/hygiene go.mod 2>/dev/null | docker run --rm -i --privileged --platform linux/amd64 --network none --entrypoint /bin/sh osbc-appliance:dev -c \
+tar -cf - packaging scripts internal/hygiene go.mod 2>/dev/null | docker run --rm -i --cap-add SYS_ADMIN --security-opt apparmor=unconfined --security-opt seccomp=unconfined --platform linux/amd64 --network none --entrypoint /bin/sh "$pinned" -c \
     'mkdir -p /run/chk/src /run/chk/root && tar -xf - -C /run/chk/src && rm -f /.dockerenv && mount --bind / /run/chk/root && mount --bind /proc /run/chk/root/proc && { sh /run/chk/src/packaging/appliance/check-appliance.sh /run/chk/root; rc=$?; exit $rc; }' > "$out/check.log" 2>&1 ||
     { grep -v '^ok' "$out/check.log" | tail -n 20 >&2; die "the image does not pass the checks of the appliance ($out/check.log)"; }
 
 build --target installer-export --output "type=local,dest=$out" \
     --build-arg OSBC_RELEASE=1 --build-arg "OSBC_VERSION=$OSBC_VERSION" --build-arg "OSBC_RELEASE_DATE=$OSBC_RELEASE_DATE" -f packaging/sbc/Containerfile .
-build --target repo --output "type=local,dest=$out/medium/repo" -f packaging/iso/Containerfile packaging
+build --target repo --build-arg "APPLIANCE_IMAGE=$pinned" --output "type=local,dest=$out/medium/repo" -f packaging/iso/Containerfile packaging
 [ -f "$out/medium/repo/osbc-$OSBC_VERSION-1.el9.x86_64.rpm" ] || [ -f "$out/medium/repo/osbc-$OSBC_VERSION-1.x86_64.rpm" ] || die "the package osbc is not the version $OSBC_VERSION"
 
 go run ./cmd/osbc-upgrade-sign manifest -iso "$out/medium" -version "$OSBC_VERSION" -min-from "$OSBC_MIN_FROM" -arch x86_64 -released "$OSBC_RELEASE_DATE"
@@ -34,10 +38,11 @@ else
     go run ./cmd/osbc-upgrade-sign sign -iso "$out/medium" -key "$SIGN_KEY"
 fi
 
-build --target iso --output "type=local,dest=$out" -f packaging/iso/Containerfile packaging
+build --target iso --build-arg "APPLIANCE_IMAGE=$pinned" --output "type=local,dest=$out" -f packaging/iso/Containerfile packaging
 name=osbc-$OSBC_VERSION.iso
 [ -n "${SIGN_VAULT_KEY:-}" ] || name=osbc-$OSBC_VERSION-test.iso # signed with a key in a file: not a release
 mv "$out/osbc.iso" "$out/$name"
 sed "s/osbc\.iso/$name/" "$out/osbc.iso.sha256" > "$out/$name.sha256"
 rm "$out/osbc.iso.sha256"
+docker rmi "$pinned" > /dev/null # the tag alone
 ls -l "$out"

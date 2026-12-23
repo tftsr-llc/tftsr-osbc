@@ -27,6 +27,7 @@ type Disk struct {
 	Path, Model, Holds string
 	Size               uint64
 	Serial, WWN, Tran  string
+	HCTL               string // where a SCSI disk is attached
 	Array              bool   // it is a part of a RAID array or a volume group
 	Refused            string // why it cannot be chosen
 }
@@ -221,6 +222,8 @@ func describe(d Disk) string {
 		s += "  serial " + clean(d.Serial)
 	} else if d.WWN != "" {
 		s += "  id " + clean(d.WWN)
+	} else {
+		s += "  no serial number"
 	}
 	if d.Holds != "" {
 		s += "  holds: " + clean(d.Holds)

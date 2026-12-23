@@ -19,7 +19,7 @@ Check the ISO against its published SHA-256 **from a source you trust** before y
 4. Read the summary. `change` starts the questions again and `cancel` changes nothing. To go on, type `install` and then the name of the disk. **Everything on that disk is erased.**
 5. The installer checks the medium first, and that the disk is still the one you chose, before it touches the disk. When it says that the system is installed, remove the medium and press Enter.
 
-If a step fails, the installer says which one and removes the partition table, so that half a system never starts. The installation can be started again from the questions. If you give up on a disk after a failure, erase it before it leaves your hands: keys that were already written are not overwritten.
+If a step fails, the installer says which one and removes the partition table, so that half a system does not start. When it cannot do that, for example because the disk is gone, it says so: erase the disk yourself. The installation can be started again from the questions. If you give up on a disk after a failure, erase it before it leaves your hands: keys that were already written are not overwritten.
 
 ## After the restart
 

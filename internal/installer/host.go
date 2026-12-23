@@ -14,7 +14,7 @@ import (
 )
 
 // LsblkArgs is how lsblk is asked for the disks.
-var LsblkArgs = []string{"lsblk", "--json", "--bytes", "--output", "PATH,TYPE,SIZE,MODEL,SERIAL,WWN,TRAN,RO,FSTYPE,LABEL,MOUNTPOINTS"}
+var LsblkArgs = []string{"lsblk", "--json", "--bytes", "--output", "PATH,TYPE,SIZE,MODEL,SERIAL,WWN,TRAN,HCTL,RO,FSTYPE,LABEL,MOUNTPOINTS"}
 
 type blockDevice struct {
 	Path     string        `json:"path"`
@@ -24,6 +24,7 @@ type blockDevice struct {
 	Serial   string        `json:"serial"`
 	WWN      string        `json:"wwn"`
 	Tran     string        `json:"tran"`
+	HCTL     string        `json:"hctl"`
 	RO       bool          `json:"ro"`
 	FSType   string        `json:"fstype"`
 	Label    string        `json:"label"`
@@ -61,7 +62,10 @@ func parseDisks(b []byte) ([]Disk, error) {
 		if d.Type != "disk" || d.RO || d.Size == 0 || !devRe.MatchString(d.Path) || d.inUse() {
 			continue
 		}
-		disk := Disk{Path: d.Path, Model: strings.TrimSpace(d.Model), Size: d.Size, Serial: strings.TrimSpace(d.Serial), WWN: strings.TrimSpace(d.WWN), Tran: d.Tran}
+		disk := Disk{Path: d.Path, Model: strings.TrimSpace(d.Model), Size: d.Size, Serial: strings.TrimSpace(d.Serial), WWN: strings.TrimSpace(d.WWN), Tran: d.Tran, HCTL: d.HCTL}
+		if !strings.ContainsAny(strings.TrimPrefix(strings.TrimPrefix(disk.WWN, "0x"), "eui."), "123456789abcdefABCDEF") {
+			disk.WWN = "" // all zeros: the maker left it out
+		}
 		var on []string
 		if n := len(d.Children); n == 1 {
 			on = append(on, "1 partition")
@@ -89,7 +93,7 @@ func parseDisks(b []byte) ([]Disk, error) {
 	}
 	for i := range out {
 		for j := range out {
-			if i != j && out[i].WWN != "" && out[i].WWN == out[j].WWN {
+			if i != j && out[i].WWN != "" && out[i].WWN == out[j].WWN && (out[i].Serial == "" || out[j].Serial == "" || out[i].Serial == out[j].Serial) {
 				out[i].Refused = "it is the same disk as " + out[j].Path + ", on another path"
 			}
 		}
@@ -155,6 +159,20 @@ func SameDisk(disks []byte, d Disk) error {
 		}
 	}
 	return fmt.Errorf("%s is not the disk any more that you chose, or it is in use now: nothing was erased", d.Path)
+}
+
+// StillDisk says that the name still belongs to the disk that was chosen, whatever was written to it since.
+func StillDisk(disks []byte, d Disk) error {
+	ds, err := parseDisks(disks)
+	if err != nil {
+		return err
+	}
+	for _, n := range ds {
+		if n.Path == d.Path && n.Size == d.Size && n.Model == d.Model && n.Serial == d.Serial && n.WWN == d.WWN && n.HCTL == d.HCTL {
+			return nil
+		}
+	}
+	return fmt.Errorf("%s is another disk now, or it is in use", d.Path)
 }
 
 // FindHost says what the machine has. disks is what lsblk answered.

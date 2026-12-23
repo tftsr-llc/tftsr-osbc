@@ -20,6 +20,7 @@ type rig struct {
 	calls []string
 	stdin map[string]string
 	fail  string // the start of a command that fails
+	fail2 string // and of another
 }
 
 func newRig(t *testing.T) *rig {
@@ -43,7 +44,7 @@ func newRig(t *testing.T) *rig {
 		l := strings.Join(argv, " ")
 		r.calls = append(r.calls, l)
 		r.stdin[l] = stdin
-		if r.fail != "" && strings.HasPrefix(l, r.fail) {
+		if r.fail != "" && strings.HasPrefix(l, r.fail) || r.fail2 != "" && strings.HasPrefix(l, r.fail2) {
 			return errors.New("it failed")
 		}
 		return nil
@@ -92,7 +93,7 @@ func TestTheStepsAreInTheOrderThatIsSafe(t *testing.T) {
 		t.Fatal(err)
 	}
 	last := -1
-	for _, c := range []string{"sfdisk ", "mkfs.vfat ", "mkfs.xfs ", "mount /dev/sda3 ", "cp -a", "mount --bind /dev ", "chroot " + r.Target + " systemd-tmpfiles ", "chroot " + r.Target + " chpasswd", "chroot " + r.Target + " systemctl enable ", "umount " + r.Target + "/sys", "setfiles ", "sync", "grub2-install ", "install -D ", "umount " + r.ESP, "umount " + r.Target} {
+	for _, c := range []string{"sfdisk ", "udevadm wait --settle --timeout=30 /dev/sda1 /dev/sda2 /dev/sda3", "dd if=/dev/zero of=/dev/sda1 ", "mkfs.vfat ", "mkfs.xfs ", "mount /dev/sda3 ", "mount /dev/sda2 ", "dd if=/dev/zero of=/dev/sda ", "cp -a", "mount --bind /dev ", "chroot " + r.Target + " systemd-tmpfiles ", "chroot " + r.Target + " chpasswd", "chroot " + r.Target + " systemctl enable ", "umount " + r.Target + "/sys", "setfiles ", "sync", "grub2-install ", "install -D ", "umount " + r.ESP, "umount " + r.Target} {
 		i := last + 1 + slices.IndexFunc(r.calls[last+1:], func(l string) bool { return strings.HasPrefix(l, c) })
 		if i <= last {
 			t.Errorf("%q runs too early", c)
@@ -233,7 +234,11 @@ func TestAFailedStepStopsAndCleansUp(t *testing.T) {
 		if f != "grub2-install" && slices.ContainsFunc(r.calls, func(c string) bool { return strings.HasPrefix(c, "grub2-install") }) {
 			t.Errorf("%s: the disk was made bootable all the same", f)
 		}
-		if f != "sfdisk" && r.calls[len(r.calls)-1] != "wipefs --all --force /dev/sda" {
+		wiped := r.calls[len(r.calls)-1] == "wipefs --all /dev/sda"
+		if f == "sfdisk" && wiped {
+			t.Error("sfdisk refused the disk, and it was cleared all the same")
+		}
+		if f != "sfdisk" && !wiped {
 			t.Errorf("%s: a disk with half a system is left: %s", f, r.calls[len(r.calls)-1])
 		}
 		mounted, un := 0, 0
@@ -297,5 +302,88 @@ func TestADiskThatChangedIsNotErased(t *testing.T) {
 	}
 	if SameDisk([]byte(strings.Replace(lsblk, `"label":null,"mountpoints":[null]},`, `"label":null,"mountpoints":["/mnt"]},`, 1)), ds[0]) == nil {
 		t.Error("a disk that is in use now was taken")
+	}
+}
+
+// The disk of a failed installation is cleared only when the name is still its own, and the operator hears when it could not be.
+func TestOnlyTheChosenDiskIsClearedAfterAFailure(t *testing.T) {
+	for name, spoil := range map[string]func(r *rig){
+		"another disk has the name": func(r *rig) { // while the system is copied
+			r.StillDisk = func(Disk) error {
+				if slices.ContainsFunc(r.calls, func(c string) bool { return strings.HasPrefix(c, "cp -a") }) {
+					return errors.New("another disk")
+				}
+				return nil
+			}
+		},
+		"it is still mounted":  func(r *rig) { r.fail2 = "umount" },
+		"it cannot be cleared": func(r *rig) { r.fail2 = "wipefs" },
+	} {
+		r := newRig(t)
+		r.fail = "cp -a"
+		spoil(r)
+		err := Install(context.Background(), r.Env, answers(t), nil)
+		if err == nil || !strings.Contains(err.Error(), "HALF A SYSTEM IS LEFT") || !strings.Contains(err.Error(), "copying the system") {
+			t.Errorf("%s: %v", name, err)
+		}
+		if r.fail2 != "wipefs" && slices.ContainsFunc(r.calls, func(c string) bool { return strings.HasPrefix(c, "wipefs") }) {
+			t.Errorf("%s: it was cleared", name)
+		}
+	}
+	ds, err := parseDisks([]byte(lsblk))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := ds[0]
+	d.Holds = "3 partitions" // what the installer wrote since
+	if err := StillDisk([]byte(lsblk), d); err != nil {
+		t.Error(err)
+	}
+	for _, o := range []Disk{{Path: d.Path, Size: d.Size, Model: d.Model, Serial: "x"}, {Path: d.Path, Size: d.Size, Model: d.Model, HCTL: "9:0:0:0"}, {Path: d.Path, Size: d.Size + 1, Model: d.Model}} {
+		if StillDisk([]byte(lsblk), o) == nil {
+			t.Errorf("%+v was taken for the disk", o)
+		}
+	}
+}
+
+// A write error comes after cp has ended: each part is synced by itself, because a sync of everything does not report it.
+func TestAWriteErrorOfTheDiskIsNoticed(t *testing.T) {
+	r := newRig(t)
+	if err := Install(context.Background(), r.Env, answers(t), nil); err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(r.calls, "sync") {
+		t.Error("a sync that reports nothing")
+	}
+	last := func(start string) int {
+		at := -1
+		for i, c := range r.calls {
+			if strings.HasPrefix(c, start) {
+				at = i
+			}
+		}
+		return at
+	}
+	for _, c := range []string{"sync --file-system " + r.Target, "sync --file-system " + r.ESP, "sync /dev/sda"} {
+		if i := r.at(t, c); i != r.at(t, "cp -a")+1 && i > r.at(t, "mount --bind") {
+			t.Errorf("%s does not follow the copy", c)
+		}
+		if last(c) < last("install -D") || last(c) < last("grub2-install") || last(c) < last("setfiles") {
+			t.Errorf("%s does not come after the last thing that is written", c)
+		}
+		r2 := newRig(t)
+		r2.fail = strings.NewReplacer(r.Target, r2.Target, r.ESP, r2.ESP).Replace(c)
+		if err := Install(context.Background(), r2.Env, answers(t), nil); err == nil || !strings.Contains(err.Error(), "did not write everything") {
+			t.Errorf("%s: %v", c, err)
+		}
+	}
+}
+
+// The name is asked once more before the first program that writes to a partition by its name.
+func TestADiskThatChangedAfterThePartitioningIsNotWritten(t *testing.T) {
+	r := newRig(t)
+	r.StillDisk = func(Disk) error { return errors.New("another disk") }
+	if err := Install(context.Background(), r.Env, answers(t), nil); err == nil || !strings.HasPrefix(r.calls[len(r.calls)-1], "udevadm ") {
+		t.Errorf("%v\n%s", err, strings.Join(r.calls, "\n"))
 	}
 }

@@ -71,9 +71,9 @@ func start() error {
 		signal.Ignore(syscall.SIGINT, syscall.SIGQUIT, syscall.SIGTSTP) // a Ctrl-C while the disk is written would leave half a system
 		c.EchoOff = func() (func(), error) { return cli.EchoOff(os.Stdin) }
 	}
-	lsblk := func() ([]byte, error) {
+	lsblk := func() ([]byte, error) { // also when the installation is being stopped: the disk is cleared then
 		var out bytes.Buffer
-		err := command(ctx, "", &out, installer.LsblkArgs...)
+		err := command(context.WithoutCancel(ctx), "", &out, installer.LsblkArgs...)
 		return out.Bytes(), err
 	}
 	return installer.Session{
@@ -102,6 +102,13 @@ func start() error {
 					return err
 				}
 				return installer.SameDisk(b, d)
+			},
+			StillDisk: func(d installer.Disk) error {
+				b, err := lsblk()
+				if err != nil {
+					return err
+				}
+				return installer.StillDisk(b, d)
 			},
 			KeepRelease: func(root string) error { return keepRelease(medium, keyDir, root) },
 		},

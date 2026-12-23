@@ -49,7 +49,9 @@ type Env struct {
 	// system, for the way back of its first upgrade. Nil does nothing.
 	CheckMedium func() error
 	// CheckDisk says that the disk is still the one that was chosen, right before it is erased.
-	CheckDisk   func(d Disk) error
+	CheckDisk func(d Disk) error
+	// StillDisk says that the name of the disk still belongs to it, whatever is on it by now: a failed installation clears no other disk.
+	StillDisk   func(d Disk) error
 	KeepRelease func(root string) error
 }
 
@@ -106,12 +108,30 @@ func Install(ctx context.Context, e Env, a Answers, say func(string)) (err error
 	}
 	disk := a.Disk.Path
 	erased := false
+	// a disk with half a system must not start: without its partition table no firmware finds anything on it. Never with --force: wipefs then refuses a disk
+	// that is in use.
+	clearDisk := func() error {
+		if e.StillDisk != nil {
+			if err := e.StillDisk(a.Disk); err != nil {
+				return err
+			}
+		}
+		return e.Run(context.WithoutCancel(ctx), "", "wipefs", "--all", disk)
+	}
 	defer func() {
-		if uerr := unmount(0); err == nil {
+		uerr := unmount(0)
+		if err == nil {
 			err = uerr
 		}
-		if err != nil && erased { // a disk with half a system must not start: without its partition table no firmware finds anything on it
-			_ = e.Run(context.WithoutCancel(ctx), "", "wipefs", "--all", "--force", disk)
+		if err == nil || !erased {
+			return
+		}
+		cerr := uerr
+		if cerr == nil {
+			cerr = clearDisk()
+		}
+		if cerr != nil {
+			err = fmt.Errorf("HALF A SYSTEM IS LEFT on the disk that was chosen and it may start, erase it: %w (it could not be cleared: %w)", err, cerr)
 		}
 	}()
 
@@ -121,6 +141,19 @@ func Install(ctx context.Context, e Env, a Answers, say func(string)) (err error
 	}
 	label := func(below string) error {
 		return run("setfiles", "-r", e.Target, filepath.Join(e.Target, "etc/selinux/targeted/contexts/files/file_contexts"), filepath.Join(e.Target, below))
+	}
+	// A disk that cannot write says so after the program that wrote has ended, and neither cp nor a sync of everything hears it: the kernel tells the sync of
+	// the file system, or of the disk, it happened on.
+	written := func() error {
+		for _, on := range []string{e.Target, e.ESP} {
+			if err := run("sync", "--file-system", on); err != nil {
+				return fmt.Errorf("the disk did not write everything: %w", err)
+			}
+		}
+		if err := run("sync", disk, partition(disk, 1)); err != nil { // what GRUB wrote outside the file systems (the partition has a cache of its own)
+			return fmt.Errorf("the disk did not write everything: %w", err)
+		}
+		return nil
 	}
 	steps := []struct {
 		what string
@@ -138,11 +171,20 @@ func Install(ctx context.Context, e Env, a Answers, say func(string)) (err error
 					return err
 				}
 			}
-			erased = true
 			if err := e.Run(ctx, layout, "sfdisk", "--quiet", "--wipe", "always", "--wipe-partitions", "always", disk); err != nil {
+				// it refuses a disk that is in use, so nothing is cleared; when it failed while it wrote, the operator must know
+				return fmt.Errorf("%w. The partition table may have been changed: check the disk before you use it", err)
+			}
+			erased = true
+			if err := run("udevadm", "wait", "--settle", "--timeout=30", partition(disk, 1), esp, root); err != nil {
 				return err
 			}
-			return run("udevadm", "settle")
+			if e.StillDisk != nil {
+				if err := e.StillDisk(a.Disk); err != nil {
+					return err
+				}
+			}
+			return run("dd", "if=/dev/zero", "of="+partition(disk, 1), "bs=1M", "count=1", "conv=nocreat,notrunc,fsync", "status=none")
 		}},
 		{"Making the file systems", func() error {
 			if err := run("mkfs.vfat", "-F", "32", "-n", "OSBC-EFI", esp); err != nil {
@@ -162,7 +204,15 @@ func Install(ctx context.Context, e Env, a Answers, say func(string)) (err error
 			if err := mount(e.ESP, esp); err != nil {
 				return err
 			}
-			return run("cp", "-a", "--one-file-system", e.Source+"/.", e.Target)
+			// the boot code of the system that was there: after a power loss it would start what is half copied. Not before the mounts: when a program that wrote
+			// to the whole disk closes it, udev has the kernel read the partition table again, and the partitions are gone for a moment. Mounted ones stay.
+			if err := run("dd", "if=/dev/zero", "of="+disk, "bs=440", "count=1", "conv=nocreat,notrunc,fsync", "status=none"); err != nil {
+				return err
+			}
+			if err := run("cp", "-a", "--one-file-system", e.Source+"/.", e.Target); err != nil {
+				return err
+			}
+			return written()
 		}},
 		{"Writing the settings of this node", func() error {
 			if err := e.ownDisk(id); err != nil {
@@ -206,7 +256,7 @@ func Install(ctx context.Context, e Env, a Answers, say func(string)) (err error
 			if err := label(""); err != nil {
 				return err
 			}
-			return run("sync")
+			return written()
 		}},
 		// last: a disk that is not finished has nothing that starts
 		{"Making the disk bootable", func() error {
@@ -219,7 +269,7 @@ func Install(ctx context.Context, e Env, a Answers, say func(string)) (err error
 			if err := e.bootUEFI(ctx, id); err != nil {
 				return err
 			}
-			return run("sync")
+			return written()
 		}},
 	}
 	for _, s := range steps {
