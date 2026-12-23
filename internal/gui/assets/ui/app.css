@@ -268,3 +268,16 @@ tr.cdr-row:focus-visible { outline: 3px solid var(--accent-light); outline-offse
 /* a long option must not run over the next field of a grid */
 .field { min-width: 0; }
 .field select { max-width: 100%; width: 100%; text-overflow: ellipsis; }
+
+/* the SIP trace */
+.cdr-filters input[type="number"] { font: inherit; width: 5em; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); }
+.trace-ladder { border-collapse: collapse; width: 100%; table-layout: fixed; }
+.trace-ladder th:first-child { width: 90px; }
+.trace-ladder th { text-align: center; font-size: 13px; }
+.trace-ladder td { padding: 2px 6px; }
+.trace-ladder td.trace-time { white-space: nowrap; font-size: 12px; color: var(--muted); }
+.trace-ladder td.trace-arrow { text-align: center; }
+.trace-ladder button { font: inherit; font-size: 13px; width: 100%; background: none; color: var(--text); border: 0; border-bottom: 2px solid var(--accent-light); border-radius: 0; padding: 4px 2px; cursor: pointer; }
+.trace-ladder button:hover, .trace-ladder button[aria-expanded="true"] { background: var(--bg); }
+.trace-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 10px; margin: 4px 0 10px; }
+.cdr-detail.trace-detail { width: min(980px, 100%); }

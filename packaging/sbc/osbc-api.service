@@ -16,7 +16,8 @@ Type=simple
 User=osbc
 Group=osbc
 # reads the store of the call detail record service (osbc-cdr, docs/CDR.md) through its group, and writes nothing there
-SupplementaryGroups=osbc-cdr
+# and asks the SIP trace service (osbc-trace, docs/TRACE.md) over its socket
+SupplementaryGroups=osbc-cdr osbc-trace
 EnvironmentFile=/etc/osbc-api/osbc-api.conf
 ExecStart=/usr/sbin/osbc-api serve $OSBC_API_ARGS
 Restart=on-failure

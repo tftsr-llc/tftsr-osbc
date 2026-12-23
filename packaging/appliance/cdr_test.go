@@ -27,7 +27,7 @@ func TestTheCDRServiceUnitIsHardenedAndHasNoNetwork(t *testing.T) {
 }
 
 func TestTheManagementServiceReadsTheRecordsThroughTheServicesGroup(t *testing.T) {
-	u := wantLines(t, "../sbc/osbc-api.service", "SupplementaryGroups=osbc-cdr")
+	u := wantLines(t, "../sbc/osbc-api.service", "SupplementaryGroups=osbc-cdr osbc-trace")
 	for line := range u {
 		if strings.HasPrefix(line, "ReadWritePaths=") && strings.Contains(line, "osbc-cdr") {
 			t.Errorf("the management service writes the CDR service's store: %s", line)

@@ -1,0 +1,68 @@
+# Installed as /usr/lib/systemd/system/osbc-trace.service. The on-demand SIP trace (docs/TRACE.md): it starts and ends a trace in the signalling service, takes the
+# messages it caught, cuts out the keys, the location and every other body, and keeps the rest in memory for the management service, which asks over
+# /run/osbc-trace/trace.sock (the group osbc-trace). It holds the group of the signalling service (kamailio) for its control socket, asks that socket for four commands on the
+# table and the queue of the trace only, and does not see the places of the secrets that group could read. No network, and no file: a trace is gone when the
+# service ends. Always on; with no trace it asks nothing.
+
+[Unit]
+Description=OSBC SIP trace service
+Documentation=file:///usr/share/doc/osbc/TRACE.md
+After=kamailio.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=osbc-trace
+Group=osbc-trace
+SupplementaryGroups=kamailio
+ExecStart=/usr/sbin/osbc-trace run
+RuntimeDirectory=osbc-trace
+RuntimeDirectoryMode=0750
+UMask=0027
+Restart=on-failure
+RestartPreventExitStatus=2
+RestartSec=2s
+LimitCORE=0
+# what is in the memory names the people of the calls: it is not written to swap
+MemorySwapMax=0
+LimitNOFILE=1024
+MemoryMax=256M
+TasksMax=128
+
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectClock=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+ProtectProc=invisible
+ProcSubset=pid
+PrivateIPC=yes
+RemoveIPC=yes
+KeyringMode=private
+MemoryDenyWriteExecute=yes
+# The group of the signalling service also reads the private keys of the TLS contexts (/etc/osbc/tls) and the capture secret (/etc/kamailio), and the control socket
+# does far more than this service asks of it (it asks for four commands on one table and one queue, and the program refuses any other). What the service does not need is not in its view of
+# the system. Directories only, and each with a leading - (a path that is not there is not an error): systemd cannot mount its inaccessible node over a file under
+# SELinux (status 226/NAMESPACE, seen on the lab with osbc-files-net). Kept: /run/osbc-trace and the socket in /run/kamailio.
+InaccessiblePaths=-/etc/osbc -/etc/osbc-cdr -/var/lib/osbc-cdr -/etc/kamailio -/etc/osbc-ha -/etc/osbc-api -/etc/osbc-capture -/var/lib/osbc -/var/lib/osbc-crl
+# a unix socket only: no network at all
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

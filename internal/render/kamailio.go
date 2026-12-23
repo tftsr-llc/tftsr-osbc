@@ -125,10 +125,8 @@ server_signature=no
 {{- if .IPv6}}
 dns_try_ipv6=yes
 {{- end}}
-{{- if or .Capture .I3ElementID}}
-# the replies the SBC sends run onsend_route too: without this a capture feed (docs/CAPTURE.md) and i3 logging see only the replies the SBC receives
+# the replies the SBC sends run onsend_route too: without this a trace (docs/TRACE.md), a capture feed (docs/CAPTURE.md) and i3 logging see only the replies the SBC receives
 onsend_route_reply=yes
-{{- end}}
 {{- range .UDP}}
 listen=udp:{{.}}
 {{- end}}
@@ -354,6 +352,7 @@ modparam("htable", "htable", "cpsts=>size=6;")
 {{- end}}
 # The counters the API will read (kept for the life of the process, not expired). Always there: the refusals over the rate limits are counted.
 modparam("htable", "htable", "stats=>size=8;")
+{{.TraceHead}}
 {{- if .Capture}}
 {{.CaptureHead}}
 {{- end}}
@@ -1003,6 +1002,7 @@ event_route[core:pre-routing] {
 {{- if .I3ElementID}}
 	route(I3_RX);
 {{- end}}
+	route(TRACE_RX);
 	if (($rm != "INVITE" && $rm != "CANCEL") || $tt != $null || $ci == $null || $via0(branch) == $null) {
 		return;
 	}
@@ -3810,6 +3810,8 @@ event_route[dialog:failed] {
 {{- if .Preempt}}
 {{.PreemptRoutes}}
 {{- end}}
+{{.MessageHooks}}
+{{.TraceRoutes}}
 {{- if .Capture}}
 {{.CaptureRoutes}}
 {{- end}}
@@ -3856,6 +3858,7 @@ type mainData struct {
 	CDR                                                                   bool // call detail records are made (docs/CDR.md)
 	CDRHead, CDRRoutes                                                    string
 	CaptureHead, CaptureRoutes                                            string
+	TraceHead, MessageHooks, TraceRoutes                                  string // the on-demand trace, always there
 	Topology                                                              bool   // the topology is hidden (docs/TOPOLOGY.md)
 	TopoHost, TopoOurs                                                    string // this SBC's address as the other side gets it, and a pattern of the addresses of its Record-Route lines
 	TopoUDP, TopoTCP, TopoTLS                                             int    // the ports of that address, by transport (0: none)
@@ -4017,12 +4020,14 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 		if err != nil {
 			return nil, err
 		}
-		d.Capture, d.CaptureHead, d.CaptureRoutes = true, head, captureRoutes(c, rt, !d.LoST, c.I3Logging != nil)
+		d.Capture, d.CaptureHead, d.CaptureRoutes = true, head, captureRoutes(c, rt)
 	}
 	if c.I3Logging != nil {
 		d.I3Head = i3Head(d.Capture, d.DMQ, d.SlotAfter)
-		d.I3Routes = i3Routes(c, d.Capture, d.LoST, d.DMQ, d.DMQPort)
+		d.I3Routes = i3Routes(c, d.LoST)
 	}
+	d.TraceHead, d.TraceRoutes = traceHead(), traceRoutes(c, d.DMQ)
+	d.MessageHooks = messageHooks(d.Capture, c.I3Logging != nil, d.LoST, d.DMQ, d.DMQPort)
 	for _, a := range c.Listen.All() {
 		if c.Listen.UDPPort != 0 {
 			d.UDP = append(d.UDP, net.JoinHostPort(a, strconv.Itoa(c.Listen.UDPPort)))

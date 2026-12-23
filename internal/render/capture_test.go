@@ -33,7 +33,7 @@ func captureFiles(t *testing.T, c config.Config, keys map[string]string) Files {
 func TestWithoutACaptureSectionNothingOfItIsRendered(t *testing.T) {
 	f := captureFiles(t, base(), nil)
 	for n, s := range f {
-		for _, w := range []string{"siptrace", "mqueue", "CAPTURE", "homer", "capture"} {
+		for _, w := range []string{"siptrace", "name=cap", "CAPTURE_", "homer"} {
 			if strings.Contains(s, w) {
 				t.Errorf("%s has %q", n, w)
 			}
@@ -246,7 +246,7 @@ func TestTheConsumerUsesAFreshClockAndATimeBudgetAndCountsAFullQueue(t *testing.
 	if !strings.Contains(send, "$var(el) < ") {
 		t.Error("the consumer does not drain for a span of time")
 	}
-	k2 := k[strings.Index(k, "route[CAPTURE_SIP]"):]
+	k2 := k[strings.Index(k, "\nroute[CAPTURE_SIP] {"):]
 	if !strings.Contains(k2, "if ($mq_size(cap0) >= 512) {") || strings.Index(k2, "$mq_size(cap0)") > strings.Index(k2, "mq_add(") {
 		t.Error("a full queue is not counted before the add")
 	}
