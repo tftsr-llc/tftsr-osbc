@@ -7,6 +7,7 @@ package main
 // When a trunk is asked for something else than WHAT, "as=" lists the user part each of them got.
 //
 //	sos-from:WHAT[:marked]  WHAT is a number, or "urn" (urn:service:sos); marked adds Resource-Priority: esnet.1. The call always has a location (latitude 10).
+//	                        "tel=NUMBER" asks for the tel URI tel:NUMBER, and "phone=NUMBER" for the sip URI with ;user=phone after the host.
 
 //	sos-loop                the trunk "two" sends the call to 911 back as a proxy does (the same Call-ID, a Via more), and hands on the answer it gets.
 
@@ -49,6 +50,10 @@ func (e *env) sosFrom(what string, marked bool) string {
 	ruri, extra := fmt.Sprintf("sip:%s@%s:%d", what, e.ip, sbcPort), "Geolocation: <geo:10,1>\r\nGeolocation-Routing: yes\r\n"
 	if what == "urn" {
 		ruri = "urn:service:sos"
+	} else if n, ok := strings.CutPrefix(what, "tel="); ok {
+		what, ruri = n, "tel:"+n
+	} else if n, ok := strings.CutPrefix(what, "phone="); ok {
+		what, ruri = n, fmt.Sprintf("sip:%s@%s:%d;user=phone", n, e.ip, sbcPort)
 	}
 	if marked {
 		extra += "Resource-Priority: esnet.1\r\n"

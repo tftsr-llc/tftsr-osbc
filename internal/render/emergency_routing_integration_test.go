@@ -115,6 +115,8 @@ func TestATrunksDialledEmergencyCallsFollowTheRulesInsteadOfTheLocation(t *testi
 		// a number with parameters is the number, and the trunk gets it as it was sent
 		{false, "911;phone-context=+1", "psap-b", 1},
 		{true, "911;phone-context=+1", "psap-r", 0},
+		{false, "tel=911", "psap-b", 1},
+		{true, "tel=911", "psap-r", 0},
 	} {
 		t.Run(fmt.Sprintf("%v %s", tc.byRules, tc.call), func(t *testing.T) {
 			s := startLoST(t, 16, "", nil, lostFromOwn(tc.byRules))
@@ -150,6 +152,57 @@ func TestA911CallWithParametersReachesTheTrunksAsItWasSent(t *testing.T) {
 	}
 	if got := s.probe("sos-from:911%3Bx=y"); got != "seen= final=404" {
 		t.Errorf("an escaped parameter is no parameter: %q", got)
+	}
+}
+
+// A tel URI has no host, so only an emergency number in one is a call for this SBC. The trunk is asked for the number at its own address, as for a sip URI, and
+// Kamailio gives a tel URI's number without its parameters.
+func TestATelURIOfAnEmergencyNumberIsTakenAndNoOther(t *testing.T) {
+	for name, change := range map[string]func(*config.Config){
+		"no emergency class": func(*config.Config) {},
+		"emergency class":    func(c *config.Config) { c.Emergency = &config.Emergency{Numbers: []string{"911"}} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := startSBCConfig(t, fromOwn(change, func(c *config.Config) { c.Routes = []config.Route{{Name: "us", Prefix: "1", Trunk: "two"}} }), nil)
+			for call, want := range map[string]string{
+				"tel=911":                  "seen=one,two,own final=500",
+				"tel=911;phone-context=+1": "seen=one,two,own final=500 as=911,911,911",
+				"tel=+911":                 "seen= final=403",
+				"tel=15551234567":          "seen= final=403",
+				"15551234567":              "seen=two final=500",
+			} {
+				if got := s.probe("sos-from:" + call); got != want {
+					t.Errorf("%s: got %q, want %q", call, got, want)
+				}
+			}
+		})
+	}
+	t.Run("location routing", func(t *testing.T) {
+		s := startLoST(t, 16, "", nil, lostFromOwn(false))
+		for _, call := range []string{"tel=+911", "tel=15551234567"} {
+			if got := s.probe("sos-from:" + call); got != "seen= final=403" {
+				t.Errorf("%s: got %q", call, got)
+			}
+		}
+		if log := s.read("lost.log"); strings.Contains(log, "findService") {
+			t.Error("a refused call was looked up")
+		}
+	})
+}
+
+// Mutation: with the check of the host as it was, the tel URI is refused.
+func TestTheProbeSeesATelURIThatIsRefused(t *testing.T) {
+	s := startSBCConfig(t, fromOwn(), func(f Files) { weaken(t, f, `if ($(ru{s.tolower}) =~ "^tel:") {`, `if ($ru =~ "^nothing:") {`) })
+	if got := s.probe("sos-from:tel=911"); got != "seen= final=403" {
+		t.Errorf("the probe does not see it: %q", got)
+	}
+}
+
+// With user=phone Kamailio reads the user part as a telephone number and leaves its parameters out, so the trunk is asked for the number alone.
+func TestA911CallWithUserPhoneReachesTheTrunksAsTheNumber(t *testing.T) {
+	s := startSBCConfig(t, fromOwn(), nil)
+	if got := s.probe("sos-from:phone=911;phone-context=+1"); got != "seen=one,two,own final=500 as=911,911,911" {
+		t.Errorf("got %q", got)
 	}
 }
 
@@ -222,22 +275,26 @@ func TestA911CallThatComesBackWithItsCallIDIsRefusedAsALoop(t *testing.T) {
 	}
 }
 
-// The rules for ordinary numbers are written twice when calls may be marked: the longest list still fits, with the lookup setting and the source rules in it.
-func TestTheLongestRuleListForMarkedCallsPassesKamailioCheck(t *testing.T) {
+// The script is loaded into the private memory of each process, which is limited. The longest lists of routing rules and number rules load, each rule with as
+// many destinations as it may have and in both modes, with calls that may be marked, the lookup setting and the source rules.
+func TestTheLongestRuleListsPassKamailioCheck(t *testing.T) {
 	c := lostRenderConfig()
 	c.Trunks[0].EmergencyByRules = true
-	c.Trunks = append(c.Trunks, config.Trunk{Name: "third", Host: "203.0.113.9", Port: 5060, Transport: "udp"})
 	c.Routes = nil
-	for i := range config.MaxRoutingRules {
-		c.Routing = append(c.Routing, config.RoutingRule{Name: fmt.Sprintf("r%d", i), FromTrunks: []string{"carrier-a"}, Prefix: fmt.Sprint(20000 + i), To: []string{"psap", "third"}})
+	var to []string
+	for i := range config.MaxRoutingDestinations {
+		to = append(to, fmt.Sprintf("to%d", i))
+		c.Trunks = append(c.Trunks, config.Trunk{Name: to[i], Host: fmt.Sprintf("203.0.113.%d", 100+i), Port: 5060, Transport: "udp"})
 	}
-	c.Trunks[1].Host, c.Trunks[1].Transport, c.Trunks[1].Sources = "203.0.113.8", "udp", nil
+	for i := range config.MaxRoutingRules {
+		c.Routing = append(c.Routing, config.RoutingRule{Name: fmt.Sprintf("r%d", i), FromTrunks: []string{c.Trunks[0].Name}, Prefix: fmt.Sprint(20000 + i), To: to, Mode: []string{"", config.RoutingParallel}[i%2]})
+	}
+	for i := range config.MaxNumberRules {
+		c.NumberRules = append(c.NumberRules, config.NumberRule{Name: fmt.Sprintf("n%d", i), Stage: config.NumberInbound, Pattern: fmt.Sprintf("%d*", 30000+i), AddPrefix: "1"})
+	}
 	f, err := KamailioFor(c, licenseWith(license.FeatureNENA, license.FeatureLoST))
 	if err != nil {
 		t.Fatal(err)
-	}
-	if n := strings.Count(f["routes.cfg"], "# routing rule emergency-net-marked-"); n != config.MaxRoutingRules {
-		t.Fatalf("%d rules are read again", n)
 	}
 	if out := checkWithKamailio(t, f); !strings.Contains(out, "config file ok") {
 		t.Fatalf("unexpected kamailio output:\n%s", out)
