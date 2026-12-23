@@ -902,7 +902,7 @@ export function nodeLines(ha, calls) {
   let fence = 'fence: not reported';
   if (f && f.configured === true) fence = `Fence configured${plain(f.method, 40) ? `: ${plain(f.method, 40)}` : ''}.`;
   else if (f && f.configured === false) {
-    fence = h0.on_fence_failure === 'hold' ? 'No fence: on failure the standby will hold (it stays standby until a person takes over by hand).' : h0.on_fence_failure === 'promote' ? 'No fence: on failure the standby will promote itself, without knowing the other node is down.' : 'No fence is configured; what the standby does on failure is not reported.';
+    fence = h0.on_fence_failure === 'hold' ? 'No fence: on failure the standby will hold (it stays standby until a person takes over by hand).' : h0.on_fence_failure === 'promote' ? 'No fence: on failure the standby will promote itself, without knowing the other node is down (once the two nodes have heard each other).' : 'No fence is configured; what the standby does on failure is not reported.';
   }
   const lc = isObj(h0.last_change) ? h0.last_change : null;
   const lcTime = lc && typeof lc.time === 'string' && formatTime(lc.time) !== '—' ? formatTime(lc.time) : '';

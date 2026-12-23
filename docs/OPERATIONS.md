@@ -46,7 +46,7 @@ What starts when a node boots, and who decides it:
 - The image enables the units every node needs (the firewall, `osbc-hostnet-boot`, the management and logging helpers). It does **not** enable `kamailio`, `rtpengine`, `osbc-ha` or the session database `valkey`: a node with no configuration (a new image) starts none of them.
 - Once a configuration is live, the applier enables `kamailio` (and `rtpengine` when the relay is this host's own, not one on another host) with `systemctl enable`, on every successful apply, an identical one too, so a node whose enable failed gets it with the next apply. A reboot, including a node that the fence power-cycled, then brings the signalling and the media relay back by themselves. They start after `osbc-hostnet-boot` and the firewall (drop-ins `osbc-boot.conf`); the virtual addresses of a pair need not exist yet, because the image sets `ip_nonlocal_bind`. The signalling service runs on both nodes of a pair, the standby too. None of `kamailio`, `rtpengine` and `osbc-ha` starts at boot when `osbc-firewall.service` failed (an `ExecCondition` guard: a node never carries signalling, media or the virtual addresses with no rules; a skipped firewall is not a failed one). When a configuration moves the relay to another host, the applier disables the local `rtpengine`.
 - For a configuration with an `ha` section the applier enables `osbc-ha` and `valkey` the same way, and disables them when the section goes. `osbc-ha.service` has an `[Install]` section (`WantedBy=multi-user.target`): without it the unit is static and `systemctl enable` would link nothing. It starts after the network, `osbc-hostnet-boot` and the firewall, and only when `/etc/osbc-ha-runtime/runtime.json` exists.
-- A node that boots always starts as a standby, with no virtual address and with no memory of having been active: it listens for the dead interval before it judges anything, and it never takes the active role while its peer says it is active (the active node keeps the addresses; a returning node never takes them back). It takes the role only by the rules of the pair: its peer is silent on both paths and the gateway answers (the peer is fenced first), or neither is active and it is the one that reaches the gateway, the lower id when both do.
+- A node that boots always starts as a standby, with no virtual address and with no memory of having been active: it listens for the dead interval before it judges anything, and it never takes the active role while its peer says it is active (the active node keeps the addresses; a returning node never takes them back). It takes the role only by the rules of the pair: its peer is silent on both paths and the gateway answers (the peer is fenced first), or neither is active and it is the one that reaches the gateway, the lower id when both do. With a fence, node 2 waits about 45 seconds longer after a start in which it does not hear node 1 ([why](HA-REPLICATION.md#two-nodes-that-start-at-the-same-time)).
 
 ## A pair: forming it, and taking over by hand
 
@@ -55,14 +55,14 @@ The rules behind these steps are in [HA-REPLICATION.md](HA-REPLICATION.md#formin
 ### Form a pair: the fence comes last
 
 1. Make the key on one node, as the user of the HA service (`runuser -u osbc-ha -- osbc-ha genkey /etc/osbc-ha/key`), and copy it to the same place on the other node over a channel you trust (owner `osbc-ha`, mode 0600). Both nodes need the same key.
-2. On **node 1**: commit the `ha` section **without `fence`** and with `on_fence_failure: hold`, and **confirm the commit**. Check that no commit waits for its confirmation any more, and that the node is active. A commit that is not confirmed goes back by itself: node 1 is then a single node again and uses its addresses as before, beside a node 2 that takes the same ones. Two machines with one address break the calls.
+2. On **node 1**: commit the `ha` section **without `fence`** and with `on_fence_failure: hold`, and **confirm the commit**. Check that no commit waits for its confirmation any more. **From now until node 2 is there, no calls are taken**: node 1 has never heard node 2, so it stays a standby and raises `ha.pair.unformed`, with `promote` too. So have node 2 ready before you begin. If calls must run before node 2 is there, and node 2 is off or has no `ha` section yet, [take over by hand](#take-over-by-hand) on node 1; that is needed again after every start of `osbc-ha` until node 2 has joined. A commit that is not confirmed goes back by itself: node 1 is then a single node again and uses its addresses as before, beside a node 2 that takes the same ones. Two machines with one address break the calls.
 3. Only then, on **node 2**: commit its `ha` section, also without `fence`, and confirm it.
-4. Look at the Pair panel of the dashboard on **both** nodes: the other node must be `online` with both heartbeat paths up. `ha.heartbeat.refused` means that the keys differ or that both nodes have the same `node_id`.
-5. Now add `fence` on each node, with the controller of the **other** one, and commit.
+4. Look at the Pair panel of the dashboard on **both** nodes: the other node must be `online` with both heartbeat paths up, and after a few seconds node 1 is active (or the node that was taken over on). `ha.heartbeat.refused` means that the keys differ or that both nodes have the same `node_id`.
+5. Now add `fence` on each node, with the controller of the **other** one, and commit: first on the standby, wait until both paths are up again, and then on the active node. The active node hands its role over to take the setting (15 seconds to 2 minutes later). If you want `on_fence_failure: promote`, set it now.
 6. Check on both nodes that `ha.pair.unformed` is not raised. From then on a node that goes silent is powered off and the other one takes over by itself.
 7. Test it once before calls run: switch the active node off, and see the standby become active.
 
-If the fence is there too early, no healthy node is lost: a node does not power off a peer that it never heard, and says so with `ha.pair.unformed`. The order of steps 2 and 3 has no such net: keep it.
+If the fence or `promote` is there too early, no healthy node is lost and there are no two active nodes: a node does nothing about a peer that it never heard, and says so with `ha.pair.unformed`. The order of steps 2 and 3 has no such net: keep it.
 
 ### Change the key of a pair
 
@@ -76,7 +76,7 @@ Remove the fence first. A node that starts again on the **old** key knows its pa
 
 ### Take over by hand
 
-When: the active node is dead, and the standby raises `ha.fence.hold` or `ha.pair.unformed` and stays a standby.
+When: the active node is dead, and the standby raises `ha.fence.hold` or `ha.pair.unformed` and stays a standby. Also when node 2 has just started, node 1 is dead, and you do not want to wait the 51 seconds that node 2 leaves node 1 after a start (`ha.peer.lost` says so).
 
 1. **Make sure that the other node is off.** Switch it off at its controller, or pull its power. A node that is only silent may still run: a cut cable looks the same from here. If it runs, two nodes are active and calls fail, 911 calls too.
 2. Open the standby's **own** management address (the management address of the pair was on the dead node) and log in as an administrator.
