@@ -344,7 +344,8 @@ func TestTheServiceAnswersItsSourcesAndTellsItsState(t *testing.T) {
 		}
 		defer func() { _ = conn.Close() }()
 		buf := make([]byte, 2000)
-		for range 40 {
+		for range 40 { // on Linux a port that nobody listens on yet is an error at once, not a silence
+			time.Sleep(10 * time.Millisecond)
 			_, _ = conn.Write([]byte("\x30\x38\x02\x01\x03\x30\x0e\x02\x01\x01\x02\x03\x00\xff\xe3\x04\x01\x04\x02\x01\x03\x04\x10\x30\x0e\x04\x00\x02\x01\x00\x02\x01\x00\x04\x00\x04\x00\x04\x00\x30\x11\x04\x00\x04\x00\xa0\x0b\x02\x01\x01\x02\x01\x00\x02\x01\x00\x30\x00"))
 			_ = conn.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
 			if n, err := conn.Read(buf); err == nil && n > 50 {

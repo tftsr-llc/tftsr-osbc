@@ -89,6 +89,8 @@ func ReadHost(root string) Host {
 	return h
 }
 
+var statfs = hostStatfs // the tests have a file system of a known size
+
 func megabytes(blocks, size uint64) uint64 {
 	const mb = 1 << 20
 	return blocks/mb*size + blocks%mb*size/mb

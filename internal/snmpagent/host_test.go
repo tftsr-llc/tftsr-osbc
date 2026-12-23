@@ -12,6 +12,17 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/snmpv3"
 )
 
+func init() {
+	statfs = func(string) (blocks, free, avail, size uint64, ok bool) { return 1000, 400, 300, 1 << 20, true }
+}
+
+func TestTheFileSystemOfTheHostIsRead(t *testing.T) {
+	blocks, free, avail, size, ok := hostStatfs(t.TempDir())
+	if !ok || blocks == 0 || size == 0 || free > blocks || avail > free {
+		t.Errorf("%d %d %d %d %v", blocks, free, avail, size, ok)
+	}
+}
+
 func put(t *testing.T, root, name, s string) {
 	t.Helper()
 	p := filepath.Join(root, name)
