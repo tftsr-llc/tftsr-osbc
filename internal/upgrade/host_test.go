@@ -5,6 +5,7 @@ package upgrade
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -330,5 +331,24 @@ func TestAProgramIsGivenItsInputAndItsWholeGroupIsEndedOnTimeout(t *testing.T) {
 	time.Sleep(2500 * time.Millisecond)
 	if _, err := os.Stat(marker); err == nil {
 		t.Error("a child of the program that timed out was left running")
+	}
+}
+
+func TestWhatAProgramSaidIsGivenWithItsFailure(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no shell")
+	}
+	out, err := ExecRun(map[string]string{"rpm": sh}, nil)("rpm", "-c", "echo missing; exit 1")
+	if err == nil || strings.TrimSpace(string(out)) != "missing" {
+		t.Errorf("%q %v", out, err)
+	}
+	// env runs the two package managers and nothing else
+	run := ExecRun(map[string]string{"env": "/usr/bin/env", "dnf": sh, "rpm": sh, "systemctl": sh}, nil)
+	if out, err := run("env", "SYSTEMD_OFFLINE=1", "rpm", "-c", "echo $SYSTEMD_OFFLINE"); err != nil || strings.TrimSpace(string(out)) != "1" {
+		t.Errorf("%q %v", out, err)
+	}
+	if _, err := run("env", "SYSTEMD_OFFLINE=1", "systemctl", "-c", "true"); err == nil {
+		t.Error("env ran another program")
 	}
 }

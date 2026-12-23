@@ -79,7 +79,7 @@ func TestTheLoggingServiceIsSetUpByAUnitOfItsOwn(t *testing.T) {
 }
 
 func TestTheLoggingServiceIsInstalledInTheImage(t *testing.T) {
-	c := readFile(t, "../sbc/Containerfile")
+	c := imageText(t)
 	for _, want := range []string{"./cmd/osbc-i3log", "/out/osbc-i3log", "packaging/sbc/osbc-i3log.service", "packaging/sbc/osbc-i3log.socket",
 		"packaging/sbc/osbc-i3log-setup.service", "COPY packaging/sbc/osbc-i3log-setup /usr/sbin/osbc-i3log-setup",
 		"COPY packaging/sbc/osbc-i3log-guard.nft /usr/share/osbc/osbc-i3log-guard.nft", "/usr/sbin/osbc-i3log",

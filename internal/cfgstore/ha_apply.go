@@ -180,8 +180,11 @@ func (a *SystemApplier) restartDatabaseIfFileChanged(hadOld bool, service func(s
 	}
 	_ = probe.Close()
 	_ = os.Remove(probe.Name())
-	if (noted || hadOld) && service("database-restart") != nil {
-		return // not noted: the next apply tries again
+	if noted || hadOld {
+		if service("database-restart") != nil {
+			return // not noted: the next apply tries again
+		}
+		logf("the session database was started again and is empty: calls that are up now lose their media if this node takes over. Let them end before a switchover")
 	}
 	if err := writeRuntimeFile(filepath.Dir(marker), marker, []byte(now)); err != nil { // a new file renamed over the old one, never written through a link
 		logf("the database's marker could not be written: %v", err)

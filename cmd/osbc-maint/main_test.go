@@ -15,6 +15,7 @@ import (
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/applyspool"
 	"github.com/tftsr-llc/tftsr-osbc/internal/deploy"
+	"github.com/tftsr-llc/tftsr-osbc/internal/imagesteps"
 )
 
 func me(t *testing.T) string {
@@ -169,7 +170,10 @@ func TestTheImageShipsTheHelper(t *testing.T) {
 			t.Errorf("tmpfiles lacks %q", want)
 		}
 	}
-	c := shipped(t, "Containerfile")
+	c, err := imagesteps.Text("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, want := range []string{"./cmd/osbc-maint", "/out/osbc-maint", "packaging/sbc/osbc-maint.service", "packaging/sbc/osbc-maint.path",
 		"/usr/sbin/osbc-maint", "/usr/lib/systemd/system/osbc-maint.service", "/usr/lib/systemd/system/osbc-maint.path"} {
 		if !strings.Contains(c, want) {

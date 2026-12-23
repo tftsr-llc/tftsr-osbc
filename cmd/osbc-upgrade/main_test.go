@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tftsr-llc/tftsr-osbc/internal/imagesteps"
 	"github.com/tftsr-llc/tftsr-osbc/internal/upgrade"
 )
 
@@ -182,7 +183,10 @@ func TestTheImageShipsTheToolAndTheRecoveryUnit(t *testing.T) {
 			t.Errorf("tmpfiles lacks %q", want)
 		}
 	}
-	c := shipped(t, "Containerfile")
+	c, err := imagesteps.Text("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, want := range []string{"./cmd/osbc-upgrade", "/out/osbc-upgrade", "/usr/sbin/osbc-upgrade", "packaging/sbc/osbc-upgrade-recover.service",
 		"/usr/lib/systemd/system/osbc-upgrade-recover.service", "systemctl enable osbc-upgrade-recover.service"} {
 		if !strings.Contains(c, want) {

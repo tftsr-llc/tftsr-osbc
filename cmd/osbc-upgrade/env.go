@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -29,15 +31,19 @@ import (
 const (
 	healthWait  = 90 * time.Second
 	healthPause = 3 * time.Second
-	quiesceCode = 503 // new calls are refused with a 503 while the node is upgraded
+	healthHolds = 20 * time.Second // longer than any of our services waits before it is started again
+	quiesceCode = 503              // new calls are refused with a 503 while the node is upgraded
 	savedConfig = "config-saved"
 	unitPattern = `^osbc-[a-z0-9-]+\.service$`
 )
 
 var unitRE = regexp.MustCompile(unitPattern)
 
+// core are the services that carry and manage the calls: a release on which one of them does not stay up is not kept, whatever it did before.
+var core = map[string]bool{"osbc-api.service": true, "osbc-ha.service": true}
+
 // notRestarted are units of the SBC that a restart must not touch: the helpers that run as one-shots from path units, and this tool's own recovery.
-var notRestarted = map[string]bool{"osbc-apply.service": true, "osbc-maint.service": true, "osbc-upgrade-recover.service": true, "osbc-upgrade-web.service": true}
+var notRestarted = map[string]bool{"osbc-apply.service": true, "osbc-maint.service": true, "osbc-upgrade-recover.service": true, "osbc-upgrade-rescue.service": true, "osbc-upgrade-web.service": true}
 
 // options is what the real environment of an upgrade is made of; tests give it fakes.
 type options struct {
@@ -47,7 +53,7 @@ type options struct {
 	DrainWait time.Duration
 	DropCalls bool // end the calls that are left when the wait is over; without it the upgrade stops
 	Run       upgrade.Run
-	RunInput  upgrade.RunInput // for a program that reads its input from stdin (osbc-render)
+	RunInput  upgrade.RunInput // for a program that reads its input from stdin (osbc-apply)
 	RPC       binrpc.RPC
 	HAOwner   func() (int, error)
 	Now       func() time.Time
@@ -91,6 +97,11 @@ func newEnv(o options) upgrade.Env {
 		_, _ = fmt.Fprintln(o.Out, auditLine(event, kv))
 	}
 	env.Drain = func() error {
+		// the standby carries no call: those it lists are the active node's, and go on there. It is quiesced by now, so it does not take over.
+		if helper.Standby() {
+			env.Audit("calls-of-the-peer", "wait=none")
+			return nil
+		}
 		// this can take hours, and nothing is installed yet: whoever stops it here gets the node back as it was
 		stop := make(chan os.Signal, 1)
 		signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
@@ -138,31 +149,113 @@ func newEnv(o options) upgrade.Env {
 		}
 		return nil
 	}
+	repairSteps(o, &env)
+	env.Settle = func() error {
+		if _, err := o.Run("osbc-settle"); err != nil {
+			return errors.New("the ownership, the folders or the units could not be put right")
+		}
+		clearDamaged(o.Root) // the packages are whole again: the services of the calls may start
+		// the packages were changed with systemd told nothing: without this everything comes up again with the units and drop-ins of the other release
+		if _, err := o.Run("systemctl", "daemon-reload"); err != nil {
+			return errors.New("systemd did not read the units again")
+		}
+		return nil
+	}
 	var restarted []string // the services this run restarted: they are the ones whose health says the upgrade worked
-	env.Restart = func() error {
-		units, err := activeUnits(o)
+	var helpers []string   // the services and sockets it started at the end
+	env.Running = func() (upgrade.Services, error) { return running(o) }
+	env.Restart = func(was upgrade.Services) error {
+		// a unit that only the other release has still runs, with no file any more: it cannot be restarted, and would fail the restart of all the others
+		gone, err := goneUnits(o)
 		if err != nil {
 			return err
 		}
+		if len(gone) > 0 {
+			if _, err := o.Run("systemctl", append([]string{"stop"}, gone...)...); err != nil {
+				env.Audit("units-not-stopped", "units="+strings.Join(gone, ","))
+			}
+		}
+		now, err := running(o)
+		if err != nil {
+			return err
+		}
+		// what ran before the upgrade has to run after it, also when the other release broke it meanwhile; what was started since only helps
+		has := func(u string) bool {
+			_, err := os.Lstat(filepath.Join(o.Root, "usr/lib/systemd/system", u))
+			return unitRE.MatchString(u) && !notRestarted[u] && err == nil
+		}
+		restarted, helpers = nil, nil
+		if len(was.Units) == 0 {
+			restarted = now.Units
+		}
+		for _, u := range was.Units {
+			if has(u) {
+				restarted = append(restarted, u)
+			}
+		}
+		for _, u := range slices.Concat(was.Helpers, now.Units, now.Helpers) {
+			if !slices.Contains(restarted, u) && !slices.Contains(helpers, u) && (has(u) || !slices.Contains(was.Helpers, u)) {
+				helpers = append(helpers, u)
+			}
+		}
+		restarted = slices.DeleteFunc(restarted, func(u string) bool { return slices.Contains(gone, u) })
+		helpers = slices.DeleteFunc(helpers, func(u string) bool { return slices.Contains(gone, u) })
+		// one that failed too often is not started again until this is forgotten
+		_, _ = o.Run("systemctl", slices.Concat([]string{"reset-failed"}, restarted, []string{"rtpengine.service", "kamailio.service"})...)
 		// systemd orders the jobs of one command by the units' own dependencies, not by the order of the names: two commands make the signalling service the
 		// last to come up
-		first := append(append([]string{"restart"}, units...), "rtpengine.service")
+		first := append(append([]string{"restart"}, restarted...), "rtpengine.service")
 		if _, err := o.Run("systemctl", first...); err != nil {
 			return errors.New("the services did not restart")
 		}
 		if _, err := o.Run("systemctl", "restart", "kamailio.service"); err != nil {
 			return errors.New("the signalling service did not restart")
 		}
-		restarted = append(append([]string{}, units...), "rtpengine.service", "kamailio.service")
+		restarted = append(restarted, "rtpengine.service", "kamailio.service")
+		// what helps the calls and does not carry them never decides whether a release stays, nor whether the way back succeeds: one may have been broken for long
+		again, start, err := enabledUnits(o)
+		if err != nil {
+			env.Audit("units-not-started", "error="+upgrade.CleanLine(err.Error(), 200))
+			return nil
+		}
+		again = append(again, helpers...)
+		for _, u := range start {
+			if !slices.Contains(restarted, u) && !slices.Contains(helpers, u) {
+				helpers = append(helpers, u)
+			}
+		}
+		for verb, list := range map[string][]string{"restart": again, "start": start} {
+			for _, u := range list { // one at a time: one that fails keeps no other from starting
+				if _, err := o.Run("systemctl", verb, u); err != nil {
+					env.Audit("units-not-started", "units="+u)
+				}
+			}
+		}
 		return nil
 	}
 	env.Health = func() error {
+		units := restarted
+		if len(units) == 0 { // without a restart in this run it is the signalling and the media service
+			units = []string{"kamailio.service", "rtpengine.service"}
+		}
+		helped, _ := restartCounts(o, helpers)
 		var last error
+		var since time.Time // all is well since then
+		var was map[string]int
 		for end := o.Now().Add(healthWait); ; {
-			if last = healthy(o, restarted); last == nil {
+			now, err := healthy(o, units)
+			switch {
+			case err != nil:
+				last, since = err, time.Time{}
+			case since.IsZero():
+				since, was = o.Now(), now
+			case !maps.Equal(was, now):
+				last, since = errors.New("a service that was restarted ends and is started again and again"), time.Time{}
+			case o.Now().Sub(since) >= healthHolds:
+				reportHelpers(o, env.Audit, helpers, helped)
 				return nil
 			}
-			if !o.Now().Before(end) {
+			if since.IsZero() && !o.Now().Before(end) {
 				return last
 			}
 			o.Sleep(healthPause)
@@ -172,22 +265,95 @@ func newEnv(o options) upgrade.Env {
 }
 
 // render installs the running configuration with the release that is installed now. The document is read from the store through its opened folder and handed
-// to the renderer on its standard input: the renderer never opens a path in the folder of the service user.
+// to osbc-apply on its standard input, which never opens a path in the folder of the service user. It is what a commit runs: the license of the host, the password of
+// the pair's database and the files of every helper are in what it writes.
 func render(o options) error {
 	doc, err := cfgstore.ReadRunningDocument(o.ConfigDir)
 	if err != nil {
 		return err
 	}
-	if _, err := o.RunInput("osbc-render", doc, "-config", "-", "-root", o.Root); err != nil {
+	if _, err := o.RunInput("osbc-apply", doc, "install-files", "-root", o.Root); err != nil {
 		return errors.New("the installed release does not accept the running configuration")
 	}
 	return nil
+}
+
+// enabledUnits are the units the release starts at boot, for a host that is up already: the timers and paths to restart (their definition may be another one, and a new one is
+// started), and the sockets and services to start (nothing happens to one that runs or whose condition is not met). A service that runs once is not among them: it did
+// its work at the boot, or a timer or path starts it, and the recovery of an upgrade must not be started by one. A unit that an operator masked is left out.
+func enabledUnits(o options) (again, start []string, err error) {
+	b, err := os.ReadFile(filepath.Join(o.Root, "usr/share/osbc/units-enabled")) //nolint:gosec // a file of the package
+	if err != nil {
+		return nil, nil, errors.New("the list of the units of this release cannot be read")
+	}
+	for _, u := range strings.Split(string(b), "\n") {
+		if !strings.HasPrefix(u, "osbc-") || strings.ContainsAny(u, "/ ") {
+			continue
+		}
+		if to, err := os.Readlink(filepath.Join(o.Root, "etc/systemd/system", u)); err == nil && to == "/dev/null" {
+			continue
+		}
+		switch filepath.Ext(u) {
+		case ".timer", ".path":
+			again = append(again, u)
+		case ".socket":
+			start = append(start, u)
+		case ".service":
+			def, err := os.ReadFile(filepath.Join(o.Root, "usr/lib/systemd/system", u)) //nolint:gosec // a unit of the package, a name with no slash
+			if err != nil {
+				return nil, nil, errors.New("a unit of this release is missing")
+			}
+			if !strings.Contains(string(def), "\nType=oneshot\n") {
+				start = append(start, u)
+			}
+		}
+	}
+	return again, start, nil
 }
 
 // activeUnits are the services of the SBC that run now (the one-shot setup units too: they apply the new binaries), in the order systemd lists them.
 func activeUnits(o options) ([]string, error) {
 	return listUnits(o, "active")
 }
+
+// running are the services of ours that run now. One that systemd had to start again by itself could not stay up: it only helps, unless it is one of the core.
+func running(o options) (upgrade.Services, error) {
+	units, err := activeUnits(o)
+	if err != nil {
+		return upgrade.Services{}, err
+	}
+	counts, err := restartCounts(o, units) // a restart on request sets them to 0
+	if err != nil {
+		return upgrade.Services{}, err
+	}
+	var s upgrade.Services
+	for _, u := range units {
+		if counts[u] > 0 && !core[u] {
+			s.Helpers = append(s.Helpers, u)
+		} else {
+			s.Units = append(s.Units, u)
+		}
+	}
+	return s, nil
+}
+
+// goneUnits are the units of ours that run and have no unit file any more.
+// Not the ones that are never restarted: this program may run in one of them, and would stop itself.
+func goneUnits(o options) ([]string, error) {
+	out, err := o.Run("systemctl", "list-units", "--type=service,socket,timer,path", "--state=active,activating", "--plain", "--no-legend", "--no-pager", "osbc-*")
+	if err != nil {
+		return nil, errors.New("the units cannot be listed")
+	}
+	var units []string
+	for _, l := range strings.Split(string(out), "\n") {
+		if f := strings.Fields(l); len(f) > 1 && f[1] == "not-found" && anyUnitRE.MatchString(f[0]) && !notRestarted[f[0]] {
+			units = append(units, f[0])
+		}
+	}
+	return units, nil
+}
+
+var anyUnitRE = regexp.MustCompile(`^osbc-[a-z0-9-]+\.(service|socket|timer|path)$`)
 
 func listUnits(o options, state string) ([]string, error) {
 	out, err := o.Run("systemctl", "list-units", "--type=service", "--state="+state, "--plain", "--no-legend", "--no-pager", "osbc-*.service")
@@ -205,23 +371,58 @@ func listUnits(o options, state string) ([]string, error) {
 	return units, nil
 }
 
-// healthy: the services this run restarted are up (a unit that was failed before is not in the list, and does not count), and the control socket answers about
-// the dialogs. Without a restart in this run it is the signalling and the media service.
-func healthy(o options, restarted []string) error {
-	units := restarted
-	if len(units) == 0 {
-		units = []string{"kamailio.service", "rtpengine.service"}
-	}
+// healthy: the services are up, and the control socket answers about the dialogs. It gives how often systemd had to start each of them again by itself: a service
+// that ends at once is up for a moment at every new try, and only the count tells.
+func healthy(o options, units []string) (map[string]int, error) {
 	if _, err := o.Run("systemctl", append([]string{"is-active", "--quiet"}, units...)...); err != nil {
-		return errors.New("a service that was restarted is not running")
+		return nil, errors.New("a service that was restarted is not running")
 	}
 	if _, err := o.RPC("core.uptime"); err != nil {
-		return errors.New("the signalling service does not answer on its control socket")
+		return nil, errors.New("the signalling service does not answer on its control socket")
 	}
 	if _, err := sigstatus.DialogCount(o.RPC); err != nil {
-		return errors.New("the signalling service does not count its dialogs")
+		return nil, errors.New("the signalling service does not count its dialogs")
 	}
-	return nil
+	return restartCounts(o, units)
+}
+
+// restartCounts is how often systemd started each unit again by itself since it was last started or restarted on request. A socket has no such count: it is 0.
+func restartCounts(o options, units []string) (map[string]int, error) {
+	counts := map[string]int{}
+	if len(units) == 0 {
+		return counts, nil
+	}
+	out, err := o.Run("systemctl", append([]string{"show", "-p", "Id", "-p", "NRestarts"}, units...)...)
+	if err != nil {
+		return nil, errors.New("systemd does not say how often the services were started")
+	}
+	for _, block := range strings.Split(string(out), "\n\n") {
+		id, n := "", 0
+		for _, l := range strings.Split(block, "\n") {
+			if v, ok := strings.CutPrefix(l, "Id="); ok {
+				id = v
+			} else if v, ok := strings.CutPrefix(l, "NRestarts="); ok {
+				if n, err = strconv.Atoi(v); err != nil {
+					return nil, errors.New("systemd does not say how often the services were started")
+				}
+			}
+		}
+		if id != "" {
+			counts[id] = n
+		}
+	}
+	return counts, nil
+}
+
+// reportHelpers says which helpers failed, or were started again and again while the health was looked at. They decide nothing.
+func reportHelpers(o options, audit func(string, ...string), helpers []string, before map[string]int) {
+	after, _ := restartCounts(o, helpers)
+	for _, u := range helpers {
+		_, err := o.Run("systemctl", "is-failed", "--quiet", u) // it succeeds for one that failed
+		if err == nil || after[u] > before[u] {
+			audit("units-failed", "units="+u)
+		}
+	}
 }
 
 // auditLine is one line of the journal: the event and key="value" pairs with every value quoted, so that a value with spaces or a new line cannot make

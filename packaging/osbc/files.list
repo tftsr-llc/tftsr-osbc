@@ -1,0 +1,114 @@
+# What the package osbc holds (packaging/osbc/osbc.spec): mode, source, target. A source under bin/ is a program built from ./cmd; every other one is a file of this
+# repository. The package owns them all as root:root. The image installs the package, and nothing copies one of these files anywhere else.
+
+# the programs
+0755 bin/osbc-render /usr/sbin/osbc-render
+0755 bin/osbc-audit /usr/sbin/osbc-audit
+0755 bin/osbc-api /usr/sbin/osbc-api
+0755 bin/osbc-apply /usr/sbin/osbc-apply
+0755 bin/osbc-license /usr/sbin/osbc-license
+0755 bin/osbc-cli /usr/sbin/osbc-cli
+0755 bin/osbc-sigstatus /usr/sbin/osbc-sigstatus
+0755 bin/osbc-reaper /usr/sbin/osbc-reaper
+0755 bin/osbc-crl /usr/sbin/osbc-crl
+0755 bin/osbc-ha /usr/sbin/osbc-ha
+0755 bin/osbc-maint /usr/sbin/osbc-maint
+0755 bin/osbc-upgrade /usr/sbin/osbc-upgrade
+0755 bin/osbc-upgrade-web /usr/sbin/osbc-upgrade-web
+0755 bin/osbc-files /usr/sbin/osbc-files
+0755 bin/osbc-logfwd /usr/sbin/osbc-logfwd
+0755 bin/osbc-lost /usr/sbin/osbc-lost
+0755 bin/osbc-i3log /usr/sbin/osbc-i3log
+0755 bin/osbc-msrp /usr/sbin/osbc-msrp
+0755 bin/osbc-siprec /usr/sbin/osbc-siprec
+0755 bin/osbc-dialog /usr/sbin/osbc-dialog
+0755 bin/osbc-cdr /usr/sbin/osbc-cdr
+0755 bin/osbc-trace /usr/sbin/osbc-trace
+
+# the scripts the setup units run, and the one the package itself runs at the end of every installation, upgrade and downgrade
+0755 packaging/sbc/osbc-lost-setup /usr/sbin/osbc-lost-setup
+0755 packaging/sbc/osbc-i3log-setup /usr/sbin/osbc-i3log-setup
+0755 packaging/sbc/osbc-msrp-setup /usr/sbin/osbc-msrp-setup
+0755 packaging/sbc/osbc-siprec-setup /usr/sbin/osbc-siprec-setup
+0755 packaging/osbc/osbc-settle /usr/libexec/osbc-settle
+0644 packaging/osbc/units-enabled /usr/share/osbc/units-enabled
+
+# the units
+0644 packaging/sbc/osbc-api.service /usr/lib/systemd/system/osbc-api.service
+0644 packaging/sbc/osbc-apply.service /usr/lib/systemd/system/osbc-apply.service
+0644 packaging/sbc/osbc-apply.path /usr/lib/systemd/system/osbc-apply.path
+0644 packaging/sbc/osbc-license-publish.service /usr/lib/systemd/system/osbc-license-publish.service
+0644 packaging/sbc/osbc-license-publish.path /usr/lib/systemd/system/osbc-license-publish.path
+0644 packaging/sbc/osbc-license-publish.timer /usr/lib/systemd/system/osbc-license-publish.timer
+0644 packaging/sbc/osbc-license-clock-ack.path /usr/lib/systemd/system/osbc-license-clock-ack.path
+0644 packaging/sbc/osbc-sigstatus.service /usr/lib/systemd/system/osbc-sigstatus.service
+0644 packaging/sbc/osbc-sigstatus.timer /usr/lib/systemd/system/osbc-sigstatus.timer
+0644 packaging/sbc/osbc-firewall.service /usr/lib/systemd/system/osbc-firewall.service
+0644 packaging/sbc/osbc-hostnet-boot.service /usr/lib/systemd/system/osbc-hostnet-boot.service
+0644 packaging/sbc/osbc-reaper.service /usr/lib/systemd/system/osbc-reaper.service
+0644 packaging/sbc/osbc-reaper.timer /usr/lib/systemd/system/osbc-reaper.timer
+0644 packaging/sbc/osbc-crl-fetch.service /usr/lib/systemd/system/osbc-crl-fetch.service
+0644 packaging/sbc/osbc-crl-fetch.timer /usr/lib/systemd/system/osbc-crl-fetch.timer
+0644 packaging/sbc/osbc-crl-fetch.path /usr/lib/systemd/system/osbc-crl-fetch.path
+0644 packaging/sbc/osbc-crl-install.service /usr/lib/systemd/system/osbc-crl-install.service
+0644 packaging/sbc/osbc-crl-install.path /usr/lib/systemd/system/osbc-crl-install.path
+0644 packaging/sbc/osbc-crl-install.timer /usr/lib/systemd/system/osbc-crl-install.timer
+0644 packaging/sbc/osbc-ha.service /usr/lib/systemd/system/osbc-ha.service
+0644 packaging/sbc/osbc-ha-password.service /usr/lib/systemd/system/osbc-ha-password.service
+0644 packaging/sbc/osbc-maint.service /usr/lib/systemd/system/osbc-maint.service
+0644 packaging/sbc/osbc-upgrade-recover.service /usr/lib/systemd/system/osbc-upgrade-recover.service
+0644 packaging/sbc/osbc-maint.path /usr/lib/systemd/system/osbc-maint.path
+0644 packaging/sbc/osbc-upgrade-web.service /usr/lib/systemd/system/osbc-upgrade-web.service
+0644 packaging/sbc/osbc-files.service /usr/lib/systemd/system/osbc-files.service
+0644 packaging/sbc/osbc-files-net.service /usr/lib/systemd/system/osbc-files-net.service
+0644 packaging/sbc/osbc-upgrade-web.path /usr/lib/systemd/system/osbc-upgrade-web.path
+0644 packaging/sbc/osbc-files.path /usr/lib/systemd/system/osbc-files.path
+0644 packaging/sbc/osbc-files-net.path /usr/lib/systemd/system/osbc-files-net.path
+0644 packaging/sbc/osbc-logfwd.service /usr/lib/systemd/system/osbc-logfwd.service
+0644 packaging/sbc/osbc-lost.service /usr/lib/systemd/system/osbc-lost.service
+0644 packaging/sbc/osbc-lost.socket /usr/lib/systemd/system/osbc-lost.socket
+0644 packaging/sbc/osbc-lost-setup.service /usr/lib/systemd/system/osbc-lost-setup.service
+0644 packaging/sbc/osbc-i3log.service /usr/lib/systemd/system/osbc-i3log.service
+0644 packaging/sbc/osbc-i3log.socket /usr/lib/systemd/system/osbc-i3log.socket
+0644 packaging/sbc/osbc-i3log-setup.service /usr/lib/systemd/system/osbc-i3log-setup.service
+0644 packaging/sbc/osbc-msrp.service /usr/lib/systemd/system/osbc-msrp.service
+0644 packaging/sbc/osbc-msrp.socket /usr/lib/systemd/system/osbc-msrp.socket
+0644 packaging/sbc/osbc-msrp-setup.service /usr/lib/systemd/system/osbc-msrp-setup.service
+0644 packaging/sbc/osbc-siprec.service /usr/lib/systemd/system/osbc-siprec.service
+0644 packaging/sbc/osbc-dialog.service /usr/lib/systemd/system/osbc-dialog.service
+0644 packaging/sbc/osbc-cdr.service /usr/lib/systemd/system/osbc-cdr.service
+0644 packaging/sbc/osbc-trace.service /usr/lib/systemd/system/osbc-trace.service
+0644 packaging/sbc/osbc-siprec-setup.service /usr/lib/systemd/system/osbc-siprec-setup.service
+
+# the drop-ins of the units of other packages: what confines them, and their boot order
+0644 packaging/sbc/osbc-hardening.conf /usr/lib/systemd/system/kamailio.service.d/osbc-hardening.conf
+0644 packaging/sbc/osbc-hardening-instance.conf /usr/lib/systemd/system/kamailio@.service.d/osbc-hardening.conf
+0644 packaging/sbc/osbc-boot-kamailio.conf /usr/lib/systemd/system/kamailio.service.d/osbc-boot.conf
+0644 packaging/sbc/osbc-boot-rtpengine.conf /usr/lib/systemd/system/rtpengine.service.d/osbc-boot.conf
+0644 packaging/sbc/valkey-osbc.conf /usr/lib/systemd/system/valkey.service.d/10-osbc.conf
+0644 packaging/sbc/chronyd-not-in-a-container.conf /etc/systemd/system/chronyd.service.d/10-osbc.conf
+
+# the folders, the kernel settings and modules. The two in /etc replace the files of the same name of the packages kamailio and valkey
+0644 packaging/sbc/osbc-tmpfiles.conf /usr/lib/tmpfiles.d/osbc.conf
+0644 packaging/sbc/kamailio-tmpfiles.conf /etc/tmpfiles.d/kamailio.conf
+0644 packaging/sbc/valkey-tmpfiles.conf /etc/tmpfiles.d/valkey.conf
+0644 packaging/sbc/sysctl-osbc.conf /usr/lib/sysctl.d/50-osbc.conf
+0644 packaging/sbc/modules-osbc.conf /usr/lib/modules-load.d/50-osbc.conf
+
+# who may connect to the control ports of the sidecars (loaded by their units); and the time sources, which osbc-settle puts at /etc/chrony.conf (that file is of the package chrony)
+0644 packaging/sbc/osbc-lost-guard.nft /usr/share/osbc/osbc-lost-guard.nft
+0644 packaging/sbc/osbc-i3log-guard.nft /usr/share/osbc/osbc-i3log-guard.nft
+0644 packaging/sbc/osbc-msrp-guard.nft /usr/share/osbc/osbc-msrp-guard.nft
+0644 packaging/sbc/osbc-siprec-guard.nft /usr/share/osbc/osbc-siprec-guard.nft
+0644 packaging/sbc/chrony.conf /usr/share/osbc/chrony.conf
+
+# the license texts of what the SBC ships (the package kamailio installs none, and the Duktape engine in its JavaScript module needs its notice to accompany copies)
+0644 packaging/licenses/README.md /usr/share/licenses/osbc/README.md
+0644 packaging/licenses/circl-LICENSE /usr/share/licenses/osbc/circl-LICENSE
+0644 packaging/licenses/duktape-LICENSE.txt /usr/share/licenses/osbc/duktape-LICENSE.txt
+0644 packaging/licenses/kamailio-COPYING /usr/share/licenses/osbc/kamailio-COPYING
+0644 packaging/licenses/rtpengine-LICENSE /usr/share/licenses/osbc/rtpengine-LICENSE
+0644 packaging/licenses/x-crypto-LICENSE /usr/share/licenses/osbc/x-crypto-LICENSE
+0644 LICENSE /usr/share/licenses/osbc/LICENSE
+0644 NOTICE /usr/share/licenses/osbc/NOTICE
+0644 THIRD_PARTY_LICENSES.md /usr/share/licenses/osbc/THIRD_PARTY_LICENSES.md

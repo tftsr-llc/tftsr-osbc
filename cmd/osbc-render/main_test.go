@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/imagesteps"
 )
 
 const goodConfig = `{
@@ -141,7 +143,7 @@ func TestTheServiceUnitIsHardened(t *testing.T) {
 			t.Errorf("the drop-in lacks %q", want)
 		}
 	}
-	cf, err := os.ReadFile("../../packaging/sbc/Containerfile")
+	cf, err := imagesteps.Text("../..")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +168,7 @@ func TestTheInstanceUnitIsHardenedToo(t *testing.T) {
 			t.Errorf("the instance drop-in lacks %q", want)
 		}
 	}
-	cf, err := os.ReadFile("../../packaging/sbc/Containerfile")
+	cf, err := imagesteps.Text("../..")
 	if err != nil {
 		t.Fatal(err)
 	}

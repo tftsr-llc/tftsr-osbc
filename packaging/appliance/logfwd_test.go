@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/imagesteps"
 )
 
 // The journal shipper (cmd/osbc-logfwd, docs/MONITORING.md) is part of the product image (packaging/sbc, where every Go program of the product is built and
@@ -73,11 +75,10 @@ func TestTheJournalShipperUnitIsHardened(t *testing.T) {
 }
 
 func TestTheJournalShipperIsInstalledAndEnabledInTheImage(t *testing.T) {
-	b, err := os.ReadFile("../sbc/Containerfile")
+	c, err := imagesteps.Text("../..")
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := string(b)
 	for _, want := range []string{
 		"./cmd/osbc-logfwd",                           // built with the other programs
 		"/out/osbc-logfwd",                            // copied from the build stage

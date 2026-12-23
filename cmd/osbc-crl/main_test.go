@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/crl"
+	"github.com/tftsr-llc/tftsr-osbc/internal/imagesteps"
 )
 
 func rig(t *testing.T) (staging, final, caFile, url string) {
@@ -172,7 +173,10 @@ func TestTheUnitsKeepTheNetworkAndTheTrustApart(t *testing.T) {
 	if !strings.Contains(read("packaging/sbc/osbc-hardening.conf"), "\nExecReload=/usr/sbin/osbc-crl reload\n") {
 		t.Error("a reload of the signalling service does not read the TLS profile")
 	}
-	cf := read("packaging/sbc/Containerfile")
+	cf, err := imagesteps.Text("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, want := range []string{"./cmd/osbc-crl", "useradd --system --uid 253", "osbc-crl-fetch.timer", "osbc-crl-fetch.path", "osbc-crl-install.path", "osbc-crl-install.timer", "/usr/sbin/osbc-crl"} {
 		if !strings.Contains(cf, want) {
 			t.Errorf("the image lacks %q", want)

@@ -350,26 +350,50 @@ func fileExists(p string) bool {
 	return err == nil
 }
 
-// applyFiles is the rest of applyWith; journal is set when the drop-in of journald was installed, changed or removed.
-func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPending *bool, reloadOK bool, journal *bool) error {
+// files makes every file of a configuration, with what the license allows and the host knows.
+func (a *SystemApplier) files(c config.Config, rt render.Runtime) (render.Files, error) {
 	ent := license.Free()
 	if a.Entitlements != nil {
 		ent = a.Entitlements()
 	}
 	files, err := render.KamailioWith(c, ent, rt)
 	if err != nil {
+		return nil, err
+	}
+	for _, add := range []func(string, config.Config, render.Files) error{addLoSTTLSFiles, addMSRPSFiles, addSIPRECFiles, addI3Files} {
+		if err := add(a.Root, c, files); err != nil {
+			return nil, err
+		}
+	}
+	return files, nil
+}
+
+// InstallFiles writes the files an apply writes and restarts no service of the calls: osbc-upgrade runs it, by the release that is installed now, on a node that is
+// quiesced, and checks and restarts everything itself. The host's network is not touched. The file of the HA service, and its database, are made what the
+// configuration says as in an apply (nothing happens where they are). There is no way back here: that is the upgrade's.
+func (a *SystemApplier) InstallFiles(c config.Config) error {
+	var rt render.Runtime
+	if a.Runtime != nil {
+		rt = a.Runtime(c)
+	}
+	files, err := a.files(c, rt)
+	if err != nil {
 		return err
 	}
-	if err := addLoSTTLSFiles(a.Root, c, files); err != nil {
+	if _, err := deploy.Install(a.Root, files); err != nil {
 		return err
 	}
-	if err := addMSRPSFiles(a.Root, c, files); err != nil {
-		return err
+	if a.AfterApply != nil {
+		a.AfterApply(c, rt)
 	}
-	if err := addSIPRECFiles(a.Root, c, files); err != nil {
-		return err
-	}
-	if err := addI3Files(a.Root, c, files); err != nil {
+	a.syncHA(c)
+	return nil
+}
+
+// applyFiles is the rest of applyWith; journal is set when the drop-in of journald was installed, changed or removed.
+func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPending *bool, reloadOK bool, journal *bool) error {
+	files, err := a.files(c, rt)
+	if err != nil {
 		return err
 	}
 	// also for a configuration with no interfaces: a change of the network that waits for its confirmation is undone by it (the revert of a commit

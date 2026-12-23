@@ -71,7 +71,7 @@ func TestOnlyTheManagementServiceMayConnectToTheRecordingControlPort(t *testing.
 }
 
 func TestTheRecordingServiceIsInstalledInTheImage(t *testing.T) {
-	c := readFile(t, "../sbc/Containerfile")
+	c := imageText(t)
 	for _, want := range []string{
 		"./cmd/osbc-siprec", "./cmd/osbc-dialog", "/out/osbc-siprec", "/out/osbc-dialog",
 		"packaging/sbc/osbc-siprec.service", "packaging/sbc/osbc-dialog.service", "packaging/sbc/osbc-siprec-setup.service",

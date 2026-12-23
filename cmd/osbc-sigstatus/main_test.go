@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/binrpc"
+	"github.com/tftsr-llc/tftsr-osbc/internal/imagesteps"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
 
@@ -123,7 +124,7 @@ func TestTheShippedUnitIsAsNarrowAsTheHelperIs(t *testing.T) {
 }
 
 func TestTheImageShipsAndEnablesTheHelper(t *testing.T) {
-	b, err := os.ReadFile(filepath.Join("..", "..", "packaging", "sbc", "Containerfile"))
+	b, err := imagesteps.Text("../..")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +152,7 @@ func TestTheDirectoriesCanBeReachedByWhoNeedsThem(t *testing.T) {
 	if !ot["d /run/osbc-sigstatus 0755 osbc-sigstatus osbc-sigstatus -"] {
 		t.Errorf("/run/osbc-sigstatus: %v", ot)
 	}
-	b, err := os.ReadFile(filepath.Join("..", "..", "packaging", "sbc", "Containerfile"))
+	b, err := imagesteps.Text("../..")
 	if err != nil {
 		t.Fatal(err)
 	}

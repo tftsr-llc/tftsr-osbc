@@ -555,3 +555,29 @@ func TestADrainWaitsForTheListedDialogsToo(t *testing.T) {
 }
 
 func ptr(n int) *int { return &n }
+
+// Whose calls a node lists: the standby holds a copy of the calls of the active node. Only a role that is known for sure says so.
+func TestTheStandbyIsToldFromEveryOtherNode(t *testing.T) {
+	r := newRig(t)
+	if r.h.Standby() {
+		t.Error("a node of no pair is a standby")
+	}
+	r.pair(t)
+	if r.h.Standby() {
+		t.Error("a role nobody published was believed")
+	}
+	for role, want := range map[string]bool{"standby": true, "active": false, "promoting": false, "unknown": false} {
+		r.haStatus(t, role, time.Second)
+		if got := r.h.Standby(); got != want {
+			t.Errorf("%s: %v", role, got)
+		}
+	}
+	r.haStatus(t, "standby", 5*time.Minute)
+	if r.h.Standby() {
+		t.Error("a stale role was believed")
+	}
+	r.haStatusWith(t, "standby", time.Second, `{"id":"ha.peer.lost","key":"ha","detail":"x"}`)
+	if r.h.Standby() {
+		t.Error("with the peer lost the calls may be this node's to carry")
+	}
+}

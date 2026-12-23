@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/imagesteps"
 )
 
 // A call takes four ports on a media address (RTP and RTCP towards each side): the range carries far more than the 6000 calls asked for.
@@ -118,7 +120,7 @@ func TestTheKernelIsSizedForThousandsOfCalls(t *testing.T) {
 	if !strings.Contains(packaged(t, "modules-osbc.conf"), "\nnf_conntrack\n") {
 		t.Error("the connection tracking module is not loaded at boot")
 	}
-	if !strings.Contains(packaged(t, "Containerfile"), "COPY packaging/sbc/modules-osbc.conf /usr/lib/modules-load.d/50-osbc.conf") {
+	if !strings.Contains(imageText(t), "COPY packaging/sbc/modules-osbc.conf /usr/lib/modules-load.d/50-osbc.conf") {
 		t.Error("the image does not install the module list")
 	}
 }
@@ -130,4 +132,13 @@ func TestTheSignallingServiceMayOpenEnoughFiles(t *testing.T) {
 			t.Errorf("%s: LimitNOFILE %d", name, got)
 		}
 	}
+}
+
+func imageText(t *testing.T) string {
+	t.Helper()
+	s, err := imagesteps.Text("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
 }

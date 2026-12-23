@@ -153,6 +153,9 @@ func run(args []string, stdout, stderr io.Writer, newApplier func(root, licenseF
 	if len(args) > 0 && args[0] == "hostnet-revert" {
 		return hostnetRevert(args[1:], stdout, stderr)
 	}
+	if len(args) > 0 && args[0] == "install-files" {
+		return installFiles(args[1:], stderr, newApplier)
+	}
 	if len(args) == 0 || args[0] != "run" {
 		return usage()
 	}
@@ -206,6 +209,36 @@ func run(args []string, stdout, stderr io.Writer, newApplier func(root, licenseF
 			out(stdout, "osbc-apply: request", res.ID, "config", res.Digest, "refused:", res.Error)
 		}
 	}
+}
+
+// stdin is where install-files reads the configuration (a variable for the tests).
+var stdin io.Reader = os.Stdin
+
+// installFiles writes the files of the configuration on the standard input, as an apply would, and restarts no service of the calls: osbc-upgrade runs it after it
+// changed the packages. 0 done, 1 refused or failed, 2 bad usage.
+func installFiles(args []string, stderr io.Writer, newApplier func(root, licenseFile string, log io.Writer) applyspool.Applier) int {
+	fs := flag.NewFlagSet("osbc-apply install-files", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	root := fs.String("root", "/", "the directory the configuration is installed under (/ on the SBC)")
+	licenseFile := fs.String("license-file", license.DefaultFile, "the host's license file")
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
+		_, _ = fmt.Fprintln(stderr, "usage: osbc-apply install-files [-root DIR] [-license-file FILE] < CONFIGURATION")
+		return 2
+	}
+	c, err := config.Parse(stdin)
+	if err == nil {
+		ap, ok := newApplier(*root, *licenseFile, stderr).(interface{ InstallFiles(config.Config) error })
+		if !ok {
+			err = errors.New("this applier cannot write the files alone")
+		} else {
+			err = ap.InstallFiles(c)
+		}
+	}
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "osbc-apply:", err)
+		return 1
+	}
+	return 0
 }
 
 // hostnetRevert undoes a change of the host's network that nobody confirmed. The timer that applying armed runs it, and so does the unit that runs

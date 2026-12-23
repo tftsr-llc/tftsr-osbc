@@ -7,13 +7,16 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/deploy"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
+	"github.com/tftsr-llc/tftsr-osbc/internal/imagesteps"
 	"github.com/tftsr-llc/tftsr-osbc/internal/license"
 	"github.com/tftsr-llc/tftsr-osbc/internal/render"
 )
@@ -358,11 +361,11 @@ func TestTheApplierCanWriteTheDatabasesFolderAndTheImageMakesItTheInstallers(t *
 	if !strings.Contains(string(b), "-/etc/valkey") {
 		t.Error("osbc-apply.service cannot write /etc/valkey")
 	}
-	c, err := os.ReadFile("../../packaging/sbc/Containerfile") //nolint:gosec // fixed path of the repository
+	c, err := imagesteps.Text("../..")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"chown root:valkey /etc/valkey", "chmod 0750 /etc/valkey", "valkey-tmpfiles.conf /etc/tmpfiles.d/valkey.conf"} {
+	for _, want := range []string{"\nown /etc/valkey valkey 0750 valkey 0644\n", "valkey-tmpfiles.conf /etc/tmpfiles.d/valkey.conf"} {
 		if !strings.Contains(string(c), want) {
 			t.Errorf("the Containerfile lacks %q", want)
 		}
@@ -562,4 +565,83 @@ func TestADatabaseWhoseMarkerCannotBeKeptIsNotRestartedByEveryApply(t *testing.T
 			t.Fatalf("apply %d restarted the database: %v", i, calls.actions)
 		}
 	}
+}
+
+// What an upgrade needs of a new release: every file of the running configuration, made with what the host knows (its license, the runtime), on a node that is
+// quiesced, and no service of the calls touched (the upgrade restarts them itself, once the files passed the check).
+func TestInstallFilesWritesWhatAnApplyWritesAndRestartsNothing(t *testing.T) {
+	root := t.TempDir()
+	c := pairNode()
+	touched, after, ha := []string{}, 0, []string{}
+	note := func(what string) func(context.Context) error {
+		return func(context.Context) error { touched = append(touched, what); return nil }
+	}
+	a := &SystemApplier{Root: root, Entitlements: func() license.Entitlements {
+		return license.Entitlements{MaxSessions: 100, Features: []license.Feature{license.FeatureCore, license.FeatureHA}}
+	},
+		Runtime:    func(config.Config) render.Runtime { return render.Runtime{SessionPassword: strings.Repeat("ab", 32)} },
+		AfterApply: func(config.Config, render.Runtime) { after++ },
+		HAService:  func(_ context.Context, what string) error { ha = append(ha, what); return nil },
+		Check:      note("check"), Restart: note("restart"), Reload: note("reload"), RestartMedia: note("media"), FirewallLoad: note("firewall"), RestartJournal: note("journal"),
+		LoSTSetup: note("lost"), MSRPSetup: note("msrp"), I3Setup: note("i3"), SIPRECSetup: note("siprec")}
+	if err := os.MkdirAll(filepath.Join(root, haFolder), 0o755); err != nil { //nolint:gosec // like the image's
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "etc/kamailio/dbtext"), 0o755); err != nil { //nolint:gosec // like the image's
+		t.Fatal(err)
+	}
+	if err := deploy.SetMaintenance(root, 503); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.InstallFiles(c); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"etc/kamailio/kamailio.cfg", "etc/rtpengine/rtpengine.conf", "etc/osbc-ha-runtime/runtime.json"} {
+		if !fileExists(filepath.Join(root, f)) {
+			t.Errorf("%s is not there", f)
+		}
+	}
+	if len(touched) != 0 || after != 1 || len(ha) == 0 {
+		t.Errorf("touched %v, after %d, ha %v", touched, after, ha)
+	}
+	if code, err := deploy.ReadMaintenance(root); err != nil || code != 503 {
+		t.Errorf("the quiesce of the upgrade was lifted: %d %v", code, err)
+	}
+	// a restart of the session database empties it: the calls that are up now would lose their media at a switchover, and whoever upgrades has to know
+	a.HAService = func(_ context.Context, what string) error { ha = append(ha, what); return nil }
+	if err := os.MkdirAll(filepath.Join(root, "etc/valkey"), 0o755); err != nil { //nolint:gosec // like the image's
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, databaseMarker)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	said := captureStderr(t, func() {
+		if err := a.InstallFiles(c); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !slices.Contains(ha, "database-restart") || !strings.Contains(said, "before a switchover") {
+		t.Errorf("%v %q", ha, said)
+	}
+	a.Entitlements = nil
+	if err := a.InstallFiles(c); !errors.Is(err, render.ErrNotLicensed) {
+		t.Errorf("without a license: %v", err)
+	}
+}
+
+func captureStderr(t *testing.T, do func()) string {
+	t.Helper()
+	f, err := os.CreateTemp(t.TempDir(), "stderr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stderr
+	os.Stderr = f
+	defer func() { os.Stderr = old }()
+	do()
+	b, err := os.ReadFile(f.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }

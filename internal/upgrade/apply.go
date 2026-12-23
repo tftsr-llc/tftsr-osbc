@@ -15,14 +15,16 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"syscall"
 )
 
-// Packages are the packages an upgrade moves, by name.
-var Packages = []string{"osbc", "kamailio", "rtpengine"}
+// Packages are the packages an upgrade moves, by the name the package manager has for them (a name that a package only provides is not found by a query). All of them are on
+// every host: a query for one that is not installed fails.
+var Packages = []string{"osbc", "kamailio", "kamailio-http_client", "kamailio-tls", "ngcp-rtpengine", "ngcp-rtpengine-kmod-src"}
 
 const (
 	stagingDir   = "staging"
@@ -34,6 +36,16 @@ const (
 
 // Run runs a command (never through a shell) and returns its standard output.
 type Run func(name string, args ...string) ([]byte, error)
+
+// Services are the services of ours that ran before the packages were touched. They are kept in the journal: one that the new release broke does not run any more when
+// the way back begins.
+type Services struct {
+	Units   []string `json:"units"`             // they decide whether a release is healthy
+	Helpers []string `json:"helpers,omitempty"` // they could not stay up before either: started, reported, and they decide nothing
+}
+
+// maxRepairs is how often the host is repaired and started again for one upgrade: a disk that loses what is written would do it for ever.
+const maxRepairs = 3
 
 // Env is what Apply does to the host. Everything that touches the host is here, so that the order of the steps and every way back can be tested.
 type Env struct {
@@ -51,7 +63,13 @@ type Env struct {
 	SaveConfig    func() error // exports the configuration to a durable place of the host
 	RestoreConfig func() error // imports the last export again
 	Check         func() error // renders the configuration with the NEW binaries and checks it, before anything is restarted
-	Restart       func() error
+	Settle        func() error // puts the ownership, the folders and the enabled units of the host right, after every package transaction
+	Running       func() (Services, error)
+	Restart       func(was Services) error
+	Sync          func()               // makes everything that was written durable: the package manager does not
+	Rescue        func(on bool) error  // puts a copy of this program and a unit for the boot outside of the packages, or takes them away
+	Damaged       func() (bool, error) // whether a file of the installed packages is not what the package has
+	Reinstall     func(rpms []string) error
 	Health        func() error // the service is up, its configuration is clean, and a self-test call went through
 	// Audit records an event; every value is "key=value" with no message text of an error that carries paths or command output.
 	Audit func(event string, kv ...string)
@@ -77,6 +95,9 @@ type journal struct {
 	From     string `json:"from"`
 	To       string `json:"to"`
 	Manifest string `json:"manifest"`
+	// Services ran before the packages were touched; Repairs is how often damaged packages were installed again (Repair)
+	Services Services `json:"services"`
+	Repairs  int      `json:"repairs,omitempty"`
 }
 
 func writeJournal(root string, j journal) error {
@@ -106,9 +127,13 @@ func readJournal(root string) (journal, error) {
 	return j, nil
 }
 
-func removeJournal(root string) {
-	_ = os.Remove(filepath.Join(root, journalFile))
-	_ = syncDir(root)
+// ended takes the journal away, and then what would repair the host after a power loss.
+func ended(env Env) {
+	_ = os.Remove(filepath.Join(env.StageRoot, journalFile))
+	_ = syncDir(env.StageRoot)
+	if err := env.Rescue(false); err != nil { // it does nothing without a journal
+		env.Audit("rescue-left")
+	}
 }
 
 func clip(err error) string { return shorten(err.Error()) }
@@ -177,8 +202,8 @@ func apply(iso string, keys []ed25519.PublicKey, host, arch string, env Env) err
 		return refuse(err)
 	}
 	want, err := nevras(m.Files)
-	if err != nil || want["osbc"] == "" {
-		return refuse(refusal("medium", errors.New("upgrade: the medium does not carry a release of the packages")))
+	if err != nil || !whole(want, m.Version) {
+		return refuse(refusal("medium", errors.New("upgrade: the medium does not carry every package of its release")))
 	}
 	prevDir := filepath.Join(env.StageRoot, previousDir)
 	prev, err := openPrevious(env.StageRoot, keys)
@@ -189,6 +214,9 @@ func apply(iso string, keys []ed25519.PublicKey, host, arch string, env Env) err
 		return refuse(refusal("previous", errors.New("upgrade: the kept copy is not of the release that runs now")))
 	}
 	prevWant, err := nevras(prev.Files)
+	if err == nil && !whole(prevWant, prev.Version) {
+		err = errors.New("upgrade: the kept copy does not hold every package of its release")
+	}
 	if err != nil {
 		return refuse(refusal("previous", err))
 	}
@@ -224,13 +252,22 @@ func apply(iso string, keys []ed25519.PublicKey, host, arch string, env Env) err
 	if err := writeSynced(filepath.Join(staging, acceptedFile), []byte(m.ManifestSHA256+"\n"), 0o600); err != nil {
 		return stop("state", errors.New("the staged release cannot be marked"))
 	}
-	if err := writeJournal(env.StageRoot, journal{Phase: "installing", From: host, To: m.Version, Manifest: m.ManifestSHA256}); err != nil {
+	was, err := env.Running()
+	if err != nil {
+		return stop("services", errors.New("the services that run cannot be listed"))
+	}
+	// a power loss while the packages are written leaves their files empty, this program and its recovery among them: what repairs that is not in a package
+	if err := env.Rescue(true); err != nil {
+		return stop("rescue", errors.New("what repairs the host after a power loss cannot be put in place"))
+	}
+	if err := writeJournal(env.StageRoot, journal{Phase: "installing", From: host, To: m.Version, Manifest: m.ManifestSHA256, Services: was}); err != nil {
 		return stop("state", errors.New("the intent of the upgrade cannot be made durable"))
 	}
-	back := func(cause error) error { return rollback(env, prevDir, prev, prevWant, cause) }
+	back := func(cause error) error { return rollback(env, prevDir, prev, prevWant, was, cause) }
 	if _, err := env.Run("env", dnfArgs("upgrade", filepath.Join(staging, RepoDir), names(want))...); err != nil {
 		return back(fmt.Errorf("the package transaction failed: %w", err))
 	}
+	env.Sync()
 	have, err = installedVersions(env)
 	if err != nil {
 		return back(err)
@@ -239,10 +276,13 @@ func apply(iso string, keys []ed25519.PublicKey, host, arch string, env Env) err
 	if err := sameVersions(have, want); err != nil {
 		return back(fmt.Errorf("the installed packages are not those of the medium: %w", err))
 	}
+	if err := env.Settle(); err != nil {
+		return back(fmt.Errorf("the host is not set up for the new release: %w", err))
+	}
 	if err := env.Check(); err != nil {
 		return back(fmt.Errorf("the configuration is not accepted by the new release: %w", err))
 	}
-	if err := env.Restart(); err != nil {
+	if err := env.Restart(was); err != nil {
 		return back(fmt.Errorf("the services did not restart: %w", err))
 	}
 	if err := env.Health(); err != nil {
@@ -275,7 +315,7 @@ func finish(env Env, version string) error {
 		return fmt.Errorf("upgrade: version %s runs, but the node could not be resumed and stays quiesced: %w", version, err)
 	}
 	if rotErr == nil {
-		removeJournal(env.StageRoot)
+		ended(env)
 	}
 	return rotErr
 }
@@ -321,22 +361,84 @@ func Recover(keys []ed25519.PublicKey, env Env) error {
 	if err != nil {
 		return err
 	}
-	if step, err := restoreRelease(env, filepath.Join(env.StageRoot, previousDir), prevWant); err != nil {
+	if step, err := restoreRelease(env, filepath.Join(env.StageRoot, previousDir), prev, prevWant, j.Services); err != nil {
 		env.Audit("rollback-failed", "step="+step, "error="+clip(err))
 		return fmt.Errorf("upgrade: the recovery failed at %s: %w", step, err)
 	}
 	_ = os.RemoveAll(filepath.Join(env.StageRoot, stagingDir))
-	removeJournal(env.StageRoot)
+	ended(env)
 	env.Audit("rollback-done", "version="+prev.Version)
 	return nil
 }
 
-// restoreRelease puts the kept release back, whatever the packages are now (a failed transaction can leave any mix): it syncs the three packages to the
+// keptRPMs are the files of the six packages in a kept release.
+func keptRPMs(dir string, m Manifest) []string {
+	var rpms []string
+	for _, f := range m.Files {
+		if n, _, ok := parseRPMName(path.Base(f.Path)); ok && slices.Contains(Packages, n) {
+			rpms = append(rpms, filepath.Join(dir, filepath.FromSlash(f.Path)))
+		}
+	}
+	return rpms
+}
+
+// Repair is what the copy of this program outside of the packages does at the boot after a power loss, before the services start. The package manager does not make the
+// files it writes durable: a host that lost its power in a transaction has files that are empty, or a record that is behind the files. When a file of the packages is
+// not what it should be, the kept release is installed over whatever is there. It says whether the host has to start again (the units it started with were damaged
+// too); the recovery of that boot then takes the ordinary way back. It never says so twice for the same damage: a repair that did not help is an error.
+func Repair(keys []ed25519.PublicKey, env Env) (again bool, err error) {
+	unlock, err := env.Lock()
+	if err != nil {
+		return false, fmt.Errorf("upgrade: %w", err)
+	}
+	defer unlock()
+	if err := stateFolderOK(env.StageRoot); err != nil {
+		return false, err
+	}
+	j, err := readJournal(env.StageRoot)
+	if errors.Is(err, fs.ErrNotExist) || err == nil && j.Phase != "installing" {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	damaged, err := env.Damaged()
+	if err != nil || !damaged {
+		return false, err
+	}
+	env.Audit("repair-start", "to="+j.From)
+	prev, err := openPrevious(env.StageRoot, keys)
+	if err != nil {
+		return false, fmt.Errorf("upgrade: there is no verified copy of the release to repair the host with: %w", err)
+	}
+	if j.Repairs >= maxRepairs {
+		env.Audit("repair-failed", "error=too many times")
+		return false, errors.New("upgrade: the packages were repaired and the host started again, and their files are damaged again: look at the disk")
+	}
+	j.Repairs++
+	if err := writeJournal(env.StageRoot, j); err != nil {
+		return false, errors.New("upgrade: the repair cannot be recorded, so it is not made (the host could start again and again)")
+	}
+	if err := env.Reinstall(keptRPMs(filepath.Join(env.StageRoot, previousDir), prev)); err != nil {
+		env.Audit("repair-failed", "error="+clip(err))
+		return false, fmt.Errorf("upgrade: the packages could not be installed again: %w", err)
+	}
+	env.Sync()
+	if damaged, err := env.Damaged(); err != nil || damaged {
+		env.Audit("repair-failed", "error=still damaged")
+		return false, errors.New("upgrade: files of the packages are still damaged after the repair")
+	}
+	env.Audit("repair-done", "version="+prev.Version)
+	return true, nil
+}
+
+// restoreRelease puts the kept release back, whatever the packages are now (a failed transaction can leave any mix): it syncs the packages to the
 // versions of the kept repository, in either direction, imports the configuration, restarts, checks the health and the versions, and resumes the node.
-func restoreRelease(env Env, prevDir string, prevWant map[string]string) (string, error) {
+func restoreRelease(env Env, prevDir string, prev Manifest, prevWant map[string]string, was Services) (string, error) {
 	if _, err := env.Run("env", dnfArgs("distro-sync", filepath.Join(prevDir, RepoDir), names(prevWant))...); err != nil {
 		return "the package transaction", err
 	}
+	env.Sync()
 	have, err := installedVersions(env)
 	if err == nil {
 		err = sameVersions(have, prevWant)
@@ -344,10 +446,26 @@ func restoreRelease(env Env, prevDir string, prevWant map[string]string) (string
 	if err != nil {
 		return "the check of the installed packages", err
 	}
+	// the record can say the kept release while the files are damaged (a power loss): the transaction then did nothing
+	damaged, err := env.Damaged()
+	if err == nil && damaged {
+		if err = env.Reinstall(keptRPMs(prevDir, prev)); err == nil {
+			env.Sync()
+			if damaged, err = env.Damaged(); err == nil && damaged {
+				err = errors.New("files of the packages are still damaged")
+			}
+		}
+	}
+	if err != nil {
+		return "the check of the installed files", err
+	}
+	if err := env.Settle(); err != nil {
+		return "the setup of the host", err
+	}
 	if err := env.RestoreConfig(); err != nil {
 		return "the import of the configuration", err
 	}
-	if err := env.Restart(); err != nil {
+	if err := env.Restart(was); err != nil {
 		return "the restart", err
 	}
 	if err := env.Health(); err != nil {
@@ -360,13 +478,13 @@ func restoreRelease(env Env, prevDir string, prevWant map[string]string) (string
 }
 
 // rollback takes the way back after cause.
-func rollback(env Env, prevDir string, prev Manifest, prevWant map[string]string, cause error) error {
+func rollback(env Env, prevDir string, prev Manifest, prevWant map[string]string, was Services, cause error) error {
 	env.Audit("rollback-start", "cause="+clip(cause), "to="+prev.Version)
-	if step, err := restoreRelease(env, prevDir, prevWant); err != nil {
+	if step, err := restoreRelease(env, prevDir, prev, prevWant, was); err != nil {
 		env.Audit("rollback-failed", "step="+step, "error="+clip(err))
 		return fmt.Errorf("upgrade failed (%w) and the rollback failed at %s (%w): the node is NOT rolled back and stays quiesced; recover it", cause, step, err)
 	}
-	removeJournal(env.StageRoot)
+	ended(env)
 	env.Audit("rollback-done", "version="+prev.Version)
 	return fmt.Errorf("upgrade failed (%w): rolled back to version %s", cause, prev.Version)
 }
@@ -429,6 +547,16 @@ func nevras(files []File) (map[string]string, error) {
 		out[n] = v
 	}
 	return out, nil
+}
+
+// whole says whether the packages are all there, and the release is the one of the manifest.
+func whole(have map[string]string, version string) bool {
+	for _, p := range Packages {
+		if have[p] == "" {
+			return false
+		}
+	}
+	return strings.HasPrefix(have["osbc"], version+"-")
 }
 
 func installedVersions(env Env) (map[string]string, error) {

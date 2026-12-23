@@ -6,8 +6,10 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -16,25 +18,42 @@ import (
 
 // host is a fake host that keeps what dnf and rpm would: the installed versions, changed by a transaction from a repository.
 type host struct {
-	t         *testing.T
-	log       []string
-	stage     string
-	iso       *rig
-	free      uint64
-	mounts    string
-	fail      map[string]error // a step (the first words of a command, or the name of a hook) that fails
-	healthy   []bool           // the answers of the health check, in order
-	audits    []string
-	resumed   int
-	restored  int
-	locked    int
-	installed map[string]string
-	skip      string // a package that a transaction leaves alone (an exclude in dnf.conf)
-	crashAt   string // a command at which the host loses power
-	frozen    bool
+	t                             *testing.T
+	log                           []string
+	stage                         string
+	iso                           *rig
+	free                          uint64
+	mounts                        string
+	fail                          map[string]error // a step (the first words of a command, or the name of a hook) that fails
+	healthy                       []bool           // the answers of the health check, in order
+	audits                        []string
+	resumed                       int
+	restored                      int
+	locked                        int
+	installed                     map[string]string
+	skip                          string // a package that a transaction leaves alone (an exclude in dnf.conf)
+	rescue, damaged, stillDamaged bool
+	reinstalled                   []string
+	asked                         []Services
+	crashAt                       string // a command at which the host loses power
+	frozen                        bool
 }
 
 type crash struct{}
+
+// lostWrites is a host that lost its power while the packages were written: their files are there and empty, the tool and its recovery among them.
+func lostWrites(t *testing.T) *host {
+	t.Helper()
+	h := newHost(t)
+	if !h.applyCrashing("dnf upgrade") {
+		t.Fatal("no crash")
+	}
+	if !h.rescue {
+		t.Fatal("nothing outside of the packages is there to repair them")
+	}
+	h.damaged, h.log = true, nil
+	return h
+}
 
 func (h *host) note(s string) {
 	h.log = append(h.log, s)
@@ -59,13 +78,38 @@ func repoVersions(t *testing.T, repo string) map[string]string {
 	return out
 }
 
+// release is every package an upgrade moves, at the versions given.
+func release(osbc, kamailio, relay string) map[string]string {
+	return map[string]string{"osbc": osbc, "kamailio": kamailio, "kamailio-tls": kamailio, "kamailio-http_client": kamailio, "ngcp-rtpengine": relay, "ngcp-rtpengine-kmod-src": relay}
+}
+
+// carry makes the packages the whole content of the medium, and signs it.
+func (r *rig) carry(t *testing.T, versions map[string]string) {
+	t.Helper()
+	if err := os.RemoveAll(filepath.Join(r.root, "repo")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(r.root, "repo"), 0o755); err != nil { //nolint:gosec // a test tree
+		t.Fatal(err)
+	}
+	r.m.Files = nil
+	for _, n := range names(versions) {
+		body, p := []byte("package "+n), "repo/"+n+"-"+versions[n]+".x86_64.rpm"
+		if err := os.WriteFile(filepath.Join(r.root, p), body, 0o644); err != nil { //nolint:gosec // a test tree
+			t.Fatal(err)
+		}
+		r.m.Files = append(r.m.Files, File{Path: p, SHA256: sum(body), Size: int64(len(body))})
+	}
+	r.write(t)
+}
+
 func newHost(t *testing.T) *host {
 	t.Helper()
 	old := KeyOwner
 	t.Cleanup(func() { KeyOwner = old })
 	KeyOwner = uid()
 	h := &host{t: t, stage: filepath.Join(t.TempDir(), "state"), fail: map[string]error{}, free: 1 << 40, healthy: []bool{true},
-		installed: map[string]string{"osbc": "2.0.0-1", "kamailio": "6.1.4-1", "rtpengine": "26.3.1.4-1"}}
+		installed: release("2.0.0-1", "6.1.4-1", "26.3.1.4-1")}
 	if err := os.Mkdir(h.stage, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -76,19 +120,12 @@ func newHost(t *testing.T) *host {
 		}
 	})
 	h.iso = newRig(t)
+	h.iso.carry(t, release("2.1.0-1", "6.1.5-1", "26.3.1.5-1"))
 	h.mounts = "36 1 7:0 / " + h.iso.root + " ro,nodev,nosuid,noexec,relatime - iso9660 /dev/loop0 ro\n"
 	// the release that runs now: kept as the real run keeps it, a staged copy of its own signed medium
 	old2 := &rig{root: t.TempDir(), pub: h.iso.pub, priv: h.iso.priv}
-	body := "old package"
-	if err := os.MkdirAll(filepath.Join(old2.root, "repo"), 0o755); err != nil { //nolint:gosec // a test tree
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(old2.root, "repo/osbc-2.0.0-1.x86_64.rpm"), []byte(body), 0o644); err != nil { //nolint:gosec // a test tree
-		t.Fatal(err)
-	}
-	old2.m = Manifest{Format: 1, Product: "osbc", Version: "2.0.0", MinFrom: "1.0.0", Arch: "x86_64", Released: "2026-06-01",
-		Files: []File{{Path: "repo/osbc-2.0.0-1.x86_64.rpm", SHA256: sum([]byte(body)), Size: int64(len(body))}}}
-	old2.write(t)
+	old2.m = Manifest{Format: 1, Product: "osbc", Version: "2.0.0", MinFrom: "1.0.0", Arch: "x86_64", Released: "2026-06-01"}
+	old2.carry(t, release("2.0.0-1", "6.1.4-1", "26.3.1.4-1"))
 	if _, err := Stage(old2.root, []ed25519.PublicKey{h.iso.pub}, filepath.Join(h.stage, "previous")); err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +193,34 @@ func (h *host) env() Env {
 		},
 		RestoreConfig: func() error { h.note("restore-config"); h.restored++; return h.fail["restore-config"] },
 		Check:         func() error { h.note("check"); return h.fail["check"] },
-		Restart:       func() error { h.note("restart"); return h.fail["restart"] },
+		Settle:        func() error { h.note("settle"); return h.fail["settle"] },
+		Sync:          func() { h.note("sync") },
+		Rescue: func(on bool) error {
+			h.note(fmt.Sprintf("rescue %v", on))
+			if on {
+				if err := h.fail["rescue"]; err != nil {
+					return err
+				}
+			}
+			h.rescue = on
+			return nil
+		},
+		Damaged: func() (bool, error) { return h.damaged, h.fail["damaged"] },
+		Reinstall: func(rpms []string) error {
+			h.note("reinstall")
+			h.reinstalled = rpms
+			h.damaged = h.stillDamaged
+			return h.fail["reinstall"]
+		},
+		Running: func() (Services, error) {
+			h.note("running")
+			return Services{Units: []string{"osbc-api.service", "osbc-firewall.service"}, Helpers: []string{"osbc-lost.service"}}, h.fail["running"]
+		},
+		Restart: func(was Services) error {
+			h.note("restart")
+			h.asked = append(h.asked, was)
+			return h.fail["restart"]
+		},
 		Health: func() error {
 			h.note("health")
 			if h.crashAt == "health" {
@@ -403,16 +467,7 @@ func TestAKeptCopyIsTrustedByTheHashItWasAcceptedWithEvenAfterAKeyRotation(t *te
 	next := newRig(t)
 	next.pub, next.priv = newPub, newPriv
 	next.m.Version, next.m.MinFrom = "2.2.0", "2.1.0"
-	next.m.Files = []File{{Path: "repo/osbc-2.2.0-1.x86_64.rpm"}, {Path: "repo/kamailio-6.1.6-1.x86_64.rpm"}} // osbc first: the bodies below follow it
-	for i, body := range []string{"package one", "package two"} {
-		if err := os.WriteFile(filepath.Join(next.root, next.m.Files[i].Path), []byte(body), 0o644); err != nil { //nolint:gosec // a test tree
-			t.Fatal(err)
-		}
-		next.m.Files[i].SHA256, next.m.Files[i].Size = sum([]byte(body)), int64(len(body))
-	}
-	_ = os.Remove(filepath.Join(next.root, "repo/osbc-2.1.0-1.x86_64.rpm"))
-	_ = os.Remove(filepath.Join(next.root, "repo/kamailio-6.1.5-1.x86_64.rpm"))
-	next.write(t)
+	next.carry(t, release("2.2.0-1", "6.1.6-1", "26.3.1.6-1"))
 	h.mounts = "36 1 7:0 / " + next.root + " ro,nodev,nosuid,noexec - iso9660 /dev/loop0 ro\n"
 	h.healthy = []bool{true}
 	h.log = nil
@@ -648,14 +703,17 @@ func TestCallsThatDoNotEndInTimeStopTheUpgradeBeforeAnythingIsInstalled(t *testi
 
 func TestTheNamesOfPackagesAreReadFromTheirFiles(t *testing.T) {
 	for in, want := range map[string]string{
-		"osbc-2.1.0-1.x86_64.rpm":         "osbc 2.1.0-1",
-		"kamailio-6.1.5-1.el9.x86_64.rpm": "kamailio 6.1.5-1.el9",
-		"rtpengine-26.3.1.5-2.x86_64.rpm": "rtpengine 26.3.1.5-2",
-		"kamailio-tls-6.1.5-1.x86_64.rpm": "",
-		"osbc-2.1.0.x86_64.rpm":           "",
-		"repomd.xml":                      "",
-		"../osbc-2.1.0-1.x86_64.rpm":      "",
-		"unrelated-1.0-1.x86_64.rpm":      "",
+		"osbc-2.1.0-1.x86_64.rpm":                       "osbc 2.1.0-1",
+		"kamailio-6.1.5-1.el9.x86_64.rpm":               "kamailio 6.1.5-1.el9",
+		"ngcp-rtpengine-26.3.1.5-2.x86_64.rpm":          "ngcp-rtpengine 26.3.1.5-2",
+		"ngcp-rtpengine-kmod-src-26.3.1.5-2.noarch.rpm": "ngcp-rtpengine-kmod-src 26.3.1.5-2",
+		"rtpengine-26.3.1.5-2.x86_64.rpm":               "",
+		"kamailio-tls-6.1.5-1.x86_64.rpm":               "kamailio-tls 6.1.5-1",
+		"kamailio-lost-6.1.5-1.x86_64.rpm":              "",
+		"osbc-2.1.0.x86_64.rpm":                         "",
+		"repomd.xml":                                    "",
+		"../osbc-2.1.0-1.x86_64.rpm":                    "",
+		"unrelated-1.0-1.x86_64.rpm":                    "",
 	} {
 		n, v, ok := parseRPMName(in)
 		got := ""
@@ -666,4 +724,227 @@ func TestTheNamesOfPackagesAreReadFromTheirFiles(t *testing.T) {
 			t.Errorf("%s: %q, want %q", in, got, want)
 		}
 	}
+}
+
+// The tool asks the package manager of the host for these names, and one that is not installed refuses every upgrade: they are the ones the image is made of.
+func TestThePackagesAreThoseTheImageInstalls(t *testing.T) {
+	want := []string{"osbc"}
+	list, err := os.ReadFile("../../packaging/rpms.list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range regexp.MustCompile(`(?m)^kamailio (\S+)-[^-\s]+-[^-\s]+$`).FindAllStringSubmatch(string(list), -1) {
+		want = append(want, m[1])
+	}
+	image, err := os.ReadFile("../../packaging/sbc/Containerfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range regexp.MustCompile(`(?m)^\s+set -- /tmp/rtpengine/([a-z-]+)-"`).FindAllStringSubmatch(string(image), -1) {
+		want = append(want, m[1])
+	}
+	got := slices.Clone(Packages)
+	slices.Sort(got)
+	slices.Sort(want)
+	if len(want) != 6 || !slices.Equal(got, want) {
+		t.Errorf("the tool moves %v, the image installs %v", got, want)
+	}
+}
+
+// The package puts the ownership and the units right when its own transaction ends, but it is not in every transaction (the way back from a host where only another
+// package was moved), and the package manager does not say when that failed. So it is a step of its own, after the packages and before anything reads what it sets.
+func TestTheHostIsSettledAfterEveryTransactionAndItsFailureCounts(t *testing.T) {
+	h := newHost(t)
+	if err := h.apply(); err != nil {
+		t.Fatal(err)
+	}
+	if a, b, c := h.idx("dnf upgrade"), h.idx("settle"), h.idx("check"); a < 0 || b < a || c < b {
+		t.Errorf("%v", h.log)
+	}
+	h = newHost(t)
+	h.healthy = []bool{false, true}
+	if err := h.apply(); err == nil {
+		t.Fatal("taken")
+	}
+	n, sync := 0, h.idx("dnf distro-sync")
+	for i, c := range h.log {
+		if c == "settle" && i > sync {
+			n++
+			if i > h.idx("restore-config") {
+				t.Error("settled after the configuration was put back")
+			}
+		}
+	}
+	if sync < 0 || n != 1 {
+		t.Errorf("the way back: %v", h.log)
+	}
+	h = newHost(t)
+	h.fail["settle"] = errors.New("a unit is missing")
+	if err := h.apply(); err == nil || h.resumed != 0 || !h.auditHas("rollback-failed") {
+		t.Errorf("a host that is not settled: %v, resumed %d", err, h.resumed)
+	}
+}
+
+// A medium that lacks a package would become the release to go back to, and a later way back would leave that package at the newer version and call it done.
+func TestAMediumThatLacksAPackageIsRefused(t *testing.T) {
+	for _, n := range Packages {
+		h := newHost(t)
+		v := release("2.1.0-1", "6.1.5-1", "26.3.1.5-1")
+		delete(v, n)
+		h.iso.carry(t, v)
+		if err := h.apply(); err == nil || h.idx("dnf") >= 0 || h.idx("quiesce") >= 0 {
+			t.Errorf("without %s: %v %v", n, err, h.log)
+		}
+	}
+	h := newHost(t)
+	h.iso.carry(t, release("2.0.9-1", "6.1.5-1", "26.3.1.5-1")) // the manifest says 2.1.0
+	if err := h.apply(); err == nil || h.idx("quiesce") >= 0 {
+		t.Errorf("a package of another version than the medium's: %v", err)
+	}
+}
+
+// The package manager does not make what it writes durable. What repairs the host is outside of the packages before they are touched, and goes when the upgrade ended,
+// however it ended; and what was installed is on the disk before anything is built on it.
+func TestTheRescueIsThereFromBeforeThePackagesUntilTheEnd(t *testing.T) {
+	h := newHost(t)
+	if err := h.apply(); err != nil {
+		t.Fatal(err)
+	}
+	if a, b, c, d := h.idx("rescue true"), h.idx("dnf upgrade"), h.idx("sync"), h.idx("settle"); a < 0 || b < a || c < b || d < c || h.rescue {
+		t.Errorf("%v", h.log)
+	}
+	h = newHost(t)
+	h.healthy = []bool{false, true}
+	if err := h.apply(); err == nil || h.rescue {
+		t.Errorf("after the way back: %v %v", err, h.log)
+	}
+	h = newHost(t)
+	h.fail["dnf distro-sync"] = errors.New("no")
+	h.healthy = []bool{false}
+	if err := h.apply(); err == nil || !h.rescue {
+		t.Errorf("a way back that failed is not at its end: %v", h.log)
+	}
+	h = newHost(t)
+	h.fail["rescue"] = errors.New("no room")
+	if err := h.apply(); err == nil || h.idx("dnf") >= 0 || h.resumed != 1 {
+		t.Errorf("without it nothing is installed: %v %v", err, h.log)
+	}
+}
+
+func TestRepairPutsTheKeptPackagesBackOverDamagedFiles(t *testing.T) {
+	h := lostWrites(t)
+	again, err := Repair(h.keys(), h.env())
+	if err != nil || !again || len(h.reinstalled) != len(Packages) || h.idx("sync") < h.idx("reinstall") {
+		t.Fatalf("%v %v %v %v", again, err, h.reinstalled, h.log)
+	}
+	for _, p := range h.reinstalled {
+		if !strings.HasPrefix(p, filepath.Join(h.stage, "previous", "repo")+"/") {
+			t.Errorf("%s is not of the kept release", p)
+		}
+	}
+	// the next boot finds nothing damaged, and the recovery takes the ordinary way back
+	if again, err := Repair(h.keys(), h.env()); err != nil || again {
+		t.Errorf("a second time: %v %v", again, err)
+	}
+	h.healthy = []bool{true}
+	if err := Recover(h.keys(), h.env()); err != nil || h.rescue || h.resumed != 1 {
+		t.Errorf("%v rescue %v resumed %d", err, h.rescue, h.resumed)
+	}
+}
+
+func TestRepairNeverStartsTheHostAgainForNothing(t *testing.T) {
+	h := newHost(t)
+	h.damaged = true
+	if again, err := Repair(h.keys(), h.env()); err != nil || again || h.idx("reinstall") >= 0 {
+		t.Errorf("no upgrade is under way: %v %v", again, err)
+	}
+	for name, set := range map[string]func(h *host){
+		"still damaged":     func(h *host) { h.stillDamaged = true },
+		"not reinstalled":   func(h *host) { h.fail["reinstall"] = errors.New("no") },
+		"cannot be checked": func(h *host) { h.fail["damaged"] = errors.New("no") },
+		"three times before": func(h *host) {
+			j, err := readJournal(h.stage)
+			if err != nil {
+				panic(err)
+			}
+			j.Repairs = maxRepairs
+			if err := writeJournal(h.stage, j); err != nil {
+				panic(err)
+			}
+		},
+		"no kept release": func(h *host) { _ = os.RemoveAll(filepath.Join(h.stage, "previous")) },
+	} {
+		h := lostWrites(t)
+		set(h)
+		if again, err := Repair(h.keys(), h.env()); err == nil || again {
+			t.Errorf("%s: again %v, %v (it would start again and again)", name, again, err)
+		}
+	}
+}
+
+// A service that the new release broke is not running when the way back begins: what has to run is what ran before the packages were touched.
+func TestTheWayBackStartsWhatRanBeforeTheUpgrade(t *testing.T) {
+	check := func(name string, h *host) {
+		t.Helper()
+		if len(h.asked) == 0 {
+			t.Fatalf("%s: nothing was restarted", name)
+		}
+		for _, s := range h.asked {
+			if strings.Join(s.Units, " ") != "osbc-api.service osbc-firewall.service" || strings.Join(s.Helpers, " ") != "osbc-lost.service" {
+				t.Errorf("%s: %+v", name, s)
+			}
+		}
+	}
+	h := newHost(t)
+	h.healthy = []bool{false, true}
+	if err := h.apply(); err == nil || len(h.asked) != 2 || h.idx("running") > h.idx("dnf upgrade") {
+		t.Errorf("%v %v", err, h.log)
+	}
+	check("rollback", h)
+	h = newHost(t)
+	if !h.applyCrashing("dnf upgrade") {
+		t.Fatal("no crash")
+	}
+	h.healthy = []bool{true}
+	if err := Recover(h.keys(), h.env()); err != nil {
+		t.Fatal(err)
+	}
+	check("after a power loss", h)
+	h = newHost(t)
+	h.fail["running"] = errors.New("no systemd")
+	if err := h.apply(); err == nil || h.idx("dnf") >= 0 || h.resumed != 1 {
+		t.Errorf("not known what runs: %v %v", err, h.log)
+	}
+}
+
+// The record of the packages can say the kept release while the files are empty: a transaction then does nothing, and the versions are right.
+func TestTheWayBackNeverTakesCallsOnDamagedFiles(t *testing.T) {
+	h := newHost(t)
+	if !h.applyCrashing("dnf upgrade") {
+		t.Fatal("no crash")
+	}
+	h.damaged, h.healthy = true, []bool{true}
+	if err := Recover(h.keys(), h.env()); err != nil || len(h.reinstalled) != len(Packages) || h.idx("settle") < h.idx("reinstall") {
+		t.Errorf("%v %v", err, h.log)
+	}
+	h = newHost(t)
+	if !h.applyCrashing("dnf upgrade") {
+		t.Fatal("no crash")
+	}
+	h.damaged, h.stillDamaged = true, true
+	if err := Recover(h.keys(), h.env()); err == nil || h.resumed != 0 || h.idx("restart") >= 0 {
+		t.Errorf("%v resumed %d", err, h.resumed)
+	}
+}
+
+func TestEveryRepairIsCountedBeforeItIsMade(t *testing.T) {
+	h := lostWrites(t)
+	env := h.env()
+	env.Reinstall = func([]string) error {
+		if j, err := readJournal(h.stage); err != nil || j.Repairs != 1 || len(j.Services.Units) == 0 {
+			t.Errorf("%+v %v", j, err)
+		}
+		return nil
+	}
+	_, _ = Repair(h.keys(), env)
 }

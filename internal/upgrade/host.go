@@ -17,7 +17,7 @@ import (
 )
 
 // ExecTimeouts is how long a program may run; a program that is not named here may run a minute.
-var ExecTimeouts = map[string]time.Duration{"env": 45 * time.Minute, "osbc-render": 2 * time.Minute, "systemctl": 5 * time.Minute}
+var ExecTimeouts = map[string]time.Duration{"env": 45 * time.Minute, "osbc-apply": 5 * time.Minute, "systemctl": 5 * time.Minute, "rpm": 5 * time.Minute}
 
 // ErrCalls says that the number of calls cannot be known.
 var ErrCalls = errors.New("upgrade: the calls cannot be counted")
@@ -100,7 +100,7 @@ type RunInput func(name string, input []byte, args ...string) ([]byte, error)
 
 // ExecRun is the Run of a real host: it runs only the programs of the list, by the path the list gives, never through a shell, with an environment of its own
 // (no variable of the caller reaches a program), a limit on the time and on the output, and in a process group of its own that is ended whole on a timeout. The
-// package manager is run only as `env SYSTEMD_OFFLINE=1 dnf ...`, and gets exactly that variable. What a program prints to its error output goes to stderr
+// package manager is run only as `env SYSTEMD_OFFLINE=1 dnf ...` (or rpm), and gets exactly that variable. What a program prints to its error output goes to stderr
 // (the journal) as clean, prefixed lines.
 func ExecRun(programs map[string]string, stderr io.Writer) Run {
 	run := ExecRunInput(programs, stderr)
@@ -119,11 +119,10 @@ func ExecRunInput(programs map[string]string, stderr io.Writer) RunInput {
 		}
 		env := []string{"PATH=/usr/sbin:/usr/bin", "LC_ALL=C"}
 		if name == "env" {
-			dnf, ok := programs["dnf"]
-			if !ok || len(args) < 2 || args[0] != "SYSTEMD_OFFLINE=1" || args[1] != "dnf" {
+			if len(args) < 2 || args[0] != "SYSTEMD_OFFLINE=1" || args[1] != "dnf" && args[1] != "rpm" || programs[args[1]] == "" {
 				return nil, errors.New("upgrade: env is run only for the package manager, with SYSTEMD_OFFLINE=1")
 			}
-			prog, args, env = dnf, args[2:], append(env, "SYSTEMD_OFFLINE=1")
+			prog, args, env = programs[args[1]], args[2:], append(env, "SYSTEMD_OFFLINE=1")
 		}
 		limit := ExecTimeouts[name]
 		if limit == 0 {
@@ -148,7 +147,7 @@ func ExecRunInput(programs map[string]string, stderr io.Writer) RunInput {
 			if ctx.Err() != nil {
 				return nil, fmt.Errorf("upgrade: %s did not end in time", shorten(name))
 			}
-			return nil, fmt.Errorf("upgrade: %s failed: %w", shorten(name), err)
+			return out.b, fmt.Errorf("upgrade: %s failed: %w", shorten(name), err) // with what it said: a check that finds something fails
 		}
 		if out.over {
 			return nil, fmt.Errorf("upgrade: %s printed too much", shorten(name))

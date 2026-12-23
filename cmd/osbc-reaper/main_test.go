@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tftsr-llc/tftsr-osbc/internal/imagesteps"
 	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
@@ -149,7 +150,10 @@ func TestTheShippedUnitsRunItAsAUserOfItsOwnWithNothingButTheLoopback(t *testing
 	if timer := read("packaging/sbc/osbc-reaper.timer"); !strings.Contains(timer, "\nOnUnitActiveSec=60s\n") || !strings.Contains(timer, "\nUnit=osbc-reaper.service\n") {
 		t.Errorf("the timer:\n%s", timer)
 	}
-	cf := read("packaging/sbc/Containerfile")
+	cf, err := imagesteps.Text("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, want := range []string{"osbc-reaper.service", "osbc-reaper.timer", "useradd --system --uid 252", "/usr/sbin/osbc-reaper"} {
 		if !strings.Contains(cf, want) {
 			t.Errorf("the image lacks %q", want)

@@ -6,6 +6,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/imagesteps"
 )
 
 // The session database of the media relay (docs/HA-REPLICATION.md) belongs to a pair only and holds sessions of emergency calls: its unit starts only when the HA
@@ -61,7 +63,7 @@ func TestTheSessionDatabaseUnitIsAPairsAndIsHardened(t *testing.T) {
 			t.Errorf("the drop-in has %q", bad)
 		}
 	}
-	c, err := os.ReadFile("../../packaging/sbc/Containerfile")
+	c, err := imagesteps.Text("../..")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,8 +113,11 @@ func TestTheInstallerCanGetThePasswordAndGiveTheRelaysFileToItsGroupWithoutAnyCa
 			t.Errorf("osbc-ha-password.service lacks %q", strings.TrimSpace(want))
 		}
 	}
-	cf := read("Containerfile")
-	if strings.Count(cf, "osbc-ha-password.service") < 3 {
-		t.Error("the Containerfile does not install, own and set the mode of osbc-ha-password.service")
+	cf, err := imagesteps.Text("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(cf, "RUN chmod 0644 /usr/lib/systemd/system/osbc-ha-password.service\n") {
+		t.Error("the image does not have osbc-ha-password.service")
 	}
 }

@@ -39,7 +39,7 @@ const (
 // programs are the only programs this tool runs, by absolute path: nothing is found through PATH.
 var programs = map[string]string{
 	"rpm": "/usr/bin/rpm", "env": "/usr/bin/env", "dnf": "/usr/bin/dnf", "systemctl": "/usr/bin/systemctl",
-	"kamcmd": "/usr/sbin/kamcmd", "kamailio": "/usr/sbin/kamailio", "osbc-render": "/usr/sbin/osbc-render",
+	"kamcmd": "/usr/sbin/kamcmd", "kamailio": "/usr/sbin/kamailio", "osbc-apply": "/usr/sbin/osbc-apply", "osbc-settle": "/usr/libexec/osbc-settle",
 }
 
 // host is what this run knows of the host.
@@ -77,7 +77,7 @@ func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, thisHost())) }
 
 func run(args []string, stdout, stderr io.Writer, h host) int {
 	usage := func() int {
-		_, _ = fmt.Fprintln(stderr, "usage: osbc-upgrade verify -iso DIR [-keys DIR] | apply -iso DIR [-keys DIR] [-state-dir DIR] [-drain-wait 10m] [-drop-calls] | recover [-keys DIR] [-state-dir DIR]")
+		_, _ = fmt.Fprintln(stderr, "usage: osbc-upgrade verify -iso DIR [-keys DIR] | apply -iso DIR [-keys DIR] [-state-dir DIR] [-drain-wait 10m] [-drop-calls] | recover [-keys DIR] [-state-dir DIR] | repair [-keys DIR] [-state-dir DIR]")
 		return 2
 	}
 	if len(args) == 0 {
@@ -98,16 +98,16 @@ func run(args []string, stdout, stderr io.Writer, h host) int {
 		fs.StringVar(&stateDir, "state-dir", DefaultStateDir, "the state folder")
 		fs.DurationVar(&wait, "drain-wait", 10*time.Minute, "how long to wait for calls to end")
 		fs.BoolVar(&drop, "drop-calls", false, "end the calls that are left when the wait is over (without it the upgrade stops)")
-	case "recover":
+	case "recover", "repair":
 		fs.StringVar(&stateDir, "state-dir", DefaultStateDir, "the state folder")
 	default:
 		return usage()
 	}
-	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || (verb != "recover" && iso == "") || wait < 0 || wait > maxDrainWait {
+	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || (verb != "recover" && verb != "repair" && iso == "") || wait < 0 || wait > maxDrainWait {
 		return usage()
 	}
 	keyDir = *keys
-	if (verb == "apply" || verb == "recover") && h.euid != 0 {
+	if verb != "verify" && h.euid != 0 {
 		_, _ = fmt.Fprintln(stderr, "osbc-upgrade:", verb, "is run as root")
 		return 1
 	}
@@ -115,7 +115,8 @@ func run(args []string, stdout, stderr io.Writer, h host) int {
 	for _, p := range problems {
 		_, _ = fmt.Fprintln(stderr, "osbc-upgrade:", p)
 	}
-	if len(trusted) == 0 {
+	// the kept release is known by what it was accepted with, also when no key is left: a host that has to come back is not kept from it
+	if len(trusted) == 0 && verb != "repair" && verb != "recover" {
 		_, _ = fmt.Fprintln(stderr, "osbc-upgrade: no key this host trusts was found: nothing can be verified")
 		return 1
 	}
@@ -127,6 +128,22 @@ func run(args []string, stdout, stderr io.Writer, h host) int {
 			return 1
 		}
 		_, _ = fmt.Fprintln(stdout, "the upgrade is done and the node takes calls again")
+		return 0
+	case "repair": // run by the unit that Rescue puts in place, at the boot after a power loss
+		goOnAlone()
+		env := h.newEnv(stateDir, 0, false)
+		again, err := upgrade.Repair(trusted, env)
+		if err != nil {
+			markDamaged("/")
+		}
+		if err == nil && again {
+			_, _ = fmt.Fprintln(stdout, "the packages are repaired, the host starts again")
+			_, err = env.Run("systemctl", "--no-block", "reboot")
+		}
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, "osbc-upgrade:", err)
+			return 1
+		}
 		return 0
 	case "recover":
 		goOnAlone()
