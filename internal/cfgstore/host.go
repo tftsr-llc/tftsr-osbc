@@ -72,6 +72,16 @@ func (s *Store) RevertNow() error {
 	return s.RevertError()
 }
 
+// ReadUnfinished says whether a change was started and is not recorded, read beside the service that owns the store: the services of the host may run it, and the management
+// service puts them back on what is recorded (Tick).
+func ReadUnfinished(dir string) (bool, error) {
+	s := &Store{dir: dir}
+	if err := s.load(); err != nil {
+		return false, err
+	}
+	return s.st.Intent != nil, nil
+}
+
 // ReadPending is the commit that waits for its confirmation, read beside the service that owns the store (nil: none).
 func ReadPending(dir string) (*Pending, error) {
 	s := &Store{dir: dir}

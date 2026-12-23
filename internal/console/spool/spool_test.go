@@ -118,6 +118,8 @@ func TestWhatTheWebInterfaceSaysOfAChangeThatWaits(t *testing.T) {
 		`{"format":2,"conf":"x"}`: "not finished",
 		`{`:                       "not finished",
 		``:                        "not finished",
+		`{"format":3,"conf":"x","made":8,"deadline":"2026-12-23T10:09:00Z"}`: "not finished",
+		`{"format":2,"made":8,"deadline":"2026-12-23T10:09:00Z"}`:            "not finished",
 	} {
 		if err := os.WriteFile(p, []byte(doc), 0o600); err != nil {
 			t.Fatal(err)
@@ -125,5 +127,42 @@ func TestWhatTheWebInterfaceSaysOfAChangeThatWaits(t *testing.T) {
 		if s := Waits(p); !strings.Contains(s, want) {
 			t.Errorf("%s: %s", doc, s)
 		}
+	}
+}
+
+func TestWhatTheWebInterfaceMayDoWhileAChangeIsNotFinished(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "waits.json")
+	if s := TakingBack(p) + BeforeUpgrade(p); s != "" {
+		t.Error("there is none:", s)
+	}
+	for _, c := range []struct {
+		doc              string
+		confirm, upgrade bool
+	}{
+		{`{"format":2,"conf":"x","made":8,"deadline":"2026-12-23T10:09:00Z"}`, true, false},
+		{`{"format":2,"conf":"x"}`, false, false}, // it was cut off, and goes back
+		{`{"format":2,"conf":"x","made":8,"undo":true,"deadline":"2026-12-23T10:09:00Z"}`, false, false},
+		{`{"format":2,"conf":"x","made":8,"undo":true,"gave_up":true,"deadline":"2026-12-23T10:09:00Z"}`, false, true},
+		{`{"format":2,"conf":"x","undo":true,"gave_up":true}`, false, true},
+		{`{"format":3,"conf":"x","made":8,"gave_up":true,"deadline":"2026-12-23T10:09:00Z"}`, false, false},
+		{`{"format":2,"made":8,"gave_up":true,"deadline":"2026-12-23T10:09:00Z"}`, false, false},
+		{`{`, false, false},
+		{``, false, false},
+	} {
+		if err := os.WriteFile(p, []byte(c.doc), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if s := TakingBack(p); (s == "") != c.confirm {
+			t.Errorf("confirm, %s: %q", c.doc, s)
+		}
+		if s := BeforeUpgrade(p); (s == "") != c.upgrade {
+			t.Errorf("upgrade, %s: %q", c.doc, s)
+		}
+	}
+	if err := errors.Join(os.Remove(p), os.Mkdir(p, 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	if TakingBack(p) == "" || BeforeUpgrade(p) == "" {
+		t.Error("what cannot be read is no change that only waits")
 	}
 }

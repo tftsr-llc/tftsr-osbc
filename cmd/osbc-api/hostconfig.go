@@ -174,6 +174,8 @@ type hostState struct {
 	By        string    `json:"by"`                 // who made the version in force
 	Reverted  []int     `json:"reverted,omitempty"` // the versions that nobody confirmed, and that were taken back
 	Files     []string  `json:"files,omitempty"`    // under /etc/osbc/tls that it names
+	// Unfinished is a change that was started and is not recorded: the services may run it until the management service puts them back on the version in force
+	Unfinished bool `json:"unfinished,omitempty"`
 }
 
 var tlsNamed = regexp.MustCompile(`"(/etc/osbc/tls/[^"\\]+)"`)
@@ -191,7 +193,11 @@ func (h hostConfig) printState() error {
 		return err
 	}
 	last := vs[len(vs)-1]
-	st := hostState{Version: last.N, By: last.Actor, Reverted: cfgstore.Reverted(vs), Digest: cfgstore.Digest(*run)}
+	left, err := cfgstore.ReadUnfinished(h.dir)
+	if err != nil {
+		return err
+	}
+	st := hostState{Unfinished: left, Version: last.N, By: last.Actor, Reverted: cfgstore.Reverted(vs), Digest: cfgstore.Digest(*run)}
 	b, err := json.Marshal(run)
 	if err != nil {
 		return err

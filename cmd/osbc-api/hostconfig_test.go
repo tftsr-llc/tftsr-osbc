@@ -523,3 +523,43 @@ func TestTheStateNamesTheCertificatesOfTheConfiguration(t *testing.T) {
 		t.Error(l)
 	}
 }
+
+// noAnswer is what an applier says that did its work, and whose answer did not come.
+type noAnswer struct{}
+
+func (noAnswer) Error() string   { return "no answer" }
+func (noAnswer) Uncertain() bool { return true }
+
+func TestTheStateSaysThatAChangeIsNotFinished(t *testing.T) {
+	run, d, ap := hostConfigDir(t)
+	seed(t, d, ap)
+	state := func() (st hostState) {
+		if _, s := run("", "state"); json.Unmarshal([]byte(s), &st) != nil {
+			t.Fatal(s)
+		}
+		return st
+	}
+	if st := state(); st.Unfinished || st.Version == 0 {
+		t.Errorf("%+v", st)
+	}
+	was := state().Version
+	ap.err = noAnswer{}
+	if n, s := run("", "web-allow", "-sources", "10.9.0.0/16"); n == 0 {
+		t.Fatal(s)
+	}
+	if st := state(); !st.Unfinished || st.Version != was || st.Pending {
+		t.Errorf("%+v", st)
+	}
+	ap.err = nil
+	cs, err := cfgstore.Open(filepath.Join(d, "config"), ap) // what the management service does at its start
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs.Tick()
+	if err := cs.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if st := state(); st.Unfinished {
+		t.Errorf("%+v", st)
+	}
+}

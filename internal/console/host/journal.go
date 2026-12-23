@@ -20,6 +20,7 @@ import (
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/console"
 	"github.com/tftsr-llc/tftsr-osbc/internal/console/spool"
+	"github.com/tftsr-llc/tftsr-osbc/internal/freeze"
 	"github.com/tftsr-llc/tftsr-osbc/internal/maint"
 	"github.com/tftsr-llc/tftsr-osbc/internal/render"
 	"github.com/tftsr-llc/tftsr-osbc/internal/tlspair"
@@ -38,8 +39,6 @@ const (
 	early = time.Minute
 	// maxTries is how often the timer tries to take a change back before it raises the alarm config.takeback.failed. Then it goes on once an hour: a try stops the web interface.
 	maxTries = 5
-	// journalFormat is the number of this format. Another one is not guessed at.
-	journalFormat = 2
 )
 
 type journal struct {
@@ -87,14 +86,14 @@ func (e *Env) journal() (w journal, there bool, err error) {
 	if errors.Is(err, os.ErrNotExist) {
 		return w, false, nil
 	}
-	if err != nil || json.Unmarshal(b, &w) != nil || w.Format != journalFormat || w.Conf == "" {
+	if err != nil || json.Unmarshal(b, &w) != nil || w.Format != spool.WaitFormat || w.Conf == "" {
 		return journal{}, true, errDamaged
 	}
 	return w, true, nil
 }
 
 func (e *Env) keepJournal(w journal) error {
-	w.Format = journalFormat
+	w.Format = spool.WaitFormat
 	b, err := json.Marshal(w)
 	if err == nil {
 		err = e.writeFile(waitFile, b, 0o644, "") // no secret is in it, and the web interface reads what waits
@@ -374,6 +373,9 @@ func (e *Env) newTLSBack(ctx context.Context, w journal) error {
 	if err != nil {
 		return err
 	}
+	if st.Unfinished {
+		return errUnfinished
+	}
 	var errs []error
 	for _, f := range files {
 		if !slices.Contains(st.Files, f.Path) {
@@ -392,6 +394,10 @@ func filesError(errs []error) error {
 }
 
 var errFiles = errors.New("earlier files could not be put back")
+
+// errUnfinished is a commit that osbc-apply may have made, and that is not recorded. The signalling service may have its profile, and starts with the files that this one names: they
+// stay, and so does the journal, until the management service has put the recorded configuration in force again. It does that by itself while it runs.
+var errUnfinished = errors.New("an earlier commit did not come to its end: the management service puts the configuration in force again, which takes a minute or two. Then try again. show status says how far it is")
 
 // changed are the files of the folder that are not as they were.
 func (e *Env) changed(w journal, dir string) (l []wasFile) {
@@ -473,6 +479,13 @@ func (j *job) takeBack(ctx context.Context, w journal) (conf string, was fate, e
 	}
 	switch {
 	case err != nil:
+	case st.Unfinished:
+		if err = errUnfinished; !w.Loaded && slices.ContainsFunc(w.Files, wasFile.tls) {
+			w.Loaded = true // the certificates of the change may be in use
+			if kerr := j.keepJournal(w); kerr != nil {
+				j.say("%v", kerr)
+			}
+		}
 	case was == waiting:
 		err = j.goBack(ctx, st, "back")
 	case was == stays && w.Version != st.Version:
@@ -485,7 +498,7 @@ func (j *job) takeBack(ctx context.Context, w journal) (conf string, was fate, e
 			}
 		}
 	}
-	if err != nil && !errors.Is(err, errFiles) { // the command may have done its work and failed after it
+	if err != nil && !errors.Is(err, errFiles) && !errors.Is(err, errUnfinished) { // the command may have done its work and failed after it
 		if now, serr := j.confState(ctx); serr == nil && (was == waiting || was == stays) && now.Version != st.Version && !now.Pending {
 			err = nil
 		} else {
@@ -674,11 +687,24 @@ func (j *job) end(ctx context.Context, w journal) error {
 	return err
 }
 
-// settled ends what an earlier change left, before anything new is changed. While one waits for its confirmation nothing else is changed: it would be lost with it. repairs is for a
-// change of the configuration: it may run after one that could not be taken back, which left is then.
-func (j *job) settled(ctx context.Context, repairs bool) (left *journal, err error) {
+// notEnded goes with a command that does not touch what is left of the change.
+const notEnded = "An earlier change could not be taken back: show status says what is not as before. This command runs all the same."
+
+// ready ends what an earlier change left, before anything new is changed. While one waits for its confirmation nothing else is changed: it would be lost with it. After one that
+// could not be taken back the action says what it does: see its fields apart, upgrades and repairs. left is that change for one that repairs.
+func (j *job) ready(ctx context.Context, act action) (left *journal, err error) {
+	if act.lock != lockChange || act.during {
+		return nil, nil
+	}
 	w, there, err := j.journal()
-	if !there || err != nil {
+	if !there {
+		return nil, nil
+	}
+	if act.apart && err != nil || (act.apart || act.upgrades) && err == nil && w.GaveUp {
+		j.say(notEnded)
+		return nil, nil //nolint:nilerr // the damage is told by the alarm and by show status
+	}
+	if err != nil {
 		return nil, err
 	}
 	if w.Made != 0 && !w.Undo && w.Boot == j.bootID() {
@@ -695,7 +721,13 @@ func (j *job) settled(ctx context.Context, repairs bool) (left *journal, err err
 	if _, there, _ := j.journal(); err == nil || !there {
 		return nil, nil
 	}
-	if len(j.filesLeft(w, false)) != 0 || !repairs {
+	switch {
+	case act.apart:
+		j.say(notEnded)
+		return nil, nil
+	case act.upgrades:
+		return nil, errors.Join(errors.New("an earlier change is not taken back yet: nothing was changed. The SBC tries it for about half an hour, and then this command runs all the same. See show status"), err)
+	case len(j.filesLeft(w, false)) != 0 || !act.repairs:
 		return nil, errors.Join(errors.New("an earlier change could not be taken back: nothing was changed. See show status"), err)
 	}
 	j.say("%v", err)
@@ -742,6 +774,8 @@ func (e *Env) giveUp(ctx context.Context, w *journal) error {
 		switch {
 		case err != nil:
 			conf, back = "Which configuration is in force cannot be read.", false
+		case st.Unfinished:
+			conf, back = "NOT BACK: a commit did not come to its end, so the signalling service may still have the configuration of the change. The management service puts the recorded one in force again, when it can: show logs api.", false
 		case f == waiting || f == stays:
 			conf, back = fmt.Sprintf("NOT BACK: the configuration of the change, version %d, is still in force.", st.Version), false
 			if slices.ContainsFunc(w.Files, wasFile.tls) {
@@ -813,7 +847,10 @@ func (e *Env) Waits(ctx context.Context, out io.Writer) error {
 			"Use network revert: it puts the earlier files back, and takes back a configuration that waits.", "Then look at config versions.")
 	}
 	again := w.Again
-	if w.GaveUp {
+	if w.GaveUp && freeze.FileThere(e.path(freeze.File)) { // the files stay with the configuration in force, which the upgrade checks and starts
+		return nil
+	}
+	if w.Undo {
 		if st, err := e.confState(ctx); err == nil && w.Version != 0 && w.fate(st) == another { // somebody made another configuration: nothing is stopped for this end
 			again = time.Time{}
 		}
@@ -1000,6 +1037,9 @@ func (j *job) salvage(ctx context.Context) error {
 	conf := string(b)
 	if err := j.stopAPI(ctx, j.out); err != nil {
 		return err
+	}
+	if st, err := j.confState(ctx); err == nil && st.Unfinished { // it ends while the management service runs
+		return j.startAgain(ctx, conf, errUnfinished)
 	}
 	var w journal // of the files that have an earlier one
 	for _, p := range j.restsIn() {

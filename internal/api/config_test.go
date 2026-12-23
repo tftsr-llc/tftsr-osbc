@@ -67,6 +67,35 @@ func newConfigHarness(t *testing.T) (*harness, *cfgstore.Store, *recordingApplie
 	return h, cs, ra
 }
 
+// The console rolls back what it is taking back, whatever the web interface says of it meanwhile.
+func TestAChangeThatTheConsoleTakesBackIsNotConfirmed(t *testing.T) {
+	cs, err := cfgstore.Open(filepath.Join(t.TempDir(), "config"), &recordingApplier{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	why := "a change of the console is being taken back"
+	h := newHarness(t, ConfigRoutes(cs, func() string { return why })...)
+	cs.SetClock(h.clk.now)
+	admin, op := h.login("alice"), h.login("oscar")
+	h.putCandidate(op, 0, 5060)
+	h.do("POST", "/v1/config/commit", admin, CommitRequest{Revision: 1})
+	h.putCandidate(op, 1, 5061)
+	if r := h.do("POST", "/v1/config/commit", admin, CommitRequest{Revision: 2, ConfirmSeconds: 60}); r.status != 200 {
+		t.Fatalf("%d %s", r.status, r.body)
+	}
+	if r := h.do("POST", "/v1/config/confirm", admin, nil); r.status != 409 || r.errCode(t) != "console_change_waits" || !strings.Contains(string(r.body), why) {
+		t.Errorf("%d %s", r.status, r.body)
+	}
+	if _, waits := cs.Pending(); !waits {
+		t.Error("it was confirmed")
+	}
+	why = ""
+	if r := h.do("POST", "/v1/config/confirm", admin, nil); r.status != 204 {
+		t.Errorf("%d %s", r.status, r.body)
+	}
+}
+
 func (h *harness) putCandidate(tok string, rev, port int) resp {
 	return h.do("PUT", "/v1/config/candidate", tok, CandidateRequest{Revision: rev, Config: testCfg(port)})
 }

@@ -187,3 +187,24 @@ func TestTheActiveNodeOfAPairIsNotUpgradedFromTheWeb(t *testing.T) {
 		t.Errorf("verify on the active node: %d %s", r.status, r.body)
 	}
 }
+
+// An upgrade in the middle of a change of the console would meet the files of one configuration and the document of another.
+func TestNoUpgradeWhileAChangeOfTheConsoleIsNotFinished(t *testing.T) {
+	dir, why := t.TempDir(), "a change made in the console waits"
+	h := newHarnessWith(t, func(d *Deps) {
+		d.Upgrade, d.UpgradeWaits = &upgradeweb.Stager{Dir: dir, MaxSize: 1 << 20}, func() string { return why }
+	})
+	tok := h.login("alice")
+	sha := stageImage(t, h, tok, []byte("image"))
+	ask := map[string]any{"sha256": sha, "confirm": "UPGRADE THIS NODE"}
+	if r := h.do("POST", "/v1/upgrade/apply", tok, ask); r.status != 409 || r.errCode(t) != "console_change_waits" || !strings.Contains(string(r.body), why) {
+		t.Errorf("%d %s", r.status, r.body)
+	}
+	if _, err := os.Stat(filepath.Join(dir, upgradeweb.RequestFile)); err == nil {
+		t.Fatal("the helper was asked")
+	}
+	why = ""
+	if r := h.do("POST", "/v1/upgrade/apply", tok, ask); r.status != 200 {
+		t.Errorf("%d %s", r.status, r.body)
+	}
+}

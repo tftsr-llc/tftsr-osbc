@@ -48,6 +48,8 @@ type confState struct {
 	By        string    `json:"by"`
 	Reverted  []int     `json:"reverted"`
 	Files     []string  `json:"files"` // under /etc/osbc/tls that it names
+	// Unfinished is a change that was started and is not recorded: the signalling service may have its profile, until the management service puts this version in force again
+	Unfinished bool `json:"unfinished"`
 }
 
 func (e *Env) confState(ctx context.Context) (confState, error) {
@@ -219,6 +221,9 @@ func (j *job) configChange(ctx context.Context, c change) error {
 	}
 	if old.Pending {
 		return errors.New("a change of the web interface waits for its confirmation: confirm it there, or take it back with network revert, first")
+	}
+	if old.Unfinished {
+		return errUnfinished
 	}
 	conf, w := string(b), journal{Conf: string(b), Version: old.Version, Prior: j.left}
 	worked := j.answers(ctx, conf) == nil

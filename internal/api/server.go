@@ -241,6 +241,8 @@ type Deps struct {
 	NotTakenBack func() []string
 	// ConsoleWaits, when set, says which change of the console has not come to its end ("": none). Its earlier files may go back, so nobody else changes them meanwhile.
 	ConsoleWaits func() string
+	// UpgradeWaits, when set, says which change of the console has to end before this node is upgraded ("": none, or one that could not be taken back).
+	UpgradeWaits func() string
 	// ServedCert is the certificate, with its chain, that the service serves until it is started again: the alarms tls.cert.web.* follow its end.
 	ServedCert tls.Certificate
 	// DiskPaths are the directories whose filesystems are watched for being full (the state directory, the log directory): see diskalarm.go.

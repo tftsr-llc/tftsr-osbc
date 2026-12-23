@@ -110,6 +110,9 @@ type action struct {
 	first bool
 	// during is an action that may run while a change waits for its confirmation, and repairs one that may run after a change that could not be taken back.
 	during, repairs bool
+	// apart is an action that has nothing to do with the files of a change: one that could not be taken back does not hold it up, nor does a damaged journal. upgrades is one that
+	// brings another release, which may be what the way back needs: it runs once the change was given up.
+	apart, upgrades bool
 	// takes says that it hands out data of callers or a secret without changing the SBC: it needs its record like a change.
 	takes bool
 	// plain is a document that is taken as it is: a line of it with *** in the place of a value would be another document.
@@ -419,11 +422,7 @@ func (e *Env) answer(ctx context.Context, gone <-chan struct{}, q console.Reques
 		ctx = context.WithoutCancel(ctx) // an upgrade or a commit goes on to its end when the login is lost
 	}
 	j := &job{Env: e, args: call.Args, secret: q.Secret, paste: q.Paste, who: w, source: source, out: out}
-	err = nil
-	if act.lock == lockChange && !act.during {
-		j.left, err = j.settled(ctx, act.repairs)
-	}
-	if err == nil {
+	if j.left, err = j.ready(ctx, act); err == nil {
 		err = act.do(ctx, j)
 	}
 	code := exitOK

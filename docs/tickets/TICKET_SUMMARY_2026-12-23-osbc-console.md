@@ -104,6 +104,11 @@ Commands of branches that merge later have their place in the table: `ha takeove
   - After five tries `config.takeback.failed` is raised, and the console tries again each hour. The journal stays until the change is back or another configuration is committed.
   - A take-back that began is in the journal: nobody can confirm the change after that. The way back waits 11 seconds and tries once more when the helper refuses.
   - The end of a journal is on the disk before the earlier files go. What a cut left (`.was-*`, half-written files) is removed at the next change and at each start. `certificate install` uses the journal.
+- **After the last look**:
+  - The web interface cannot confirm a change whose way back has begun, or whose journal is damaged (409 `console_change_waits`), and starts no upgrade while a change of the console waits or is being taken back.
+  - After a change that was given up the console refuses only what has files that the change can have too. The table is in docs/CONSOLE.md; a test has every command of the console in it, and fails for a new one that is not.
+  - An upgrade is possible after the five tries. It touches neither the journal nor the files under `/etc/osbc/tls`, on its way and on its way back; the hourly try waits for its end.
+  - A commit whose outcome is not known (the intent in the store) is in `osbc-api config state` as `unfinished`. The certificates and the journal stay until the management service has put the recorded configuration in force again.
 - **New alarms of this branch**, for the MIB of the SNMP module (none has a key beside its id):
 
   | Id | Severity | Raised while |
@@ -194,5 +199,7 @@ From the second look at the network and the configuration (on a real system):
 9. `backup restore` of other certificates beside the same configuration during a call: the call goes on, a new TLS connection has the new certificate; with a key that does not match, everything is as before.
 10. A damaged certificate, the signalling service down, `backup restore` with the good one: the service runs, and the console says that it was started.
 11. During a restore that waits: an upload of a certificate in the web interface and `license install` are refused, with the time.
+12. osbc-apply made to fail (test SBC only), `backup restore` over SSH, no confirmation, until `config.takeback.failed` is up: `backup create save`, `user reset` and `config export usb` work; an upgrade to a good release goes through, once from the console and once from the page, and once with a forced way back. The signalling service runs each time, and the next hourly try takes the change back.
+13. The power cut while osbc-apply works on a restore: the signalling service runs after the start, and some minutes later everything is as before.
 
 Also new: a change of the address over SSH, confirmed from a new login and not confirmed (back after nine minutes, and at once when the SBC restarts in between); removal of a key of osbcadmin on the page, the last one too; download of a capture and a backup in a browser during calls; restore of a backup from an attached ISO on a virtual machine.

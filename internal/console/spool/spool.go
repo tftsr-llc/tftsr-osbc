@@ -175,25 +175,64 @@ const (
 // WaitFile is the journal of a change of the console that has not come to its end. The console writes it and is the only one that reads all of it.
 const WaitFile = "/var/lib/osbc-console/waits.json"
 
-// Waits says for the web interface what a change of the console is waiting for ("": there is none). What cannot be read is a change that has not come to its end.
-func Waits(path string) string {
+// WaitFormat is the number of its format. Another one is not guessed at.
+const WaitFormat = 2
+
+type waiting struct {
+	Format   int       `json:"format"`
+	Conf     string    `json:"conf"`
+	Made     int       `json:"made"`
+	Undo     bool      `json:"undo"`
+	GaveUp   bool      `json:"gave_up"`
+	Deadline time.Time `json:"deadline"`
+}
+
+// readWaiting reads the journal: there says that there is one, and good that it can be read.
+func readWaiting(path string) (w waiting, there, good bool) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // the path of the file of the console
 	if errors.Is(err, os.ErrNotExist) {
+		return w, false, false
+	}
+	if err != nil {
+		return w, true, false
+	}
+	defer func() { _ = f.Close() }()
+	err = json.NewDecoder(io.LimitReader(f, 1<<20)).Decode(&w)
+	return w, true, err == nil && w.Format == WaitFormat && w.Conf != ""
+}
+
+const (
+	notFinished = "a change made in the console of the SBC is not finished, or is being taken back: show status in the console says how far it is"
+	waitsUntil  = "a change made in the console of the SBC waits for config confirm there until %s, and is taken back without it"
+)
+
+// Waits says for the web interface what a change of the console is waiting for ("": there is none). What cannot be read is a change that has not come to its end.
+func Waits(path string) string {
+	w, there, good := readWaiting(path)
+	switch {
+	case !there:
+		return ""
+	case !good || w.Made == 0 || w.Undo || w.Deadline.IsZero():
+		return notFinished
+	}
+	return fmt.Sprintf(waitsUntil, w.Deadline.UTC().Format("15:04 UTC"))
+}
+
+// TakingBack says that the configuration of a change of the console goes back whatever happens ("": there is no such change, or it only waits): it is not confirmed any more.
+func TakingBack(path string) string {
+	if w, there, good := readWaiting(path); there && (!good || w.Undo || w.Made == 0) {
+		return notFinished
+	}
+	return ""
+}
+
+// BeforeUpgrade says which change of the console has to end before the SBC is upgraded ("": none). One that could not be taken back does not hold an upgrade up: the files are
+// those of the configuration in force then, and the other release may be what it needs.
+func BeforeUpgrade(path string) string {
+	if w, there, good := readWaiting(path); there && good && w.GaveUp {
 		return ""
 	}
-	var w struct {
-		Made     int       `json:"made"`
-		Undo     bool      `json:"undo"`
-		Deadline time.Time `json:"deadline"`
-	}
-	if err == nil {
-		defer func() { _ = f.Close() }()
-		err = json.NewDecoder(io.LimitReader(f, 1<<20)).Decode(&w)
-	}
-	if err != nil || w.Made == 0 || w.Undo || w.Deadline.IsZero() {
-		return "a change made in the console of the SBC is not finished, or is being taken back: show status in the console says how far it is"
-	}
-	return "a change made in the console of the SBC waits for config confirm there until " + w.Deadline.UTC().Format("15:04 UTC") + ", and is taken back without it"
+	return Waits(path)
 }
 
 // ReadTrouble reads the reasons. A file that is there and says nothing is one too.

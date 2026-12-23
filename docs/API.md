@@ -227,7 +227,7 @@ gives each role exactly the permissions it names, and the document and the table
 | `GET /v1/config/freeze` | `config.read` | whether an upgrade freezes the configuration, why, and until when that is lifted; see [UPGRADE.md](UPGRADE.md) |
 | `POST /v1/config/freeze/lift` | `upgrade.manage` (admin) | lift it for an hour: `{"confirm": "CHANGE DURING UPGRADE"}`; 409 `not_frozen`, 422 `invalid`; audited. While frozen, a change answers 409 `frozen` |
 | `PUT /v1/config/candidate`, `DELETE /v1/config/candidate`, `POST /v1/config/import` | `config.edit` | an import only loads the candidate |
-| `POST /v1/config/commit`, `POST /v1/config/confirm`, `POST /v1/config/rollback` | `config.commit` | |
+| `POST /v1/config/commit`, `POST /v1/config/confirm`, `POST /v1/config/rollback` | `config.commit` | `confirm` answers 409 `console_change_waits` when the [console](CONSOLE.md) of the SBC is taking a change of its own back |
 
 Every call that changes something is refused with 503 while the audit log cannot take a record (nothing is changed that cannot be
 recorded), and answers 500 `audit_failed` if the record cannot be written after the change. **What is recorded, and what is bounded.** A successful login and every change that was carried out are always recorded. Refusals and

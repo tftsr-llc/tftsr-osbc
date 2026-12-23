@@ -57,11 +57,11 @@ func init() {
 		"maintenance resume":  {do: tool("osbc-maint", "resume"), first: true},
 
 		"upgrade status":        {do: upgradeStatus},
-		"upgrade verify usb":    {do: upgradeUSB("verify"), lock: lockChange},
-		"upgrade apply usb":     {do: upgradeUSB("apply"), lock: lockChange},
-		"upgrade verify upload": {do: upgradeUpload("verify"), lock: lockChange},
-		"upgrade apply upload":  {do: upgradeUpload("apply"), lock: lockChange},
-		"upgrade recover":       {do: long("osbc-upgrade", "recover"), lock: lockChange, first: true},
+		"upgrade verify usb":    {do: upgradeUSB("verify"), lock: lockChange, apart: true},
+		"upgrade apply usb":     {do: upgradeUSB("apply"), lock: lockChange, upgrades: true},
+		"upgrade verify upload": {do: upgradeUpload("verify"), lock: lockChange, apart: true},
+		"upgrade apply upload":  {do: upgradeUpload("apply"), lock: lockChange, upgrades: true},
+		"upgrade recover":       {do: long("osbc-upgrade", "recover"), lock: lockChange, apart: true, first: true},
 
 		"license show":          {do: tool("osbc-license", "show")},
 		"license host-id":       {do: tool("osbc-license", "host-id")},
@@ -84,18 +84,18 @@ func init() {
 		"certificate install paste": {do: certPaste, lock: lockChange},
 		"certificate install usb":   {do: certUSB, lock: lockChange},
 
-		"user list":  {do: userList, lock: lockChange},
-		"user reset": {do: userReset, lock: lockChange},
+		"user list":  {do: userList, lock: lockChange, apart: true},
+		"user reset": {do: userReset, lock: lockChange, apart: true},
 
 		"config versions":      {do: configRead("versions")},
 		"config export screen": {do: configRead("export"), plain: true},
-		"config export usb":    {do: configExportUSB, lock: lockChange},
+		"config export usb":    {do: configExportUSB, lock: lockChange, apart: true},
 		"config import paste":  {do: configImportPaste, lock: lockChange, repairs: true},
 		"config import usb":    {do: configImportUSB, lock: lockChange, repairs: true},
 		"config confirm":       {do: configConfirm, lock: lockChange, first: true, during: true},
 		"config rollback":      {do: configRollback, lock: lockChange, first: true, repairs: true},
 
-		"backup create":  {do: backupCreate, lock: lockChange},
+		"backup create":  {do: backupCreate, lock: lockChange, apart: true},
 		"backup restore": {do: backupRestore, lock: lockChange},
 
 		"network revert":      {do: networkRevert, lock: lockChange, first: true, during: true},
@@ -112,7 +112,7 @@ func init() {
 		"net scan":            {do: netTool("scan"), lock: lockNet},
 		"net capture":         {do: capture, lock: lockTap, takes: true},
 		"net capture-list":    {do: captureList},
-		"net capture-export":  {do: captureExport, lock: lockChange},
+		"net capture-export":  {do: captureExport, lock: lockChange, apart: true},
 		"net capture-delete":  {do: captureDelete, takes: true},
 
 		"time show": {do: timeShow},
@@ -137,9 +137,9 @@ func init() {
 		"logship install usb": {do: logshipInstall, lock: lockChange},
 		"logship off":         {do: logshipOff, lock: lockChange},
 
-		"support bundle": {do: supportBundle, lock: lockChange},
+		"support bundle": {do: supportBundle, lock: lockChange, apart: true},
 
-		"console password":      {do: consolePassword, lock: lockChange},
+		"console password":      {do: consolePassword, lock: lockChange, apart: true},
 		"console keyboard list": {do: keyboardList},
 		"console keyboard set":  {do: keyboardSet, lock: lockChange},
 		"console key list":      {do: consoleKeyList},
