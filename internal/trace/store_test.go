@@ -54,6 +54,16 @@ func TestTheStoreKeepsTheLadderOfEachCall(t *testing.T) {
 	}
 }
 
+// The number called is where the call goes (the Request-URI); To is what the caller wrote, and can be anything.
+func TestTheNumberCalledIsThatOfTheRequest(t *testing.T) {
+	for uri, want := range map[string]string{"sip:911@sbc": "911", "urn:service:sos": "urn:service:sos", "sip:sbc.example.net": "someone", "tel:+13145551234": "+13145551234"} {
+		h := parseHead("INVITE " + uri + " SIP/2.0\nTo: <sip:someone@x>\n")
+		if h.to != want {
+			t.Errorf("%s: %q", uri, h.to)
+		}
+	}
+}
+
 func TestTheStoreKeepsNothingThatIsCutOut(t *testing.T) {
 	s := NewStore(DefaultLimits)
 	m := invite("a")

@@ -287,6 +287,14 @@ func parseHead(text string) headInfo {
 		}
 	case methodRe.MatchString(first):
 		h.summary = methodRe.FindStringSubmatch(first)[1]
+		if f := strings.Fields(first); len(f) == 3 { // where the call goes; To is what the caller wrote
+			switch u := user(f[1]); {
+			case u != "" && strings.Contains(f[1], "@") || strings.HasPrefix(strings.ToLower(f[1]), "tel:"):
+				h.to = u
+			case strings.HasPrefix(strings.ToLower(f[1]), "urn:service:"):
+				h.to = f[1]
+			}
+		}
 	default:
 		h.summary = "not SIP"
 	}
