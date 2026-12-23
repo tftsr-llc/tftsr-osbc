@@ -340,6 +340,25 @@ func TestAnUploadDuringAnAttemptIsTakenByTheNextOne(t *testing.T) {
 	r.want(t, "it is taken", time.Hour, 0)
 }
 
+// The pause after a failure is not for a file that came meanwhile.
+func TestAnUploadDuringAnAttemptThatFailsDoesNotWaitForThePause(t *testing.T) {
+	r := newTakeRig(t)
+	r.answer = func() (bool, error) { return false, errors.New("no") }
+	for range 6 {
+		r.look(time.Hour)
+	}
+	in, out := make(chan struct{}), make(chan struct{})
+	r.answer = func() (bool, error) { close(in); <-out; return false, errors.New("no") }
+	r.h.clk.advance(time.Hour)
+	r.h.srv.snmpConditions()
+	<-in
+	r.put(t, "used.secret")
+	close(out)
+	r.h.srv.bg.Wait()
+	r.answer = func() (bool, error) { return true, nil }
+	r.want(t, "the file that came meanwhile", snmpFilesWait, 1)
+}
+
 func TestASetUpThatPanicsIsAFailure(t *testing.T) {
 	r := newTakeRig(t)
 	r.answer = func() (bool, error) { panic("broke") }
@@ -443,6 +462,13 @@ func TestTheCountOfCallsNeedsItsSource(t *testing.T) {
 	}
 	if s := with(func(st *sigstatus.Status) { delete(st.Counters, callAttempts) }); s.Attempts != nil {
 		t.Errorf("a counter that is not there: %+v", s)
+	}
+	if s := with(func(st *sigstatus.Status) {
+		d := *st.Dialogs
+		d.Time = d.Time.Add(-time.Hour)
+		st.Dialogs = &d
+	}); s.CallsEarly != nil || s.Calls != nil {
+		t.Errorf("an old count: %+v", s)
 	}
 	if s := with(func(st *sigstatus.Status) { st.Dialogs = nil }); s.CallsEarly != nil || s.Calls != nil {
 		t.Errorf("no dialogs: %+v", s)
@@ -565,9 +591,14 @@ func TestTheAlarmsOfTheAgentEndWithTheSection(t *testing.T) {
 	if !slices.Equal(keys(c), []string{"snmp.users.missing"}) || !slices.Equal(managed, all) {
 		t.Errorf("%v %v", keys(c), managed)
 	}
+	r.h.srv.snmpAl.until = r.h.clk.now().Add(time.Hour)
 	r.on = false
 	if c, managed = r.h.srv.snmpConditions(); len(c) != 0 || !slices.Equal(managed, all) {
 		t.Errorf("%v %v", keys(c), managed)
+	}
+	r.on = true // another agent, of which nothing was refused yet
+	if c, _ = r.h.srv.snmpConditions(); !slices.Equal(keys(c), []string{"snmp.users.missing"}) {
+		t.Errorf("%v", keys(c))
 	}
 	r.h.srv.bg.Wait()
 }

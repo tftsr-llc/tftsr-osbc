@@ -88,7 +88,7 @@ func (f *snmpTake) uploaded(now time.Time) {
 func (f *snmpTake) due(now time.Time, configured bool, revision string) (asked int, ok bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if (configured || f.seen) && (configured != f.seen || revision != f.revision) {
+	if (configured || f.seen) && revision != f.revision {
 		f.ask(now)
 	}
 	f.seen, f.revision = configured, revision
