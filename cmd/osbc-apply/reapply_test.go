@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/pem"
 	"errors"
 	"os"
 	"path/filepath"
@@ -63,6 +64,16 @@ func TestARevocationListThatArrivesNeverRestartsTheSignallingService(t *testing.
 	}()
 	t.Cleanup(func() { stop(); <-done })
 
+	// the files of the listener have to be there; what is in these cannot be judged, which stops nothing
+	tls := filepath.Join(root, "etc/osbc/tls")
+	if err := os.MkdirAll(tls, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	for name, kind := range map[string]string{"server.crt": "CERTIFICATE", "server.key": "PRIVATE KEY"} {
+		if err := os.WriteFile(filepath.Join(tls, name), pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: []byte("x")}), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	c := cfg()
 	c.Listen.TLSPort, c.Listen.TLSContext = 5061, "server"
 	c.TLSContexts = []config.TLSContext{{Name: "server", CertificateFile: "/etc/osbc/tls/server.crt", PrivateKeyFile: "/etc/osbc/tls/server.key"},

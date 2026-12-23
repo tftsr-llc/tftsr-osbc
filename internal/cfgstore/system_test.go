@@ -719,6 +719,7 @@ func TestTheDisableOfTheRelayIsAFixedArgumentList(t *testing.T) {
 // A load of the TLS profile and the files of an upgrade wait for each other, on an SBC that is no node of a pair too.
 func TestALoadAndTheFilesOfAnUpgradeWaitForTheLock(t *testing.T) {
 	a, _, root := newApplier(t)
+	writeTLSPair(t, root, "server.crt", "server.key")
 	a.Reload = func(context.Context) error { return nil }
 	c := cfg(5060)
 	c.Listen.TLSPort, c.Listen.TLSContext = 5061, "server"

@@ -298,6 +298,10 @@ func (a *SystemApplier) loadProfile(now, was string) error {
 		defer cancel()
 		return f(ctx)
 	}
+	// a load with a pair that does not match is refused as a whole, and the service keeps what it has: say which files, and leave the profile alone
+	if err := tlspair.CheckProfile(a.Root, now, func(e error) { log.Printf("cfgstore: warning: %v", e) }); err != nil {
+		return fmt.Errorf("the signalling service would not load the TLS profile: %w", err)
+	}
 	if err := deploy.Replace(a.Root, tlsProfile, now); err != nil {
 		return err
 	}
