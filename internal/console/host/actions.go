@@ -26,6 +26,7 @@ const (
 	lockChange = "change" // whatever changes the SBC
 	lockNet    = "net"    // a network tool
 	lockTap    = "capture"
+	lockMaint  = "maintenance"
 )
 
 var actions map[string]action
@@ -50,7 +51,7 @@ func init() {
 		"service restart": {do: serviceRestart, lock: lockChange, first: true},
 
 		"maintenance status":  {do: maintenanceStatus},
-		"maintenance quiesce": {do: quiesce, lock: "maintenance"},
+		"maintenance quiesce": {do: quiesce, lock: lockMaint},
 		"maintenance resume":  {do: tool("osbc-maint", "resume"), first: true},
 
 		"upgrade status":        {do: upgradeStatus},
@@ -69,10 +70,10 @@ func init() {
 		"ha switchover": {do: haSwitchover, lock: lockChange, first: true},
 		"ha takeover":   {do: haTakeover, lock: lockChange, first: true},
 		"ha key create": {do: haKey("create"), lock: lockChange},
-		"ha key show":   {do: haKey("show")},
+		"ha key show":   {do: haKey("show"), takes: true},
 		"ha key enter":  {do: haKey("enter"), lock: lockChange},
 		"ha leave":      {do: haLeave, lock: lockChange},
-		"ha join":       {do: haJoin, lock: lockChange},
+		"ha join":       {do: haJoin, lock: lockChange, first: true},
 
 		"certificate show":          {do: certShow},
 		"certificate check":         {do: certCheck},
@@ -85,7 +86,7 @@ func init() {
 		"user reset": {do: userReset, lock: lockChange},
 
 		"config versions":      {do: configRead("versions")},
-		"config export screen": {do: configRead("export")},
+		"config export screen": {do: configRead("export"), plain: true},
 		"config export usb":    {do: configExportUSB, lock: lockChange},
 		"config import paste":  {do: configImportPaste, lock: lockChange},
 		"config import usb":    {do: configImportUSB, lock: lockChange},
@@ -106,10 +107,10 @@ func init() {
 		"net sip-check host":  {do: netTool("sip-check"), lock: lockNet},
 		"net sip-check trunk": {do: sipCheckTrunk, lock: lockNet},
 		"net scan":            {do: netTool("scan"), lock: lockNet},
-		"net capture":         {do: capture, lock: lockTap},
+		"net capture":         {do: capture, lock: lockTap, takes: true},
 		"net capture-list":    {do: captureList},
 		"net capture-export":  {do: captureExport, lock: lockChange},
-		"net capture-delete":  {do: captureDelete},
+		"net capture-delete":  {do: captureDelete, takes: true},
 
 		"time show": {do: timeShow},
 		"time sync": {do: tool("chronyc", "makestep"), lock: lockChange, first: true},
@@ -117,7 +118,7 @@ func init() {
 
 		"logdisk list":       {do: logdiskList},
 		"logdisk use":        {do: logdiskUse, lock: lockChange},
-		"logdisk key show":   {do: logdiskKeyShow},
+		"logdisk key show":   {do: logdiskKeyShow, takes: true},
 		"logdisk key delete": {do: logdiskKeyDelete, lock: lockChange},
 
 		"audit verify":        {do: auditRead("verify")},

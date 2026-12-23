@@ -5,6 +5,8 @@ package host
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -94,25 +96,103 @@ type action struct {
 	do    func(ctx context.Context, j *job) error
 	lock  string
 	first bool
+	// takes says that it hands out data of callers or a secret without changing the SBC: it needs its record like a change.
+	takes bool
+	// plain is a document that is taken as it is: a line of it with *** in the place of a value would be another document.
+	plain bool
 }
 
-// replies writes the answer. What the reader does not take any more is thrown away, so that a command that must end does.
+// changes says whether the action changes the SBC. What only looks shares no lock with what changes, except the two that stop a service to look (user list) or use a medium.
+func (a action) changes() bool { return a.first || a.lock == lockChange || a.lock == lockMaint }
+
+// replies sends the answer. It has a queue of its own, so that a reader who stands still (a terminal that was stopped, a line that broke) holds up no command that changes the
+// SBC: what does not fit is left out then. One who takes nothing for replyWait is gone.
 type replies struct {
-	mu   sync.Mutex
-	enc  *json.Encoder
-	gone bool
-	part []byte
+	conn    net.Conn
+	changes bool // the command changes the SBC: it never waits for its reader
+	plain   bool // a document that is taken as it is: nothing in it is hidden
+	wait    time.Duration
+
+	mu    sync.Mutex
+	cond  *sync.Cond
+	queue []console.Reply
+	bytes int
+	lost  bool // something was left out
+	ended bool
+	gone  bool
+	part  []byte
+	done  chan struct{}
 }
 
-const maxLine = 4096
+const (
+	maxLine   = 4096
+	maxQueue  = 1 << 20
+	replyWait = 30 * time.Second
+)
 
+func newReplies(conn net.Conn, wait time.Duration) *replies {
+	r := &replies{conn: conn, wait: wait, done: make(chan struct{})}
+	r.cond = sync.NewCond(&r.mu)
+	go r.deliver()
+	return r
+}
+
+func (r *replies) deliver() {
+	defer close(r.done)
+	enc := json.NewEncoder(r.conn)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for {
+		for len(r.queue) == 0 && !r.ended {
+			r.cond.Wait()
+		}
+		if len(r.queue) == 0 {
+			return
+		}
+		v := r.queue[0]
+		r.queue, r.bytes = r.queue[1:], r.bytes-len(r.queue[0].Text)
+		r.mu.Unlock()
+		_ = r.conn.SetWriteDeadline(time.Now().Add(r.wait))
+		err := enc.Encode(v)
+		r.mu.Lock()
+		r.cond.Broadcast()
+		if err != nil {
+			r.gone, r.queue, r.bytes = true, nil, 0
+			return
+		}
+	}
+}
+
+// send puts a reply into the queue. The caller holds r.mu.
 func (r *replies) send(v console.Reply) {
-	if r.gone {
+	for r.bytes > maxQueue && !r.gone && !r.changes {
+		r.cond.Wait()
+	}
+	switch {
+	case r.gone:
+		return
+	case r.bytes > maxQueue && !v.End:
+		r.lost = true
 		return
 	}
-	if err := r.enc.Encode(v); err != nil {
-		r.gone = true
+	if r.lost {
+		r.lost = false
+		r.queue = append(r.queue, console.Reply{Text: "(some lines are left out here: this terminal did not take them)\n"})
 	}
+	r.queue, r.bytes = append(r.queue, v), r.bytes+len(v.Text)
+	r.cond.Broadcast()
+}
+
+func (r *replies) line(b []byte) {
+	if r.gone || r.changes && r.bytes > maxQueue {
+		r.lost = true
+		return
+	}
+	s := string(b)
+	if !r.plain {
+		s = redact(s)
+	}
+	r.send(console.Reply{Text: console.Clean(s) + "\n"})
 }
 
 // Write sends whole lines, made safe for the terminal and without what looks like a secret.
@@ -128,19 +208,23 @@ func (r *replies) Write(p []byte) (int, error) {
 		if i < 0 {
 			i = maxLine - 1
 		}
-		r.send(console.Reply{Text: console.Clean(redact(string(bytes.TrimSuffix(r.part[:i+1], []byte("\n"))))) + "\n"})
+		r.line(bytes.TrimSuffix(r.part[:i+1], []byte("\n")))
 		r.part = r.part[i+1:]
 	}
 }
 
+// end sends the end of the answer and waits until the reader has it, or is gone.
 func (r *replies) end(code int) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	if len(r.part) > 0 {
-		r.send(console.Reply{Text: console.Clean(redact(string(r.part))) + "\n"})
+		r.line(r.part)
 		r.part = nil
 	}
 	r.send(console.Reply{End: true, Code: code})
+	r.ended = true
+	r.cond.Broadcast()
+	r.mu.Unlock()
+	<-r.done
 }
 
 var secretRes = []*regexp.Regexp{
@@ -195,7 +279,7 @@ func (e *Env) Serve(ctx context.Context, conn net.Conn, peer int) error {
 		return err
 	}
 	_ = conn.SetReadDeadline(time.Time{})
-	out := &replies{enc: json.NewEncoder(conn)}
+	out := newReplies(conn, e.replyWait())
 	// nothing more comes from the login program: the end of its side is the end of the login
 	gone := make(chan struct{})
 	go func() {
@@ -229,6 +313,17 @@ func (e *Env) answer(ctx context.Context, gone <-chan struct{}, q console.Reques
 		out.send(console.Reply{Name: w.plain, Role: string(w.role), Test: e.exists(TestMarker)})
 		out.mu.Unlock()
 		return exitOK
+	}
+	if !q.Refused {
+		free, err := e.slot(q.Key, source)
+		if err != nil {
+			ev.Action, ev.Result = "console.refused", audit.ResultDenied
+			ev.Detail["reason"] = "too many commands at once"
+			e.note(ev)
+			_, _ = fmt.Fprintln(out, err)
+			return exitFailed
+		}
+		defer free()
 	}
 	call, err := console.ParseWords(q.Words)
 	if q.Refused || err != nil || call.Command.Local {
@@ -275,8 +370,10 @@ func (e *Env) answer(ctx context.Context, gone <-chan struct{}, q console.Reques
 		}
 		defer free()
 	}
-	changes := c.Warning != "" || c.Asks != "" || c.Paste
-	if changes { // the record comes first: a restart, or an upgrade, may be the last thing this process does
+	out.mu.Lock()
+	out.changes, out.plain = act.changes(), act.plain
+	out.mu.Unlock()
+	if act.changes() || act.takes { // the record comes first: a restart, or an upgrade, may be the last thing this process does
 		first := ev
 		first.Detail = map[string]string{"stage": "begin"}
 		for k, v := range ev.Detail {
@@ -299,7 +396,7 @@ func (e *Env) answer(ctx context.Context, gone <-chan struct{}, q console.Reques
 			}
 		}()
 		if q.Key != "" {
-			go e.watch(ctx, q.Key, cancel)
+			go e.watch(ctx, q.Key, c, cancel)
 		}
 	} else {
 		ctx = context.WithoutCancel(ctx) // an upgrade or a commit goes on to its end when the login is lost
@@ -338,15 +435,19 @@ func (e *Env) lastUse(fingerprint, source string) {
 }
 
 // watch ends a command that runs for long when its user loses the right to it.
-func (e *Env) watch(ctx context.Context, key string, cancel func()) {
-	t := time.NewTicker(5 * time.Second)
+func (e *Env) watch(ctx context.Context, key string, c *console.Command, cancel func()) {
+	every := e.WatchEvery
+	if every == 0 {
+		every = 5 * time.Second
+	}
+	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			if _, err := e.identify(key); err != nil {
+			if w, err := e.identify(key); err != nil || !c.Allowed(w.role) {
 				cancel()
 				return
 			}
@@ -359,6 +460,49 @@ func (e *Env) note(ev audit.Event) {
 	if err := e.Record(ev); err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, "osbc-console: a record did not reach the audit log:", err)
 	}
+}
+
+func (e *Env) replyWait() time.Duration {
+	if e.ReplyWait != 0 {
+		return e.ReplyWait
+	}
+	return replyWait
+}
+
+// How many commands run at once. systemd starts at most 32 helpers (osbc-console.socket): what is left over is for the screen of the SBC, where a repair must always be possible.
+const (
+	keySlots   = 4  // for one user
+	userSlots  = 16 // for all users
+	adminSlots = 8  // for osbcadmin over SSH
+)
+
+// slot takes one of the places for a command, and gives it back when the command has ended (or its process, however it ends).
+func (e *Env) slot(key, source string) (func(), error) {
+	take := func(name string, n int) (func(), error) {
+		for i := range n {
+			if free, err := e.lock(name + "-" + strconv.Itoa(i)); err == nil {
+				return free, nil
+			}
+		}
+		return nil, errors.New("too many commands run at once: end one first")
+	}
+	if key == "" {
+		if source == "unknown" || strings.HasPrefix(source, "console") || strings.HasPrefix(source, "serial") {
+			return func() {}, nil
+		}
+		return take("run-admin", adminSlots)
+	}
+	sum := sha256.Sum256([]byte(key))
+	one, err := take("run-"+hex.EncodeToString(sum[:8]), keySlots)
+	if err != nil {
+		return nil, err
+	}
+	all, err := take("run-user", userSlots)
+	if err != nil {
+		one()
+		return nil, err
+	}
+	return func() { all(); one() }, nil
 }
 
 func (e *Env) lock(name string) (func(), error) {

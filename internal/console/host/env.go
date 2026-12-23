@@ -70,6 +70,8 @@ type Env struct {
 	Users    func() ([]auth.ConsoleUser, error)
 	Chown    func(f *os.File, uid, gid int) error
 	SetClock func(t time.Time) error
+	// WatchEvery is how often the right to a command that runs is looked at, and ReplyWait how long a reader may take nothing (0: 5 and 30 seconds).
+	WatchEvery, ReplyWait time.Duration
 }
 
 // NewEnv is the Env of a real SBC.
@@ -77,7 +79,7 @@ func NewEnv() *Env {
 	e := &Env{Root: "/", Run: run, Now: time.Now, UID: lookup, Chown: (*os.File).Chown, SetClock: setClock}
 	e.Record = func(ev audit.Event) error {
 		if b, err := json.Marshal(ev); err == nil {
-			_, _ = fmt.Fprintf(os.Stderr, "osbc-console: audit %s\n", b) // the journal has it too
+			_, _ = fmt.Fprintf(os.Stderr, "osbc-console: audit %s\n", b) // the journal has every one, also when the folder takes no more
 		}
 		return spool.Write(e.path(spool.Dir), e.Now(), ev)
 	}

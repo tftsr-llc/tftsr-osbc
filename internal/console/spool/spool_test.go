@@ -84,3 +84,24 @@ func TestAForgedRecordIsNotTaken(t *testing.T) {
 		t.Error("the target of a link is gone")
 	}
 }
+
+func TestTheFolderHasALimit(t *testing.T) {
+	old := maxRoutine
+	maxRoutine = 3
+	defer func() { maxRoutine = old }()
+	dir := t.TempDir()
+	at := time.Unix(1700000000, 0)
+	for i := range 5 {
+		if err := Write(dir, at.Add(time.Duration(i)), event("console.refused")); (err == nil) != (i < 3) {
+			t.Errorf("%d: %v", i, err)
+		}
+	}
+	change := event("console.restart")
+	change.Detail["stage"] = "begin"
+	if err := Write(dir, at.Add(time.Hour), change); err != nil {
+		t.Error("a change cannot be recorded because somebody typed nonsense:", err)
+	}
+	if n, bad, err := Collect(dir, os.Getuid(), func(audit.Event) error { return nil }); n != 4 || bad != 0 || err != nil {
+		t.Error(n, bad, err)
+	}
+}

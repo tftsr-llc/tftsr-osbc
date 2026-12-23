@@ -650,7 +650,7 @@ func TestTheFileOfSSHOpensOnlyTheConsole(t *testing.T) {
 	hers, fp := sshKeyOf(t)
 	waits, wfp := sshKeyOf(t)
 	bad, _ := sshKeyOf(t)
-	if out, code := m.ask(t, console.Request{Words: []string{"console", "key", "add"}, Paste: mine + " me\"@home\n"}); code != 0 {
+	if out, code := m.ask(t, console.Request{Words: []string{"console", "key", "add"}, Confirmed: true, Paste: mine + " me\"@home\n"}); code != 0 {
 		t.Fatal(out)
 	}
 	must := person("new", auth.RoleAdmin, waits, wfp)
@@ -674,11 +674,11 @@ func TestTheFileOfSSHOpensOnlyTheConsole(t *testing.T) {
 		t.Error("with a damaged store only the key of osbcadmin counts:", err)
 	}
 	m.Users = func() ([]auth.ConsoleUser, error) { return m.users, nil }
-	if out, code := m.ask(t, console.Request{Words: []string{"console", "key", "add"}, Paste: hers}); code == 0 {
+	if out, code := m.ask(t, console.Request{Words: []string{"console", "key", "add"}, Confirmed: true, Paste: hers}); code == 0 {
 		t.Error("the key of a user became the one of osbcadmin:", out)
 	}
 	for _, p := range []string{"-----BEGIN OPENSSH PRIVATE KEY-----\nabc", `command="/bin/sh" ` + mine, "ssh-ed25519 AAAA", mine + "\n" + bad} {
-		if _, code := m.ask(t, console.Request{Words: []string{"console", "key", "add"}, Paste: p}); code == 0 {
+		if _, code := m.ask(t, console.Request{Words: []string{"console", "key", "add"}, Confirmed: true, Paste: p}); code == 0 {
 			t.Errorf("%.40q was taken", p)
 		}
 	}

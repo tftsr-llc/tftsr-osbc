@@ -201,7 +201,7 @@ func TestQuestionsAtATerminal(t *testing.T) {
 		t.Error("the text was not taken")
 	}
 	// the key is shown before the question, and the question is asked after the key
-	if out, code := ask(pub+"\n.\ny\n", "console key add"); code != 0 || f.got[0].Paste != pub+"\n" || !f.got[0].Confirmed || strings.Index(out, print) < 0 || strings.Index(out, print) > strings.Index(out, "Go on?") {
+	if out, code := ask(pub+"\n.\ny\n", "console key add"); code != 0 || f.got[0].Paste != pub+"\n" || !f.got[0].Confirmed || !strings.Contains(out, print) || strings.Index(out, print) > strings.Index(out, "Go on?") {
 		t.Errorf("%d %s", code, out)
 	}
 	for _, in := range []string{pub + "\n.\nn\n", pub + "\n.\n", "ssh-ed25519 AAAA\n.\ny\n"} {

@@ -28,6 +28,10 @@ const (
 	maxWaiting = 20000
 )
 
+// maxRoutine is how many records may wait before those of logins, of refused lines and of commands that only look are left out (the journal has them): somebody who may only
+// look cannot fill the folder, and what is left is for the commands that change the SBC, which do not run without their record. A test makes it small.
+var maxRoutine = 10000
+
 // Write leaves a record in dir, whole or not at all.
 func Write(dir string, now time.Time, ev audit.Event) error {
 	if err := audit.Check(ev); err != nil {
@@ -37,12 +41,18 @@ func Write(dir string, now time.Time, ev audit.Event) error {
 	if err != nil {
 		return err
 	}
-	_, _ = fmt.Fprintf(os.Stderr, "osbc-console: audit %s\n", b)
 	r, err := os.OpenRoot(dir)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = r.Close() }()
+	limit := maxWaiting
+	if ev.Detail["stage"] == "" {
+		limit = maxRoutine
+	}
+	if full, err := holds(r, limit); err != nil || full {
+		return errors.Join(err, errors.New("too many records wait for the management service"))
+	}
 	id := make([]byte, 8)
 	if _, err := rand.Read(id); err != nil {
 		return err
@@ -71,6 +81,20 @@ func Write(dir string, now time.Time, ev audit.Event) error {
 		_ = d.Close()
 	}
 	return nil
+}
+
+// holds says whether the folder has at least n files.
+func holds(r *os.Root, n int) (bool, error) {
+	d, err := r.Open(".")
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = d.Close() }()
+	names, err := d.Readdirnames(n)
+	if errors.Is(err, io.EOF) {
+		err = nil
+	}
+	return len(names) >= n, err
 }
 
 // Collect gives the waiting records to the audit log, oldest first, and removes each one that it took. owner is the user whose files are believed (root). A file that is not a
