@@ -35,7 +35,7 @@ func TestNodeTwoLeavesNodeOneTheTimeOfAWholeFence(t *testing.T) {
 	if b.offs != 0 || r.n.State().Role != Standby {
 		t.Fatalf("%d power offs before %v had passed", b.offs, long)
 	}
-	if d := r.detail("ha.peer.lost"); !strings.Contains(d, "waits 51s after the first answer of its gateway") {
+	if d := r.detail("ha.peer.lost"); !strings.Contains(d, "waits until its gateway has answered for 51s") {
 		t.Errorf("the alarm does not say what the node waits for: %q", d)
 	}
 	if tk := r.n.Pair().Takeover; tk == nil || tk.State != "offered" {
@@ -81,7 +81,7 @@ func TestAStartOfTheServiceAloneOfNodeTwo(t *testing.T) {
 		if !b.vip.held {
 			t.Errorf("%s: not active after %v", c.name, c.within)
 		}
-		if said := strings.Contains(strings.Join(w.log, "\n"), "waits 51s after the first answer of its gateway"); said != c.machine {
+		if said := strings.Contains(strings.Join(w.log, "\n"), "waits until its gateway has answered for 51s"); said != c.machine {
 			t.Errorf("%s: in the log: %v", c.name, said)
 		}
 	}
@@ -329,29 +329,46 @@ func TestAfterAPowerFailureTheTwoNodesDoNotPowerEachOtherOff(t *testing.T) {
 
 // Each node alone, on a clock of its own: node 2 gives its order the time of a whole fence after node 1, however late the gateway is, and a gateway that comes and
 // goes does not put it off for ever.
-func TestTheWaitOfNodeTwoBeginsWithTheFirstAnswerOfTheGateway(t *testing.T) {
-	order := func(id int, gwAt time.Duration, flaps bool) time.Duration {
+func TestTheWaitOfNodeTwoIsTheTimeInWhichTheGatewayAnswers(t *testing.T) {
+	order := func(id int, answers func(el time.Duration) bool) time.Duration {
 		b := &bmc{on: true}
 		r := handNode(t, id, true, b)
 		start := r.now
 		r.n.Listen = func(_ context.Context, d time.Duration) { r.now = r.now.Add(d) }
 		for range 4000 {
 			el := r.now.Sub(start)
-			r.gw = el >= gwAt && (!flaps || el/time.Second%10 != 3)
+			r.gw = answers(el)
 			if _ = r.step(250 * time.Millisecond); b.offs != 0 {
 				return r.now.Sub(start)
 			}
 		}
-		t.Fatalf("node %d never gave the order (gateway after %v, flaps %v)", id, gwAt, flaps)
+		t.Fatalf("node %d never gave the order", id)
 		return 0
 	}
+	const s = time.Second
+	after := func(at time.Duration) func(time.Duration) bool {
+		return func(el time.Duration) bool { return el >= at }
+	}
 	for _, gwAt := range []time.Duration{0, 30 * time.Second, 45 * time.Second, time.Minute, 2 * time.Minute, 10 * time.Minute} {
-		if one, two := order(1, gwAt, false), order(2, gwAt, false); two-one < fenceTotalTime-simDead { // the time in which node 1 listens before its order is a part of its fence
+		if one, two := order(1, after(gwAt)), order(2, after(gwAt)); two-one < fenceTotalTime-simDead { // the time in which node 1 listens before its order is a part of its fence
 			t.Errorf("gateway after %v: node 1 orders at %v, node 2 only %v later", gwAt, one, two-one)
 		}
-		if got, most := order(2, gwAt, true), gwAt+2*simDead+fenceTotalTime+15*time.Second; got > most {
+		flaps := func(el time.Duration) bool { return el >= gwAt && el/s%10 != 3 }
+		if got, most := order(2, flaps), gwAt+2*simDead+fenceTotalTime+20*s; got > most {
 			t.Errorf("gateway after %v that comes and goes: node 2 orders at %v, later than %v", gwAt, got, most)
 		}
+	}
+	// it answers for a second and goes away again: that second does not use up the wait
+	for _, gone := range []time.Duration{20 * s, 45 * s, 2 * time.Minute, 5 * time.Minute} {
+		blink := func(el time.Duration) bool { return el < s || el >= s+gone }
+		if one, two := order(1, blink), order(2, blink); two-one < fenceTotalTime-simDead {
+			t.Errorf("gateway away for %v after a second: node 1 orders at %v, node 2 only %v later", gone, one, two-one)
+		}
+	}
+	// it answers half of the time, for longer than the dead time each time: twice the wait, and not for ever
+	half := func(el time.Duration) bool { return el/s%20 < 10 }
+	if got, most := order(2, half), 2*(2*simDead+fenceTotalTime)+30*s; got > most {
+		t.Errorf("a gateway that answers half of the time: node 2 orders at %v, later than %v", got, most)
 	}
 }
 

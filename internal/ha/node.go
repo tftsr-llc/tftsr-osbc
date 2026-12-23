@@ -91,12 +91,13 @@ type Node struct {
 	fenceHeard   bool      // the last fence was ended because the peer was heard: the next one listens first
 	fenceCause   string    // the last cause logged: the same one is not logged at every try
 	gw           bool
-	gwFirst      time.Time // when the gateway first answered since the start (firstfence.go)
-	gwLostAt     time.Time // when the gateway was last lost
-	silentAt     time.Time // when the peer last went silent
-	holdUntil    time.Time // a standby whose gateway came back waits to hear the peer until then
-	gwBackAt     time.Time // when the gateway last came back
-	holdFor      time.Time // the silence (silentAt) the wait was made for: one wait for each silence
+	gwUp         time.Duration // how long the gateway answered since the start (firstfence.go)
+	gwAt         time.Time     // when the gateway was last asked
+	gwLostAt     time.Time     // when the gateway was last lost
+	silentAt     time.Time     // when the peer last went silent
+	holdUntil    time.Time     // a standby whose gateway came back waits to hear the peer until then
+	gwBackAt     time.Time     // when the gateway last came back
+	holdFor      time.Time     // the silence (silentAt) the wait was made for: one wait for each silence
 	lastChange   time.Time
 	pendRelease  bool // a release that failed and is retried while the node is not active
 	announcePend bool // the addresses are held but an announcement failed: it is retried
@@ -426,9 +427,7 @@ func (n *Node) probeGateway(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err // a probe cut short by the stop says nothing about the gateway
 	}
-	if gw && n.gwFirst.IsZero() {
-		n.gwFirst = n.Now()
-	}
+	n.countGateway(n.Now(), gw)
 	if gw != n.gw { // the probe may take a while: the time is read after it
 		if !gw {
 			n.Peers.GatewayLost()

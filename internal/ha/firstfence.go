@@ -16,8 +16,8 @@ import (
 // each other, both would power the other off, and a power off that takes some seconds leaves none. So the higher id leaves the lower one the time of a whole
 // fence first (owner, 2026-12-23): by then it is off, or the lower id could not do it. A peer that was heard since the start is not in question.
 
-// The wait is counted from the first answer of the gateway: before it neither node does anything, and after a power failure the switch of the site may take longer
-// than the nodes. Only the first answer counts, so that a gateway that comes and goes does not put the takeover off for ever.
+// Only the time in which the gateway answers counts for the wait: without it neither node does anything, and after a power failure the switch of the site may take
+// longer than the nodes, or answer for a moment and start again. The time is added up, so that a gateway that comes and goes does not put the takeover off for ever.
 
 // startWait is how long that is. Both settle for one dead time, and one more is for the moments between the two starts.
 func (n *Node) startWait() time.Duration {
@@ -34,9 +34,26 @@ func (n *Node) waitsForLower(now time.Time) bool {
 	return n.role == Standby && !n.peerHeard && n.ID > n.PeerID && !n.graceOver(now)
 }
 
+// countGateway takes the answer (gw) of the gateway at now. An answer counts until the next question, so that a gateway that answers every other one gets there too;
+// when the next one has no answer, for no longer than the dead time, as it is not known when it went.
+func (n *Node) countGateway(now time.Time, gw bool) {
+	if n.gw && !n.gwAt.IsZero() {
+		d := max(now.Sub(n.gwAt), 0)
+		if !gw {
+			d = min(d, n.Dead)
+		}
+		n.gwUp += d
+	}
+	n.gwAt = now
+}
+
 // graceOver says whether the wait is over.
 func (n *Node) graceOver(now time.Time) bool {
-	return !n.gwFirst.IsZero() && now.Sub(n.gwFirst) >= n.startWait()
+	up := n.gwUp
+	if n.gw && !n.gwAt.IsZero() {
+		up += max(now.Sub(n.gwAt), 0)
+	}
+	return !n.gwAt.IsZero() && up >= n.startWait()
 }
 
 // waitText is for the log and the alarm (empty: it is the short wait, or none).
@@ -44,7 +61,7 @@ func (n *Node) waitText(now time.Time) string {
 	if !n.waitsForLower(now) || n.startWait() <= 2*n.Dead {
 		return ""
 	}
-	return fmt.Sprintf("node %d waits %s after the first answer of its gateway before it powers node %d off, so that two nodes that start together do not power each other off", n.ID, n.startWait().Round(time.Second), n.PeerID)
+	return fmt.Sprintf("node %d waits until its gateway has answered for %s before it powers node %d off, so that two nodes that start together do not power each other off", n.ID, n.startWait().Round(time.Second), n.PeerID)
 }
 
 // activeNoteFor is how old the note may be: time enough for the service to be stopped and started by an upgrade. activeNoteEvery is how often it is written.
