@@ -474,6 +474,52 @@
       ]
     },
     {
+      "id": 14,
+      "type": "timeseries",
+      "title": "Call attempts (per second)",
+      "description": "New calls that trunks and allowed sources sent, the refused ones too; a retransmission is not counted again. Averaged over 5 minutes, all chosen nodes together.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 13,
+        "w": 24,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "sum(rate(osbc_call_attempts_total{instance=~\"$instance\"}[5m]))",
+          "legendFormat": "call attempts",
+          "instant": false,
+          "range": true
+        }
+      ]
+    },
+    {
       "id": 8,
       "type": "timeseries",
       "title": "Refused calls by reason (per second)",
@@ -484,7 +530,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 13,
+        "y": 21,
         "w": 12,
         "h": 8
       },
@@ -530,7 +576,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 13,
+        "y": 21,
         "w": 12,
         "h": 8
       },
@@ -576,7 +622,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 21,
+        "y": 29,
         "w": 12,
         "h": 7
       },
@@ -622,7 +668,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 21,
+        "y": 29,
         "w": 12,
         "h": 7
       },
@@ -668,7 +714,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 28,
+        "y": 36,
         "w": 12,
         "h": 7
       },
@@ -716,7 +762,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 28,
+        "y": 36,
         "w": 12,
         "h": 7
       },
