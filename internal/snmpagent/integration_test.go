@@ -97,7 +97,8 @@ func TestNetSNMPReadsTheAgentAndTheModules(t *testing.T) {
 	if strings.Contains(walk, "Wrong Type") {
 		t.Errorf("a value is not of the type of the module:\n%s", walk)
 	}
-	if out, err := ask("snmpbulkwalk", "-OQ", "127.0.0.1", ".1.3.6.1.2.1"); err != nil || !strings.Contains(out, "HCInOctets") || strings.Contains(out, "Wrong Type") {
+	// by number: the image has none of the standard modules; ifHCInOctets of the second interface counts its own traffic
+	if out, err := ask("snmpbulkwalk", "-OnQ", "127.0.0.1", ".1.3.6.1.2.1"); err != nil || !strings.Contains(out, "\n.1.3.6.1.2.1.31.1.1.1.6.2 = ") || !strings.Contains(out, "\n.1.3.6.1.2.1.31.1.1.1.15.2 = ") {
 		t.Errorf("the standard objects: %v %s", err, out)
 	}
 	if out, err := ask("snmpset", "127.0.0.1", ".1.3.6.1.2.1.1.5.0", "s", "x"); err == nil {
