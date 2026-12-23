@@ -301,16 +301,8 @@ func (n *Node) take(ctx context.Context) error {
 	return err
 }
 
-// Step looks at the peer and the gateway and does what the arbiter says.
-func (n *Node) Step(ctx context.Context) error {
-	if !n.started {
-		return errors.New("ha: the node has not started")
-	}
-	if err := ctx.Err(); err != nil {
-		return err // a node that is stopping does not probe, decide or fence
-	}
-	var errs []error
-	n.q = n.quiesced() // once for the step: the decision, the readiness and the alarm must agree
+// probeGateway asks the gateway and keeps the answer, and when it was lost or came back.
+func (n *Node) probeGateway(ctx context.Context) error {
 	gw := n.Gateway(ctx)
 	if err := ctx.Err(); err != nil {
 		return err // a probe cut short by the stop says nothing about the gateway
@@ -325,6 +317,22 @@ func (n *Node) Step(ctx context.Context) error {
 		} else {
 			n.gwBackAt = n.Now()
 		}
+	}
+	return nil
+}
+
+// Step looks at the peer and the gateway and does what the arbiter says.
+func (n *Node) Step(ctx context.Context) error {
+	if !n.started {
+		return errors.New("ha: the node has not started")
+	}
+	if err := ctx.Err(); err != nil {
+		return err // a node that is stopping does not probe, decide or fence
+	}
+	var errs []error
+	n.q = n.quiesced() // once for the step: the decision, the readiness and the alarm must agree
+	if err := n.probeGateway(ctx); err != nil {
+		return err
 	}
 	now := n.Now()
 	n.expireSwitchover(now)
@@ -363,6 +371,12 @@ func (n *Node) Step(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			n.publish(n.role, false) // stopped during the fence: nothing is taken, and the node says what it is
 			return err
+		}
+		if n.fence == FenceFailed { // "promote" would act on the gateway as it was before the fence, most of a minute ago
+			if err := n.probeGateway(ctx); err != nil {
+				n.publish(n.role, false)
+				return err
+			}
 		}
 		now = n.Now()
 		p, seen = n.look(now) // the peer may have come back while the fence ran
