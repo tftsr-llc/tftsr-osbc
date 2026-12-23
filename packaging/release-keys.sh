@@ -24,7 +24,7 @@ fi
 sum() { if command -v sha256sum > /dev/null 2>&1; then sha256sum; else shasum -a 256; fi | cut -d ' ' -f 1; }
 body() { sed -n '/^-----BEGIN PUBLIC KEY-----/,/^-----END PUBLIC KEY-----/p' "$1" | grep -v '^-' | tr -d ' \t\r\n'; }
 
-key=$(tr -d ' \t\r\n' < "$license")
+key=$(tr -d ' \t\r\n' < "$license" | tr A-F a-f) # capitals are the same key
 [ -n "$key" ] || die "$license holds no key"
 [ "$(printf %s "$key" | sum)" != "$development" ] || die "$license is the development key: anybody can make a license for this build. Put the public key of the vendor there (docs/LICENSING.md)"
 id=$(sed -n 's/^Key-Id:[[:space:]]*//p' "$support" | tr -d ' \t\r')

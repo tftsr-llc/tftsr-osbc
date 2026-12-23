@@ -7,12 +7,15 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/support"
@@ -235,5 +238,40 @@ func TestOneDownloadAtATimeAndNoFloodOfRecords(t *testing.T) {
 	}
 	if limited == 0 {
 		t.Error("one account can fill the audit log with downloads")
+	}
+}
+
+// slowLine takes each write (32 KB) in a time of its own, and no more when the time the server gave is over.
+type slowLine struct {
+	http.ResponseWriter
+	took  time.Duration
+	limit time.Time
+}
+
+func (w *slowLine) SetWriteDeadline(t time.Time) error { w.limit = t; return nil }
+
+func (w *slowLine) Write(p []byte) (int, error) {
+	if left := time.Until(w.limit); left < w.took {
+		time.Sleep(max(left, 0))
+		return 0, os.ErrDeadlineExceeded
+	}
+	time.Sleep(w.took)
+	return w.ResponseWriter.Write(p)
+}
+
+func TestASlowDownloadEndsSomeTime(t *testing.T) {
+	const size = 16 << 20
+	want := writeTimeout + size/slowestRate*time.Second
+	for name, c := range map[string]struct {
+		took time.Duration // for a write, eight to a piece
+		all  bool
+	}{"a line that is quick enough": {100 * time.Millisecond, true}, "each piece is in time, and all of them are not": {5 * time.Second, false}, "one that stands still": {time.Hour, false}} {
+		synctest.Test(t, func(t *testing.T) {
+			start, w := time.Now(), httptest.NewRecorder()
+			Stream{Size: size, Body: io.NopCloser(strings.NewReader(strings.Repeat("x", size)))}.send(&slowLine{ResponseWriter: w, took: c.took})
+			if d := time.Since(start); d > want || (w.Body.Len() == size) != c.all {
+				t.Errorf("%s: %d bytes after %v, at most %v", name, w.Body.Len(), d, want)
+			}
+		})
 	}
 }

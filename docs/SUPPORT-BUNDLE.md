@@ -26,7 +26,7 @@ osbc-support copy -to /run/media/usb
 - One bundle at a time. A new one takes the place of the one before.
 - It is deleted after 24 hours, or by hand.
 - **A pair needs one from each node**, each made on the node's own address. Inside, `node/node.json` says which node it is (host name, node 1 or 2, address of the other one). The name of the file and its clear header do not name the node: note which file is of which node when you send them.
-- **A development build** seals with a test key whose private half is in the source code, so anybody can open its bundles. The page and the command line say so, also before a bundle is made. A build with a version, and a medium signed with the release key, is refused while it would carry this key or the development license key (`packaging/release-keys.sh`, on every path: ISO, package, image, appliance). The one exception is a test medium, signed with a key in a file: it is built, and its name ends in `-test`. Signing a medium by hand with `osbc-upgrade-sign` is not checked.
+- **A development build** seals with a test key whose private half is in the source code, so anybody can open its bundles. The page and the command line say so, also before a bundle is made. A build with a version, and a medium signed with the release key, is refused while it would carry this key or the development license key (`packaging/release-keys.sh`, on every path: ISO, package, image, appliance; the stage that compiles also runs the release tests of both keys). The one exception is a test medium, signed with a key in a file: it is built, and its name ends in `-test`. Signing a medium by hand with `osbc-upgrade-sign` is not checked.
 
 ## What goes in
 
@@ -60,18 +60,19 @@ Sizes are before compression. A part that reaches its limit says so in the bundl
 2. **The known secrets of this node are looked for.** Before the first part, and again before the journal, the helper reads the places where this node keeps its secrets. In `/etc/osbc-api`, `/etc/osbc-capture`, `/etc/osbc-ha`, `/etc/osbc-logfwd` and `/etc/osbc-snmp-keys` every file is a secret, whatever its name is, except certificates and the settings that the product writes; so is every file that a field ending in `_file` names, wherever it is. It cuts each of these values out of every part: as it is, in base64, in hexadecimal, and as JSON and URLs write it.
 3. **What looks like a secret is cut:** private keys (also over several journal lines), SDES keys, key logs, passwords, tokens, digest answers, cookies, password hashes, passwords in addresses, the addresses of webhooks, and the values of fields with names such as `password`, `secret` or `token`.
 
-Each cut leaves `[removed]` and is counted. Lines that are nothing but the text of a private key are left out, and the bundle says how many. **When a place of secrets cannot be read** (it is no plain file, too large, or refused), step 2 is not complete: the parts that could hold such a secret (journal, calls, audit, trace, status and more) and your own words are left out, and the bundle says so.
+Each cut leaves `[removed]` and is counted. The text of a private key is cut in each of its lines, and the bundle says in how many; no line is left out for it. **When a place of secrets cannot be read** (it is no plain file, too large, empty where a secret has to be, or refused), step 2 is not complete: the parts that could hold such a secret (journal, calls, audit, trace, status and more) and your own words are left out, and the bundle says so.
 
 **What is not found:**
 
 - a secret that this node does not know, and that looks like an ordinary word in a log line;
 - a value from before a change: only the values that the files hold while the bundle is made are known;
-- a value that is split over two lines (but for private keys), or that stands inside a larger piece of base64;
+- a value that is split over two lines of the journal (but for private keys), or that stands inside a larger piece of base64 (such as `user:password`) or inside JSON that is a text in JSON, when it holds a quote or a backslash;
+- the text of a private key in lines of fewer than 40 characters, or more than 400 lines after its beginning (lines of other programs count);
 - a value under 4 characters: cutting it would cut half of the journal. The bundle says how many there are.
 
 ## Calls come first
 
-The helper runs only when nobody else wants the processor or the disk (idle scheduling), on half a processor at most, with 512 MB of memory of its own, and is the first to be ended when memory is short. It stops after 10 minutes, begins only with 1 GiB of free disk and stops below 512 MiB. It does not ask the signalling service anything: it reads files and the journal. A download goes at 10 MB a second at most, and only one at a time. The check for secrets, the slowest step, does about 22 MB a second on one core of a development machine. That calls are not disturbed is argued from these limits; it was not measured under load.
+The helper runs only when nobody else wants the processor or the disk (idle scheduling), on half a processor at most, with 512 MB of memory of its own, and is the first to be ended when memory is short. It stops after 10 minutes, begins only with 1 GiB of free disk and stops below 512 MiB. It does not ask the signalling service anything: it reads files and the journal. A download goes at 10 MB a second at most, and only one at a time. A line slower than 64 KB a second does not finish a large bundle: the time for the largest one (256 MiB) is about 68 minutes, less for a smaller one. The check for secrets, the slowest step, does 15 to 24 MB a second on one core of a development machine, and less for lines that name many keys and passwords. That calls are not disturbed is argued from these limits; it was not measured under load.
 
 ## How it is built
 

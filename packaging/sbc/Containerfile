@@ -54,6 +54,7 @@ ARG OSBC_RELEASE=
 ARG OSBC_TEST_RELEASE=
 COPY packaging/release-keys.sh ./packaging/
 RUN if [ "$OSBC_RELEASE" = 1 ]; then sh packaging/release-keys.sh; fi
+RUN if [ "$OSBC_RELEASE" = 1 ] && [ "$OSBC_TEST_RELEASE" != 1 ]; then go test -count=1 -tags release -run TestReleaseBuilds ./internal/support ./internal/license; fi
 RUN set -eu; flags="-s -w"; \
     if [ -n "$OSBC_RELEASE" ] && [ "$OSBC_RELEASE" != 1 ]; then echo "OSBC_RELEASE is 1 for a release build, or not set" >&2; exit 1; fi; \
     if [ -n "$OSBC_VERSION" ] && [ "$OSBC_RELEASE" = 1 ] && ! printf '%s' "$OSBC_VERSION" | grep -Eqx '[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}'; then echo "OSBC_VERSION of a release is three numbers (X.Y.Z): the nodes of a pair check each other's release" >&2; exit 1; fi; \

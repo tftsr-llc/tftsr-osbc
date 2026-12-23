@@ -9,11 +9,13 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"net/url"
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -71,7 +73,10 @@ func (s *Secrets) add(v []byte) {
 			t := strings.TrimSpace(b.String())
 			return t[1 : len(t)-1]
 		}
-		forms = append(forms, q(true), q(false), url.QueryEscape(string(v)), url.PathEscape(string(v)))
+		forms = append(forms, q(true), q(false), ascii(q(true)), ascii(q(false)))
+		for _, f := range []string{url.QueryEscape(string(v)), url.PathEscape(string(v))} {
+			forms = append(forms, f, percent.ReplaceAllStringFunc(f, strings.ToLower))
+		}
 	}
 	for _, f := range forms {
 		if len(f) < minSecret || s.seen[f] {
@@ -83,6 +88,23 @@ func (s *Secrets) add(v []byte) {
 		slices.SortFunc(s.by4[k], func(a, b []byte) int { return len(b) - len(a) }) // the longest first
 		s.first[uint16(f[0])<<8|uint16(f[1])] = true
 	}
+}
+
+var percent = regexp.MustCompile(`%[0-9A-F]{2}`)
+
+// ascii is a JSON text as programs write it that keep to ASCII.
+func ascii(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if r < utf8.RuneSelf {
+			b.WriteRune(r)
+			continue
+		}
+		for _, u := range utf16.Encode([]rune{r}) {
+			fmt.Fprintf(&b, `\u%04x`, u)
+		}
+	}
+	return b.String()
 }
 
 // AddFile adds what is secret in a file: the lines of a private key; in a file that holds a secret and nothing else (whole) each of its lines, and in any other the
@@ -113,8 +135,17 @@ func (s *Secrets) AddFile(b []byte, whole bool) {
 		}
 	}
 	for _, l := range bytes.Split(b, []byte("\n")) {
+		from := 0
 		for _, m := range named.FindAllSubmatchIndex(l, -1) {
-			if v := unquote(l[m[6]:valueEnd(l, m)]); !notSecretName(l[m[2]:m[3]]) && !plainValue(v) {
+			if notSecretName(l[m[2]:m[3]]) {
+				continue
+			}
+			end := m[7]
+			if m[6] >= from { // one inside the value before is not looked at further: the time would grow with the square of the line
+				end = valueEnd(l, m)
+				from = end
+			}
+			if v := unquote(l[m[6]:end]); !plainValue(v) {
 				s.Add(v)
 			}
 		}
@@ -204,8 +235,10 @@ const (
 	valueForm = `("(?:[^"\\]|\\.)*"?|'[^']*'?|\\"(?:[^"\\]|\\[^"])*(?:\\")?|[^\s,;&"'}\]\\]+)`
 )
 
-// nameWords are the gate of named and directive, as the words of the patterns are theirs.
-var nameWords = []string{"passw", "passphrase", "pwd", "secret", "token", "key", "salt", "credential", "psk", "community", "requirepass", "masterauth", "redis"}
+// nameWords are the gate of named and directive, as the words of the patterns are theirs. "key" alone is in too many lines: every name with it in secretWords is here
+// (a test compares them).
+var nameWords = []string{"passw", "passphrase", "pwd", "secret", "token", "_key", "-key", "apikey", "privatekey", "authkey", "accesskey", "maskkey", "sessionkey", "masterkey", "pairkey", "sharedkey",
+	"_salt", "-salt", "mastersalt", "credential", "psk", "community", "requirepass", "masterauth", "redis"}
 
 var (
 	keyBegin = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----`)
@@ -314,7 +347,7 @@ type Scrubber struct {
 	// keyLeft is in how many more lines the text of a private key is looked for, inBody whether there was such a line
 	keyLeft int
 	inBody  bool
-	// Cut is how many places were cut, Long how many lines were too long, KeyLines how many were left out because they were the text of a private key.
+	// Cut is how many places were cut, Long how many lines were too long, KeyLines how many held the text of a private key.
 	Cut, Long, KeyLines int
 }
 
@@ -360,58 +393,48 @@ func (s *Scrubber) line(end bool) error {
 	if s.over { // a secret could be cut in two at the end and not be known any more: what follows the last space goes too
 		l = l[:max(bytes.LastIndexAny(l, " \t"), 0)]
 	}
-	out, drop := s.keys(l)
-	if !drop {
-		var n int
-		out, n = s.known.cut(out)
-		s.Cut += n
-		out = s.byForm(out)
-		if s.over {
-			out = append(bytes.Clone(out), " [the line is too long: the rest is left out]"...)
-		}
-		if end {
-			out = append(out, '\n')
-		}
+	out, n := s.known.cut(s.keys(l))
+	s.Cut += n
+	out = s.byForm(out)
+	if s.over {
+		out = append(bytes.Clone(out), " [the line is too long: the rest is left out]"...)
+	}
+	if end {
+		out = append(out, '\n')
 	}
 	s.over = false
-	if drop {
-		s.buf = s.buf[:0]
-		return nil
-	}
 	_, err := s.w.Write(out)
 	s.buf = s.buf[:0]
 	return err
 }
 
 // keys cuts private keys: one that stands in one line, and one whose lines follow, whatever stands in front of each. Whoever calls the SBC can write the beginning of
-// a key into a header, so that what follows is dropped only when it is key text and nothing else; the lines of other programs may stand between those of a key.
-func (s *Scrubber) keys(l []byte) (out []byte, drop bool) {
+// a key into a header, so that no line is dropped: what is key text and nothing else is cut, and what stands in front of it stays. The lines of other programs, and of another key, may stand
+// between those of a key.
+func (s *Scrubber) keys(l []byte) []byte {
 	if s.keyLeft > 0 {
 		s.keyLeft--
-		msg := message(l)
+		at, to := message(l)
 		e := keyEnd.FindIndex(l)
 		switch {
-		case e != nil:
-			s.keyLeft = 0
-			if loc := keyEnd.FindIndex(msg); loc != nil && loc[0] == 0 && loc[1] == len(msg) {
-				return nil, true
-			}
+		case e != nil && !keyBegin.Match(l[:e[0]]):
+			s.inBody = false // and the window stays open: this can be the end of another key, or one that a caller wrote
 			l = append(append(keyRun.ReplaceAll(l[:e[0]:e[0]], []byte(Removed)), Removed...), l[e[1]:]...)
-		case keyText(msg, s.inBody):
+		case keyText(l[at:to], s.inBody):
 			s.inBody = true
 			s.KeyLines++
-			return nil, true
+			return append(append(bytes.Clone(l[:at]), Removed...), l[to:]...)
 		default:
 			l = keyRun.ReplaceAll(l, []byte(Removed)) // a line of a key behind words of a program
 		}
 	}
 	if !bytes.Contains(l, []byte("PRIVATE KEY")) {
-		return l, false
+		return l
 	}
 	for from := 0; ; {
 		b := keyBegin.FindIndex(l[from:])
 		if b == nil {
-			return l, false
+			return l
 		}
 		s.Cut++
 		start := from + b[0]
@@ -419,19 +442,21 @@ func (s *Scrubber) keys(l []byte) (out []byte, drop bool) {
 		e := keyEnd.FindIndex(l[start:])
 		if e == nil {
 			s.keyLeft, s.inBody = maxKeyGap, false
-			return head, false
+			return head
 		}
 		from = len(head)
 		l = append(head, l[start+e[1]:]...)
 	}
 }
 
-// message is what a program wrote in a line of the journal, without the time and the name in front of it.
-func message(l []byte) []byte {
+// message is where the last words of a line of the journal stand: without the time and the name in front, and without white space and quotes around them.
+func message(l []byte) (from, to int) {
 	if i := bytes.LastIndex(l, []byte(": ")); i >= 0 {
-		l = l[i+2:]
+		from = i + 2
 	}
-	return bytes.Trim(l, " \t\r\"'")
+	const around = " \t\r\"'"
+	from += len(l[from:]) - len(bytes.TrimLeft(l[from:], around))
+	return from, from + len(bytes.TrimRight(l[from:], around))
 }
 
 // keyText says that a message is a line of a key in PEM: 40 characters or more, or, after such a line, the short last one.
@@ -493,7 +518,11 @@ func (s *Scrubber) byName(l []byte) []byte {
 	from := 0
 	for _, m := range at {
 		v := l[m[6]:m[7]]
-		if m[6] < from || string(bytes.TrimPrefix(l[m[6]:valueEnd(l, m)], []byte("["))) == Removed[1:] || notSecretName(l[m[2]:m[3]]) || plainValue(unquote(v)) {
+		if m[6] < from || notSecretName(l[m[2]:m[3]]) || plainValue(unquote(v)) {
+			continue
+		}
+		end := valueEnd(l, m) // it can be far away: never looked for before the cheap questions, or a line takes the square of its length
+		if string(bytes.TrimPrefix(l[m[6]:end], []byte("["))) == Removed[1:] {
 			continue
 		}
 		out = append(out, l[from:m[6]]...)
@@ -507,7 +536,7 @@ func (s *Scrubber) byName(l []byte) []byte {
 		default:
 			out = append(out, Removed...)
 		}
-		from = valueEnd(l, m)
+		from = end
 		s.Cut++
 	}
 	return append(out, l[from:]...)

@@ -532,6 +532,48 @@ func TestAPlaceOfSecretsThatIsNoPlainFileIsNotPassedOver(t *testing.T) {
 	}
 }
 
+// A file that is empty is one that is being written: what it held or will hold is not known.
+func TestAnEmptySecretCountsAsNotRead(t *testing.T) {
+	for _, body := range []string{"", "\n"} {
+		h := full(t)
+		h.put("/etc/osbc-ha/fence.cred", body)
+		h.ask(nil)
+		got, st := h.made()
+		if last := st.Parts[len(st.Parts)-1]; got["journal/osbc.txt"] != "" || !strings.Contains(strings.Join(last.Notes, " "), "/etc/osbc-ha/fence.cred") {
+			t.Errorf("%q: %v", body, last.Notes)
+		}
+	}
+}
+
+// The files that a field ending in _file (or _files) names, in the running configuration and in the candidate. (Their names do not say that they hold a secret.)
+func TestTheFilesTheConfigurationNamesAreRead(t *testing.T) {
+	h := newHost(t)
+	c := sample(5061)
+	c.Trunks[0].Transport, c.Trunks[0].TLSContext = "tls", "one"
+	c.Listen.TLSPort, c.Listen.TLSContext = 5061, "own"
+	own := config.TLSContext{Name: "own", CertificateFile: "/etc/osbc/tls/own.crt", PrivateKeyFile: "/etc/osbc/tls/own.key"}
+	c.TLSContexts = []config.TLSContext{own, {Name: "one", CAFile: "/etc/osbc/tls/ca.crt", OCSPURL: "http://ocsp.example.org/", OCSPCertFiles: []string{"/etc/osbc/tls/one.pem"}}}
+	h.commit(c)
+	c.TLSContexts = []config.TLSContext{own, {Name: "one", CAFile: "/etc/osbc/tls/ca.crt", OCSPURL: "http://ocsp.example.org/", OCSPCertFiles: []string{"/etc/osbc/tls/two.pem"}}}
+	s, err := cfgstore.Open(filepath.Join(h.env.Root, configDir), noApplier{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetCandidate("alice", s.CandidateRevision(), c); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	h.put("/etc/osbc/tls/one.pem", "Zq-running-planted\n")
+	h.put("/etc/osbc/tls/two.pem", "Zq-candidate-planted\n")
+	h.says = func(string, []string) string { return "x Zq-running-planted Zq-candidate-planted end\n" }
+	h.ask(nil)
+	if got, _ := h.made(); got["journal/osbc.txt"] != "x [removed] [removed] end\n" {
+		t.Errorf("%q", got["journal/osbc.txt"])
+	}
+}
+
 func TestTheWordsOfThePersonAreLeftOutToo(t *testing.T) {
 	h := full(t)
 	h.put("/etc/osbc-ha/key", strings.Repeat("x", maxSecretFile+1))

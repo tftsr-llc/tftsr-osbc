@@ -60,16 +60,17 @@ func TestTheKeysOfDevelopmentAreRefusedInARelease(t *testing.T) {
 		env             []string
 		says            string // "": it is fine, and nothing is said
 	}{
-		"both real":                 {realVendor, realKey, nil, ""},
-		"the development license":   {dev, realKey, nil, "vendor.pub"},
-		"the test key of support":   {realVendor, test, nil, "support.pub"},
-		"it under another name":     {realVendor, strings.Replace(test, "Key-Id: test-v1", "Key-Id: osbc-support-v1", 1), nil, "support.pub"},
-		"another test key":          {realVendor, strings.Replace(realKey, "osbc-support-v1", "test-v7", 1), nil, "support.pub"},
-		"no name":                   {realVendor, strings.Replace(realKey, "Key-Id", "Id", 1), nil, "support.pub"},
-		"nothing":                   {"", "", nil, "vendor.pub"},
-		"a test medium":             {dev, test, []string{"OSBC_TEST_RELEASE=1"}, ""},
-		"signed with the real key":  {dev, test, []string{"OSBC_TEST_RELEASE=1", "SIGN_VAULT_KEY=osbc-transit/release"}, "test"},
-		"anything but 1 is no test": {dev, test, []string{"OSBC_TEST_RELEASE=0"}, "vendor.pub"},
+		"both real":                           {realVendor, realKey, nil, ""},
+		"the development license":             {dev, realKey, nil, "vendor.pub"},
+		"the test key of support":             {realVendor, test, nil, "support.pub"},
+		"it under another name":               {realVendor, strings.Replace(test, "Key-Id: test-v1", "Key-Id: osbc-support-v1", 1), nil, "support.pub"},
+		"another test key":                    {realVendor, strings.Replace(realKey, "osbc-support-v1", "test-v7", 1), nil, "support.pub"},
+		"no name":                             {realVendor, strings.Replace(realKey, "Key-Id", "Id", 1), nil, "support.pub"},
+		"nothing":                             {"", "", nil, "vendor.pub"},
+		"the development license in capitals": {strings.ToUpper(dev), realKey, nil, "vendor.pub"},
+		"a test medium":                       {dev, test, []string{"OSBC_TEST_RELEASE=1"}, ""},
+		"signed with the real key":            {dev, test, []string{"OSBC_TEST_RELEASE=1", "SIGN_VAULT_KEY=osbc-transit/release"}, "test"},
+		"anything but 1 is no test":           {dev, test, []string{"OSBC_TEST_RELEASE=0"}, "vendor.pub"},
 	} {
 		_, run := keyTree(t, c.vendor, c.support)
 		out, err := run(c.env, "sh", "packaging/release-keys.sh")
@@ -143,6 +144,9 @@ func TestTheStageThatCompilesChecksTheKeysFirst(t *testing.T) {
 	check, build := strings.Index(cf, `if [ "$OSBC_RELEASE" = 1 ]; then sh packaging/release-keys.sh; fi`), strings.Index(cf, "go build -trimpath")
 	if check < 0 || build < check || strings.Index(cf, "AS tools") > check {
 		t.Error("the stage \"tools\" does not run release-keys.sh before it compiles")
+	}
+	if again := strings.Index(cf, `if [ "$OSBC_RELEASE" = 1 ] && [ "$OSBC_TEST_RELEASE" != 1 ]; then go test -count=1 -tags release -run TestReleaseBuilds ./internal/support ./internal/license; fi`); again < check || again > build {
+		t.Error("the stage \"tools\" does not run the tests of a release before it compiles")
 	}
 	if n := strings.Count(cf, " go build "); n != strings.Count(cf, " go build -trimpath") || n != 2 || !strings.Contains(cf, "FROM tools AS installer-build") {
 		t.Errorf("%d places compile: each must be of the stage tools", n)

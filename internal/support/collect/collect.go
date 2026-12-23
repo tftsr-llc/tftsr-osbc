@@ -444,7 +444,7 @@ func (r *run) file(name string, max int64, fill func(w io.Writer) error) (n int)
 		r.note("%s: not whole: %v", name, err)
 	}
 	if s.KeyLines > 0 {
-		r.note("%s: %d lines of private keys were left out", name, s.KeyLines)
+		r.note("%s: the text of %d lines of private keys was cut", name, s.KeyLines)
 	}
 	if s.Long > 0 {
 		r.note("%s: %d lines were too long and were cut", name, s.Long)

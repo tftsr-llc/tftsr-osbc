@@ -3,6 +3,7 @@
 package collect
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -111,6 +112,9 @@ func (r *run) secretFile(p string, whole bool) {
 		for _, m := range hashes.FindAllSubmatch(b, -1) {
 			r.known.Add(m[1])
 		}
+	}
+	if whole && len(bytes.TrimSpace(b)) == 0 { // it is being written: what it held or will hold is not known
+		r.missed(p)
 	}
 	r.known.AddFile(b, whole && !strings.Contains(string(b), "-----BEGIN CERTIFICATE"))
 }

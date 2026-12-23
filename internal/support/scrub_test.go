@@ -12,6 +12,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func scrubbed(t *testing.T, known *Secrets, in string) (string, *Scrubber) {
@@ -146,6 +147,56 @@ func TestAPrivateKeyIsCutWhateverStandsAroundIt(t *testing.T) {
 	}
 }
 
+// What is dropped is key text alone: what stands before it stays, and an end that a caller wrote, or that of another key, does not let the rest pass.
+func TestTheTextOfAKeyIsCutAndNothingElse(t *testing.T) {
+	const begin, end = "-----BEGIN PRIVATE KEY-----\n", "-----END PRIVATE KEY-----"
+	long := strings.Repeat("Zz9x", 16)
+	for name, c := range map[string]struct {
+		in, want string
+		lines    int
+	}{
+		"a hash behind words":       {"k[1]: " + begin + "a[1]: upgrade refused, no match: sha256: " + strings.Repeat("0a1b", 16) + "\n", "k[1]: [private key removed]\na[1]: upgrade refused, no match: sha256: [removed]\n", 1},
+		"key text behind words":     {"x[1]: " + begin + "x[1]: read " + long + " of the file\n", "x[1]: [private key removed]\nx[1]: read [removed] of the file\n", 0},
+		"nothing in front":          {begin + long + "\n" + end + "\nafter\n", "[private key removed]\n[removed]\n[removed]\nafter\n", 1},
+		"two keys at once":          {"a[1]: " + begin + "b[2]: " + begin + "a[1]: " + long + "\na[1]: " + end + "\nb[2]: " + long + "\nb[2]: " + end + "\n", "a[1]: [private key removed]\nb[2]: [private key removed]\na[1]: [removed]\na[1]: [removed]\nb[2]: [removed]\nb[2]: [removed]\n", 2},
+		"an end written by others":  {"b[2]: " + begin + "k[1]: From: <sip:" + end + "@evil>\nb[2]: " + long + "\n", "b[2]: [private key removed]\nk[1]: From: <sip:[removed]@evil>\nb[2]: [removed]\n", 1},
+		"a whole key in the window": {"b[2]: " + begin + "k[1]: " + begin[:27] + long + end + " x\n", "b[2]: [private key removed]\nk[1]: [private key removed] x\n", 0},
+	} {
+		if got, sc := scrubbed(t, nil, c.in); got != c.want || sc.KeyLines != c.lines {
+			t.Errorf("%s: %d lines\n%s\nwant\n%s", name, sc.KeyLines, got, c.want)
+		}
+	}
+}
+
+// A name that the gate does not let through is never looked for.
+func TestEveryNameOfASecretPassesTheGate(t *testing.T) {
+	for _, w := range strings.Split(secretWords, "|") {
+		for _, sep := range []string{"", "_", "-"} {
+			n := strings.NewReplacer("[_-]?", sep, "(?:or)?", "or", "s?", "").Replace(w)
+			if !secretName.MatchString(n) {
+				t.Fatalf("%s: the test does not know how to write it", n)
+			}
+			if got := scrubbedText(t, "a "+n+"=Zq9planted b"); got != "a "+n+"=[removed] b" {
+				t.Error(got)
+			}
+		}
+	}
+}
+
+// Whoever can write into a log line must not be able to keep the helper busy: the time grows with the length and not with its square.
+func TestALongLineOfNamesTakesNoTime(t *testing.T) {
+	begin := time.Now()
+	for _, unit := range []string{"token_id=a}", "password=[removed]}", "password=a}", "token_id=a,b=c ", "password=a,", "token_id=[removed]}"} {
+		l := strings.Repeat(unit, 200<<10/len(unit)) + "\n"
+		Scrub(nil, l)
+		var k Secrets
+		k.AddFile([]byte(l), false)
+	}
+	if d := time.Since(begin); d > 20*time.Second { // well under a second each; it was minutes
+		t.Errorf("%v", d)
+	}
+}
+
 // Whoever calls the SBC can write the beginning of a key into a header: it must not hide what comes after it.
 func TestTheBeginningOfAKeyDoesNotHideTheLinesAfterIt(t *testing.T) {
 	var in strings.Builder
@@ -198,6 +249,16 @@ func TestTheSecretsOfThisNodeAreCutInEveryForm(t *testing.T) {
 	bin := []byte{0, 1, 2, 3, 250, 251, 252, 253, 254, 255}
 	k.Add(bin)
 	k.Add([]byte("abc")) // too short to look for
+	for _, f := range []string{"p%26ss+%22w%c3%b6rd%2f1%2b", "p&ss%20%22w%c3%b6rd%2f1+", `p&ss \"w\u00f6rd/1+`, `p\u0026ss \"w\u00f6rd/1+`} {
+		if got, _ := scrubbed(t, &k, f); got != Removed {
+			t.Errorf("%s: %s", f, got)
+		}
+	}
+	var smile Secrets
+	smile.Add([]byte("smile \U0001F600 now"))
+	if got, _ := scrubbed(t, &smile, `smile \ud83d\ude00 now`); got != Removed {
+		t.Error(got)
+	}
 	if k.Len() != 2 || k.Short != 1 {
 		t.Fatalf("%d %d", k.Len(), k.Short)
 	}
