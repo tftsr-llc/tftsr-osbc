@@ -5,6 +5,7 @@ package render
 import (
 	"fmt"
 	"net/netip"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -108,10 +109,31 @@ func Firewall(c config.Config) string {
 	return b.String()
 }
 
+// sourceSets gives the members of the sets for sources, by family. A source inside another one is left out, and one that is there twice is there once: nft refuses a
+// set in which two members overlap.
+func sourceSets(sources []netip.Prefix) (v4, v6 []string) {
+	sources = slices.Clone(sources)
+	for i, p := range sources {
+		sources[i] = p.Masked()
+	}
+	for i, p := range sources {
+		if slices.ContainsFunc(sources[:i], func(o netip.Prefix) bool { return o == p }) ||
+			slices.ContainsFunc(sources, func(o netip.Prefix) bool { return o.Bits() < p.Bits() && o.Contains(p.Addr()) }) {
+			continue
+		}
+		if p.Addr().Is4() {
+			v4 = append(v4, p.String())
+		} else {
+			v6 = append(v6, p.String())
+		}
+	}
+	return v4, v6
+}
+
 // managementGuards drop, without looking at the connection's state, what reaches the management ports of the link from a source that is not allowed.
 func managementGuards(c config.Config, l config.Interface) []string {
 	ports := ports(l.HTTPSPortOrDefault(), l.SSHPortOrDefault())
-	var own4, own6, s4, s6 []string
+	var own4, own6 []string
 	for _, a := range l.Addresses {
 		if p, err := netip.ParsePrefix(a); err == nil {
 			if p.Addr().Is4() {
@@ -128,13 +150,7 @@ func managementGuards(c config.Config, l config.Interface) []string {
 			own6 = append(own6, s)
 		}
 	}
-	for _, p := range l.ManagementSources() {
-		if p.Addr().Is4() {
-			s4 = append(s4, p.String())
-		} else {
-			s6 = append(s6, p.String())
-		}
-	}
+	s4, s6 := sourceSets(l.ManagementSources())
 	var out []string
 	for _, f := range []struct {
 		fam      string
@@ -148,7 +164,51 @@ func managementGuards(c config.Config, l config.Interface) []string {
 			out = append(out, fmt.Sprintf("iifname %q %s daddr %s tcp dport %s %s saddr != %s drop", l.Name, f.fam, set(f.own), ports, f.fam, set(f.src)))
 		}
 	}
-	return out
+	return append(out, snmpGuards(c, l)...)
+}
+
+// snmpRules are what the management link lets in for the SNMPv3 agent and, as guards, what is dropped before the connection's state is looked at: the port of the agent
+// on its own addresses, for the listed sources alone.
+// The accept rule has a limit, because it is what makes new entries in the connection table that the calls share: packets with the address of a manager and another port
+// each could fill it. A flow that got an answer is let in before this rule while its entry
+// lasts, so a manager needs one of the 1000 a second for each port it asks from. In a flood it shares them with whoever sends with its address.
+func snmpRules(c config.Config) (accept, guard []string) {
+	own, shared := c.SNMPAddresses()
+	if shared != "" {
+		own = append(own, shared)
+	}
+	if len(own) == 0 {
+		return nil, nil
+	}
+	port := c.SNMP.PortOrDefault()
+	link := c.Management().Name
+	from4, from6 := sourceSets(c.SNMP.Sources())
+	for _, v6 := range []bool{false, true} {
+		fam, from := "ip", from4
+		if v6 {
+			fam, from = "ip6", from6
+		}
+		var to []string
+		for _, s := range own {
+			if a, err := netip.ParseAddr(s); err == nil && a.Is6() == v6 {
+				to = append(to, a.String())
+			}
+		}
+		if len(to) == 0 || len(from) == 0 {
+			continue
+		}
+		accept = append(accept, fmt.Sprintf("%s saddr %s %s daddr %s udp dport %d limit rate 1000/second burst 2000 packets accept", fam, set(from), fam, set(to), port))
+		guard = append(guard, fmt.Sprintf("iifname %q %s daddr %s udp dport %d %s saddr != %s drop", link, fam, set(to), port, fam, set(from)))
+	}
+	return accept, guard
+}
+
+func snmpGuards(c config.Config, l config.Interface) []string {
+	if c.SNMP == nil || l.Role != config.RoleManagement {
+		return nil
+	}
+	_, guard := snmpRules(c)
+	return guard
 }
 
 // linkRules are the rules of one link's chain: ping and neighbour discovery on every link, then what the role allows. A packet that matches none
@@ -187,19 +247,16 @@ func linkRules(c config.Config, l config.Interface) []string {
 	switch l.Role {
 	case config.RoleManagement:
 		ports := ports(l.HTTPSPortOrDefault(), l.SSHPortOrDefault())
-		var s4, s6 []string
-		for _, p := range l.ManagementSources() {
-			if p.Addr().Is4() {
-				s4 = append(s4, p.String())
-			} else {
-				s6 = append(s6, p.String())
-			}
-		}
+		s4, s6 := sourceSets(l.ManagementSources())
 		if len(s4) > 0 && len(own4) > 0 {
 			rules = append(rules, fmt.Sprintf("ip saddr %s ip daddr %s tcp dport %s accept", set(s4), set(addrStrings(own4)), ports))
 		}
 		if len(s6) > 0 && len(own6) > 0 {
 			rules = append(rules, fmt.Sprintf("ip6 saddr %s ip6 daddr %s tcp dport %s accept", set(s6), set(addrStrings(own6)), ports))
+		}
+		if c.SNMP != nil {
+			accept, _ := snmpRules(c)
+			rules = append(rules, accept...)
 		}
 	case config.RoleService:
 		if len(l.Carries) == 0 || carries(l, config.CarriesSignaling) {

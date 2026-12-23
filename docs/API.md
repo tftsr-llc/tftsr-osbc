@@ -222,6 +222,8 @@ gives each role exactly the permissions it names, and the document and the table
 | `GET /v1/trace/calls/{id}` | `trace.manage` | the messages of one call, without keys, location and other bodies; 404 `not_found`, 429 `rate_limited`; audited |
 | `GET /v1/alarms` | `status.read` | the active alarms (the most severe first) and the newest cleared ones (`?history=N`, 0 to 500, default 20); the status carries a count by severity (`alarms`); see [ALARMS.md](ALARMS.md) |
 | `POST /v1/alarms/{seq}/ack` | `alarms.ack` (operator, admin) | says that the caller has seen an active alarm (204; 404 for one that is not active); audited |
+| `GET /v1/mibs` | `status.read` | the SNMP MIB modules of the SBC: name, file name, title, the root the SBC uses (`enterprise`), and `registered` (false while that root is the documentation number, which no release has) |
+| `GET /v1/mibs/{name}` | `status.read` | one module as text; `?channel=NAME` gives the alarm module for an SNMPv3 channel with an `enterprise` of its own (404 for a name that is no SNMPv3 channel, 422 when its `enterprise` is not below 1.3.6.1.4.1) |
 | `GET /v1/audit?limit=`, `GET /v1/audit/verify` | `audit.read` | verify reads the whole log and is limited to one run every 5 s |
 | `GET /v1/config`, `GET /v1/config/candidate`, `GET /v1/config/diff`, `GET /v1/config/versions`, `GET /v1/config/export` | `config.read` | the running configuration, the candidate and its revision, the diff, the history, the configuration as an exchange document |
 | `GET /v1/config/freeze` | `config.read` | whether an upgrade freezes the configuration, why, and until when that is lifted; see [UPGRADE.md](UPGRADE.md) |

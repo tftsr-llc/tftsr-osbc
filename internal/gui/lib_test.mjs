@@ -173,6 +173,7 @@ test('a field name is shown as a title', () => {
   assert.equal(titleOf('msrp'), 'MSRP');
   assert.equal(titleOf('lost'), 'LoST');
   assert.equal(titleOf('siprec'), 'SIPREC');
+  assert.equal(titleOf('snmp'), 'SNMP');
   assert.equal(titleOf('trunk_ip_address'), 'Trunk IP address');
 });
 
@@ -877,6 +878,8 @@ test('this node\'s own identity: the BMC GUID for ipmi, the system UUID for redf
 
 test('every configuration field that names a file has an upload target', () => {
   assert.deepEqual(fileField('capture.feeds[].auth_key_file'), { area: 'capture', kind: 'secret' });
+  assert.deepEqual(fileField('snmp.users[].auth_password_file'), { area: 'snmp', kind: 'secret' });
+  assert.deepEqual(fileField('snmp.users[].priv_password_file'), { area: 'snmp', kind: 'secret' });
   assert.deepEqual(fileField('ha.fence.ca_file'), { area: 'ha', kind: 'certificate' });
   assert.deepEqual(fileField('sso.oidc.client_secret_file'), { area: 'sso', kind: 'secret' });
   assert.deepEqual(fileField('sso.oidc.ca_file'), { area: 'sso', kind: 'certificate' });
@@ -888,6 +891,7 @@ test('the name of a capture password, a CA of the fence and a single sign-on fil
   const cap = { area: 'capture', kind: 'secret' }, ca = { area: 'ha', kind: 'certificate' }, ssoSec = { area: 'sso', kind: 'secret' }, ssoCa = { area: 'sso', kind: 'certificate' };
   assert.deepEqual(uploadTarget(cap, '', 'homer.txt'), { area: 'capture', name: 'homer.txt.secret', path: '/etc/osbc-capture/homer.txt.secret' });
   assert.equal(uploadTarget(cap, '', 'ops.secret').name, 'ops.secret');
+  assert.deepEqual(uploadTarget({ area: 'snmp', kind: 'secret' }, '', 'nms auth.txt'), { area: 'snmp', name: 'nms_auth.txt.secret', path: '/etc/osbc-snmp-keys/nms_auth.txt.secret' });
   assert.equal(uploadTarget(cap, '/etc/osbc-capture/ops.secret', 'other').path, '/etc/osbc-capture/ops.secret');
   assert.equal(uploadTarget(cap, '/etc/osbc-capture/ops.txt', 'other').name, 'other.secret', 'a name the helper would refuse is not kept');
   assert.equal(uploadTarget(cap, '', '../../x y').name, 'x_y.secret');

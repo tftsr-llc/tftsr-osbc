@@ -8,6 +8,10 @@ import (
 	"testing"
 )
 
+// reviewedShared are the fields that name a file of the host and hold no secret: the validator takes the path of a .secret file in one directory and nothing else
+// (TestSNMPRefused, "a password"), and the file itself is put on each node.
+var reviewedShared = map[string]bool{"Shared.SNMP.Users.AuthPasswordFile": true, "Shared.SNMP.Users.PrivPasswordFile": true}
+
 // The replication sends the shared part in the clear (authenticated, not encrypted): no field of it may hold a secret.
 func TestSharedHoldsNoSecret(t *testing.T) {
 	bad := []string{"password", "secret", "token", "passphrase", "pem", "credential"}
@@ -25,7 +29,7 @@ func TestSharedHoldsNoSecret(t *testing.T) {
 			f := t0.Field(i)
 			name := strings.ToLower(f.Name + " " + f.Tag.Get("json"))
 			for _, b := range bad {
-				if strings.Contains(name, b) {
+				if strings.Contains(name, b) && !reviewedShared[path+"."+f.Name] {
 					t.Errorf("%s.%s looks like a secret and is in the shared part", path, f.Name)
 				}
 			}

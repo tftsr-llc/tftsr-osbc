@@ -64,20 +64,26 @@ func newRig(t *testing.T) *rig {
 // do plays the service and the helper: the request is left, the helper handles it, the answer is read.
 func (r *rig) do(t *testing.T, req Request) Result {
 	t.Helper()
-	c := &Client{Dir: r.spool, Wait: 5 * time.Second, Poll: 5 * time.Millisecond}
+	c := &Client{Dir: r.spool, Wait: time.Minute, Poll: 5 * time.Millisecond}
+	over := make(chan struct{}) // the helper looks as long as the service waits, however slow the machine is
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		for i := 0; i < 400; i++ {
+		for {
 			if _, err := os.Stat(filepath.Join(r.spool, RequestFile)); err == nil { //nolint:gosec // the test's own folder
 				_ = Handle(r.spool, r.env)
 				return
 			}
-			time.Sleep(5 * time.Millisecond)
+			select {
+			case <-over:
+				return
+			case <-time.After(5 * time.Millisecond):
+			}
 		}
 	}()
 	res, err := c.Do(req)
+	close(over)
 	wg.Wait()
 	if err != nil {
 		t.Fatal(err)

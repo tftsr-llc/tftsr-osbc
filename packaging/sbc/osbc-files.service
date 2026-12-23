@@ -1,6 +1,6 @@
 # Installed as /usr/lib/systemd/system/osbc-files.service. The root helper of the file upload in the web interface (docs/GUI.md, "Files"): it writes a
 # certificate, key or credential into /etc/osbc/tls or /etc/osbc-ha after checking that it is what its name says, lists those folders, and reads the GUID of
-# this node's BMC and the system UUID of this host (SMBIOS), writes the passwords of the capture receivers in /etc/osbc-capture, writes the alarm channels file and the files the channels read in /etc/osbc-api, and restarts the management service when asked to. Started by osbc-files.path; never enabled by itself. It can write only the folders of its areas (tls, ha, channels, capture and sso) and its answer in the spool.
+# this node's BMC and the system UUID of this host (SMBIOS), writes the passwords of the capture receivers in /etc/osbc-capture and of the users of the SNMPv3 agent in /etc/osbc-snmp-keys, writes the alarm channels file and the files the channels read in /etc/osbc-api, and restarts the management service when asked to. Started by osbc-files.path; never enabled by itself. It can write only the folders of its areas (tls, ha, channels, capture, sso and snmp) and its answer in the spool.
 [Unit]
 Description=OSBC file helper (certificates, keys and credentials uploaded in the web interface)
 After=local-fs.target
@@ -15,7 +15,7 @@ TimeoutStartSec=60
 UMask=0077
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=/var/spool/osbc-files -/etc/osbc/tls -/etc/osbc-ha -/etc/osbc-api -/etc/osbc-capture -/etc/osbc-api/sso
+ReadWritePaths=/var/spool/osbc-files -/etc/osbc/tls -/etc/osbc-ha -/etc/osbc-api -/etc/osbc-capture -/etc/osbc-api/sso -/etc/osbc-snmp-keys
 ProtectHome=yes
 PrivateTmp=yes
 PrivateNetwork=yes

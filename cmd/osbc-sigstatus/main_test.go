@@ -247,3 +247,67 @@ func TestThePublishedCountOfCallsDoesNotHoldTheEndedDialogs(t *testing.T) {
 		t.Errorf("the reaper's listing has the ended dialogs: %v %+v", err, d)
 	}
 }
+
+// What only the SNMPv3 agent shows costs commands to the signalling service: without the agent there is none of them, and with it the previous status is gone by.
+func TestTheTrunksAreAskedForOnlyWhileTheAgentRuns(t *testing.T) {
+	dir := t.TempDir()
+	out, agent := filepath.Join(dir, "status.json"), filepath.Join(dir, "agent")
+	at := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	var ran []string
+	runner := func(name string, args ...string) ([]byte, error) {
+		if slices.Contains(args, "ActiveEnterTimestamp") {
+			ran = append(ran, "since")
+			return []byte("ActiveEnterTimestamp=@1700000000\n"), nil
+		}
+		if slices.Contains(args, "dispatcher.list") {
+			ran = append(ran, "dispatcher")
+		}
+		return fake(name, args...)
+	}
+	stats := 0
+	rpc := func(method string, args ...any) ([]any, error) {
+		switch method {
+		case "dlg.profile_get_size":
+			ran = append(ran, args[0].(string)) //nolint:forcetypeassert // the test's own
+			if args[0] == "cap_2" {
+				return nil, errors.New("404")
+			}
+			return []any{int64(4)}, nil
+		case "stats.get_statistics":
+			stats++
+			return []any{"dialog:active_dialogs = 1", "dialog:early_dialogs = 1"}, nil
+		}
+		return rpcOf("a", "b")(method, args...)
+	}
+	look := func(after time.Duration, want ...string) sigstatus.Status {
+		t.Helper()
+		ran, stats = nil, 0
+		var so, se bytes.Buffer
+		now := func() time.Time { return at.Add(after) }
+		if code := run([]string{"publish", "-out", out, "-dialogs-out", filepath.Join(dir, "dialogs.json"), "-snmp-agent-dir", agent}, &so, &se, runner, rpc, now, 1000); code != 0 {
+			t.Fatalf("%d %s", code, se.String())
+		}
+		if !slices.Equal(ran, want) {
+			t.Errorf("after %s: %q, want %q", after, ran, want)
+		}
+		if stats != 2 {
+			t.Errorf("the calls are counted %d times", stats)
+		}
+		st, err := sigstatus.Read(out, now())
+		if err != nil || st.Dialogs == nil || st.Dialogs.Early == nil || *st.Dialogs.Early != 1 {
+			t.Fatalf("%+v %v", st, err)
+		}
+		return st
+	}
+	if st := look(0); st.CappedCalls != nil || !st.KamailioSince.IsZero() {
+		t.Errorf("%+v", st)
+	}
+	if err := os.Mkdir(agent, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	look(30*time.Second, "since", "dispatcher", "cap_1", "cap_2")
+	if st := look(60*time.Second, "since", "dispatcher"); !slices.Equal(st.CappedCalls, []int{4}) {
+		t.Errorf("%+v", st)
+	}
+	look(90*time.Second, "since", "dispatcher", "cap_1", "cap_2")
+}

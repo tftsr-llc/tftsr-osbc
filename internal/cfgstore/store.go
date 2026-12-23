@@ -884,18 +884,19 @@ func (s *Store) applyConfirmed(c config.Config) error {
 	return nil
 }
 
-// reapplyConfirmed is applyConfirmed for a configuration that is already running, by an applier that can tell a reapply from a change (a reload where a
-// restart is not needed).
-func (s *Store) reapplyConfirmed(c config.Config) error {
-	a, ok := s.applier.(interface{ Reapply(config.Config) error })
+// Reapplier is the applier that can load the TLS profile of the running configuration again and restarts nothing for it.
+type Reapplier interface {
+	Reapply(c config.Config) error
+}
+
+// reapply asks for that. An applier that cannot do it is an error and never a reason for an apply: that is a restart, which ends every call.
+func (s *Store) reapply(c config.Config) error {
+	a, ok := s.applier.(Reapplier)
 	if !ok {
-		return s.applyConfirmed(c)
+		return fmt.Errorf("%w: the TLS profile cannot be loaded again without a restart here", ErrApply)
 	}
 	if err := a.Reapply(c); err != nil {
 		return fmt.Errorf("%w: %w", ErrApply, err)
-	}
-	if err := s.confirmNetwork(c); err != nil {
-		return &unsettled{fmt.Errorf("%w: the configuration is live but its network was not confirmed: %w", ErrApply, err)}
 	}
 	return nil
 }
@@ -1125,8 +1126,8 @@ func (s *Store) Confirm(actor string) error {
 	return nil
 }
 
-// Reapply makes the running configuration live again, as it is, with no new version: what it is rendered to depends on more than the configuration (the
-// revocation lists that are kept), and that changed. It does nothing (false, nil) with no running configuration, or while a commit waits to be confirmed or a
+// Reapply has the signalling service load the TLS profile of the running configuration again, with no new version and no restart: which revocation lists it names
+// depends on the lists that are kept, and those changed. It does nothing (false, nil) with no running configuration, or while a commit waits to be confirmed or a
 // change is unfinished (the next Tick settles it, and the render then takes the new state). The notifier is told why, and when it failed.
 func (s *Store) Reapply(reason string) (bool, error) {
 	if !s.commitMu.TryLock() { // a commit, a revert or a rollback is running: it renders what is good as it goes, and the next reading asks again
@@ -1140,11 +1141,35 @@ func (s *Store) Reapply(reason string) (bool, error) {
 	}
 	c := *s.run
 	s.mu.Unlock()
-	if err := s.reapplyConfirmed(c); err != nil { // the network of a configuration that was confirmed is confirmed again: nothing is left to revert
+	if err := s.reapply(c); err != nil {
 		s.emit(Event{Kind: "reapply.failed", Detail: map[string]string{"reason": clip(reason), "error": clip(err.Error())}})
 		return false, err
 	}
 	s.emit(Event{Kind: "reapply", Detail: map[string]string{"reason": clip(reason)}})
+	return true, nil
+}
+
+// ApplySNMP makes the SNMPv3 agent what the running configuration and the password files on this node say, and touches nothing else. It is false, with no error, when
+// there is nothing running, or a change is unfinished or waits to be confirmed: the caller asks again.
+func (s *Store) ApplySNMP() (bool, error) {
+	if !s.commitMu.TryLock() {
+		return false, nil
+	}
+	defer s.commitMu.Unlock()
+	s.mu.Lock()
+	if s.run == nil || s.st.Intent != nil || s.st.Pending != nil {
+		s.mu.Unlock()
+		return false, nil
+	}
+	c := *s.run
+	s.mu.Unlock()
+	a, ok := s.applier.(interface{ ApplySNMP(config.Config) error })
+	if !ok {
+		return false, errors.New("cfgstore: this host cannot set up the SNMPv3 agent alone")
+	}
+	if err := a.ApplySNMP(c); err != nil {
+		return false, err
+	}
 	return true, nil
 }
 

@@ -196,15 +196,15 @@ func TestSnmptrapdReadsTheNotifications(t *testing.T) {
 
 // The module in docs/OSBC-ALARM-MIB.txt is read by net-snmp and names the notifications and objects the channel sends.
 func TestTheMIBIsReadByNetSNMP(t *testing.T) {
-	docs, err := filepath.Abs("../../docs")
+	docs, err := filepath.Abs("../../docs") // the copies there are the modules (internal/mib)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if out, err := exec.CommandContext(context.Background(), "docker", "image", "inspect", "osbc-snmptrapd:test").CombinedOutput(); err != nil {
 		t.Skipf("no image with net-snmp: %v %s", err, out)
 	}
-	for name, want := range map[string]string{"osbcAlarmRaised": ".1.3.6.1.4.1.32473.10.0.1", "osbcAlarmCleared": ".1.3.6.1.4.1.32473.10.0.2", "osbcAlarmAcknowledged": ".1.3.6.1.4.1.32473.10.0.3",
-		"osbcAlarmRepeated": ".1.3.6.1.4.1.32473.10.0.4", "osbcAlarmHeartbeat": ".1.3.6.1.4.1.32473.10.0.5", "osbcAlarmId": ".1.3.6.1.4.1.32473.10.1.1", "osbcAlarmSeq": ".1.3.6.1.4.1.32473.10.1.4", "osbcAlarmAckedBy": ".1.3.6.1.4.1.32473.10.1.8"} {
+	for name, want := range map[string]string{"osbcAlarmRaised": "." + DefaultEnterprise + ".10.0.1", "osbcAlarmCleared": "." + DefaultEnterprise + ".10.0.2", "osbcAlarmAcknowledged": "." + DefaultEnterprise + ".10.0.3",
+		"osbcAlarmRepeated": "." + DefaultEnterprise + ".10.0.4", "osbcAlarmHeartbeat": "." + DefaultEnterprise + ".10.0.5", "osbcAlarmId": "." + DefaultEnterprise + ".10.1.1", "osbcAlarmSeq": "." + DefaultEnterprise + ".10.1.4", "osbcAlarmAckedBy": "." + DefaultEnterprise + ".10.1.8"} {
 		out, err := exec.CommandContext(context.Background(), "docker", "run", "--rm", "-v", docs+":/docs:ro", "osbc-snmptrapd:test", "snmptranslate", "-M", "+/docs", "-m", "OSBC-ALARM-MIB", "-On", "OSBC-ALARM-MIB::"+name).CombinedOutput() //nolint:gosec // a test: docker with arguments the test made
 		if err != nil || strings.TrimSpace(string(out)) != want {
 			t.Errorf("%s: %q %v, want %s", name, out, err, want)

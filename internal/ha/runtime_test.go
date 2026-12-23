@@ -32,6 +32,7 @@ func fullConfig(t *testing.T) config.Config {
 	if err != nil {
 		t.Fatal(err)
 	}
+	c.SNMP = nil            // its shared_address needs the management address
 	c.HA.ManagementVIP = "" // the tests of the management address set it
 	return c
 }

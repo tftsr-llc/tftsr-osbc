@@ -189,12 +189,24 @@ func LocalizedKey(a Auth, password, engineID []byte) []byte { return localize(a,
 type Value interface{ encode() []byte }
 
 type str string
+type i32 int32
 type u32 uint32
+type c32 uint32
+type c64 uint64
 type ticks uint32
 type objID string
 
 // String is an OCTET STRING.
 func String(s string) Value { return str(s) }
+
+// Integer is an INTEGER (Integer32).
+func Integer(v int32) Value { return i32(v) }
+
+// Counter32 is a counter that wraps at 2^32.
+func Counter32(v uint32) Value { return c32(v) }
+
+// Counter64 is a counter of 64 bits.
+func Counter64(v uint64) Value { return c64(v) }
 
 // Unsigned is a Gauge32 (Unsigned32).
 func Unsigned(v uint32) Value { return u32(v) }
@@ -206,6 +218,9 @@ func TimeTicks(v uint32) Value { return ticks(v) }
 func OID(s string) Value { return objID(s) }
 
 func (v str) encode() []byte   { return tlv(0x04, []byte(v)) }
+func (v i32) encode() []byte   { return integer(int64(v)) }
+func (v c32) encode() []byte   { return tlv(0x41, unsignedBytes(uint64(v))) }
+func (v c64) encode() []byte   { return tlv(0x46, unsignedBytes(uint64(v))) }
 func (v u32) encode() []byte   { return tlv(0x42, unsignedBytes(uint64(v))) }
 func (v ticks) encode() []byte { return tlv(0x43, unsignedBytes(uint64(v))) }
 func (v objID) encode() []byte {
@@ -215,6 +230,9 @@ func (v objID) encode() []byte {
 	}
 	return tlv(0x06, b)
 }
+
+// Tag is the first octet of a value on the wire: its type.
+func Tag(v Value) byte { return v.encode()[0] }
 
 // VarBind is a name and a value.
 type VarBind struct {
@@ -283,6 +301,7 @@ type msgParams struct {
 	ctxEngine  []byte
 	ctxName    string
 	pdu        []byte
+	maxSize    int64 // the largest message the sender takes; 0 is the largest there is
 }
 
 // encodeMessage builds the SNMPv3 message: the header, the user-based security parameters (with the HMAC over the whole message, computed with the
@@ -297,6 +316,9 @@ func encodeMessage(p msgParams) ([]byte, error) {
 	}
 	if p.reportable {
 		flags |= 0x04
+	}
+	if p.maxSize == 0 {
+		p.maxSize = 65507
 	}
 	var msgData, privParams []byte
 	if p.privKey != nil {
@@ -319,7 +341,7 @@ func encodeMessage(p msgParams) ([]byte, error) {
 	}
 	build := func(authParams []byte) []byte {
 		usm := tlv(0x30, cat(tlv(0x04, p.engineID), integer(int64(p.boots)), integer(int64(p.etime)), tlv(0x04, []byte(p.user)), tlv(0x04, authParams), tlv(0x04, privParams)))
-		global := tlv(0x30, cat(integer(int64(p.msgID)), integer(65507), tlv(0x04, []byte{flags}), integer(3)))
+		global := tlv(0x30, cat(integer(int64(p.msgID)), integer(p.maxSize), tlv(0x04, []byte{flags}), integer(3)))
 		return tlv(0x30, cat(integer(3), global, tlv(0x04, usm), msgData))
 	}
 	if p.authKey == nil {

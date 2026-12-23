@@ -62,7 +62,7 @@ func TestTheCDRServiceIsInstalledInTheImage(t *testing.T) {
 
 func TestTheHelperCanGiveTheCDRServiceItsConfiguration(t *testing.T) {
 	apply := unitLines(readFile(t, "../sbc/osbc-apply.service"))
-	if !apply["SupplementaryGroups=osbc osbc-ha ngcp-rtpengine osbc-lost osbc-i3log osbc-msrp osbc-siprec osbc-cdr"] {
+	if !apply["SupplementaryGroups=osbc osbc-ha ngcp-rtpengine osbc-lost osbc-i3log osbc-msrp osbc-siprec osbc-cdr osbc-snmp"] {
 		t.Error("the helper cannot give a file to the CDR service's group")
 	}
 	for line := range apply {
