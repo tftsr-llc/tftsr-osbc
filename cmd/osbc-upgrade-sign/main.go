@@ -26,7 +26,7 @@ func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 func run(args []string, stdout, stderr io.Writer) int {
 	usage := func() int {
-		_, _ = fmt.Fprintln(stderr, "usage: osbc-upgrade-sign genkey -key FILE -pub FILE | manifest -iso DIR -version V -min-from V -arch A -released DATE | sign -iso DIR (-key FILE | -vault-key MOUNT/KEY -pub FILE) | pubkey -vault-key MOUNT/KEY -pub FILE")
+		_, _ = fmt.Fprintln(stderr, "usage: osbc-upgrade-sign genkey -key FILE -pub FILE | manifest -iso DIR -version V -min-from V -arch A -released DATE | sign -iso DIR (-key FILE | -vault-key MOUNT/KEY [-key-version N] -pub FILE) | pubkey -vault-key MOUNT/KEY [-key-version N] -pub FILE")
 		_, _ = fmt.Fprintln(stderr, "       -vault-key: the key stays in Vault; VAULT_ADDR (https) and VAULT_TOKEN are read from the environment")
 		return 2
 	}
@@ -116,6 +116,9 @@ func manifest(args []string, stdout io.Writer) error {
 	}); err != nil || iso == "" {
 		return errors.New("manifest needs -iso, -version, -min-from, -arch and -released")
 	}
+	if err := dropSignature(iso); err != nil { // it was of another manifest
+		return err
+	}
 	m := upgrade.Manifest{Format: 1, Product: "osbc", Version: ver, MinFrom: min, Arch: arch, Released: rel}
 	root := filepath.Join(iso, upgrade.RepoDir)
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
@@ -164,15 +167,21 @@ func manifest(args []string, stdout io.Writer) error {
 // a signature that is not of that key is not kept.
 func sign(args []string, stdout io.Writer) error {
 	var iso, key, vkey, pub string
+	var ver int
 	if err := flags("sign", args, func(f *flag.FlagSet) {
 		f.StringVar(&iso, "iso", "", "the unpacked medium")
 		f.StringVar(&key, "key", "", "the private key file")
 		f.StringVar(&vkey, "vault-key", "", "the key in Vault, MOUNT/KEY")
 		f.StringVar(&pub, "pub", "", "the public key file the hosts have (with -vault-key)")
-	}); err != nil || iso == "" || (key == "") == (vkey == "") || (vkey == "") != (pub == "") {
+		f.IntVar(&ver, "key-version", 0, "the version of the key in Vault (the latest by default)")
+	}); err != nil || iso == "" || (key == "") == (vkey == "") || (vkey == "") != (pub == "") || ver < 0 || (ver != 0 && vkey == "") {
 		return errors.New("sign needs -iso and -key, or -iso, -vault-key and -pub")
 	}
-	mb, err := os.ReadFile(filepath.Join(iso, upgrade.ManifestFile)) //nolint:gosec // the release engineer's tree
+	// a run that fails leaves a medium without a signature, not one with the signature of an earlier run
+	if err := dropSignature(iso); err != nil {
+		return err
+	}
+	mb, err := upgrade.ReadPlain(filepath.Join(iso, upgrade.ManifestFile), upgrade.MaxManifest)
 	if err != nil {
 		return err
 	}
@@ -196,7 +205,7 @@ func sign(args []string, stdout io.Writer) error {
 		if pk, err = readPublic(pub); err != nil {
 			return err
 		}
-		if sig, err = vaultSign(vkey, upgrade.SignedBytes(mb)); err != nil {
+		if sig, err = vaultSign(vkey, ver, upgrade.SignedBytes(mb)); err != nil {
 			return err
 		}
 	}
@@ -204,7 +213,13 @@ func sign(args []string, stdout io.Writer) error {
 		return errors.New("the signature is not of the public key given: nothing was written")
 	}
 	sigPath := filepath.Join(iso, upgrade.SignatureFile)
-	if err := os.WriteFile(sigPath, sig, 0o644); err != nil { //nolint:gosec // a medium is world-readable
+	tmp := sigPath + ".new"
+	_ = os.Remove(tmp)
+	if err := writeNew(tmp, sig, 0o644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, sigPath); err != nil {
+		_ = os.Remove(tmp)
 		return err
 	}
 	// what a host would refuse is not published: the tree is checked as a host with this key would
@@ -212,7 +227,15 @@ func sign(args []string, stdout io.Writer) error {
 		_ = os.Remove(sigPath)
 		return err
 	}
-	_, _ = fmt.Fprintln(stdout, "manifest signed with the key", upgrade.KeyID(pk))
+	h := sha256.Sum256(mb)
+	_, _ = fmt.Fprintf(stdout, "signed: version %s, %s, %d packages, manifest sha256 %s, key %s\n", m.Version, m.Arch, len(m.Files), hex.EncodeToString(h[:]), upgrade.KeyID(pk))
+	return nil
+}
+
+func dropSignature(iso string) error {
+	if err := os.Remove(filepath.Join(iso, upgrade.SignatureFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("the old signature cannot be removed: %w", err)
+	}
 	return nil
 }
 
@@ -238,13 +261,13 @@ func readPrivate(path string) (ed25519.PrivateKey, error) {
 }
 
 func readPublic(path string) (ed25519.PublicKey, error) {
-	b, err := os.ReadFile(path) //nolint:gosec // the release engineer names it
+	b, err := upgrade.ReadPlain(path, 256)
 	if err != nil {
 		return nil, err
 	}
-	k, err := hex.DecodeString(string(trimSpace(b)))
-	if err != nil || len(k) != ed25519.PublicKeySize {
-		return nil, errors.New("the public key file does not hold a key of 64 hex digits")
+	k, err := upgrade.ParseKey(b)
+	if err != nil {
+		return nil, fmt.Errorf("the public key file %w", err)
 	}
 	return k, nil
 }
@@ -252,13 +275,15 @@ func readPublic(path string) (ed25519.PublicKey, error) {
 // pubkey writes the public key of a key in Vault, in the form the hosts read.
 func pubkey(args []string, stdout io.Writer) error {
 	var vkey, pub string
+	var ver int
 	if err := flags("pubkey", args, func(f *flag.FlagSet) {
 		f.StringVar(&vkey, "vault-key", "", "the key in Vault, MOUNT/KEY")
 		f.StringVar(&pub, "pub", "", "the public key file to make")
-	}); err != nil || vkey == "" || pub == "" {
+		f.IntVar(&ver, "key-version", 0, "the version of the key (the latest by default)")
+	}); err != nil || vkey == "" || pub == "" || ver < 0 {
 		return errors.New("pubkey needs -vault-key and -pub")
 	}
-	k, err := vaultPublic(vkey)
+	k, err := vaultPublic(vkey, ver)
 	if err != nil {
 		return err
 	}

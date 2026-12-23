@@ -650,11 +650,33 @@ func readKey(r *os.Root, name string) (ed25519.PublicKey, error) {
 	if err != nil {
 		return nil, errors.New("cannot be read")
 	}
+	return ParseKey(b)
+}
+
+// ParseKey reads the content of a public key file as a host does: 64 hex digits, not all zero.
+func ParseKey(b []byte) (ed25519.PublicKey, error) {
+	if len(b) > maxKeyFile {
+		return nil, errors.New("is too big for a key file")
+	}
 	raw, err := hex.DecodeString(strings.TrimSpace(string(b)))
 	if err != nil || len(raw) != ed25519.PublicKeySize || allZero(raw) {
 		return nil, errors.New("does not hold a key of 64 hex digits")
 	}
 	return ed25519.PublicKey(raw), nil
+}
+
+// ReadPlain reads a plain file of at most max bytes: a link, a pipe or a device is refused without being opened for good.
+func ReadPlain(path string, max int64) ([]byte, error) {
+	r, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = r.Close() }()
+	b, err := readSmall(r, filepath.Base(path), max)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return b, nil
 }
 
 func allZero(b []byte) bool {

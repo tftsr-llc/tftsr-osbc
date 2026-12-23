@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +19,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/upgrade"
 )
 
 // vaultClient talks to Vault. A redirect is not followed: the token goes to the server that was named and to no other.
@@ -37,6 +40,13 @@ func vaultCall(method, key, verb string, in, out any) error {
 	base, err := url.Parse(os.Getenv("VAULT_ADDR"))
 	if err != nil || base.Scheme != "https" || base.Host == "" || base.User != nil {
 		return errors.New("VAULT_ADDR must be an https address")
+	}
+	// what would be left out is refused: the token would go to another application of that server, or the key would be one of another namespace
+	if (base.Path != "" && base.Path != "/") || base.RawQuery != "" || base.Fragment != "" {
+		return errors.New("VAULT_ADDR must be https://HOST[:PORT] and nothing more")
+	}
+	if os.Getenv("VAULT_NAMESPACE") != "" {
+		return errors.New("VAULT_NAMESPACE is set, and namespaces are not supported")
 	}
 	token := os.Getenv("VAULT_TOKEN")
 	if token == "" || strings.ContainsAny(token, "\r\n") {
@@ -70,12 +80,14 @@ func vaultCall(method, key, verb string, in, out any) error {
 	return nil
 }
 
-// vaultPublic reads the latest public key of a transit key, which must be an Ed25519 key: the hosts know no other.
-func vaultPublic(key string) (ed25519.PublicKey, error) {
+// vaultPublic reads a public key of a transit key (the latest version for 0), which must be an Ed25519 key, as the hosts know no other, that cannot leave Vault.
+func vaultPublic(key string, ver int) (ed25519.PublicKey, error) {
 	var a struct {
 		Data struct {
 			Type   string `json:"type"`
 			Latest int    `json:"latest_version"`
+			Export bool   `json:"exportable"`
+			Backup bool   `json:"allow_plaintext_backup"`
 			Keys   map[string]struct {
 				Public string `json:"public_key"`
 			} `json:"keys"`
@@ -87,21 +99,34 @@ func vaultPublic(key string) (ed25519.PublicKey, error) {
 	if a.Data.Type != "ed25519" {
 		return nil, errors.New("the key in Vault is not an ed25519 key")
 	}
-	k, err := base64.StdEncoding.DecodeString(a.Data.Keys[strconv.Itoa(a.Data.Latest)].Public)
-	if err != nil || len(k) != ed25519.PublicKeySize {
+	if a.Data.Export || a.Data.Backup {
+		return nil, errors.New("the key can be exported from Vault: make one that cannot")
+	}
+	if ver == 0 {
+		ver = a.Data.Latest
+	}
+	raw, err := base64.StdEncoding.DecodeString(a.Data.Keys[strconv.Itoa(ver)].Public)
+	if err != nil {
 		return nil, errors.New("vault gave no public key")
+	}
+	k, err := upgrade.ParseKey([]byte(hex.EncodeToString(raw))) // the check of the hosts
+	if err != nil {
+		return nil, fmt.Errorf("version %d of the key in Vault is not one the hosts take", ver)
 	}
 	return k, nil
 }
 
 // vaultSign has msg signed by the key in Vault. The caller checks the signature against the public key it expects.
-func vaultSign(key string, msg []byte) ([]byte, error) {
+func vaultSign(key string, ver int, msg []byte) ([]byte, error) {
 	var a struct {
 		Data struct {
 			Signature string `json:"signature"`
 		} `json:"data"`
 	}
-	in := map[string]string{"input": base64.StdEncoding.EncodeToString(msg)}
+	in := map[string]any{"input": base64.StdEncoding.EncodeToString(msg)}
+	if ver != 0 {
+		in["key_version"] = ver
+	}
 	if err := vaultCall(http.MethodPost, key, "sign", in, &a); err != nil {
 		return nil, err
 	}

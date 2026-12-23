@@ -16,6 +16,7 @@ The upgrade medium is signed with an Ed25519 key that every SBC trusts. The rele
 
 - `sign -vault-key MOUNT/KEY -pub FILE` and `pubkey -vault-key MOUNT/KEY -pub FILE` (`cmd/osbc-upgrade-sign/vault.go`).
 - `upgrade.CheckTree` and `upgrade.SignedBytes`; the tree is now checked before a signature is made, with a key file too.
+- After the security review: an old signature never survives a failed run; the key version can be named; an address with a path, a query or a namespace is refused; public keys are read with the check of the hosts; only plain, small files are read; the tool says what it signed.
 - `docs/UPGRADE.md`.
 
 ## Testing Needed
