@@ -116,9 +116,6 @@ func manifest(args []string, stdout io.Writer) error {
 	}); err != nil || iso == "" {
 		return errors.New("manifest needs -iso, -version, -min-from, -arch and -released")
 	}
-	if err := dropSignature(iso); err != nil { // it was of another manifest
-		return err
-	}
 	m := upgrade.Manifest{Format: 1, Product: "osbc", Version: ver, MinFrom: min, Arch: arch, Released: rel}
 	root := filepath.Join(iso, upgrade.RepoDir)
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
@@ -154,6 +151,9 @@ func manifest(args []string, stdout io.Writer) error {
 		return err
 	}
 	if _, err := upgrade.ParseManifest(out); err != nil { // what a host would refuse is not written
+		return err
+	}
+	if err := dropSignature(iso); err != nil { // it was of another manifest
 		return err
 	}
 	if err := os.WriteFile(filepath.Join(iso, upgrade.ManifestFile), append(out, '\n'), 0o644); err != nil { //nolint:gosec // a medium is world-readable
@@ -233,8 +233,10 @@ func sign(args []string, stdout io.Writer) error {
 }
 
 func dropSignature(iso string) error {
-	if err := os.Remove(filepath.Join(iso, upgrade.SignatureFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("the old signature cannot be removed: %w", err)
+	for _, n := range []string{upgrade.SignatureFile, upgrade.SignatureFile + ".new"} { // .new: of a run that was killed
+		if err := os.Remove(filepath.Join(iso, n)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("the old signature cannot be removed: %w", err)
+		}
 	}
 	return nil
 }
