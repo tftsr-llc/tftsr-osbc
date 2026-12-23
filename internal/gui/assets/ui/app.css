@@ -250,7 +250,7 @@ pre.snippet { background: var(--surface); border: 1px solid var(--line); border-
 .cdr-field label { margin: 8px 0 4px; font-size: 13px; }
 .cdr-custom { display: contents; }
 .cdr-custom[hidden] { display: none; }
-.cdr-filters input[type="datetime-local"] { font: inherit; padding: 7px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); }
+.cdr-filters input[type="datetime-local"], .field input[type="datetime-local"] { font: inherit; padding: 7px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); }
 .cdr-filters input[type="text"] { width: 12em; }
 .cdr-actions { padding-bottom: 2px; }
 .cdr-pager { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 24px; }

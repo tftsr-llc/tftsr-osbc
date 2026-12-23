@@ -166,3 +166,18 @@ func TestARequestForABundleIsChecked(t *testing.T) {
 		t.Errorf("a host without the helper: %d %s", got.status, got.body)
 	}
 }
+
+func TestNoBundleLeavesTheSBCOffTheRecord(t *testing.T) {
+	r := newSupportRig(t)
+	admin := r.login("alice")
+	if got := r.do("POST", "/v1/support/bundle", admin, SupportRequest{}); got.status != 200 {
+		t.Fatalf("%d %s", got.status, got.body)
+	}
+	r.finish(support.StateDone, "sealed")
+	if err := r.log.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.do("GET", "/v1/support/bundle/download", admin, nil); got.status != 503 && got.status != 500 || strings.Contains(string(got.body), "sealed") {
+		t.Errorf("a download that cannot be recorded: %d %s", got.status, got.body)
+	}
+}

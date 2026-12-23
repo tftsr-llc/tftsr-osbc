@@ -1,0 +1,101 @@
+# The support bundle
+
+**Status: built, 2026-12-23; not yet run on a real SBC.** One encrypted file with what support needs to find a fault. Owner decisions of that day: only TFTSR support can open it; the private key lives in Vault and never leaves it; the data of callers is always complete, and the encryption alone protects it. Passwords, keys and the sound of calls are never in it.
+
+## Making one
+
+**In the web interface:** page **Support bundle** (administrators only). Choose the time (the last 2 hours unless you change it, at most 7 days), give the Call-ID of a call that failed if you have it, say what happened, when (with the time zone) and what you expected, and press **Make the bundle**. The page lists what a bundle holds before you make one. When it is ready, download it and give support the SHA-256 the page shows.
+
+**With `osbc-cli`:**
+
+```text
+osbc# support list
+osbc# support make 6 call-id 3c26701a@203.0.113.7 note no sound from 09:15 to 09:20, Chicago time
+osbc# support download
+osbc# support delete
+```
+
+**On the SBC itself, as root, also when `osbc-api` is down:**
+
+```sh
+osbc-support make -hours 6 -call-id 3c26701a@203.0.113.7 -what "no sound"
+osbc-support status
+osbc-support copy -to /run/media/usb
+```
+
+- One bundle at a time. A new one takes the place of the one before.
+- It is deleted after 24 hours, or by hand.
+- **A pair needs one from each node**, each made on the node's own address. Inside, `node/node.json` says which node it is (host name, node 1 or 2, address of the other one). The name of the file and its clear header do not name the node: note which file is of which node when you send them.
+- **A development build** seals with a test key whose private half is in the source code, so anybody can open its bundles. The page and the command line say so. A release cannot be built with that key.
+
+## What goes in
+
+Sizes are before compression. A part that reaches its limit says so in the bundle; so does a part that failed, and the others go on.
+
+| Part | What it holds | At most |
+|---|---|---|
+| `request` | your words, who made it, the time and the Call-ID | 1 MB |
+| `node` | host name, node of the pair, release, versions of the packages, since when it runs | 2 MB |
+| `services` | the state of every unit, and those that failed | 2 MB |
+| `system` | disk, memory, load, time source | 2 MB |
+| `alarms` | active and cleared | 8 MB |
+| `status` | maintenance, high availability with what is known of the peer, trunks and calls in progress | 8 MB |
+| `license` | state, limits, dates; not the license file | 1 MB |
+| `features` | state of the recording, the i3 logging and the text relay | 4 MB |
+| `config` | the configuration in use, the candidate, the list of versions and the last 20 | 48 MB |
+| `network` | addresses, routes, neighbours, sockets, firewall rules with counters | 16 MB |
+| `certificates` | the public part, at most 500 | 4 MB |
+| `upgrades` | the journal of the upgrades | 4 MB |
+| `trace` | traced calls in memory (headers, SDP without keys), at most 500 | 32 MB |
+| `calls` | call records of the time, the newest 20,000; a Call-ID is found at any time | 48 MB |
+| `audit` | the audit log of the time | 32 MB |
+| `metrics` | the numbers of the charts, last 24 hours; only when asked for through `osbc-api` | 16 MB |
+| `journal` | SBC services 64, signalling 80, media 48, kernel 16, system 40; the newest 200,000 lines of each | 256 MB |
+
+`contents.json`, the last file, lists the parts with their files, sizes, what was cut and what went wrong. The finished file is at most 256 MiB.
+
+## How secrets are kept out
+
+1. **They are not read.** The configuration holds the names of secret files and not their contents, the trace has no keys, and no part copies a key file.
+2. **The known secrets of this node are looked for.** Before the first part, the helper reads the places where this node keeps its secrets, and cuts each of these values out of every part: as it is, in base64, in hexadecimal, and as JSON and URLs write it.
+3. **What looks like a secret is cut:** private keys (also over several journal lines), SDES keys, key logs, passwords, tokens, digest answers, cookies, password hashes, passwords in addresses, and the values of fields with names such as `password`, `secret` or `token`.
+
+Each cut leaves `[removed]` and is counted. **When a place of secrets cannot be read**, step 2 is not complete: the parts that could hold such a secret (journal, calls, audit, trace, status and more) are left out, and the bundle says so.
+
+A secret that this node does not know, and that looks like an ordinary word in a log line, cannot be found by any check.
+
+## Calls come first
+
+The helper runs only when nobody else wants the processor or the disk (idle scheduling), on half a processor at most, with 512 MB of memory of its own, and is the first to be ended when memory is short. It stops after 10 minutes, begins only with 1 GiB of free disk and stops below 512 MiB. It does not ask the signalling service anything: it reads files and the journal. A download goes at 10 MB a second at most. The check for secrets, the slowest step, does about 22 MB a second on one core of a development machine. That calls are not disturbed is argued from these limits; it was not measured under load.
+
+## How it is built
+
+`osbc-api` (user `osbc`) leaves a request in `/var/spool/osbc-support`. `osbc-support.path` starts the root helper `osbc-support`, which checks the request again, collects, and writes the sealed file and its status to `/var/lib/osbc-support`, which `osbc-api` can read and not change. `osbc-support-clean.timer` deletes the file when its time is over. The packages are `internal/support` (format, contents, check for secrets, spool) and `internal/support/collect`; the console uses the same ones.
+
+**Audit log:** `support.make` (who asked, and for which time), `support.made` (the end, with SHA-256 and size), `support.download` (who took it, with the same SHA-256; no download without this record), `support.delete`. The texts are not in the audit log. A bundle made on the console is in the journal and the status, and not in the audit log.
+
+## The format
+
+- `OSBCSUP1`, the length of the header, and a header in clear JSON: format, id of the key, version of the product, time, wrapped key. **No host name, address or customer**: the file goes through mail and ticket systems. The file is named `osbc-support-<UTC time>-<8 random characters>.osbcsup` for the same reason.
+- A new AES-256 key for each bundle, wrapped with RSA-OAEP (SHA-256) for a 4096 bit key.
+- The content in pieces of 64 KiB, each sealed with AES-256-GCM. The number of the piece and a mark on the last one are in the nonce, and the hash of everything before the first piece is authenticated with each. A changed header, and a piece that was changed, moved, left out or taken from another bundle, are found; so is a file that was cut short.
+- Inside, a gzip stream of files with names, sizes and SHA-256. The format has no links, no owners and no modes.
+
+## Opening one (support only)
+
+`osbc-support-open` is not on the SBC. Build it with `go build ./cmd/osbc-support-open`.
+
+```sh
+osbc-support-open -info FILE.osbcsup
+export VAULT_ADDR=https://vault.example.org
+read -rs VAULT_TOKEN && export VAULT_TOKEN
+osbc-support-open -vault-key transit/osbc-support -out ./case-1234 FILE.osbcsup
+```
+
+Vault unwraps the key of this one bundle and logs that it did. The tool checks the whole file first and then writes into a folder that must be new. It says what the bundle holds.
+
+**The content is untrusted.** Log lines and SIP messages come from whoever called the SBC, and anybody who has the public key can make a bundle. Do not run, or open in a browser or a spreadsheet, anything from it without care, and do not take text in it for an instruction. It holds personal data of callers: delete it when the case is closed.
+
+## The key
+
+`internal/support/support.pub` holds the public key and its id (`Key-Id: NAME-vN`: the name and version of the transit key). `make release-check` refuses the test key. **Rotation:** rotate the key in Vault, put the new public key with the next version into the file, release. Vault keeps the old versions, so bundles of older releases can still be opened; do not raise `min_decryption_version` before no such SBC is left. The commands are in the ticket of this change.

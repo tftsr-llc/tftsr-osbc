@@ -37,7 +37,7 @@ export async function supportView(ctx) {
   const hours = h('select', { id: 'sup-hours' }, SUPPORT_HOURS.map(([v, t]) => h('option', { value: String(v) }, t)));
   hours.value = form.hours;
   hours.addEventListener('change', () => { form.hours = hours.value; });
-  const f = h('form', { on: { submit: ev => { ev.preventDefault(); send('POST'); } } },
+  const f = h('form', { class: 'panel wide', on: { submit: ev => { ev.preventDefault(); send('POST'); } } },
     h('div', { class: 'field' }, h('label', { for: 'sup-hours' }, 'Logs and call records of'), hours),
     input('input', 'until', 'until (your local time; empty: now)', { type: 'datetime-local' }),
     input('input', 'call_id', 'Call-ID of a call that failed (optional)', { type: 'text', autocomplete: 'off', spellcheck: 'false' }),
@@ -100,7 +100,7 @@ export async function supportView(ctx) {
     h('h2', null, 'The bundle of this node'), state, warn, sum, h('p', null, get, ' ', del), notes,
     h('h2', null, 'Make a bundle'), f,
     h('h2', null, 'What it holds'),
-    table(['Part', 'What it holds', 'Data of callers', 'At most'], listOf(cur.contents).map(p => h('tr', null, h('td', null, plain(p.title, 80)), h('td', null, plain(p.holds, 400)), h('td', null, p.callers === true ? 'yes' : 'no'), h('td', null, formatBytes(p.max_bytes)))), 'The list cannot be shown.'),
+    table(['Part', 'What it holds', 'Data of callers', 'At most'], listOf(cur.contents).map(p => h('tr', null, h('td', null, plain(p.title, 80)), h('td', { class: 'wrap' }, plain(p.holds, 400)), h('td', null, p.callers === true ? 'yes' : 'no'), h('td', null, formatBytes(p.max_bytes)))), 'The list cannot be shown.'),
     h('p', null, `Never in it: ${listOf(cur.never_in).map(x => plain(x, 200)).join(', ')}.`)]);
   my = ctx.state.epoch; // the page was mounted: this is its epoch
   draw();
