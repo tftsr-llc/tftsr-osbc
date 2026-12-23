@@ -14,3 +14,5 @@ de35b74d9196c8379215d5f700bf2b378a8aba51:internal/hygiene/rpminputs_test.go:gene
 01e7e05cf43837e0164e5f7be43ceb7dc7284500:internal/render/topology_test.go:generic-api-key:13
 8a5be71893cb7c6bfe87aea25ca15e7b395eea86:internal/api/files_test.go:generic-api-key:297
 b5ff24a71e199de557bdb75236f9249b187390e6:internal/ha/proxmox_test.go:generic-api-key:22
+# The word SECRET, twenty times over, in the test that no secret or place of a call is shown by a trace (#274): here as the cell id of a P-Access-Network-Info header.
+adb353b5cd023dadc8587b10fe55cebfa47e63e0:internal/trace/redact_test.go:generic-api-key:164
