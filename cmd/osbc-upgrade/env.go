@@ -117,7 +117,7 @@ func newEnv(o options) upgrade.Env {
 					return 0, nil // nothing runs: there are no calls
 				}
 			}
-			return sigstatus.DialogCount(o.RPC)
+			return sigstatus.CallsLeft(o.RPC)
 		}
 		err := upgrade.DrainCalls(count, o.Now, o.Sleep, o.DrainWait)
 		if err == nil || !errors.Is(err, upgrade.ErrCalls) {

@@ -400,3 +400,47 @@ func TestTheMetricsAreAlsoAnOTLPMetricsRequest(t *testing.T) {
 		t.Errorf("%d gauges, %d sums", gauges, sums)
 	}
 }
+
+// The count of call attempts is a metric of its own with no label: it is no refusal, and would drown those in a chart of the events.
+func TestTheCallAttemptsAreAMetricOfTheirOwnWithNoLabel(t *testing.T) {
+	h, _, st := metricsHarness(t)
+	st.Counters["call_attempts"] = 0
+	read := func() map[string]string {
+		return parseProm(t, string(h.do("GET", "/v1/metrics", h.login("vera"), nil).body))
+	}
+	if m := read(); m["osbc_call_attempts_total"] != "0" {
+		t.Errorf("no call yet is 0: %q", m["osbc_call_attempts_total"])
+	}
+	st.Counters["call_attempts"] = 1234
+	m := read()
+	if m["osbc_call_attempts_total"] != "1234" {
+		t.Errorf("%q", m["osbc_call_attempts_total"])
+	}
+	if _, twice := m[`osbc_signalling_events_total{kind="call_attempts"}`]; twice {
+		t.Error("the attempts are among the events too")
+	}
+	// a signalling service that runs the configuration of an older release does not count them: not known is not 0
+	delete(st.Counters, "call_attempts")
+	if m := read(); m["osbc_call_attempts_total"] != "" {
+		t.Errorf("not counted, but shown as %q", m["osbc_call_attempts_total"])
+	}
+}
+
+// The history takes the counters at the time they were read, not at the time it samples.
+func TestTheHistoryKnowsWhenTheCountersWereRead(t *testing.T) {
+	h, _, st := metricsHarness(t)
+	st.Counters["call_attempts"] = 7
+	p := h.srv.collectMetrics(time.Now())
+	found := 0
+	for _, f := range p.fams {
+		if f.name == "osbc_call_attempts_total" || f.name == "osbc_signalling_events_total" {
+			found++
+			if !f.readAt.Equal(st.Time) {
+				t.Errorf("%s was read at %v, not %v", f.name, f.readAt, st.Time)
+			}
+		}
+	}
+	if found != 2 {
+		t.Errorf("%d families", found)
+	}
+}

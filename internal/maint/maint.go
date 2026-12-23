@@ -343,8 +343,11 @@ type Report struct {
 	// Code is the refusal asked for, or the one the service gives when none was asked; 0 in service.
 	Code  int        `json:"code,omitempty"`
 	Since *time.Time `json:"since,omitempty"`
-	// Calls is the number of calls that are up, absent when it is not known (a count made before the quiesce does not count).
-	Calls     *int       `json:"calls,omitempty"`
+	// Calls is the number of calls that are left: those that are up, those being set up (which are in no count of the service yet) and, for some seconds, those that
+	// ended. Whoever waits for 0 must not cut a call that is being set up. Absent when it is not known (a count made before the quiesce does not count).
+	Calls *int `json:"calls,omitempty"`
+	// CallsUp is how many of them are up: the number of the dashboard.
+	CallsUp   *int       `json:"calls_up,omitempty"`
 	CheckedAt *time.Time `json:"checked_at,omitempty"`
 	// Detail says why the state is not the one an operator may be waiting for.
 	Detail string `json:"detail,omitempty"`
@@ -364,8 +367,8 @@ func Evaluate(rec Record, st *sigstatus.Status) Report {
 	}
 	r.CheckedAt = &st.Time
 	if d := st.Dialogs; d != nil && !d.Time.Before(from) {
-		n := max(d.Count, d.Listed) // a call being set up is listed and in no count
-		r.Calls = &n
+		left, up := max(d.Count, d.Listed), d.Count // a call being set up is listed and in no count
+		r.Calls, r.CallsUp = &left, &up
 	}
 	if st.Maintenance == nil {
 		if rec.Code != 0 && st.Kamailio.Active {

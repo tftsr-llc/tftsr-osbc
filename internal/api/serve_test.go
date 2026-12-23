@@ -236,7 +236,7 @@ func TestTheListenerClosesConnectionsFromOutsideTheAccessListBeforeAnyHandshake(
 	fl.conns <- mk("203.0.113.9:4000", &outsideClosed)
 	fl.conns <- mk("[2001:db8::1]:4000", new(bool))
 	fl.conns <- mk("10.1.2.3:4000", &insideClosed)
-	g := NewListener(fl, []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}, 0)
+	g := NewConnLimit([]netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}, 0).Listener(fl)
 	c, err := g.Accept()
 	if err != nil || c.RemoteAddr().String() != "10.1.2.3:4000" {
 		t.Fatalf("%v %v", c, err)
@@ -259,7 +259,7 @@ func TestTheListenerLimitsHowManyConnectionsAreOpen(t *testing.T) {
 	for i := 0; i < 4; i++ {
 		fl.conns <- mk(i)
 	}
-	g := NewListener(fl, []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}, 2)
+	g := NewConnLimit([]netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}, 2).Listener(fl)
 	c1, _ := g.Accept()
 	c2, _ := g.Accept()
 	if c1 == nil || c2 == nil {
@@ -311,7 +311,7 @@ func TestOneSourceCannotTakeEveryConnectionSlot(t *testing.T) {
 	fl.conns <- mk(1, "10.1.1.1:2")
 	fl.conns <- mk(2, "10.1.1.1:3")
 	fl.conns <- mk(3, "10.9.9.9:1")
-	g := newGuard(fl, []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}, 100, 2)
+	g := newConnLimit([]netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}, 100, 2).Listener(fl)
 	a, _ := g.Accept()
 	b, _ := g.Accept()
 	c, _ := g.Accept() // the third of the first address is closed, the fourth connection is accepted
@@ -338,4 +338,56 @@ func TestNoAnswerToOPTIONSStarIsGivenOutsideThePipeline(t *testing.T) {
 	if s := NewHTTPServer(http.NotFoundHandler(), c, nil); !s.DisableGeneralOptionsHandler {
 		t.Error("the general OPTIONS handler answers outside the pipeline, without the security headers")
 	}
+}
+
+// The management address of a pair is a second listener of the same service: the caps are the service's, not each listener's.
+func TestTwoListenersOfTheServiceShareOneLimitOfConnections(t *testing.T) {
+	mk := func(addr string, closed *bool) net.Conn {
+		a, _ := net.ResolveTCPAddr("tcp", addr)
+		return &fakeConn{remote: a, closed: closed}
+	}
+	allow := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
+	accept := func(l net.Listener) net.Conn {
+		t.Helper()
+		c, err := l.Accept()
+		if err != nil || c == nil {
+			t.Fatalf("%v %v", c, err)
+		}
+		return c
+	}
+	t.Run("per source", func(t *testing.T) {
+		first, second := &fakeListener{conns: make(chan net.Conn, 8)}, &fakeListener{conns: make(chan net.Conn, 8)}
+		b := newConnLimit(allow, 100, 2)
+		one, two := b.Listener(first), b.Listener(second)
+		var over, freed bool
+		first.conns <- mk("10.1.1.1:1", new(bool))
+		second.conns <- mk("10.1.1.1:2", new(bool))
+		held := accept(one)
+		accept(two)
+		second.conns <- mk("10.1.1.1:3", &over)
+		second.conns <- mk("10.2.2.2:1", new(bool)) // another source has its own share
+		if c := accept(two); c.RemoteAddr().String() != "10.2.2.2:1" || !over {
+			t.Errorf("a source over its share on both listeners together: %s, closed %v", c.RemoteAddr(), over)
+		}
+		_ = held.Close() // what one listener gives back the other may use
+		second.conns <- mk("10.1.1.1:4", &freed)
+		if c := accept(two); c.RemoteAddr().String() != "10.1.1.1:4" || freed {
+			t.Error("a place that was given back was not there for the other listener")
+		}
+	})
+	t.Run("in all", func(t *testing.T) {
+		first, second := &fakeListener{conns: make(chan net.Conn, 8)}, &fakeListener{conns: make(chan net.Conn, 8)}
+		b := newConnLimit(allow, 2, 16)
+		one, two := b.Listener(first), b.Listener(second)
+		first.conns <- mk("10.1.1.1:1", new(bool))
+		first.conns <- mk("10.1.1.2:1", new(bool))
+		accept(one)
+		accept(one)
+		var over bool
+		second.conns <- mk("10.1.1.3:1", &over)
+		close(second.conns)
+		if c, err := two.Accept(); err == nil || !over {
+			t.Errorf("a connection over the limit of the service was let in: %v %v", c, over)
+		}
+	})
 }

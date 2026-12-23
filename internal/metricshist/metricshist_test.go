@@ -68,6 +68,36 @@ func TestACounterIsShownAsARateAndAResetIsAGap(t *testing.T) {
 	}
 }
 
+// The state of the signalling service is published every 30 seconds and sampled every 15: a counter that grows evenly is an even rate, not one that jumps
+// between zero and twice the rate.
+func TestACounterReadLessOftenThanItIsSampledIsAnEvenRate(t *testing.T) {
+	s := New()
+	for i := 0; i < 8; i++ {
+		read := i / 2 * 2 // published at every other sample
+		s.Add(at(i), []Obs{{Name: "osbc_call_attempts_total", Value: float64(read) * 150, Counter: true, At: at(read)}})
+	}
+	r, err := s.Query("osbc-calls", "1h", at(7))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := values(panel(t, r, "attempts").Series[0])
+	want := []any{nil, nil, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("%v, want %v", got, want)
+		}
+	}
+	// the service restarted: a gap, for as long as that reading is the last one, and then the rate again
+	s.Add(at(8), []Obs{{Name: "osbc_call_attempts_total", Value: 0, Counter: true, At: at(8)}})
+	s.Add(at(9), []Obs{{Name: "osbc_call_attempts_total", Value: 0, Counter: true, At: at(8)}})
+	s.Add(at(10), []Obs{{Name: "osbc_call_attempts_total", Value: 60, Counter: true, At: at(10)}})
+	r, _ = s.Query("osbc-calls", "1h", at(10))
+	got = values(panel(t, r, "attempts").Series[0])
+	if got[8] != nil || got[9] != nil || got[10] != 2.0 {
+		t.Errorf("after a restart: %v", got[8:])
+	}
+}
+
 func TestTheFineRingKeepsTheLastHourOnly(t *testing.T) {
 	s := New()
 	for i := 0; i < 300; i++ {

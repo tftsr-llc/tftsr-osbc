@@ -168,6 +168,8 @@ func (g demoGen) value(metric, lv string, t int64) float64 {
 		return 200
 	case "osbc_calls_up":
 		return g.calls(t)
+	case "osbc_call_attempts_total": // calls of two minutes
+		return g.calls(t) / 120 * (0.8 + 0.4*math.Abs(noise(key, t)))
 	case "osbc_license_use_percent":
 		return 100 * g.calls(t) / 200
 	case "osbc_alarms_active":

@@ -497,6 +497,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 		}
 	}()
 	out(stdout, "listening on", ln.Addr().String())
+	conns := api.NewConnLimit(prefixes, 0) // one for both listeners
 	// the management address of a pair, when the running configuration has one: a second listener with the same certificate, access list and handler
 	if _, port, err := net.SplitHostPort(addr); err == nil {
 		go watchManagementVIP(ctx, vipWatch{
@@ -505,7 +506,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 				return (&net.ListenConfig{}).Listen(ctx, "tcp", a)
 			},
 			Serve: func(ctx context.Context, l net.Listener) error {
-				return api.Serve(ctx, api.NewListener(l, prefixes, 0), api.NewHTTPServer(srv, cert, nil))
+				return api.Serve(ctx, conns.Listener(l), api.NewHTTPServer(srv, cert, nil))
 			},
 			Logf: func(f string, a ...any) { out(stderr, "osbc-api: "+fmt.Sprintf(f, a...)) },
 			Named: func(a string) {
@@ -517,7 +518,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 		out(stdout, "the management address of the pair, if the configuration has one, is served too")
 	}
 	// connections from outside the access list are closed at accept, before any handshake
-	if err := api.Serve(ctx, api.NewListener(ln, prefixes, 0), api.NewHTTPServer(srv, cert, nil)); err != nil {
+	if err := api.Serve(ctx, conns.Listener(ln), api.NewHTTPServer(srv, cert, nil)); err != nil {
 		out(stderr, "osbc-api:", err)
 		return 1
 	}

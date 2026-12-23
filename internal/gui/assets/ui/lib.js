@@ -239,7 +239,13 @@ export function validCallId(id) {
 // The report of the maintenance helper as a sentence. A count that is not known is said to be unknown, never shown as zero.
 export function maintenanceText(r) {
   if (!r || typeof r !== 'object') return '';
-  const calls = typeof r.calls === 'number' ? (r.calls === 0 ? 'no calls are up' : `${r.calls} ${r.calls === 1 ? 'call is' : 'calls are'} still up`) : 'how many calls are up is not known';
+  let calls = 'how many calls are up is not known';
+  if (typeof r.calls === 'number') { // calls is all that are left, calls_up those the dashboard counts
+    const up = Number.isInteger(r.calls_up) && r.calls_up >= 0 && r.calls_up <= r.calls ? r.calls_up : r.calls;
+    const more = r.calls - up;
+    calls = up === 0 ? 'no calls are up' : `${up} ${up === 1 ? 'call is' : 'calls are'} still up`;
+    if (more > 0) calls += `, and ${more} ${more === 1 ? 'is being set up or has' : 'are being set up or have'} just ended`;
+  }
   let text;
   switch (r.state) {
     case 'in-service': text = 'In service: the SBC is taking calls.'; break;
@@ -909,7 +915,7 @@ export function nodeLines(ha, calls) {
     banner,
     mine: { title: 'This node', rows: [
       { label: 'Role', value: rw, level: roleLevel(rw) }, takes(mine.taking_calls, rw), quiet(mine.quiesced),
-      { label: 'Calls up', value: callsText, level: 'none' },
+      { label: 'Calls up', value: rw === 'STANDBY' && callsText !== 'not known' && calls > 0 ? `${callsText} (copies of the active node's)` : callsText, level: 'none' },
       { label: 'Holds the service address', value: holds || 'not known', level: holds === 'yes' ? 'ok' : holds === null ? 'unknown' : 'none' },
     ] },
     peer: { title: 'Peer', rows: [
@@ -1015,6 +1021,29 @@ export function recordingsPlace(ha) {
   return { address, text: `This node is the standby; calls and recordings are on ${other}${address ? ` (${address})` : ''}.` };
 }
 
+// ---- the accounts of a node that joins a pair
+
+const ACCOUNTS_NEWS_MS = 7 * 24 * 3600 * 1000;
+
+// What the pair does to the users this node had of its own: {text, key} or null. Before it (the standby has not taken the active node's yet) the key is empty: the
+// notice goes when it has happened. Afterwards it stays for a week or until it is closed; `closed` is the key of the one that was.
+export function accountsNotice(ha, closed, now) {
+  const a = isObj(ha) && ha.configured === true && isObj(ha.accounts) ? ha.accounts : null;
+  if (!a) return null;
+  if (a.state === 'pending') return { key: '', text: 'The users, passwords and API tokens of this node will be replaced by those of the active node as soon as the two nodes are connected. Users that only this node has are set aside. After that, sign in here with an account of the active node.' };
+  const count = v => (Number.isInteger(v) && v > 0 ? v : 0);
+  const at = typeof a.time === 'string' ? Date.parse(a.time) : NaN;
+  const aside = count(a.set_aside), replaced = count(a.replaced);
+  if (a.state !== 'taken' || Number.isNaN(at) || aside + replaced === 0 || a.time === closed || now - at > ACCOUNTS_NEWS_MS) return null;
+  const parts = [];
+  if (aside) parts.push(`${aside} ${aside === 1 ? 'user that only this node had was' : 'users that only this node had were'} set aside`);
+  if (replaced) parts.push(`${replaced} ${replaced === 1 ? 'user has the password and the role' : 'users have the password and the role'} of the active node now`);
+  return { key: a.time, text: `The users of this node were replaced by those of the active node of its pair on ${formatTime(a.time)}: ${parts.join(', and ')}.${aside ? ` The audit log (auth.sync) names them. ${a.kept === true ? 'The users as they were are kept in auth.json.dropped on this node.' : 'No copy of them was kept: the file auth.json.dropped is from an earlier time.'}` : ''}` };
+}
+
+// Whether a diff of the configuration puts the node into a pair: the section ha comes, and none goes.
+export const addsAPair = diff => typeof diff === 'string' && /^\+ {2}"ha": \{/m.test(diff) && !/^- {2}"ha": \{/m.test(diff);
+
 // The state of a quiesce, from the overview (the live one) and, when there is one, the report of /v1/maintenance. Calls that are up drain; they are not cut.
 export function quiesceStatus(o, m) {
   if (!isObj(o)) return { kind: 'unknown', code: null, calls: null, text: '' };
@@ -1025,7 +1054,11 @@ export function quiesceStatus(o, m) {
   if (!quiesced) return { kind: o.taking_calls === 'yes' || o.taking_calls === 'no' ? 'off' : 'unknown', code: null, calls, text: '' };
   const refuse = code === null ? 'refusing new calls' : `refusing new calls with ${code}`;
   if (calls === null) return { kind: 'quiesced', code, calls, text: `QUIESCED: ${refuse}. How many calls are up is not known.` };
-  if (calls === 0) return { kind: 'drained', code, calls, text: `Drained: ${refuse} and no calls are up.` };
+  if (calls === 0) {
+    // no call counted is not yet the end: only the service, which looks at the calls being set up and at the media too, says it is drained
+    if (o.drained === true || rep.state === 'drained') return { kind: 'drained', code, calls, text: `Drained: ${refuse} and no calls are up.` };
+    return { kind: 'draining', code, calls, text: `QUIESCED: ${refuse}. No calls are counted, but the node is not drained yet: a call may still be being set up or ending, or its media still flow.` };
+  }
   return { kind: 'draining', code, calls, text: `QUIESCED: ${refuse}. ${calls} ${calls === 1 ? 'call is still up and drains; it is' : 'calls are still up and drain; they are'} not cut.` };
 }
 

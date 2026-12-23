@@ -429,18 +429,21 @@ func copyTree(src, dst string, n *int, size *int64) error {
 	return setOwnerAndMode(dst, fi)
 }
 
-// DrainCalls waits until there are no calls, up to limit. An unknown number of calls is an error (ErrCalls), never none.
+// DrainCalls waits until there are no calls, up to limit. An unknown number of calls is an error (ErrCalls), never none. None must be found twice in a row: a call
+// that was let in just before the quiesce has no dialog for a moment.
 func DrainCalls(count func() (int, error), now func() time.Time, sleep func(time.Duration), limit time.Duration) error {
 	end := now().Add(limit)
+	none := false
 	for {
 		n, err := count()
 		if err != nil {
 			return fmt.Errorf("%w: %w", ErrCalls, err)
 		}
-		if n == 0 {
+		if n == 0 && none {
 			return nil
 		}
-		if !now().Before(end) {
+		none = n == 0
+		if n > 0 && !now().Before(end) {
 			return fmt.Errorf("upgrade: %d calls are still up", n)
 		}
 		sleep(5 * time.Second)
