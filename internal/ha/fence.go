@@ -20,8 +20,8 @@ import (
 )
 
 // fenceChecks is how many times the power status is read after the power off before the fence is called failed, and fencePause the time between the reads.
-// A server can take many seconds to go off after its controller took the order, and a failed fence is not tried again for the same loss of the peer: the
-// reads go on for most of the time of the fence.
+// A server can take many seconds to go off after its controller took the order, and a fence that is given up too soon leaves the pair with no active
+// node for longer: the reads go on for most of the time of the fence.
 const (
 	fenceChecks      = 30
 	fencePause       = time.Second
@@ -278,6 +278,9 @@ func (f *Fencer) Fence(ctx context.Context) error {
 			}
 		}
 	}
+	if err := beforePowerOff(ctx); err != nil {
+		return err
+	}
 	// the power off may fail or time out and the chassis may be off all the same (it was off before, or the answer was lost): the status is what decides
 	_, offErr := do("chassis", "power", "off")
 	last := offErr
@@ -306,6 +309,21 @@ func guidOf(out string) string {
 		}
 	}
 	return ""
+}
+
+type powerOffKey struct{}
+
+// withPowerOffCheck gives a fence the question it asks after it has read the identity of the peer and right before it gives the order to power it off.
+func withPowerOffCheck(ctx context.Context, check func(context.Context) error) context.Context {
+	return context.WithValue(ctx, powerOffKey{}, check)
+}
+
+// beforePowerOff asks it: an error means that the order is not given. Every fencer calls it.
+func beforePowerOff(ctx context.Context) error {
+	if check, ok := ctx.Value(powerOffKey{}).(func(context.Context) error); ok {
+		return check(ctx)
+	}
+	return nil
 }
 
 // FenceResult is what the arbiter is told of a fence: done only when the peer is confirmed off.

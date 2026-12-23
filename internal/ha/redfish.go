@@ -255,6 +255,9 @@ func (f *RedfishFencer) Fence(ctx context.Context) error {
 			}
 		}
 	}
+	if err := beforePowerOff(ctx); err != nil {
+		return err
+	}
 	// the reset may fail or time out and the system may be off all the same (it was off before, or the answer was lost): the power state is what decides
 	reset := u
 	reset.Path += "/Actions/ComputerSystem.Reset"

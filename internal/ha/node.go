@@ -56,9 +56,10 @@ type Node struct {
 	Policy      FencePolicy
 	Gateway     func(ctx context.Context) bool
 	Now         func() time.Time
-	Dead        time.Duration                    // the dead time of the paths: a process that has listened that long is settled
-	HoldDownFor time.Duration                    // after a change of role, no hand-over and no take-over by the lower-id rule for this long
-	Logf        func(format string, args ...any) // optional: the cause of a fence that failed is logged here (one line, and another when a later try fails for another cause)
+	Dead        time.Duration                              // the dead time of the paths: a process that has listened that long is settled
+	HoldDownFor time.Duration                              // after a change of role, no hand-over and no take-over by the lower-id rule for this long
+	Listen      func(ctx context.Context, d time.Duration) // optional: waits while the heartbeats come in (a timer)
+	Logf        func(format string, args ...any)           // optional: the cause of a fence that failed is logged here (one line, and another when a later try fails for another cause)
 
 	// only the goroutine of Step uses these
 	started      bool
@@ -322,8 +323,57 @@ func (n *Node) fenceRetry() time.Duration {
 // fenceDue says whether a fence that failed is to be tried again: the site chose to hold, and the peer has been silent for the whole wait (one that was heard for a
 // moment is coming up). Whether this node may fence at all is still for Decide.
 func (n *Node) fenceDue(now time.Time) bool {
+	if !n.gw || (!n.gwBackAt.IsZero() && now.Sub(n.gwBackAt) < n.fenceRetry()) {
+		return false // a node that was cut off itself has not had the time to hear its peer
+	}
 	return n.Policy == HoldOnFenceFailure && n.Fence != nil && n.fence == FenceFailed && n.fenceFor == n.episode && n.silent && n.role == Standby &&
 		!now.Before(n.fenceAgain) && now.Sub(n.silentAt) >= n.fenceRetry()
+}
+
+// errPeerHeard ends a fence before the power off.
+var errPeerHeard = errors.New("ha: the peer is heard again: it is not powered off")
+
+// The most a try listens for the peer, on the lower and the higher id: the fence as a whole has fenceTotalTime.
+const (
+	maxListen     = 10 * time.Second
+	maxListenMore = 5 * time.Second
+	listenStep    = 200 * time.Millisecond
+)
+
+// powerOffCheck is asked by the fence once it has the controller and before it gives the order: a peer that is heard by then is not powered off. A try after one that
+// failed also listens for the dead time first: the controller may answer again because the network of this node is back, and then the peer is heard in a moment. The
+// higher id listens longer, so that of two standbys that find each other again neither is powered off by the other. It runs in the step, as the fence does.
+func (n *Node) powerOffCheck(again bool) func(context.Context) error {
+	return func(ctx context.Context) error {
+		var left time.Duration
+		if again {
+			left = min(n.Dead, maxListen)
+			if n.ID > n.PeerID {
+				left = min(2*n.Dead, maxListen+maxListenMore)
+			}
+		}
+		for {
+			if p := n.Peers.Peer(n.Now()); p.OnLink || p.OnSecond {
+				return errPeerHeard
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if left <= 0 {
+				return nil
+			}
+			d := min(left, listenStep)
+			left -= d
+			if n.Listen != nil {
+				n.Listen(ctx, d)
+				continue
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(d):
+			}
+		}
+	}
 }
 
 // probeGateway asks the gateway and keeps the answer, and when it was lost or came back.
@@ -391,7 +441,7 @@ func (n *Node) Step(ctx context.Context) error {
 			n.Logf("osbc-ha: the status could not be written before the fence: %s", oneLine(err.Error()))
 		}
 		// the fence has its own limits and does not stop with the step
-		if err := n.Fence(context.WithoutCancel(ctx)); err != nil {
+		if err := n.Fence(withPowerOffCheck(context.WithoutCancel(ctx), n.powerOffCheck(n.fenceFails > 0))); err != nil {
 			n.fence = FenceFailed
 			n.fenceFails++
 			n.fenceAgain = n.Now().Add(n.fenceRetry())

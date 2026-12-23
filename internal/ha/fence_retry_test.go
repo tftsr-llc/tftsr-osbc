@@ -13,22 +13,30 @@ import (
 // retryRig is a standby whose peer went silent and whose first fence failed; tries counts the fences, and the fence works once ok is set.
 type retryRig struct {
 	*rig
-	tries int
+	tries int // fences
+	offs  int // power offs
 	ok    bool
 	logs  []string
+
+	listened []time.Duration // the waits before a power off
 }
 
 func newRetryRig(t *testing.T, id int, policy FencePolicy) *retryRig {
 	t.Helper()
 	r := &retryRig{rig: newRig(t, id)}
 	r.n.Policy = policy
+	r.n.Listen = func(_ context.Context, d time.Duration) { r.listened = append(r.listened, d); r.now = r.now.Add(d) }
 	r.n.Logf = func(f string, a ...any) { r.logs = append(r.logs, strings.TrimSpace(f)) }
-	r.n.Fence = func(context.Context) error {
+	r.n.Fence = func(ctx context.Context) error {
 		r.tries++
-		if r.ok {
-			return nil
+		if !r.ok {
+			return errors.New("the controller does not answer")
 		}
-		return errors.New("the controller does not answer")
+		if err := beforePowerOff(ctx); err != nil { // as every fencer does, after the identity
+			return err
+		}
+		r.offs++
+		return nil
 	}
 	p := seenStandby()
 	p.Role = Active // so that this node stays a standby while it hears it
@@ -154,5 +162,103 @@ func TestTheSameCauseOfAFailedFenceIsLoggedOnce(t *testing.T) {
 	}
 	if n != 1 {
 		t.Errorf("%d lines for one cause", n)
+	}
+}
+
+// The network of this node failed, and with it the paths, the controller and then the gateway. When all of it comes back the peer is not dead: it has not been heard yet.
+func TestAFenceIsNotTriedAgainAtOnceWhenTheGatewayComesBack(t *testing.T) {
+	r := newRetryRig(t, 1, HoldOnFenceFailure)
+	r.gw = false
+	r.run(2 * time.Minute)
+	r.gw, r.ok = true, true
+	r.run(29 * time.Second)
+	if r.tries != 1 {
+		t.Fatalf("fenced %d times just after the gateway came back", r.tries)
+	}
+	r.run(3 * time.Second)
+	if r.offs != 1 || r.n.State().Role != Active {
+		t.Errorf("%d power offs, %v: the peer stayed silent", r.offs, r.n.State())
+	}
+}
+
+// The controller answers again because the network is back: the peer is listened to before it is powered off.
+func TestATryListensForThePeerBeforeThePowerOff(t *testing.T) {
+	for id, want := range map[int]time.Duration{1: 3 * time.Second, 2: 6 * time.Second} {
+		r := newRetryRig(t, id, HoldOnFenceFailure)
+		if len(r.listened) != 0 {
+			t.Fatalf("the first try waited: %v", r.listened)
+		}
+		r.ok = true
+		r.n.Listen = func(_ context.Context, d time.Duration) {
+			r.listened = append(r.listened, d)
+			r.now = r.now.Add(d)
+			if len(r.listened) == 2 { // the peer is heard while it listens
+				p := seenStandby()
+				p.Role = Active
+				r.peers.p = p
+			}
+		}
+		r.run(45 * time.Second)
+		var sum time.Duration
+		for _, d := range r.listened {
+			sum += d
+		}
+		if r.offs != 0 || r.n.State().Role != Standby || sum == 0 || sum > want {
+			t.Errorf("node %d: %d power offs of a peer that is heard, %v, listened %s", id, r.offs, r.n.State(), sum)
+		}
+		// silent again, for good
+		r.peers.p, r.listened = Peer{}, nil
+		r.n.Listen = func(_ context.Context, d time.Duration) { r.listened = append(r.listened, d); r.now = r.now.Add(d) }
+		r.run(60 * time.Second)
+		if r.offs != 1 || r.n.State().Role != Active {
+			t.Errorf("node %d: %d power offs, %v", id, r.offs, r.n.State())
+		}
+	}
+}
+
+func TestTheFirstTryLooksForThePeerBeforeThePowerOffToo(t *testing.T) {
+	off := false
+	r := silentRig(t, func(r *rig) func(context.Context) error {
+		return func(ctx context.Context) error {
+			p := seenStandby() // heard while the identity was read
+			p.Role = Active
+			r.peers.p = p
+			if err := beforePowerOff(ctx); err != nil {
+				return err
+			}
+			off = true
+			return nil
+		}
+	}, HoldOnFenceFailure)
+	if off || r.n.State().Role != Standby {
+		t.Errorf("powered off a peer that is heard (%v), %v", off, r.n.State())
+	}
+}
+
+// Each method asks after it has read the identity and before it gives the order.
+func TestEveryMethodAsksBeforeThePowerOff(t *testing.T) {
+	no := errors.New("the peer is heard again")
+	ctx := withPowerOffCheck(context.Background(), func(context.Context) error { return no })
+	i := &fakeIPMI{status: []string{"Chassis Power is on"}}
+	if err := newFencer(t, i).Fence(ctx); !errors.Is(err, no) {
+		t.Errorf("ipmi: %v", err)
+	}
+	for _, c := range i.calls {
+		if contains2(c, "off") {
+			t.Error("ipmi: the order was given")
+		}
+	}
+	rf := &fakeRedfish{states: []string{"On"}}
+	f, _ := newRedfishFencer(t, rf)
+	if err := f.Fence(ctx); !errors.Is(err, no) || len(rf.resets) != 0 || rf.gets != 1 {
+		t.Errorf("redfish: %v, %d resets, %d reads", err, len(rf.resets), rf.gets)
+	}
+	pv := &fakePVE{states: []string{"running"}}
+	p, _ := newPVEFencer(t, pv)
+	if err := p.Fence(ctx); !errors.Is(err, no) {
+		t.Errorf("proxmox: %v", err)
+	}
+	if pv.stops != 0 {
+		t.Error("proxmox: the order was given")
 	}
 }
