@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl, schemaKey, fileField, uploadTarget, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState, peerStateLevel, pairStrip, nodeLines, pairEvents, quiesceStatus, ageText, listedPath, fenceKeys, pruneFence, FENCE_METHODS, hostIdentity, switchoverPlan, switchoverProgress, quiesceHelp, recordingsPlace, recordingsWhy, tokenise, fuzzyScore, buildIndex, search, pathToTarget, deepestPresent, SEARCH_MAX, bmcNetworkRead, referenceField, referenceNames, referenceOptions, peerQuiescePlan, cdrCause, CDR_CAUSES, cdrDirection, cdrDuration, cdrQuery, cdrExportName, cdrTrunkOf, cursorPush, cursorPop, cdrRows, cdrNote, CDR_RANGES } from './assets/ui/lib.js';
+import { traceLadder, traceProblem, traceStatus, traceLeftOut, cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl, schemaKey, fileField, uploadTarget, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState, peerStateLevel, pairStrip, nodeLines, pairEvents, quiesceStatus, ageText, listedPath, fenceKeys, pruneFence, FENCE_METHODS, hostIdentity, switchoverPlan, switchoverProgress, quiesceHelp, recordingsPlace, recordingsWhy, tokenise, fuzzyScore, buildIndex, search, pathToTarget, deepestPresent, SEARCH_MAX, bmcNetworkRead, referenceField, referenceNames, referenceOptions, peerQuiescePlan, cdrCause, CDR_CAUSES, cdrDirection, cdrDuration, cdrQuery, cdrExportName, cdrTrunkOf, cursorPush, cursorPop, cdrRows, cdrNote, CDR_RANGES } from './assets/ui/lib.js';
 import { niceTicks, scaleLinear, yDomain, linePath, downsample, nearestIndex, formatValue, timeTicks, timeLabel, seriesStats, cleanHistory, seriesStyle, markerPath, HISTORY_RANGES, pickRange, chartMode, HISTORY_UNITS, demoNotice, demoLineX, demoLabelX, DEMO_LABEL, measuredOnly } from './assets/ui/lib.js';
 import { grafanaOrigin, grafanaBase, grafanaFrameUrl, grafanaTheme, cleanDashboards, pickDashboard, scrapeJob, hostForScrape, METRICS_TABS, GRAFANA_SETUP, grafanaSameOrigin, frameSrcOk } from './assets/ui/lib.js';
 
@@ -1723,4 +1723,43 @@ test('statistics of a line count only what was measured', () => {
   assert.deepEqual(measuredOnly([1, 2, 3, 4], [10, 20, 30, 40], 2), [null, null, 30, 40]);
   assert.deepEqual(measuredOnly([1, 2], [5, null], 0), [5, null]);
   assert.deepEqual(measuredOnly([1, 2], [5, 6], 9), [null, null]);
+});
+
+test('the trace page is for those who may trace', () => {
+  assert.deepEqual(pagesFor(['trace.manage']).map(p => p.id), ['trace', 'account']);
+});
+
+test('the ladder of a trace has the SBC between the two sides, and an arrow for each message', () => {
+  const m = (out, from, to, summary, ms) => ({ out, from, to, summary, time: new Date(1800000000000 + ms).toISOString(), text: `${summary}\nCall-ID: a` });
+  const A = 'udp:192.0.2.1:5060', S = 'udp:10.0.0.1:5060', B = 'tls:198.51.100.2:41000';
+  const l = traceLadder({ ladder: [m(false, A, S, 'INVITE', 0), m(true, S, A, '100 Trying (INVITE)', 2), m(true, 'tls:10.0.0.1:38000', B, 'INVITE', 40), m(false, 'tls:198.51.100.2:5061', S, '200 OK (INVITE)', 1540)] });
+  assert.deepEqual(l.columns, ['192.0.2.1:5060 (UDP)', 'This SBC', '198.51.100.2 (TLS)'], 'a connection has a port of its own each time: the host names the side');
+  assert.deepEqual(l.rows.map(r => [r.left, r.right, r.dir]), [[0, 1, 'right'], [0, 1, 'left'], [1, 2, 'right'], [1, 2, 'left']]);
+  assert.equal(l.rows[3].after, '+1.540 s');
+  assert.equal(l.rows[0].text, 'INVITE\nCall-ID: a');
+  assert.deepEqual(traceLadder(null), { columns: [], rows: [] });
+  assert.deepEqual(traceLadder({ ladder: [null, 3, {}] }).rows, []);
+  assert.equal(traceLadder({ ladder: [m(false, A, S, 'X\u202e\u0007', 0)] }).rows[0].summary.includes('\u202e'), false);
+});
+
+test('what a trace is started with is checked before it is sent', () => {
+  assert.equal(traceProblem('number', '+13145551234', 10), '');
+  assert.match(traceProblem('number', '12', 10), /3 to 15 digits/);
+  assert.match(traceProblem('call_id', 'a b', 10), /space/);
+  assert.match(traceProblem('trunk', '', 10), /trunk/i);
+  assert.match(traceProblem('number', '911', 0), /1 to 60/);
+  assert.match(traceProblem('number', '911', 61), /1 to 60/);
+});
+
+test('the state of a trace in words', () => {
+  const now = Date.parse('2026-12-22T12:00:00Z');
+  const f = { filter: 'number', value: '911', minutes: 10 };
+  assert.match(traceStatus({}, now), /No trace/);
+  assert.equal(traceStatus({ running: true, filter: f, ends: '2026-12-22T12:03:05Z' }, now), 'Tracing calls of the number 911: 3 min 5 s left.');
+  assert.match(traceStatus({ running: false, filter: f, ended: 'time' }, now), /time is up/);
+  assert.match(traceStatus({ running: false, filter: f, ended: 'restart' }, now), /restarted/);
+  assert.match(traceStatus({ running: true, filter: f, ends: '2026-12-22T12:03:05Z', problem: 'x' }, now), /does not answer/);
+  assert.equal(traceLeftOut({ stats: {}, queue: {} }), '');
+  const t = traceLeftOut({ stats: { dropped_messages: 2, dropped_full: 1, dropped_long: 1 }, queue: { full: 3, calls: 4, long: 0 } });
+  assert.match(t, /4 calls/); assert.match(t, /7 messages/);
 });

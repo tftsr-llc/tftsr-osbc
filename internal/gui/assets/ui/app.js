@@ -8,6 +8,7 @@ import { configView, leaveConfig } from './config.js';
 import { metricsView, forgetMetrics } from './metrics.js';
 import { maintenanceView, recordingsView, upgradeView } from './ops.js';
 import { callsView } from './cdr.js';
+import { traceView } from './trace.js';
 import { channelsView, leaveChannels } from './channels.js';
 import { usersView, auditView, leaveAdmin, forgetAdmin } from './admin.js';
 import { ssoView } from './sso.js';
@@ -322,7 +323,7 @@ function accountView() {
 
 
 const ctx = { api, shell, state, refreshLater, redraw: () => route() };
-const views = { dashboard: dashboardView, alarms: alarmsView, config: () => configView(ctx), metrics: () => metricsView(ctx), maintenance: () => maintenanceView(ctx), recordings: () => recordingsView(ctx), calls: () => callsView(ctx), upgrade: () => upgradeView(ctx), channels: () => channelsView(ctx), users: () => usersView(ctx), sso: () => ssoView(ctx), audit: () => auditView(ctx), account: accountView };
+const views = { dashboard: dashboardView, alarms: alarmsView, config: () => configView(ctx), metrics: () => metricsView(ctx), maintenance: () => maintenanceView(ctx), recordings: () => recordingsView(ctx), calls: () => callsView(ctx), trace: () => traceView(ctx), upgrade: () => upgradeView(ctx), channels: () => channelsView(ctx), users: () => usersView(ctx), sso: () => ssoView(ctx), audit: () => auditView(ctx), account: accountView };
 
 async function route() {
   clearTimeout(state.timer);

@@ -9,6 +9,7 @@ const PAGES = [
   { id: 'maintenance', title: 'Maintenance', needs: 'maintenance.read' },
   { id: 'recordings', title: 'Recordings', needs: 'recordings.read' },
   { id: 'calls', title: 'Call history', needs: 'cdr.read' },
+  { id: 'trace', title: 'SIP trace', needs: 'trace.manage' },
   { id: 'upgrade', title: 'Upgrade', needs: 'maintenance.read' },
   { id: 'channels', title: 'Alerts and metrics', needs: 'files.manage' },
   { id: 'users', title: 'Users and tokens', needs: 'users.manage' },
@@ -1633,6 +1634,7 @@ const SECTIONS = [
   { page: 'recordings', title: 'Record a call', help: 'Start recording a call that is up, by its Call-ID.', heading: 'Record a call', act: true, needs: 'recordings.manage' },
   { page: 'calls', title: 'Call history filters', help: 'Filter the calls by time range, number, direction, end cause, trunk, emergency, result or Call-ID.', heading: 'Filters' },
   { page: 'calls', title: 'Export calls as CSV', help: 'Download the calls that match the filters as a CSV file.', heading: 'Filters', act: true, needs: 'cdr.export' },
+  { page: 'trace', title: 'Trace a call', help: 'Catch the SIP messages of the calls of a number, a trunk or a Call-ID, and see them as a ladder.', heading: 'Start a trace', act: true, needs: 'trace.manage' },
   { page: 'upgrade', title: 'How an upgrade is made', help: 'The steps of an upgrade of this node, and what stands in its way.', heading: 'How an upgrade is made' },
   { page: 'upgrade', title: 'Install from this page', help: 'Stage a release image, check it against the installed keys and apply it to this node.', heading: 'Install from this page', act: true, needs: 'upgrade.manage' },
   { page: 'users', title: 'Users', help: 'The accounts of this SBC and their roles.', heading: 'Users' },
@@ -1917,4 +1919,65 @@ export function cdrNote(body) {
 export function cdrRows(body) {
   const l = isObj(body) ? listOf(body.records) : [];
   return l.filter(r => isObj(r) && typeof r.id === 'string' && r.id !== '').slice(0, CDR_LIMIT_MAX);
+}
+
+// ---- The SIP trace (docs/TRACE.md) ----
+
+const TRACE_KINDS = { number: 'the number', call_id: 'the Call-ID', trunk: 'the trunk' };
+
+// The side of a message that is not the SBC. A TCP or TLS connection has a port of its own each time, so there the host alone names the side.
+function traceSide(end) {
+  const m = /^(udp|tcp|tls|ws|wss|sctp):(.+):(\d+)$/.exec(plain(end, 100));
+  if (!m) return plain(end, 100) || 'unknown';
+  return `${m[1] === 'udp' ? `${m[2]}:${m[3]}` : m[2]} (${m[1].toUpperCase()})`;
+}
+
+// The ladder of a call: a column for each side, with the SBC after the first one, and for each message the two columns its arrow joins and the way it points.
+export function traceLadder(call) {
+  const all = (isObj(call) && Array.isArray(call.ladder) ? call.ladder : []).filter(m => isObj(m) && typeof m.from === 'string' && typeof m.to === 'string');
+  const sides = [];
+  const who = all.map(m => { const s = traceSide(m.out === true ? m.to : m.from); if (!sides.includes(s)) sides.push(s); return s; });
+  const col = s => { const i = sides.indexOf(s); return i === 0 ? 0 : i + 1; }; // the SBC is column 1
+  const t0 = all.length ? Date.parse(all[0].time) : NaN;
+  const rows = all.map((m, i) => {
+    const c = col(who[i]);
+    const ms = Date.parse(m.time) - t0;
+    return {
+      left: Math.min(c, 1), right: Math.max(c, 1), dir: (m.out === true) === (c > 1) ? 'right' : 'left',
+      summary: plain(m.summary, 100), time: plain(m.time, 40), after: Number.isFinite(ms) ? `${ms < 0 ? '−' : '+'}${(Math.abs(ms) / 1000).toFixed(3)} s` : '',
+      from: m.out === true ? 'This SBC' : who[i], to: m.out === true ? who[i] : 'This SBC',
+      text: String(typeof m.text === 'string' ? m.text : '').slice(0, 65536).split('\n').map(l => plain(l, 4000)).join('\n'),
+    };
+  });
+  return { columns: sides.length ? [sides[0], 'This SBC', ...sides.slice(1)] : [], rows };
+}
+
+// Why a trace cannot be started with these, or ''. The service checks again.
+export function traceProblem(kind, value, minutes) {
+  if (kind === 'number' && !/^\+?[0-9]{3,15}$/.test(value)) return 'A number is 3 to 15 digits, with or without a + before them.';
+  if (kind === 'call_id' && !/^[\x21-\x7e]{1,256}$/.test(value)) return 'A Call-ID is 1 to 256 characters with no space.';
+  if (kind === 'trunk' && !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(value)) return 'Choose a trunk.';
+  if (!Number.isInteger(minutes) || minutes < 1 || minutes > 60) return 'The time is 1 to 60 minutes.';
+  return '';
+}
+
+export function traceStatus(s, nowMs) {
+  if (!isObj(s) || !isObj(s.filter)) return 'No trace is running.';
+  const what = `${TRACE_KINDS[s.filter.filter] || 'the filter'} ${plain(s.filter.value, 256)}`;
+  if (s.running !== true) return `The trace of ${what} is over: ${s.ended === 'restart' ? 'the signalling service was restarted' : 'its time is up'}. What it caught is kept until you clear it.`;
+  const left = Math.max(0, Math.round((Date.parse(s.ends) - nowMs) / 1000)) || 0;
+  const text = `Tracing calls of ${what}: ${left >= 60 ? `${Math.floor(left / 60)} min ` : ''}${left % 60} s left.`;
+  return s.problem ? `${text} The signalling service does not answer at the moment.` : text;
+}
+
+// What the limits of a trace kept out of it, or ''.
+export function traceLeftOut(s) {
+  const n = v => (Number.isInteger(v) && v > 0 ? v : 0);
+  const st = isObj(s) && isObj(s.stats) ? s.stats : {};
+  const q = isObj(s) && isObj(s.queue) ? s.queue : {};
+  const messages = n(st.dropped_calls) + n(st.dropped_messages) + n(st.dropped_long) + n(st.dropped_full) + n(q.long) + n(q.full);
+  const parts = [];
+  if (n(q.calls)) parts.push(`${n(q.calls)} call${n(q.calls) === 1 ? '' : 's'}`);
+  if (messages) parts.push(`${messages} message${messages === 1 ? '' : 's'}`);
+  return parts.length ? `Not everything was kept: ${parts.join(' and ')} went over the limits of a trace. Choose a narrower filter.` : '';
 }
