@@ -3,12 +3,15 @@
 package api
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,9 +23,10 @@ type supportRig struct {
 	c support.Client
 }
 
+func init() { bundlePoll = 5 * time.Millisecond } // once: the goroutines of one test read it in the next
+
 func newSupportRig(t *testing.T) supportRig {
 	t.Helper()
-	bundlePoll = 5 * time.Millisecond
 	r := supportRig{c: support.Client{Spool: t.TempDir(), State: t.TempDir()}}
 	r.harness = newHarnessWith(t, func(d *Deps) {
 		r.c.Now = d.Now
@@ -90,7 +94,7 @@ func TestABundleIsMadeAndDownloadedOnTheRecord(t *testing.T) {
 	r := newSupportRig(t)
 	admin := r.login("alice")
 	got := r.do("GET", "/v1/support/bundle", admin, nil)
-	if j := got.json(t); got.status != 200 || j["node_id"] != 2.0 || j["peer"] != "10.0.0.6" || len(j["contents"].([]any)) != len(support.Contents()) || j["status"].(map[string]any)["state"] != "none" {
+	if j := got.json(t); got.status != 200 || j["node_id"] != 2.0 || j["peer"] != "10.0.0.6" || j["test_key"] != true || len(j["contents"].([]any)) != len(support.Contents()) || j["status"].(map[string]any)["state"] != "none" {
 		t.Fatalf("%d %s", got.status, got.body)
 	}
 	if got := r.do("GET", "/v1/support/bundle/download", admin, nil); got.status != 404 {
@@ -179,5 +183,57 @@ func TestNoBundleLeavesTheSBCOffTheRecord(t *testing.T) {
 	}
 	if got := r.do("GET", "/v1/support/bundle/download", admin, nil); got.status != 503 && got.status != 500 || strings.Contains(string(got.body), "sealed") {
 		t.Errorf("a download that cannot be recorded: %d %s", got.status, got.body)
+	}
+}
+
+// slowReader takes the first piece and then waits until it is let go.
+type slowReader struct {
+	*httptest.ResponseRecorder
+	begun, on chan struct{}
+	once      sync.Once
+}
+
+func (w *slowReader) Write(p []byte) (int, error) {
+	w.once.Do(func() { close(w.begun); <-w.on })
+	return w.ResponseRecorder.Write(p)
+}
+
+func TestOneDownloadAtATimeAndNoFloodOfRecords(t *testing.T) {
+	r := newSupportRig(t)
+	admin := r.login("alice")
+	if got := r.do("POST", "/v1/support/bundle", admin, SupportRequest{}); got.status != 200 {
+		t.Fatalf("%d %s", got.status, got.body)
+	}
+	r.finish(support.StateDone, "sealed")
+	w := &slowReader{ResponseRecorder: httptest.NewRecorder(), begun: make(chan struct{}), on: make(chan struct{})}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		q := httptest.NewRequestWithContext(context.Background(), "GET", "/v1/support/bundle/download", nil)
+		q.Header.Set("Authorization", "Bearer "+admin)
+		q.RemoteAddr = "127.0.0.1:40000"
+		r.srv.ServeHTTP(w, q)
+	}()
+	<-w.begun
+	if got := r.do("GET", "/v1/support/bundle/download", admin, nil); got.status != 409 || got.errCode(t) != "busy" {
+		t.Errorf("a second download beside the first: %d %s", got.status, got.body)
+	}
+	close(w.on)
+	<-done
+	if w.Body.String() != "sealed" {
+		t.Errorf("the first: %q", w.Body.String())
+	}
+	limited := 0
+	for range 2 * writeBurst {
+		switch got := r.do("GET", "/v1/support/bundle/download", admin, nil); got.status {
+		case 200:
+		case 429:
+			limited++
+		default:
+			t.Fatalf("%d %s", got.status, got.body)
+		}
+	}
+	if limited == 0 {
+		t.Error("one account can fill the audit log with downloads")
 	}
 }

@@ -110,6 +110,9 @@ func (s *Shell) supportMake(ctx context.Context, args []string, _ string) error 
 	if err := s.Client.Do(ctx, http.MethodPost, "/v1/support/bundle", req, &asked, nil); err != nil {
 		return err
 	}
+	if st, err := s.supportState(ctx); err == nil && st.TestKey {
+		s.outln("WARNING: a test or development build: anybody can open its bundles")
+	}
 	s.outln("it holds telephone numbers and locations of callers, and only the support of the maker can open it; it is being made (calls are not disturbed)")
 	for last := ""; ; {
 		st, err := s.supportState(ctx)

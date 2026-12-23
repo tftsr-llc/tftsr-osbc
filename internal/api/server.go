@@ -366,6 +366,7 @@ type Server struct {
 
 	inflight sync.WaitGroup
 
+	bundle   sync.Mutex // held while a support bundle is downloaded
 	mu       sync.Mutex
 	pre      budget // refusals before authentication
 	logins   budget // failed logins
@@ -894,11 +895,11 @@ func (s *Server) wrap(rt Route) http.HandlerFunc {
 				return
 			}
 		}
-		if rt.OperationID == "trace.call" { // each call that is opened is a record that must be written: with no limit, one account could fill the audit log
-			if wait, ok := s.takeWrite("trace:" + writeKey(c.P)); !ok {
+		if rt.OperationID == "trace.call" || rt.OperationID == "support.download" { // each call or file that is opened is a record that must be written: with no limit, one account could fill the audit log
+			if wait, ok := s.takeWrite(rt.OperationID + ":" + writeKey(c.P)); !ok {
 				_ = s.record(c, rt, audit.ResultDenied, "rate_limited")
 				w.Header().Set("Retry-After", strconv.Itoa(int(wait/time.Second)+1))
-				writeError(w, errf(http.StatusTooManyRequests, "rate_limited", "too many calls opened from this account, try again in a moment"))
+				writeError(w, errf(http.StatusTooManyRequests, "rate_limited", "too much opened from this account, try again in a moment"))
 				return
 			}
 		}

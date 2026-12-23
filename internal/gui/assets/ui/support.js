@@ -52,7 +52,7 @@ export async function supportView(ctx) {
     get.hidden = del.hidden = st.state !== 'done';
     get.textContent = `Download (${formatBytes(st.size)})`;
     sum.textContent = st.state === 'done' ? `SHA-256 of the file: ${plain(st.sha256, 64)}` : '';
-    warn.replaceChildren(...(st.state === 'done' && st.test_key ? [notice('error', 'This is a development build: anybody can open its bundles. Do not send one with data of real callers.')] : []));
+    warn.replaceChildren(...(cur.test_key || st.state === 'done' && st.test_key ? [notice('error', 'This is a test or development build: anybody can open its bundles. Do not send one with data of real callers.')] : []));
     const lines = st.state === 'done' ? supportNotes(st, cur.contents) : [];
     notes.replaceChildren(...(lines.length ? [h('p', null, 'What is missing or was cut:'), h('ul', null, lines.map(l => h('li', null, l)))] : []));
   }

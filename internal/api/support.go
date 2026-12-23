@@ -10,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/audit"
@@ -28,8 +29,9 @@ type Stream struct {
 
 const (
 	streamPiece = 256 << 10
-	// streamRate is bytes a second: a large file must not take the network of the calls.
-	streamRate = 10 << 20
+	// streamRate is bytes a second: a large file must not take the network of the calls. slowestRate is for one that takes its time: others wait for it.
+	streamRate  = 10 << 20
+	slowestRate = 64 << 10
 )
 
 // send writes the file. Each piece has a time of its own to be taken, so that a slow line can take a large file, and one that stands still cannot hold it for ever.
@@ -42,8 +44,13 @@ func (st Stream) send(w http.ResponseWriter) {
 	w.WriteHeader(http.StatusOK)
 	rc := http.NewResponseController(w)
 	start := time.Now()
+	end := start.Add(writeTimeout + time.Duration(st.Size)*time.Second/slowestRate)
 	for sent := int64(0); ; {
-		_ = rc.SetWriteDeadline(time.Now().Add(writeTimeout))
+		next := time.Now().Add(writeTimeout)
+		if next.After(end) {
+			next = end
+		}
+		_ = rc.SetWriteDeadline(next)
 		n, err := io.CopyN(w, st.Body, streamPiece)
 		if err != nil {
 			return // the end; or the reader is gone, and the length says that something is missing
@@ -61,6 +68,8 @@ type SupportState struct {
 	NodeID int            `json:"node_id,omitempty"`
 	Peer   string         `json:"peer,omitempty"`
 	Status support.Status `json:"status"`
+	// TestKey says that this is a development or test build: anybody can open its bundles.
+	TestKey bool `json:"test_key,omitempty"`
 	// Contents is what a bundle holds, NeverIn what none does.
 	Contents []support.Part `json:"contents"`
 	NeverIn  []string       `json:"never_in"`
@@ -115,6 +124,9 @@ func (s *Server) supportGet(*Call) (any, error) {
 	}
 	host, _ := os.Hostname()
 	out := SupportState{Host: host, Status: st, Contents: support.Contents(), NeverIn: support.NeverIn(), MaxHours: int(support.MaxWindow / time.Hour)}
+	if k, err := support.Key(); err != nil || k.Test() {
+		out.TestKey = true
+	}
 	if s.deps.HAInfo != nil {
 		if in := s.deps.HAInfo(); in.Configured {
 			out.NodeID, out.Peer = in.NodeID, in.PeerAddress
@@ -213,12 +225,30 @@ func (s *Server) supportDelete(c *Call) (any, error) {
 	return SupportAsked{ID: id}, nil
 }
 
+// lockedFile lets the next download go when it is closed.
+type lockedFile struct {
+	*os.File
+	done func()
+	once sync.Once
+}
+
+func (f *lockedFile) Close() error {
+	defer f.once.Do(f.done)
+	return f.File.Close()
+}
+
 func (s *Server) supportDownload(c *Call) (any, error) {
 	b, err := s.supportClient()
 	if err != nil {
 		return nil, err
 	}
+	if !s.bundle.TryLock() { // the limit of the speed is for one
+		return nil, errf(http.StatusConflict, "busy", "the bundle is being downloaded: one download at a time")
+	}
 	f, st, err := b.Open()
+	if err != nil {
+		s.bundle.Unlock()
+	}
 	if errors.Is(err, support.ErrNoBundle) {
 		return nil, errf(http.StatusNotFound, "not_found", "there is no finished support bundle")
 	}
@@ -229,5 +259,5 @@ func (s *Server) supportDownload(c *Call) (any, error) {
 	c.Target(st.ID)
 	c.Note("sha256", st.SHA256)
 	c.Note("bytes", strconv.FormatInt(st.Size, 10))
-	return Stream{ContentType: "application/octet-stream", Filename: st.Name, Size: st.Size, Body: f}, nil
+	return Stream{ContentType: "application/octet-stream", Filename: st.Name, Size: st.Size, Body: &lockedFile{File: f, done: s.bundle.Unlock}}, nil
 }
