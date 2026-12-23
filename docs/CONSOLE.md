@@ -120,7 +120,7 @@ Keys are ed25519, ECDSA, RSA from 3072 bits, or one of these on a security key (
 | `console keyboard list` | the keyboard layouts there are, and the one in use | admin |  |
 | `console keyboard set LAYOUT` | change the layout of the keyboard of this machine | admin | yes |
 | `console key list` | the SSH keys of osbcadmin | admin |  |
-| `console key add` | add an SSH key of osbcadmin: paste one public key | admin |  |
+| `console key add` | add an SSH key of osbcadmin: paste one public key | admin | yes |
 | `console key remove NUMBER` | remove an SSH key of osbcadmin | admin | yes |
 | `restart` | restart the SBC | admin | yes |
 | `poweroff` | power the SBC off | admin | yes |

@@ -181,7 +181,7 @@ var Table = []*Command{
 	{Name: "console keyboard list", Help: "the keyboard layouts there are, and the one in use", Perm: adminOnly},
 	{Name: "console keyboard set", Params: ps(p("layout", "layout")), Help: "change the layout of the keyboard of this machine", Perm: adminOnly, Warning: "A password typed on this keyboard may come out differently from now on."},
 	{Name: "console key list", Help: "the SSH keys of osbcadmin", Perm: adminOnly},
-	{Name: "console key add", Help: "add an SSH key of osbcadmin: paste one public key", Perm: adminOnly, Paste: true},
+	{Name: "console key add", Help: "add an SSH key of osbcadmin: paste one public key", Perm: adminOnly, Paste: true, Warning: "Whoever has this key can log in as osbcadmin, an administrator. Compare the fingerprint above with the one of your key."},
 	{Name: "console key remove", Params: ps(p("number", "index")), Help: "remove an SSH key of osbcadmin", Perm: adminOnly, Warning: "Whoever has only this key can no longer log in."},
 
 	{Name: "restart", Help: "restart the SBC", Perm: adminOnly, Warning: "EVERY CALL OF THIS SBC ENDS, unless it is a standby or hands them to its standby."},

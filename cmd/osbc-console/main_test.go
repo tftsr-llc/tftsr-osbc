@@ -7,10 +7,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net"
+	"os"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/tftsr-llc/tftsr-osbc/internal/cli"
 	"github.com/tftsr-llc/tftsr-osbc/internal/console"
 )
 
@@ -61,10 +65,25 @@ type fake struct {
 	code int
 }
 
+// typist gives a line at a time, as a terminal does for somebody who answers one question after the other.
+type typist struct{ lines []string }
+
+func (y *typist) Read(b []byte) (int, error) {
+	for len(y.lines) > 0 && y.lines[0] == "" {
+		y.lines = y.lines[1:]
+	}
+	if len(y.lines) == 0 {
+		return 0, io.EOF
+	}
+	n := copy(b, y.lines[0])
+	y.lines[0] = y.lines[0][n:]
+	return n, nil
+}
+
 func (f *fake) session(t *testing.T, in string, h how) (*session, *bytes.Buffer) {
 	t.Helper()
 	var out bytes.Buffer
-	return &session{how: h, in: bufio.NewReader(strings.NewReader(in)), out: &out, interrupted: func() (context.Context, func()) { return context.WithCancel(t.Context()) },
+	return &session{how: h, in: bufio.NewReader(&typist{lines: strings.SplitAfter(in, "\n")}), out: &out, calm: time.Millisecond, interrupted: func() (context.Context, func()) { return context.WithCancel(t.Context()) },
 		dial: func(context.Context) (net.Conn, error) {
 			a, b := net.Pipe()
 			go func() {
@@ -159,7 +178,8 @@ func TestQuestionsAtATerminal(t *testing.T) {
 		s, out := f.session(t, in, how{})
 		s.role, s.term = "admin", true
 		s.echoOff = func() (func(), error) { return func() {}, nil }
-		return out.String(), s.line(line)
+		code := s.line(line)
+		return out.String(), code
 	}
 	if _, code := ask("n\n", "restart"); code == 0 || len(f.got) != 0 {
 		t.Error("no was taken as yes")
@@ -176,10 +196,110 @@ func TestQuestionsAtATerminal(t *testing.T) {
 	if _, code := ask("one one one one\none one one one\n", "console password"); code != 0 || f.got[0].Secret != "one one one one" {
 		t.Error("the password was not taken")
 	}
-	if _, code := ask("ssh-ed25519 AAAA\n.\n", "console key add"); code != 0 || f.got[0].Paste != "ssh-ed25519 AAAA\n" {
+	const pub, print = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f me@home", "SHA256:"
+	if _, code := ask("LICENSE\n.\n", "license install paste"); code != 0 || f.got[0].Paste != "LICENSE\n" {
 		t.Error("the text was not taken")
 	}
-	if _, code := ask("ssh-ed25519 AAAA\n", "console key add"); code == 0 || len(f.got) != 0 {
+	// the key is shown before the question, and the question is asked after the key
+	if out, code := ask(pub+"\n.\ny\n", "console key add"); code != 0 || f.got[0].Paste != pub+"\n" || !f.got[0].Confirmed || strings.Index(out, print) < 0 || strings.Index(out, print) > strings.Index(out, "Go on?") {
+		t.Errorf("%d %s", code, out)
+	}
+	for _, in := range []string{pub + "\n.\nn\n", pub + "\n.\n", "ssh-ed25519 AAAA\n.\ny\n"} {
+		if _, code := ask(in, "console key add"); code == 0 || len(f.got) != 0 {
+			t.Errorf("%q: the key was added", in)
+		}
+	}
+	if _, code := ask(pub+"\n", "console key add"); code == 0 || len(f.got) != 0 {
 		t.Error("a text without its end was taken")
+	}
+}
+
+// What follows the end of a pasted text is neither a command nor the answer to a question, also when it comes in pieces.
+func TestWhatIsBehindAPastedTextIsNeverRun(t *testing.T) {
+	const pause = 80 * time.Millisecond
+	run := func(line string, pieces ...string) (*fake, *session, int) {
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _, _ = r.Close(), w.Close() })
+		f := &fake{role: "admin"}
+		s, _ := f.session(t, "", how{})
+		s.in, s.role, s.term, s.calm = bufio.NewReader(r), "admin", true, 4*pause
+		s.echoOff = func() (func(), error) { return func() {}, nil }
+		s.pending = func() int { return cli.PendingInput(r) }
+		s.flush = func() {
+			if n := cli.PendingInput(r); n > 0 {
+				_, _ = r.Read(make([]byte, n))
+			}
+		}
+		go func() {
+			for _, p := range pieces {
+				time.Sleep(pause)
+				_, _ = w.WriteString(p)
+			}
+		}()
+		return f, s, s.line(line)
+	}
+	for name, pieces := range map[string][]string{
+		"in one piece":           {"LICENSE\n.\nconsole key add\nssh-ed25519 AAAA\n.\n"},
+		"in pieces":              {"LICENSE\n.\n", "console key add\n", "ssh-ed25519 AAAA\n.\n"},
+		"without a line end":     {"LICENSE\n.\n", "poweroff confirm"},
+		"behind a text too long": {strings.Repeat(strings.Repeat("x", 1000)+"\n", console.MaxPaste/1000+2), "poweroff confirm\n"},
+	} {
+		f, s, code := run("license install paste", pieces...)
+		if code == 0 || len(f.got) != 0 {
+			t.Errorf("%s: the text was taken", name)
+		}
+		if s.in.Buffered() != 0 || s.pending() != 0 {
+			t.Errorf("%s: something is left for the prompt", name)
+		}
+	}
+	// the question after the text is not answered by the text
+	f, _, code := run("config import paste", "{}\n.\n", "y\n")
+	if code == 0 || len(f.got) != 0 {
+		t.Error("the text answered the question")
+	}
+	// a text that is pasted where a password is asked for
+	f, _, code = run("console password", "one one one one\n", "one one one one\n", "poweroff confirm\n")
+	if code == 0 || len(f.got) != 0 {
+		t.Error("the text was taken as a password")
+	}
+	// typed ahead of the question
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	f = &fake{role: "admin"}
+	s, _ := f.session(t, "", how{})
+	s.in, s.role, s.term = bufio.NewReader(r), "admin", true
+	s.pending = func() int { return cli.PendingInput(r) }
+	s.flush = func() {
+		if n := cli.PendingInput(r); n > 0 {
+			_, _ = r.Read(make([]byte, n))
+		}
+		_ = w.Close()
+	}
+	_, _ = w.WriteString("y\ny\n")
+	if code := s.line("poweroff"); code == 0 || len(f.got) != 0 {
+		t.Error("an answer that was typed before the question counts")
+	}
+}
+
+func TestEveryReadHasItsEnd(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = r.Close(), w.Close() }()
+	ended := make(chan struct{})
+	go func() {
+		_, _ = idleReader{r, 10 * time.Millisecond, func() { close(ended); _ = w.Close() }}.Read(make([]byte, 1))
+	}()
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a login that stands still in a question stays")
 	}
 }

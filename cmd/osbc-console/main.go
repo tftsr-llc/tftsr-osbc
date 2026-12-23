@@ -24,10 +24,29 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/cli"
 	"github.com/tftsr-llc/tftsr-osbc/internal/console"
 	"github.com/tftsr-llc/tftsr-osbc/internal/installer"
+	"github.com/tftsr-llc/tftsr-osbc/internal/sshkey"
 )
 
-// idle ends a login at whose prompt nobody typed a line for this long.
-const idle = 15 * time.Minute
+const (
+	// idle ends a login that waits this long for a key, at the prompt or in the middle of a question or a pasted text.
+	idle = 15 * time.Minute
+	// calm is how long nothing may come before what was pasted counts as ended, and longPaste when a text that does not end ends the login.
+	calm      = time.Second
+	longPaste = time.Minute
+)
+
+// idleReader ends the login when a read waits too long.
+type idleReader struct {
+	r    io.Reader
+	wait time.Duration
+	end  func()
+}
+
+func (i idleReader) Read(b []byte) (int, error) {
+	t := time.AfterFunc(i.wait, i.end)
+	defer t.Stop()
+	return i.r.Read(b)
+}
 
 // how is what a login is: who, from where, and the one command of `ssh host COMMAND`.
 type how struct {
@@ -99,12 +118,19 @@ func main() {
 		os.Exit(1)
 	}
 	term := cli.IsTerminal(os.Stdin)
-	s := &session{how: h, in: bufio.NewReaderSize(os.Stdin, 4096), out: os.Stdout, term: term, interrupted: interrupts,
+	in := idleReader{os.Stdin, idle, func() {
+		_, _ = fmt.Fprint(os.Stdout, "\r\nNobody typed for 15 minutes: the login ends.\r\n")
+		end()
+	}}
+	s := &session{how: h, in: bufio.NewReaderSize(in, 4096), out: os.Stdout, term: term, calm: calm, interrupted: interrupts,
 		dial: func(ctx context.Context) (net.Conn, error) {
 			return new(net.Dialer).DialContext(ctx, "unix", console.Socket)
 		}}
 	if term {
 		s.echoOff = func() (func(), error) { return cli.EchoOff(os.Stdin) }
+		s.raw = func() (func(), error) { return cli.RawMode(os.Stdin) }
+		s.flush = func() { cli.FlushInput(os.Stdin) }
+		s.pending = func() int { return cli.PendingInput(os.Stdin) }
 	}
 	os.Exit(s.run())
 }
@@ -124,7 +150,11 @@ type session struct {
 	in          *bufio.Reader
 	out         io.Writer
 	term        bool // the input is a terminal: somebody can answer
+	calm        time.Duration
 	echoOff     func() (func(), error)
+	raw         func() (func(), error)
+	flush       func()     // throws away what the terminal has received
+	pending     func() int // how much that is
 	interrupted func() (context.Context, func())
 	dial        func(ctx context.Context) (net.Conn, error)
 
@@ -207,12 +237,7 @@ func (s *session) run() int {
 		Width: func() int { return cli.TerminalWidth(os.Stdin) }, Raw: func() (func(), error) { return cli.RawMode(os.Stdin) },
 		Flush: func() { cli.FlushInput(os.Stdin) }, Pending: func() int { return cli.PendingInput(os.Stdin) }}
 	for {
-		t := time.AfterFunc(idle, func() {
-			_, _ = fmt.Fprint(s.out, "\r\nNobody typed for 15 minutes: the login ends.\r\n")
-			end()
-		})
 		l, err := ed.ReadLine("osbc> ")
-		t.Stop()
 		if errors.Is(err, cli.ErrLineTooLong) {
 			s.say("%v", err)
 			continue
@@ -261,6 +286,12 @@ func (s *session) line(l string) int {
 		return s.ask(console.Request{Words: strings.Fields(call.Words())}, nil)
 	}
 	q := console.Request{Words: strings.Fields(call.Words()), Confirmed: call.Confirmed}
+	if c.Paste { // the text first: the question that follows is answered by a person, and not by what was behind the text
+		if q.Paste, err = s.paste(c); err != nil {
+			s.say("%v", err)
+			return 1
+		}
+	}
 	if c.Warning != "" && !call.Confirmed {
 		s.warning(call)
 		if !s.term {
@@ -277,12 +308,6 @@ func (s *session) line(l string) int {
 		s.say("%v", err)
 		return 1
 	}
-	if c.Paste {
-		if q.Paste, err = s.paste(c); err != nil {
-			s.say("%v", err)
-			return 1
-		}
-	}
 	return s.ask(q, nil)
 }
 
@@ -295,7 +320,43 @@ func (s *session) warning(call console.Call) {
 	}
 }
 
+// drop throws away what was typed or pasted before a question was asked: it is no answer to it.
+func (s *session) drop() (some bool) {
+	if n := s.in.Buffered(); n > 0 {
+		some = true
+		_, _ = s.in.Discard(n)
+	}
+	if s.pending != nil && s.pending() > 0 {
+		some = true
+	}
+	if s.flush != nil {
+		s.flush()
+	}
+	return some
+}
+
+// settle waits until nothing comes any more, throws away what does, and says whether there was anything: the rest of a pasted text, which may look like commands.
+func (s *session) settle() (some bool) {
+	if s.raw != nil { // otherwise a line without its end is not seen
+		if back, err := s.raw(); err == nil {
+			defer back()
+		}
+	}
+	start := time.Now()
+	for last := start; time.Since(last) < s.calm; time.Sleep(s.calm / 50) {
+		if s.drop() {
+			some, last = true, time.Now()
+		}
+		if time.Since(start) > longPaste {
+			s.say("The text does not end: the login does.")
+			end()
+		}
+	}
+	return some
+}
+
 func (s *session) prompt(p string) (string, error) {
+	s.drop()
 	_, _ = io.WriteString(s.out, p)
 	l, err := cli.ReadLine(s.in)
 	return strings.TrimSpace(l), err
@@ -319,6 +380,7 @@ func (s *session) secret(a console.Asks) (string, error) {
 			return "", errors.New("the terminal would show it: nothing was done")
 		}
 		defer func() { back(); s.say("") }()
+		s.drop()
 		_, _ = io.WriteString(s.out, p)
 		l, err := cli.ReadLine(s.in)
 		if err == nil && (l == "" || len(l) > console.MaxSecret) {
@@ -328,21 +390,37 @@ func (s *session) secret(a console.Asks) (string, error) {
 	}
 	what := map[console.Asks]string{console.AskNewPassword: "New password", console.AskNewPhrase: "Passphrase for the backup", console.AskPhrase: "Passphrase of the backup", console.AskKey: "Key of the pair"}[a]
 	one, err := hidden(what + " (not shown): ")
-	if err != nil || (a != console.AskNewPassword && a != console.AskNewPhrase) {
-		return one, err
+	if err == nil && (a == console.AskNewPassword || a == console.AskNewPhrase) {
+		var two string
+		if two, err = hidden("The same again: "); err == nil && one != two {
+			err = errors.New("the two are not the same: nothing was done")
+		}
 	}
-	two, err := hidden("The same again: ")
+	if s.settle() && err == nil { // a pasted text whose first line was taken as the secret
+		err = errors.New("more than one line came: nothing was done")
+	}
 	if err != nil {
 		return "", err
-	}
-	if one != two {
-		return "", errors.New("the two are not the same: nothing was done")
 	}
 	return one, nil
 }
 
 // paste reads a text: from a terminal up to a line with only a dot, otherwise all of the input (ssh host COMMAND < FILE).
-func (s *session) paste(c *console.Command) (string, error) {
+func (s *session) paste(c *console.Command) (text string, err error) {
+	if c.Name == "console key add" {
+		defer func() {
+			if err == nil {
+				err = s.showKey(text)
+			}
+		}()
+	}
+	if s.term {
+		defer func() { // whatever comes behind the text, or behind a mistake in it, is no command
+			if s.settle() && err == nil {
+				text, err = "", errors.New("something came behind the end of the text (the line with a dot): it was not read, and nothing was done")
+			}
+		}()
+	}
 	if c.Name == "setup" {
 		return s.setup()
 	}
@@ -372,6 +450,16 @@ func (s *session) paste(c *console.Command) (string, error) {
 	return b.String(), nil
 }
 
+// showKey says which key was pasted, before the question whether to take it.
+func (s *session) showKey(text string) error {
+	k, err := sshkey.Parse(strings.TrimSpace(text))
+	if err != nil {
+		return err
+	}
+	s.say("%s %s %s", k.Type, k.Fingerprint(), sshkey.CleanComment(k.Comment))
+	return nil
+}
+
 // setup asks the questions of the installation.
 func (s *session) setup() (string, error) {
 	if !s.term {
@@ -382,7 +470,7 @@ func (s *session) setup() (string, error) {
 		return "", errors.New("the network ports of this machine cannot be read")
 	}
 	c := installer.NewConsole(s.in, s.out)
-	c.EchoOff = s.echoOff
+	c.EchoOff = func() (func(), error) { s.drop(); return s.echoOff() }
 	a, err := installer.AskSetup(c, nics)
 	if err != nil {
 		return "", err
