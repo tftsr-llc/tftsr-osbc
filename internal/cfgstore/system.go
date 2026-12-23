@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -42,10 +43,10 @@ const (
 var restartCommand = []string{"/usr/bin/systemctl", "restart", "kamailio"}
 
 // reloadCommand makes Kamailio read its TLS profile again (the unit's ExecReload runs `kamcmd tls.reload`, with the rights the helper has not): calls in
-// progress go on (and a service that is not running is started). Used when the profile is the only file that changed and the apply is a Reapply (a
-// revocation list that arrives or ends): a reload leaves the connections that are up on the context they were made with, which is no way to take trust away
+// progress go on. It is `reload` and not `reload-or-restart`: a unit that cannot reload would be restarted, and one that a person stopped would be started.
+// Only Reapply uses it (a revocation list that arrives or ends): a reload leaves the connections that are up on the context they were made with, which is no way to take trust away
 // from a peer the operator has just changed.
-var reloadCommand = []string{"/usr/bin/systemctl", "reload-or-restart", "kamailio"}
+var reloadCommand = []string{"/usr/bin/systemctl", "reload", "kamailio"}
 
 // restartMediaCommand makes the media relay read a new configuration (its interfaces are read only when it starts). The sessions it holds
 // are lost: calls in progress lose their audio (a Kamailio restart alone leaves the audio running, and loses only the signalling).
@@ -114,8 +115,7 @@ type SystemApplier struct {
 	AfterApply func(config.Config, render.Runtime)
 	Check      func(context.Context) error
 	Restart    func(context.Context) error
-	// Reload makes the running service read its TLS profile again; it is used instead of Restart when that is the only file of the service that changed.
-	// Nil means a restart.
+	// Reload makes the running service read its TLS profile again (Reapply). Nil: Reapply is refused.
 	Reload func(context.Context) error
 	// RestartMedia restarts the media relay; it runs, before Restart, when the relay's configuration changed or the relay is not running
 	// (MediaDown). Nil does nothing.
@@ -245,23 +245,21 @@ const tlsProfile = "tls.cfg"
 
 // Reapply gives the signalling service the TLS profile that the running configuration renders to now, because the revocation lists that are good changed. Nobody
 // asked for it, so it never restarts anything (a restart ends every call) and takes nothing else with it: whatever else the host would render differently
-// today, such as a new license or a new capture password, waits for a commit.
+// today waits for a commit. The profile is loaded also when the file says the same already: that does not prove that the service ever read it.
 func (a *SystemApplier) Reapply(c config.Config) error {
 	if a.Reload == nil {
 		return errors.New("this host cannot load the TLS profile without a restart")
 	}
-	if c.HA != nil {
-		unlock, err := deploy.LockPair(a.Root, pairLockWait)
-		if err != nil {
-			return err
-		}
-		defer unlock()
+	unlock, err := deploy.LockPair(a.Root, pairLockWait)
+	if err != nil {
+		return err
 	}
+	defer unlock()
 	var rt render.Runtime
 	if a.Runtime != nil {
 		rt = a.Runtime(c)
 	}
-	files, err := a.files(c, rt)
+	now, err := render.TLSProfile(c, rt)
 	if err != nil {
 		return err
 	}
@@ -269,20 +267,26 @@ func (a *SystemApplier) Reapply(c config.Config) error {
 	if err != nil {
 		return err
 	}
-	now, wanted := files[tlsProfile]
 	was, there := installed[tlsProfile]
-	if !wanted || !there {
+	if now == "" || !there {
 		return errors.New("the running configuration has no TLS profile to load again: it takes a commit")
 	}
-	if now != was {
-		if err := a.loadProfile(now, was); err != nil {
-			return err
-		}
+	if withoutLists(now) != withoutLists(was) {
+		return errors.New("the TLS profile would change by more than its revocation lists: it takes a commit")
+	}
+	if err := a.loadProfile(now, was); err != nil {
+		return err
 	}
 	if a.AfterApply != nil {
 		a.AfterApply(c, rt)
 	}
 	return nil
+}
+
+// withoutLists is a TLS profile with the lines left out that name a revocation list.
+func withoutLists(profile string) string {
+	lines := strings.Split(profile, "\n")
+	return strings.Join(slices.DeleteFunc(lines, func(l string) bool { return strings.HasPrefix(l, "crl = ") }), "\n")
 }
 
 // loadProfile puts a TLS profile in place, has it checked and loads it. When it is refused, the one before is put back, and loaded again if the service was asked
@@ -442,6 +446,11 @@ func (a *SystemApplier) files(c config.Config, rt render.Runtime) (render.Files,
 // quiesced, and checks and restarts everything itself. The host's network is not touched. The file of the HA service, and its database, are made what the
 // configuration says as in an apply (nothing happens where they are). There is no way back here: that is the upgrade's.
 func (a *SystemApplier) InstallFiles(c config.Config) error {
+	unlock, err := deploy.LockPair(a.Root, pairLockWait) // a load of the TLS profile that is still running must not put its file over the new one
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	var rt render.Runtime
 	if a.Runtime != nil {
 		rt = a.Runtime(c)

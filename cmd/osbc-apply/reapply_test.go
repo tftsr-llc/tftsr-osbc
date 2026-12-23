@@ -15,6 +15,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/applyspool"
 	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/license"
 	"github.com/tftsr-llc/tftsr-osbc/internal/render"
 )
 
@@ -33,6 +34,13 @@ func TestARevocationListThatArrivesNeverRestartsTheSignallingService(t *testing.
 		Restart:      func(context.Context) error { restarts.Add(1); return nil },
 		Reload:       func(context.Context) error { reloads.Add(1); return nil },
 		RestartMedia: func(context.Context) error { restarts.Add(1); return nil },
+		Entitlements: func() license.Entitlements {
+			ent := license.Free()
+			if !later.Load() { // it has lapsed by the time the list arrives
+				ent.Features = append(ent.Features, license.FeatureNENA)
+			}
+			return ent
+		},
 		Runtime: func(config.Config) render.Runtime {
 			capture := "first"
 			if later.Load() {
@@ -61,6 +69,7 @@ func TestARevocationListThatArrivesNeverRestartsTheSignallingService(t *testing.
 		{Name: "carrier", CAFile: "/etc/osbc/tls/carrier-ca.pem", CRLURLs: []string{"http://crl.example.net/ca.crl"}}}
 	c.Trunks = append(c.Trunks, config.Trunk{Name: "tlspbx", Host: "tls.example.com", Port: 5071, Transport: "tls", TLSContext: "carrier"})
 	c.Capture = &config.Capture{Feeds: []config.CaptureFeed{{Name: "hep", Type: "hep", Address: "192.0.2.77:9060", TLSContext: "carrier", SIP: true, AuthKeyFile: "/etc/osbc-capture/hep.secret"}}}
+	c.Emergency = &config.Emergency{}
 	client := &applyspool.Client{Dir: spool, Timeout: time.Minute, Poll: 2 * time.Millisecond}
 	if err := client.Apply(c); err != nil {
 		t.Fatal(err)

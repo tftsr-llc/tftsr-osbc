@@ -118,20 +118,20 @@ type limiter struct {
 	now   func() time.Time
 }
 
-func (l *limiter) Apply(c config.Config) error { return l.limited(c, l.inner.Apply) }
+func (l *limiter) Apply(c config.Config) error { return l.limited(l.file, c, l.inner.Apply) }
 
-// Reapply is limited like an apply: it checks the whole configuration and makes the service read its certificates again.
+// Reapply has a limit of its own: a load must not keep a person's commit waiting, nor a commit the load that drops an ended list.
 func (l *limiter) Reapply(c config.Config) error {
 	r, ok := l.inner.(applyspool.Reapplier)
 	if !ok {
 		return errors.New("this helper cannot load the TLS profile without a restart")
 	}
-	return l.limited(c, r.Reapply)
+	return l.limited(l.file+"-load", c, r.Reapply)
 }
 
-func (l *limiter) limited(c config.Config, apply func(config.Config) error) error {
+func (l *limiter) limited(file string, c config.Config, apply func(config.Config) error) error {
 	if l.min > 0 {
-		if b, err := os.ReadFile(l.file); err == nil { //nolint:gosec // the helper's own state directory
+		if b, err := os.ReadFile(file); err == nil { //nolint:gosec // the helper's own state directory
 			if last, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(string(b))); err == nil {
 				if wait := l.min - l.now().Sub(last); wait > 0 {
 					return fmt.Errorf("configurations are applied at most one every %s (the last was %s ago): try again in %s",
@@ -142,7 +142,7 @@ func (l *limiter) limited(c config.Config, apply func(config.Config) error) erro
 	}
 	err := apply(c)
 	if l.min > 0 {
-		_ = os.WriteFile(l.file, []byte(l.now().UTC().Format(time.RFC3339Nano)+"\n"), 0o600)
+		_ = os.WriteFile(file, []byte(l.now().UTC().Format(time.RFC3339Nano)+"\n"), 0o600)
 	}
 	return err
 }

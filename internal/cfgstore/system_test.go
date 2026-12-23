@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -528,6 +529,11 @@ func TestAChangeOfTheTLSProfileAloneIsALoadAndNotARestart(t *testing.T) {
 		t.Errorf("%v %d restarts %d reloads", err, st.restarts-restarts, reloads)
 	}
 	restarts++
+	// the file is right, but nothing proves that the service read it (the helper may have ended between the two): it is loaded again
+	reloads = 0
+	if err := a.Reapply(c); err != nil || reloads != 1 {
+		t.Errorf("a profile that is in place: %v, %d loads", err, reloads)
+	}
 	// whatever else would be rendered differently waits for a commit: nobody asked for a restart
 	routes := installedRoutes(t, root)
 	kept, reloads = true, 0
@@ -536,6 +542,15 @@ func TestAChangeOfTheTLSProfileAloneIsALoadAndNotARestart(t *testing.T) {
 	a.MediaDown = func(context.Context) bool { return true }
 	if err := a.Reapply(c); err != nil || st.restarts != restarts || reloads != 1 || installedRoutes(t, root) != routes {
 		t.Errorf("%v %d restarts %d loads", err, st.restarts-restarts, reloads)
+	}
+	// a profile that differs by more than its lists is a change, and a change is a commit
+	other := c
+	other.TLSContexts = slices.Clone(c.TLSContexts)
+	for i := range other.TLSContexts {
+		other.TLSContexts[i].CAFile = "/etc/osbc/tls/another-ca.pem"
+	}
+	if err := a.Reapply(other); err == nil || reloads != 1 {
+		t.Errorf("another CA: %v, %d loads", err, reloads)
 	}
 	// a profile that the check refuses never reaches the service, and the one before is back
 	b, _ = os.ReadFile(filepath.Join(root, "etc/kamailio/tls.cfg")) //nolint:gosec // test path
@@ -580,7 +595,7 @@ func TestTheHostIsToldWhatWasRenderedOnlyWhenTheConfigurationWentLive(t *testing
 
 // A service that is not running cannot be told to reload: the command starts it, so that a change of the profile can bring a stopped service back.
 func TestTheDefaultReloadStartsAServiceThatIsNotRunning(t *testing.T) {
-	if got := strings.Join(reloadCommand, " "); got != "/usr/bin/systemctl reload-or-restart kamailio" {
+	if got := strings.Join(reloadCommand, " "); got != "/usr/bin/systemctl reload kamailio" {
 		t.Errorf("%s", got)
 	}
 	if NewSystemApplier("/").Reload == nil {
