@@ -79,18 +79,49 @@ func TestTheKeyOfEveryKindIsComparedWithTheFirstCertificate(t *testing.T) {
 	}
 }
 
-// The library of the signalling service reads forms that this one does not: what cannot be judged is not refused, or a pair that works would be.
-func TestWhatCannotBeJudgedIsNotRefusedAndAFileWithoutItsBlockIs(t *testing.T) {
+// OpenSSL, which reads the files for the signalling service, takes a file that starts with a UTF-8 byte order mark (some editors write one).
+func TestAByteOrderMarkIsNoPartOfTheFile(t *testing.T) {
+	const bom = "\ufeff"
+	mark := func(b []byte) []byte { return append([]byte(bom), b...) }
 	cert, key := pairOf(t, ecKey(t))
+	other, otherKey := pairOf(t, ecKey(t))
+	for name, c := range map[string]struct {
+		cert, key []byte
+		want      error
+	}{
+		"a certificate and its chain":     {mark(append(slices.Clone(cert), other...)), key, nil},
+		"a single certificate":            {mark(cert), key, nil},
+		"a key":                           {cert, mark(key), nil},
+		"another certificate, its chain":  {mark(append(slices.Clone(other), cert...)), key, ErrMismatch},
+		"a single certificate, other key": {mark(cert), otherKey, ErrMismatch},
+		"the key of another":              {cert, mark(otherKey), ErrMismatch},
+	} {
+		if err := Check(c.cert, c.key); !errors.Is(err, c.want) {
+			t.Errorf("%s: %v, want %v", name, err, c.want)
+		}
+	}
+}
+
+// Only a certificate and a key that were both read and differ are a mismatch. The library of the signalling service reads forms that this one does not: a pair that
+// works must not be refused because it cannot be judged here.
+func TestWhatCannotBeReadIsNotJudged(t *testing.T) {
+	cert, key := pairOf(t, ecKey(t))
+	_, otherKey := pairOf(t, ecKey(t))
 	odd := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte("odd")})
-	if err := Check(cert, odd); err != nil {
-		t.Errorf("%v", err)
-	}
-	if err := Check(nil, key); err == nil {
-		t.Error("no certificate")
-	}
-	if err := Check(cert, cert); err == nil {
-		t.Error("no key")
+	cut := append(slices.Clone(cert[:len(cert)/2]), '\n') // a block that begins and does not end
+	for name, c := range map[string][2][]byte{
+		"a key of an unknown form":        {cert, odd},
+		"no certificate":                  {nil, key},
+		"no key":                          {cert, cert},
+		"a key file that is empty":        {cert, {}},
+		"a damaged first certificate":     {append(slices.Clone(cut), cert...), otherKey},
+		"a damaged block after the first": {append(slices.Clone(cert), cut...), otherKey},
+		"a damaged block beside the key":  {cert, append(slices.Clone(otherKey), cut...)},
+		"a mark that is not at the start": {append([]byte("\n\ufeff"), cert...), otherKey},
+	} {
+		if err := Check(c[0], c[1]); !errors.Is(err, ErrNotJudged) || errors.Is(err, ErrMismatch) {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
 
@@ -133,19 +164,44 @@ func TestTheFilesOfAProfileAreChecked(t *testing.T) {
 	put("a.crt", ac)
 	put("a.key", ak)
 	put("b.crt", bc)
-	if err := CheckProfile(root, profile); err == nil || !strings.Contains(err.Error(), "/etc/osbc/tls/b.key") {
+	var notes []string
+	note := func(err error) { notes = append(notes, err.Error()) }
+	if err := CheckProfile(root, profile, note); err == nil || !strings.Contains(err.Error(), "/etc/osbc/tls/b.key") {
 		t.Errorf("a missing key: %v", err)
 	}
 	put("b.key", ak)
-	err := CheckProfile(root, profile)
+	err := CheckProfile(root, profile, note)
 	if !errors.Is(err, ErrMismatch) || !strings.Contains(err.Error(), "/etc/osbc/tls/b.crt") || !strings.Contains(err.Error(), "/etc/osbc/tls/b.key") {
 		t.Errorf("a key of another certificate: %v", err)
 	}
 	put("b.key", bk)
-	if err := CheckProfile(root, profile); err != nil {
+	if err := CheckProfile(root, profile, note); err != nil {
 		t.Errorf("%v", err)
 	}
-	if err := CheckProfile(root, ""); err != nil {
+	if err := CheckProfile(root, "", note); err != nil {
 		t.Errorf("no TLS: %v", err)
+	}
+	if len(notes) != 0 {
+		t.Errorf("a warning about files that were judged: %v", notes)
+	}
+	put("b.key", []byte("-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n"))
+	if err := CheckProfile(root, profile, note); err != nil || len(notes) != 1 || !strings.Contains(notes[0], "/etc/osbc/tls/b.key") || strings.Contains(notes[0], "AAAA") {
+		t.Errorf("a key that cannot be judged: %v %v", err, notes)
+	}
+	// one that is not judged does not hide another that does not match
+	put("a.key", []byte("odd"))
+	put("b.key", ak)
+	if err := CheckProfile(root, profile, note); !errors.Is(err, ErrMismatch) || len(notes) != 2 {
+		t.Errorf("%v %v", err, notes)
+	}
+	put("a.key", ak)
+	if err := os.Remove(filepath.Join(dir, "b.key")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "b.key"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckProfile(root, profile, note); err != nil || len(notes) != 3 {
+		t.Errorf("a folder in the place of a key: %v %v", err, notes)
 	}
 }

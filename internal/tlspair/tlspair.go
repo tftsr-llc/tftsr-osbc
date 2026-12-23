@@ -6,6 +6,7 @@
 package tlspair
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/x509"
 	"encoding/pem"
@@ -23,8 +24,12 @@ import (
 // maxFile is the most that is read of a file.
 const maxFile = 1 << 20
 
-// ErrMismatch says that a key is not the certificate's.
-var ErrMismatch = errors.New("the private key does not belong to the certificate")
+var (
+	// ErrMismatch says that a key is not the certificate's.
+	ErrMismatch = errors.New("the private key does not belong to the certificate")
+	// ErrNotJudged says that a certificate or a key could not be read here, so nothing is known of the pair.
+	ErrNotJudged = errors.New("whether they are a pair cannot be said")
+)
 
 // Pair is the paths of a certificate and its key.
 type Pair struct{ Cert, Key string }
@@ -57,27 +62,28 @@ func InUse(profile string) []Pair {
 	return out
 }
 
-// Check compares the key with the first certificate of a file, which is the SBC's own (the others are its chain). A file without a certificate or a key is an error;
-// one whose block this library cannot read is not, because the signalling service reads forms that this one does not.
+// Check compares the key with the first certificate of a file, which is the SBC's own (the others are its chain). ErrMismatch is said only when both were read and
+// differ. Whatever cannot be read here is ErrNotJudged, because the signalling service reads forms that this library does not, and a pair that works must not be
+// refused.
 func Check(cert, key []byte) error {
-	cb := block(cert, func(t string) bool {
+	cb, err := block(cert, func(t string) bool {
 		return t == "CERTIFICATE" || t == "TRUSTED CERTIFICATE" || t == "X509 CERTIFICATE"
 	})
-	if cb == nil {
-		return errors.New("the certificate file holds no certificate")
+	if err != nil {
+		return fmt.Errorf("the certificate file %w", err)
 	}
-	kb := block(key, func(t string) bool { return strings.HasSuffix(t, "PRIVATE KEY") })
-	if kb == nil {
-		return errors.New("the key file holds no private key")
+	kb, err := block(key, func(t string) bool { return strings.HasSuffix(t, "PRIVATE KEY") })
+	if err != nil {
+		return fmt.Errorf("the key file %w", err)
 	}
 	c, err := x509.ParseCertificate(cb.Bytes)
-	if err != nil {
-		return nil //nolint:nilerr // not ours to judge, see above
+	if err != nil { // its reason is not passed on
+		return fmt.Errorf("the certificate is of an unknown form: %w", ErrNotJudged)
 	}
 	k := parseKey(kb.Bytes)
 	pub, ok := c.PublicKey.(interface{ Equal(crypto.PublicKey) bool })
 	if k == nil || !ok {
-		return nil
+		return fmt.Errorf("the key is of an unknown form: %w", ErrNotJudged)
 	}
 	if !pub.Equal(k.Public()) {
 		return ErrMismatch
@@ -85,13 +91,28 @@ func Check(cert, key []byte) error {
 	return nil
 }
 
-func block(b []byte, want func(string) bool) *pem.Block {
+// block is the first block of a kind. The decoder passes over a block that it cannot read, so the beginnings are counted: with one missing, the first block found may
+// not be the first of the file. A UTF-8 byte order mark at the start is no part of the text.
+func block(b []byte, want func(string) bool) (*pem.Block, error) {
+	b = bytes.TrimPrefix(b, []byte("\ufeff"))
+	begins, n := bytes.Count(b, []byte("-----BEGIN")), 0
+	var found *pem.Block
 	for {
 		var x *pem.Block
-		if x, b = pem.Decode(b); x == nil || want(x.Type) {
-			return x
+		if x, b = pem.Decode(b); x == nil {
+			break
+		}
+		if n++; found == nil && want(x.Type) {
+			found = x
 		}
 	}
+	switch {
+	case n != begins:
+		return nil, fmt.Errorf("holds a block that cannot be read: %w", ErrNotJudged)
+	case found == nil:
+		return nil, fmt.Errorf("does not hold what its name says: %w", ErrNotJudged)
+	}
+	return found, nil
 }
 
 func parseKey(der []byte) crypto.Signer {
@@ -108,50 +129,52 @@ func parseKey(der []byte) crypto.Signer {
 	return nil
 }
 
-// CheckProfile checks the files of every pair of a profile, found under root. The error names the paths and nothing of what is in them. A file that is there and that
-// this process may not read is not judged.
-func CheckProfile(root, profile string) error {
+// CheckProfile checks the files of every pair of a profile, found under root. The error is for a pair that does not match or a file that is missing; note gets each pair
+// that is not judged. Both name the paths and nothing of what is in the files.
+func CheckProfile(root, profile string, note func(error)) error {
 	for _, p := range InUse(profile) {
 		cert, err := read(root, p.Cert)
-		if err != nil {
-			return err
+		if errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("the TLS file %s is missing", p.Cert)
 		}
-		key, err := read(root, p.Key)
-		if err != nil {
-			return err
+		key, kerr := read(root, p.Key)
+		if errors.Is(kerr, fs.ErrNotExist) {
+			return fmt.Errorf("the TLS file %s is missing", p.Key)
 		}
-		if cert == nil || key == nil {
+		if err == nil {
+			err = kerr
+		}
+		if err == nil {
+			err = Check(cert, key)
+		}
+		if err == nil {
 			continue
 		}
-		if err := Check(cert, key); err != nil {
-			return fmt.Errorf("the TLS certificate %s and the private key %s: %w", p.Cert, p.Key, err)
+		err = fmt.Errorf("the TLS certificate %s and the private key %s: %w", p.Cert, p.Key, err)
+		if errors.Is(err, ErrMismatch) {
+			return err
 		}
+		note(err)
 	}
 	return nil
 }
 
-// read is the content of a file; nil with no error when this process may not read it.
+// read is the content of a file; an error is fs.ErrNotExist or ErrNotJudged.
 func read(root, path string) ([]byte, error) {
 	f, err := os.OpenFile(filepath.Join(root, path), os.O_RDONLY|syscall.O_NONBLOCK, 0) //nolint:gosec // a validated file name of the configuration
-	if errors.Is(err, fs.ErrPermission) {
-		return nil, nil
-	}
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("the TLS file %s is missing", path)
+		return nil, fs.ErrNotExist
 	}
 	if err != nil {
-		return nil, fmt.Errorf("the TLS file %s cannot be read", path)
+		return nil, fmt.Errorf("a file cannot be opened: %w", ErrNotJudged)
 	}
 	defer func() { _ = f.Close() }()
 	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() || fi.Size() > maxFile {
-		return nil, fmt.Errorf("the TLS file %s is not a plain file of a size that is read", path)
+		return nil, fmt.Errorf("a file is not a plain file of a size that is read: %w", ErrNotJudged)
 	}
 	b, err := io.ReadAll(io.LimitReader(f, maxFile))
 	if err != nil {
-		return nil, fmt.Errorf("the TLS file %s cannot be read", path)
-	}
-	if b == nil {
-		b = []byte{}
+		return nil, fmt.Errorf("a file cannot be read: %w", ErrNotJudged)
 	}
 	return b, nil
 }

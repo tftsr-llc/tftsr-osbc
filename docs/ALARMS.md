@@ -184,7 +184,7 @@ key in the same file is skipped), reads at most 64 certificates (the SBC's own f
 `not a regular file`, `too large`, `no certificate`, `malformed certificate`), since the status is readable by every local user. A `tls.cfg` the helper cannot read clears nothing.
 
 `tls.cert.pair` (critical) says that a certificate that `tls.cfg` names and its private key do not match, or that the key is missing. The helper compares them; nothing of the key is published. The service still runs on the pair it loaded when it
-started, and would not start again: put the right files in place before a restart. It ends when the pair matches. A key that the helper may not read, or of a kind it does not know, is not judged.
+started, and would not start again: put the right files in place before a restart. It ends when the pair matches. A pair is said not to match only when both files were read and differ: a file that the helper may not or cannot read, or a key of a kind it does not know, is not judged and raises nothing here.
 
 `tls.cert.notyet` is raised for a certificate of the SBC's own (or of its chain: an intermediate that starts later is the one named) whose start date is more than two minutes ahead by this host's clock (a renewal installed early; the
 expiry alarm of the certificate it replaces ends when the new file is read, so the renewal would look done), and for a CA file in which no certificate is valid yet. A CA file is judged by the roots that are valid now: a root that

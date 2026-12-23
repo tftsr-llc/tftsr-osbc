@@ -394,9 +394,15 @@ Put the files in `/etc/osbc/tls` (the image creates it, mode 0750, owner root, g
 
 **A certificate and its key must match, or the signalling service does not start.** Kamailio's check (`kamailio -c`) does not read the files and accepts any pair. A reload of the profile refuses a pair that does not match and keeps the one it has. A start with such a pair ends at once, so no call is taken, over any transport (measured with Kamailio 6.1.5). The SBC keeps such a pair from being used:
 
-- An apply compares every pair of the new profile before it restarts or reloads the service. A pair that does not match, or a missing file, refuses the change; the previous files are put back and the service keeps running.
+- An apply compares every pair of the new profile before it restarts or reloads the service. A pair that does not match, or a missing file, refuses the change; the previous files are put back and the service keeps running. `osbc-upgrade` compares the pairs in the same way before it quiesces the node, because an upgrade and its way back both restart the service.
 - An upload through the web interface or the API that would leave a pair in use not matching is kept aside until the other file has come too ([GUI.md](GUI.md#built-files-and-the-fence-form)).
+- Only a certificate and a key that were both read and differ are refused. A file that the SBC cannot read (a damaged block, a form of key it does not know) is **not judged**: the change goes on and the journal of `osbc-apply` has a warning (for an upgrade, the line `tls-pair-not-judged`). No alarm is raised for it.
 - Files copied onto the host by hand are not held back. The alarm `tls.cert.pair` (critical) says within a minute or so that a pair in use does not match: put it right before anything restarts the service.
+
+Known limits:
+
+- A power loss exactly between the two renames that put an uploaded pair in place leaves one new and one old file. The alarm `tls.cert.pair` says so once the management service runs; upload both files again.
+- A file with a blank line inside the base64 text of a block passes here, and OpenSSL, which reads it for the signalling service, refuses it. The service does not start with such a file, and nothing says so before. Check a file that was edited by hand with `openssl x509 -noout -in FILE` or `openssl pkey -noout -in FILE`.
 
 To renew, upload the new certificate and key under new names, name them in the configuration and commit: the commit checks the pair and restarts the service. Files that are replaced under the same names are read at the next restart of the service, and not before: a commit that changes nothing else restarts nothing.
 

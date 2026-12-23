@@ -4,6 +4,7 @@ package filesweb
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -38,16 +39,58 @@ func pairsIn(env Env, dir string) ([]tlspair.Pair, error) {
 	return out, nil
 }
 
+// placer is how the files of a pair come into the folder: stage writes a temporary file and gives its name, rename puts it in place.
+type placer struct {
+	stage  func(content []byte) (tmp string, err error)
+	rename func(from, to string) error
+}
+
+// place puts files in place under their names: all of them are whole on the disk before the first is renamed, so what can fail between the renames is small. A
+// rename that fails after another one is said, because the pair is then half new.
+func (p placer) place(root *os.Root, files map[string][]byte) error {
+	names := make([]string, 0, len(files))
+	for n := range files {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	tmps := map[string]string{}
+	defer func() {
+		for _, t := range tmps {
+			_ = root.Remove(t)
+		}
+	}()
+	for _, n := range names {
+		t, err := p.stage(files[n])
+		if err != nil {
+			return err
+		}
+		tmps[n] = t
+	}
+	defer syncFolder(root)
+	for i, n := range names {
+		if err := p.rename(tmps[n], n); err != nil {
+			if i == 0 {
+				return errNotWritten
+			}
+			return fmt.Errorf("the pair is only half in place: %s is replaced and %s is not. The signalling service would not start with it: upload %s again before anything restarts it",
+				strings.Join(names[:i], ", "), strings.Join(names[i:], ", "), strings.Join(names[i:], ", "))
+		}
+		delete(tmps, n)
+	}
+	return nil
+}
+
 // putPaired writes a file of the tls area. The signalling service does not start with a certificate and a key that do not match, and a renewal of both is two uploads:
 // a file that would leave a pair in use not matching is kept aside, out of the way of a start in between, until the rest of the pair has come; then all of them are
 // put in place. waits is the names it still needs (none: the file is in place).
-func putPaired(root *os.Root, pairs []tlspair.Pair, name string, content []byte, write func(name string, content []byte) error) (waits []string, err error) {
+func putPaired(root *os.Root, pairs []tlspair.Pair, name string, content []byte, p placer) (waits []string, err error) {
 	next := map[string][]byte{name: content}
 	if broken(root, pairs, next, name) == nil {
-		if err := write(name, content); err != nil {
+		if err := p.place(root, next); err != nil {
 			return nil, err
 		}
 		_ = root.Remove(heldPrefix + name)
+		dropHeld(root, pairs, name)
 		return nil, nil
 	}
 	// the files that hang together with this one: those of its pairs, and of the pairs that share a file with them
@@ -86,24 +129,8 @@ func putPaired(root *os.Root, pairs []tlspair.Pair, name string, content []byte,
 		}
 		return waits, writeIn(root, heldPrefix+name, content, os.Geteuid(), os.Getegid(), 0o600)
 	}
-	// All of them at once, as far as a folder can: what is in place is remembered, so that a write that fails leaves the pair that was there.
-	before := map[string][]byte{}
-	for n := range next {
-		if b, err := readSmall(root, n, MaxContent); err == nil {
-			before[n] = b
-		}
-	}
-	var done []string
-	for n, b := range next {
-		if err := write(n, b); err != nil {
-			for _, d := range done {
-				if old, ok := before[d]; ok {
-					_ = write(d, old)
-				}
-			}
-			return nil, err
-		}
-		done = append(done, n)
+	if err := p.place(root, next); err != nil {
+		return nil, err
 	}
 	for n := range next {
 		_ = root.Remove(heldPrefix + n)
@@ -111,7 +138,23 @@ func putPaired(root *os.Root, pairs []tlspair.Pair, name string, content []byte,
 	return nil, nil
 }
 
-// broken is the names of the files in the pairs of the names given that would not match with next in place. A pair that has a file missing is not one yet.
+// dropHeld removes what waits for a pair of the file that is right as it is in place: a key that nothing will use does not stay on the disk.
+func dropHeld(root *os.Root, pairs []tlspair.Pair, name string) {
+	for _, p := range pairs {
+		if p.Cert != name && p.Key != name {
+			continue
+		}
+		c, err := readSmall(root, p.Cert, MaxContent)
+		k, kerr := readSmall(root, p.Key, MaxContent)
+		if err == nil && kerr == nil && tlspair.Check(c, k) == nil {
+			_ = root.Remove(heldPrefix + p.Cert)
+			_ = root.Remove(heldPrefix + p.Key)
+		}
+	}
+}
+
+// broken is the names of the files in the pairs of the names given that would not match with next in place. A pair that has a file missing is not one yet, and one that
+// cannot be judged is not said to be broken.
 func broken(root *os.Root, pairs []tlspair.Pair, next map[string][]byte, names ...string) []string {
 	get := func(n string) []byte {
 		if b, ok := next[n]; ok {
@@ -125,7 +168,7 @@ func broken(root *os.Root, pairs []tlspair.Pair, next map[string][]byte, names .
 		if !slices.Contains(names, p.Cert) && !slices.Contains(names, p.Key) {
 			continue
 		}
-		if c, k := get(p.Cert), get(p.Key); c != nil && k != nil && tlspair.Check(c, k) != nil {
+		if c, k := get(p.Cert), get(p.Key); c != nil && k != nil && errors.Is(tlspair.Check(c, k), tlspair.ErrMismatch) {
 			for _, n := range []string{p.Cert, p.Key} {
 				if !slices.Contains(out, n) {
 					out = append(out, n)

@@ -106,3 +106,18 @@ func TestWithAPairThatDoesNotMatchNothingIsRestartedOrReloaded(t *testing.T) {
 		t.Errorf("%v, %d restarts", err, st.restarts)
 	}
 }
+
+// A file this program cannot read, and Kamailio perhaps can, must not stop every change of the site.
+func TestAPairThatCannotBeJudgedDoesNotStopAnApply(t *testing.T) {
+	a, st, root := newApplier(t)
+	c := cfg(5060)
+	c.Listen.TLSPort, c.Listen.TLSContext = 5061, "server"
+	c.TLSContexts = []config.TLSContext{{Name: "server", CertificateFile: "/etc/osbc/tls/a.crt", PrivateKeyFile: "/etc/osbc/tls/a.key"}}
+	writeTLSPair(t, root, "a.crt", "")
+	if err := os.WriteFile(filepath.Join(root, "etc/osbc/tls/a.key"), []byte("a form of its own"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Apply(c); err != nil || st.restarts != 1 {
+		t.Errorf("%v, %d restarts", err, st.restarts)
+	}
+}

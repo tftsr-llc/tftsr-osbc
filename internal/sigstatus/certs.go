@@ -150,7 +150,7 @@ func pairWord(p tlspair.Pair, dir string) string {
 		return PairNoKey
 	case word != "":
 		return ""
-	case tlspair.Check(cert, key) != nil:
+	case errors.Is(tlspair.Check(cert, key), tlspair.ErrMismatch):
 		return PairMismatch
 	}
 	return ""

@@ -4,10 +4,14 @@ package filesweb
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/tlspair"
 )
 
 // pairRig is a host whose signalling service uses the pairs given (certificate, key), with the files that are there already.
@@ -141,4 +145,140 @@ func TestAProfileThatCannotBeReadChangesNoFile(t *testing.T) {
 	}
 	r.env.TLSConfig = filepath.Join(t.TempDir(), "absent") // a host with no configuration yet
 	r.put(t, "s.crt", c)
+}
+
+// placerOf writes for real in the folder, with the steps the test puts in the way.
+func placerOf(root *os.Root) placer {
+	return placer{
+		stage:  func(b []byte) (string, error) { return stageIn(root, b, os.Geteuid(), os.Getegid(), 0o640) },
+		rename: root.Rename,
+	}
+}
+
+func TestAFailureWhileAPairIsPutInPlace(t *testing.T) {
+	end := time.Now().Add(time.Hour)
+	c1, k1 := certPEM(t, "old", end)
+	c2, k2 := certPEM(t, "new", end)
+	pairs := []tlspair.Pair{{Cert: "s.crt", Key: "s.key"}}
+	start := func(t *testing.T) (*rig, *os.Root) {
+		r := pairRig(t, map[string][]byte{"s.crt": c1, "s.key": k1}, [2]string{"s.crt", "s.key"})
+		r.put(t, "s.crt", c2)
+		root, err := os.OpenRoot(r.tls)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = root.Close() })
+		return r, root
+	}
+
+	t.Run("a file that cannot be written", func(t *testing.T) {
+		r, root := start(t)
+		p := placerOf(root)
+		stage, n := p.stage, 0
+		p.stage = func(b []byte) (string, error) {
+			if n++; n == 2 {
+				return "", errors.New("the disk is full")
+			}
+			return stage(b)
+		}
+		if _, err := putPaired(root, pairs, "s.key", k2, p); err == nil {
+			t.Error("no error")
+		}
+		r.has(t, "s.crt", c1)
+		r.has(t, "s.key", k1)
+		r.count(t, 3) // the pair and the file that waited: nothing is left of the other
+	})
+	t.Run("a rename that fails after another", func(t *testing.T) {
+		r, root := start(t)
+		p := placerOf(root)
+		rename, n := p.rename, 0
+		p.rename = func(from, to string) error {
+			if n++; n == 2 {
+				return errors.New("no")
+			}
+			return rename(from, to)
+		}
+		_, err := putPaired(root, pairs, "s.key", k2, p)
+		if err == nil || !strings.Contains(err.Error(), "s.crt is replaced") || !strings.Contains(err.Error(), "s.key is not") {
+			t.Errorf("the error does not say what is in place: %v", err)
+		}
+		r.count(t, 3)
+		// as the error says: the file that is missing is uploaded again
+		if r.put(t, "s.key", k2).Held {
+			t.Error("the missing file was kept aside")
+		}
+		r.has(t, "s.crt", c2)
+		r.has(t, "s.key", k2)
+		r.count(t, 2)
+	})
+	t.Run("the first rename fails", func(t *testing.T) {
+		r, root := start(t)
+		p := placerOf(root)
+		p.rename = func(string, string) error { return errors.New("no") }
+		if _, err := putPaired(root, pairs, "s.key", k2, p); err == nil || strings.Contains(err.Error(), "replaced") {
+			t.Errorf("%v", err)
+		}
+		r.has(t, "s.crt", c1)
+		r.has(t, "s.key", k1)
+		r.count(t, 3)
+	})
+}
+
+// A key that waits is key material that nothing uses: it does not stay when the pair is right without it, when its name is removed, or for good.
+func TestAKeyKeptAsideDoesNotStay(t *testing.T) {
+	end := time.Now().Add(time.Hour)
+	c1, k1 := certPEM(t, "old", end)
+	_, k2 := certPEM(t, "new", end)
+	held := func(r *rig) bool {
+		_, err := os.Lstat(filepath.Join(r.tls, ".held-s.key"))
+		return err == nil
+	}
+	start := func() *rig {
+		r := pairRig(t, map[string][]byte{"s.crt": c1, "s.key": k1}, [2]string{"s.crt", "s.key"})
+		if !r.put(t, "s.key", k2).Held || !held(r) {
+			t.Fatal("not kept aside")
+		}
+		return r
+	}
+	r := start()
+	if r.put(t, "s.crt", c1).Held || held(r) {
+		t.Error("the other file of the pair was put again and matches: the key stayed")
+	}
+	r = start()
+	if err := os.Remove(filepath.Join(r.tls, "s.key")); err != nil {
+		t.Fatal(err)
+	}
+	if res := r.do(t, Request{Op: OpDelete, Area: AreaTLS, Name: "s.key"}); !res.OK || held(r) {
+		t.Errorf("the name was removed: %+v", res)
+	}
+	if res := r.do(t, Request{Op: OpDelete, Area: AreaTLS, Name: "s.key"}); res.OK {
+		t.Error("nothing is there to remove")
+	}
+	r = start()
+	for days, want := range map[int]bool{6: true, 8: false} {
+		at := time.Now().Add(-time.Duration(days) * 24 * time.Hour)
+		if held(r) {
+			if err := os.Chtimes(filepath.Join(r.tls, ".held-s.key"), at, at); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			r = start()
+			if err := os.Chtimes(filepath.Join(r.tls, ".held-s.key"), at, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if r.do(t, Request{Op: OpList}); held(r) != want {
+			t.Errorf("after %d days: %v", days, held(r))
+		}
+	}
+}
+
+// What cannot be judged is written as it was before pairs were looked at.
+func TestAPairThatCannotBeJudgedIsNotKeptAside(t *testing.T) {
+	c1, _ := certPEM(t, "a", time.Now().Add(time.Hour))
+	odd := []byte("-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n")
+	r := pairRig(t, map[string][]byte{"s.key": odd}, [2]string{"s.crt", "s.key"})
+	if r.put(t, "s.crt", c1).Held {
+		t.Error("kept aside")
+	}
 }

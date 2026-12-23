@@ -82,6 +82,8 @@ const (
 	// MaxFilesPerArea is how many files a folder may hold through this helper: a new name over it is refused.
 	MaxFilesPerArea = 200
 	staleTemp       = 5 * time.Minute
+	// staleHeld is how long a file waits for the other file of its pair.
+	staleHeld = 7 * 24 * time.Hour
 )
 
 var (
@@ -632,27 +634,45 @@ func put(env Env, req Request) (waits []string, err error) {
 	if req.Area == AreaChannels {
 		uid = env.Owner // the service reads these files, and refuses ones that are not its own or that others can read
 	}
-	write := func(name string, content []byte) error { return writeIn(root, name, content, uid, gid, mode) }
 	if req.Area == AreaTLS {
 		pairs, err := pairsIn(env, dir)
 		if err != nil {
 			return nil, err
 		}
-		return putPaired(root, pairs, req.Name, req.Content, write)
+		return putPaired(root, pairs, req.Name, req.Content, placer{
+			stage:  func(content []byte) (string, error) { return stageIn(root, content, uid, gid, mode) },
+			rename: root.Rename,
+		})
 	}
-	return nil, write(req.Name, req.Content)
+	return nil, writeIn(root, req.Name, req.Content, uid, gid, mode)
 }
 
 // writeIn writes a file in a folder: a temporary file with the owner and mode, then a rename over the name, so that a reader sees the old file or the new one.
 func writeIn(root *os.Root, name string, content []byte, uid, gid int, mode os.FileMode) error {
-	id, err := newID()
+	tmp, err := stageIn(root, content, uid, gid, mode)
 	if err != nil {
 		return err
+	}
+	if err := root.Rename(tmp, name); err != nil {
+		_ = root.Remove(tmp)
+		return errNotWritten
+	}
+	syncFolder(root)
+	return nil
+}
+
+var errNotWritten = errors.New("the file could not be written")
+
+// stageIn writes the temporary file, whole and on the disk, and gives its name.
+func stageIn(root *os.Root, content []byte, uid, gid int, mode os.FileMode) (string, error) {
+	id, err := newID()
+	if err != nil {
+		return "", err
 	}
 	tmp := ".tmp-" + id
 	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return err
+		return "", errNotWritten
 	}
 	_, err = f.Write(content)
 	if err == nil {
@@ -667,14 +687,19 @@ func writeIn(root *os.Root, name string, content []byte, uid, gid int, mode os.F
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
-	if err == nil {
-		err = root.Rename(tmp, name)
-	}
 	if err != nil {
 		_ = root.Remove(tmp)
-		return errors.New("the file could not be written")
+		return "", errNotWritten
 	}
-	return nil
+	return tmp, nil
+}
+
+// syncFolder makes the names of a folder durable. A failure is not told: the files are in place, and only a power loss could still undo it.
+func syncFolder(root *os.Root) {
+	if d, err := root.Open("."); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
 }
 
 // putChannels writes the channels file after the same check the service makes of a file it is about to read: every file it names is in the folder of the area.
@@ -713,11 +738,19 @@ func remove(env Env, req Request) error {
 		return err
 	}
 	defer func() { _ = root.Close() }()
+	held := req.Area == AreaTLS && isHeld(root, req.Name)
+	if held { // first, and also when nothing is in place under the name: it can be a key
+		if err := root.Remove(heldPrefix + req.Name); err != nil {
+			return errors.New("the file that waits under that name could not be removed")
+		}
+	}
 	fi, err := root.Lstat(req.Name)
+	if held && errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
 	if err != nil || !fi.Mode().IsRegular() {
 		return errors.New("there is no such file")
 	}
-	_ = root.Remove(heldPrefix + req.Name)
 	return root.Remove(req.Name)
 }
 
@@ -731,6 +764,9 @@ func list(env Env) ([]FileInfo, error) {
 		root, err := os.OpenRoot(dir)
 		if err != nil {
 			continue
+		}
+		if area == AreaTLS {
+			sweepTemp(root, env.Now) // a file that waits too long goes even when nothing is uploaded any more
 		}
 		d, err := root.Open(".")
 		if err != nil {
@@ -793,7 +829,8 @@ func countFiles(root *os.Root) int {
 	return len(ents)
 }
 
-// sweepTemp removes the temporary files an earlier run left (a helper that was stopped while it wrote): they can hold key material.
+// sweepTemp removes the temporary files an earlier run left (a helper that was stopped while it wrote), and the files whose pair did not come in time: they can hold
+// key material.
 func sweepTemp(root *os.Root, now func() time.Time) {
 	if now == nil {
 		now = time.Now
@@ -805,10 +842,14 @@ func sweepTemp(root *os.Root, now func() time.Time) {
 	ents, _ := d.ReadDir(-1)
 	_ = d.Close()
 	for _, e := range ents {
-		if !strings.HasPrefix(e.Name(), ".tmp-") {
+		limit := staleTemp
+		switch {
+		case strings.HasPrefix(e.Name(), heldPrefix):
+			limit = staleHeld
+		case !strings.HasPrefix(e.Name(), ".tmp-"):
 			continue
 		}
-		if fi, err := root.Lstat(e.Name()); err == nil && fi.Mode().IsRegular() && now().Sub(fi.ModTime()) > staleTemp {
+		if fi, err := root.Lstat(e.Name()); err == nil && fi.Mode().IsRegular() && now().Sub(fi.ModTime()) > limit {
 			_ = root.Remove(e.Name())
 		}
 	}
