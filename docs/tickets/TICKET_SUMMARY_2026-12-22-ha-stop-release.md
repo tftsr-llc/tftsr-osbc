@@ -23,7 +23,7 @@ The live 911 scenarios of `docs/EMERGENCY.md` were run for the first time.
 ## Testing Needed
 
 - Unit tests: a stop whose first releases fail, one whose time is over, the unit file.
-- Live: stop and start the active node several times; the role moves each time, no address stays on, nobody is fenced. **Done on 2026-12-22:** 10 stops, 10 clean hand-overs, no release error in the journal, no node restarted. That run was before the change for a stop just after a hand-over, which has unit tests only.
+- Live: stop and start the active node several times; the role moves each time, no address stays on, nobody is fenced. **Done on 2026-12-22:** 10 stops, 10 clean hand-overs, no release error in the journal, no node restarted. That run was before the change for a stop just after a hand-over, which was then run live twice on the same day: a switchover and a stop right after it, the peer active in under a second each time, no fence.
 
 ## Security review
 
