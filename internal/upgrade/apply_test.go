@@ -948,3 +948,14 @@ func TestEveryRepairIsCountedBeforeItIsMade(t *testing.T) {
 	}
 	_, _ = Repair(h.keys(), env)
 }
+
+// The audit line of a failure is what an operator has when the terminal is gone: the reason comes last in the text, and a short cut loses it.
+func TestTheAuditLineKeepsTheReason(t *testing.T) {
+	err := fmt.Errorf("the ownership, the folders or the units could not be put right: %w", errors.New("upgrade: osbc-settle did not end in time"))
+	if got := clip(err); !strings.HasSuffix(got, "did not end in time") {
+		t.Errorf("%q", got)
+	}
+	if got := clip(errors.New("a\nb\x1b" + strings.Repeat("x", 500))); len(got) > 220 || strings.ContainsAny(got, "\n\x1b") {
+		t.Errorf("%d %q", len(got), got)
+	}
+}
