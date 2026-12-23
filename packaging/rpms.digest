@@ -4,6 +4,6 @@
 # `sh scripts/build-input-images.sh rpms` makes; CI and the builds only pull it.
 # digest=PENDING is a draft state until the owner has pushed the image: the Containerfiles then carry a digest no registry has, and the CI job
 # "inputs" stops with the commands to run. The hygiene tests and the release check (OSBC_RELEASE=1) refuse it when digests are required.
-rpms_lock=0c6b41e958ba
+rpms_lock=44e7477a2979
 image=harbor.tftsr.com/osbc-build/osbc-rpms
-digest=sha256:4e43ef3f60b3f092b2cdcce51c5d0b83f298f207546b8dd6b40bc041726f8e56
+digest=sha256:a4229e7eee3739cc3aaf9adab3550f5efe958bf033d4995042427ef604541d3c

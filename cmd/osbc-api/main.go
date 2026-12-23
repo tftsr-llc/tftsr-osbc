@@ -82,6 +82,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	usage := func() int {
 		out(stderr, "usage: osbc-api serve -listen HOST:PORT -cert FILE -key FILE -allow CIDR[,CIDR...] [-state-dir DIR] [-audit-key-file FILE] [-syslog-addr HOST:PORT [-syslog-ca FILE] [-syslog-cert FILE -syslog-key FILE]]")
 		out(stderr, "       osbc-api user create|reset|delete|list [-name NAME] [-role ROLE] [-state-dir DIR] [-audit-key-file FILE]   (the password on standard input)")
+		out(stderr, "       osbc-api first-config -file FILE   (what the installer left; run by osbc-firstboot.service)")
 		out(stderr, "       osbc-api cert request|self-signed [-key FILE] [-name NAME[,NAME...]] [-config-dir DIR]   (the request or the certificate on standard output)")
 		out(stderr, "       osbc-api cert check [-cert FILE] [-key FILE] [-name NAME[,NAME...]] [-config-dir DIR]")
 		out(stderr, "       osbc-api version")
@@ -121,6 +122,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return 0
 	case "serve":
 		return serve(ctx, args[1:], stdout, stderr, usage)
+	case "first-config":
+		return firstConfig(args[1:], stdout, stderr, usage)
 	case "user":
 		return userCommand(args[1:], stdin, stdout, stderr, usage)
 	case "cert":

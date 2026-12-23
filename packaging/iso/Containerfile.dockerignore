@@ -1,0 +1,6 @@
+# Used for the ISO in place of packaging/.dockerignore: the packages that were built are inputs here.
+rtpengine/out/*debug*
+rtpengine/out/*utils*
+**/.DS_Store
+**/*~
+**/*.swp

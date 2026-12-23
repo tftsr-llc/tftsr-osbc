@@ -11,7 +11,7 @@ After=local-fs.target kamailio.service rtpengine.service osbc-ha.service
 Type=oneshot
 ExecStart=/usr/sbin/osbc-upgrade recover
 # a package transaction can take most of an hour, and the services are checked for a minute and a half after they were restarted
-TimeoutStartSec=2h
+TimeoutStartSec=4h
 UMask=0077
 # no NoNewPrivileges and no restriction of the address families: the package manager changes its security context (SELinux) and its scriptlets use netlink
 IPAddressDeny=any

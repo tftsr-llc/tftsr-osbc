@@ -8,7 +8,7 @@ GO_IMAGE := harbor.tftsr.com/osbc-build/golang:1.27.5@sha256:69a66737734b5ce5a8f
 ROCKY_IMAGE := harbor.tftsr.com/osbc-build/rockylinux:9@sha256:03303863808e9cd79f0c58c833db3e5f9cde9f2abe16804a267b05dc54af86e4
 # The RPM snapshot every image installs from (packaging/rpms.digest) and the RTPEngine source image (packaging/rtpengine-src.digest), docs/BUILD-INPUTS.md
 # section 7. A digest of zeros is a snapshot the owner has not pushed yet (digest=PENDING in the .digest file): `make rpms-check` says so before anything is built.
-RPMS_IMAGE := harbor.tftsr.com/osbc-build/osbc-rpms@sha256:4e43ef3f60b3f092b2cdcce51c5d0b83f298f207546b8dd6b40bc041726f8e56
+RPMS_IMAGE := harbor.tftsr.com/osbc-build/osbc-rpms@sha256:a4229e7eee3739cc3aaf9adab3550f5efe958bf033d4995042427ef604541d3c
 RTPENGINE_SRC_IMAGE := harbor.tftsr.com/osbc-build/osbc-rtpengine-src@sha256:788126e53d7731cc50f9212c43d7d46edd93ea1a9cf0bf990c1e390c88d1560f
 # x86_64 only (owner decision 2026-12-11): the snapshot holds x86_64 and noarch RPMs.
 PLATFORM_ARG := --platform linux/amd64
@@ -53,7 +53,7 @@ lint:
 vulncheck:
 	$(GOVULNCHECK) -mode=source ./...
 
-.PHONY: kamailio-image rtpengine-rpm sbc-image appliance-image integration integration-external bom release-check rpms-check rpms-public-image rtpengine-src-public-image
+.PHONY: iso kamailio-image rtpengine-rpm sbc-image appliance-image integration integration-external bom release-check rpms-check rpms-public-image rtpengine-src-public-image
 
 # Stops a strict build, with the commands to run, while the owner has not pushed the snapshot or the source image (digest=PENDING).
 rpms-check:
@@ -94,6 +94,11 @@ sbc-image: kamailio-image rtpengine-rpm
 osbc-rpm: kamailio-image rtpengine-rpm
 	rm -f packaging/osbc/out/*.rpm
 	docker build -q $(PLATFORM_ARG) $(NETWORK_ARG) --target osbc-rpm-export --output type=local,dest=packaging/osbc/out $(RELEASE_ARGS) --build-arg RTPENGINE_VERSION=$(RTPENGINE_VERSION) --build-arg GO_IMAGE=$(GO_IMAGE_USED) --build-arg RPMS_IMAGE=$(RPMS_IMAGE_USED) $(RPMS_ARGS) $(MODULES_ARG) -f packaging/sbc/Containerfile .
+
+# The installer ISO (packaging/iso, docs/INSTALL.md), always strict. OSBC_VERSION, OSBC_RELEASE_DATE, OSBC_MIN_FROM, RELEASE_PUB, and SIGN_KEY or SIGN_VAULT_KEY
+# (with VAULT_ADDR and VAULT_TOKEN in the environment).
+iso: appliance-image osbc-rpm
+	OSBC_VERSION="$(OSBC_VERSION)" OSBC_RELEASE_DATE="$(OSBC_RELEASE_DATE)" OSBC_MIN_FROM="$(OSBC_MIN_FROM)" RELEASE_PUB="$(RELEASE_PUB)" SIGN_KEY="$(SIGN_KEY)" SIGN_VAULT_KEY="$(SIGN_VAULT_KEY)" sh packaging/iso/build.sh
 
 # The boot layer of the appliance (packaging/appliance) on the product image: builds the kernel module for the kernel the image carries and
 # checks it. The disk itself is written by packaging/appliance/build.sh (root, loop devices). x86_64, the architecture the module is for.

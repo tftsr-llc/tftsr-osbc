@@ -17,7 +17,7 @@ import (
 )
 
 // ExecTimeouts is how long a program may run; a program that is not named here may run a minute.
-var ExecTimeouts = map[string]time.Duration{"env": 45 * time.Minute, "osbc-apply": 5 * time.Minute, "systemctl": 5 * time.Minute, "rpm": 5 * time.Minute}
+var ExecTimeouts = map[string]time.Duration{"env": 45 * time.Minute, "osbc-apply": 5 * time.Minute, "systemctl": 20 * time.Minute, "kamailio": 5 * time.Minute, "rpm": 5 * time.Minute, "osbc-settle": 10 * time.Minute}
 
 // ErrCalls says that the number of calls cannot be known.
 var ErrCalls = errors.New("upgrade: the calls cannot be counted")

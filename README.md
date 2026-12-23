@@ -4,7 +4,7 @@ OSBC (this repository, `tftsr-osbc`) is a TFTSR open-source virtual SBC: an Audi
 border controller built on Kamailio and RTPEngine, with a NENA i3 Border Control Function (BCF) and standard
 enterprise SBC features. It is meant for mission-critical sites such as 911 call centres.
 
-Deliverables: qcow2 VM image (the bare-metal ISO is still to do), a web GUI, an AudioCodes-style CLI, a documented REST API, offline-signed
+Deliverables: a qcow2 VM image and an installer ISO for machines and VMs ([INSTALL.md](docs/INSTALL.md)), a web GUI, an AudioCodes-style CLI, a documented REST API, offline-signed
 licensing with a separate license-server image, and active/standby HA.
 
 Status (2026-12-22): **the SBC core, the management plane, the web GUI, licensing, alarms and monitoring, call history, active/standby HA with call and media
@@ -185,7 +185,7 @@ Two directory sign-ins are built in, side by side, and you can turn on either or
 
 This is the open list; the roadmap has the detail.
 
-- **Images and upgrade:** the bare-metal ISO (the qcow2 appliance is built), RPM signing, and the release key chain. The upgrade has been tested against a fake host; the live run on dnf and on the lab pair, the self-test calls after an upgrade,
+- **Images and upgrade:** RPM signing, the release key (the ISO is built and signed with a test key so far), a run of the installer on a physical server, the self-test calls after an upgrade,
   and a detached signature checked before the ISO is mounted are still open.
 - **HA:** the encrypted HA link (the link is authenticated, not encrypted), a live fence test against a real BMC, Redfish endpoint or Proxmox, TLS and SRTP calls through a failover, an acknowledged alarm kept across a failover on the lab, and the freeze of configuration edits during a rolling upgrade.
 - **Call history:** a run of the call-recording script on a live Kamailio in the lab; per-leg records, media statistics and SFTP or syslog sinks are later.
@@ -205,6 +205,7 @@ This is the open list; the roadmap has the detail.
 - [Network interfaces and their roles](docs/NETWORK.md)
 - [Configuration](docs/CONFIG.md), [Emergency calls](docs/EMERGENCY.md), [LoST routing](docs/LOST.md), [NENA i3 logging](docs/I3-LOGGING.md), [SIPREC recording](docs/SIPREC.md), [MSRP relay](docs/MSRP.md), [Capture feed](docs/CAPTURE.md)
 - [Web interface](docs/GUI.md), [API](docs/API.md), [CLI](docs/CLI.md), [Single sign-on](docs/SSO.md), [Operations](docs/OPERATIONS.md)
+- [Installing an SBC from the ISO](docs/INSTALL.md)
 - [High availability replication](docs/HA-REPLICATION.md), [Maintenance](docs/MAINTENANCE.md) and [Upgrading from a mounted ISO](docs/UPGRADE.md)
 - [Call history (CDR)](docs/CDR.md)
 - [Alarms](docs/ALARMS.md) (with the [SNMP MIB](docs/OSBC-ALARM-MIB.txt)) and [Monitoring](docs/MONITORING.md) (with the [Grafana dashboards](docs/grafana))

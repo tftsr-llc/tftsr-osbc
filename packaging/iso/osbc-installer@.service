@@ -1,0 +1,20 @@
+# The installer on one console: the screen (tty1) and the first serial line (ttyS0) both offer it, and the first that starts it has it.
+[Unit]
+Description=OSBC installer on %I
+BindsTo=dev-%i.device
+After=dev-%i.device sysinit.target systemd-udev-settle.service
+Wants=systemd-udev-settle.service
+
+[Service]
+Environment=TERM=linux
+ExecStart=/usr/sbin/osbc-installer
+StandardInput=tty-force
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/%I
+TTYReset=yes
+TTYVHangup=yes
+Restart=always
+RestartSec=3
+# with all it started: a second installer must not write to a disk the first one's programs still write to
+KillMode=control-group
