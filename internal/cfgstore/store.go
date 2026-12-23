@@ -140,6 +140,7 @@ type Store struct {
 	now        func() time.Time
 	haSettings func(run config.Config) error // SetHASettingsCheck
 	haPaths    func(to config.Config) error  // SetHAPathCheck
+	ownUUID    func() (string, error)        // SetOwnUUID
 
 	commitMu sync.Mutex // one commit, revert or rollback at a time
 
@@ -586,9 +587,12 @@ func (s *Store) SetHAPathCheck(f func(to config.Config) error) {
 	s.haPaths = f
 }
 
-// haReady refuses a change of the heartbeats, of their timing or of their addresses, that has to wait until the HA service has taken the last one. The caller holds
+// haReady refuses a fence of the node itself, and a change of the heartbeats, of their timing or of their addresses, that has to wait until the HA service has taken the last one. The caller holds
 // commitMu and not s.mu.
 func (s *Store) haReady(c config.Config) error {
+	if err := s.fenceReady(c); err != nil {
+		return err
+	}
 	if err := s.timingReady(c); err != nil {
 		return err
 	}

@@ -23,9 +23,9 @@ The rules and their reasons are in `docs/HA-REPLICATION.md` ("Forming a pair, an
 - An existing pair keeps automatic failover at the upgrade, once the nodes have heard each other (about a second).
 - When the other node comes back there is one active node.
 - A pair that has formed stays formed when its fence is removed; a fence that is added or changed is not used before the nodes have heard each other again.
-- A commit whose fence names the node itself is refused, when the machine says its UUID.
+- A commit (or a rollback by a person) that changes `ha.fence` to one that names the node itself is refused, when the machine says its UUID. A node that runs with such a fence already is not stopped: other changes, the way back of an unconfirmed commit, the recovery, the reapply and what the active node sends go on, with a warning in the journal.
 - With no fence and `promote`, a node whose peer was never heard raises `ha.pair.unformed` and waits; a pair that has formed takes over by itself, also after a restart.
-- After a start in which node 1 is not heard, node 2 with a fence waits twice the dead time plus the limit of the fence (51 s by default), counted from the first answer of the gateway. A takeover by hand that the controller ends with "on" does not end the wait. Not when node 1 was heard, not without a fence, not after a statement of a person, and not when only the service of an active node 2 started again.
+- After a start in which node 1 is not heard, node 2 with a fence waits twice the dead time plus the limit of the fence (51 s by default), counted while the gateway answers. A takeover by hand that the controller ends with "on" does not end the wait. Not when node 1 was heard, not without a fence, not after a statement of a person, and not when only the service of an active node 2 started again.
 - `ha.heartbeat.refused` is raised for a peer with another key or the same node id, and a fence that worked is in the log.
 
 ## Work Implemented
@@ -34,7 +34,7 @@ The rules and their reasons are in `docs/HA-REPLICATION.md` ("Forming a pair, an
 - The alarm `ha.pair.unformed`; the texts of `ha.fence.hold`, `ha.heartbeat.refused`, `ha.peer.lost`, of the help for `ha.fence` and `ha.on_fence_failure`, and of the 503 answer of the switchover on a standby.
 - After the safety review: the three fences say when their controller saw the peer on after the order; a pair that has formed no longer takes over against that; an old failure is not reported as a new result; the docs have the order for forming a pair (confirm on node 1 first), for a new key, and the way out when a controller wrongly says "on".
 - `internal/ha/firstfence.go`: the longer wait, and the note of the active node in `/run/osbc-ha/last-active` (`osbc-ha run -active-note`).
-- `internal/cfgstore/ha_apply.go`: the refusal of a fence that names the node itself.
+- `internal/cfgstore/ownfence.go`: the refusal of a fence that names the node itself, in the store and not in the applier (the root helper only warns), so an old helper with a new service and the other way round are both safe.
 - Tests: a power failure of the site with cut paths, both nodes really side by side, with slow power offs, late gateways and late starts (the numbers are in `docs/HA-REPLICATION.md`, known limits).
 - Tests: every combination of the inputs of the rules; two real nodes under simulated time with random faults, restarts, key changes and takeovers; two real services over loopback; the record, the socket, the API, the CLI, the command on the host and the page.
 
@@ -55,7 +55,7 @@ On the lab pair, with no calls that matter:
 12. **Node 2 alone after a power failure.** Start only node 2. Expect `ha.peer.lost` with "waits 51s", and node 2 active after that and its fence.
 13. **The service of an active node 2.** With node 1 off and node 2 active: `systemctl restart osbc-ha` on node 2. Expect it active again after about 6 seconds and its fence, not 51. Look for `/run/osbc-ha/last-active`.
 14. **The gateway is late.** As 11, with the switch of the gateway off, and switch it on after a minute. Expect the same.
-15. **The power-off in both directions**, as docs/OPERATIONS.md, "Form a pair", step 7 says. Then put the node's own UUID into `ha.fence.system_uuid`: the commit must be refused.
+15. **The power-off in both directions**, as docs/OPERATIONS.md, "Form a pair", step 7 says. Then put the node's own UUID into `ha.fence.system_uuid`: the commit must be refused. On two cloned VMs with one UUID that run with a fence from before: change a trunk, and let a commit with a time to confirm run out. Expect both to work.
 16. **Remove the fence, start again.** On a pair that has formed, remove `ha.fence` on the standby: no `ha.pair.unformed`.
 17. **Node 1 alone, `promote`, no fence, never paired.** Expect `ha.pair.unformed` and no takeover, then a takeover by hand, then node 2 joins as the standby.
 

@@ -11,12 +11,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
-	"github.com/tftsr-llc/tftsr-osbc/internal/filesweb"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 )
 
@@ -47,39 +45,19 @@ var (
 // ownUUIDFile says what machine this is (the SMBIOS system UUID; only root can read it, and the applier is root).
 const ownUUIDFile = "sys/class/dmi/id/product_uuid"
 
-// checkFenceTarget refuses a fence that names this very machine: the node would power itself off instead of its peer. A machine that does not say what it is is not
-// checked, and that the fence names another one is no proof that it names the peer (docs/OPERATIONS.md has the test).
-func (a *SystemApplier) checkFenceTarget(c config.Config) error {
+// tellOwnFence logs a fence that names this very machine. It refuses nothing: the applier does not know who asks, and the way back of a commit, the recovery of a
+// change that was cut off and a new revocation list must not stop at a fence that runs already. A commit of a person is refused by the store (ownfence.go).
+func (a *SystemApplier) tellOwnFence(c config.Config) {
 	if c.HA == nil || c.HA.Fence == nil {
-		return nil
+		return
 	}
 	b, _, err := readRuntimeFile(filepath.Join(a.Root, ownUUIDFile))
 	if err != nil {
-		return nil //nolint:nilerr // not known
+		return
 	}
-	own, err := filesweb.ParseSystemUUID(string(b))
-	if err != nil {
-		return nil //nolint:nilerr // not known
+	if err := ownFence(c, string(b)); err != nil {
+		fmt.Fprintf(os.Stderr, "osbc-apply: WARNING: %v\n", err)
 	}
-	field, id := "ha.fence.system_uuid", c.HA.Fence.SystemUUID
-	if id == "" {
-		field, id = "ha.fence.system_guid", c.HA.Fence.SystemGUID
-	}
-	if id = strings.ToLower(id); id == own || id == turnedUUID(own) {
-		return fmt.Errorf("%s is this node itself: the fence must name the machine of the other node, or this node powers itself off when it has to take over. Read the value on the other node (if both show the same one, the two machines have the same UUID: give one of them another)", field)
-	}
-	return nil
-}
-
-// turnedUUID is the same UUID with the bytes of its first three fields the other way round, as some BMCs print it.
-func turnedUUID(u string) string {
-	turn := func(s string) (out string) {
-		for i := len(s); i >= 2; i -= 2 {
-			out += s[i-2 : i]
-		}
-		return out
-	}
-	return turn(u[:8]) + "-" + turn(u[9:13]) + "-" + turn(u[14:18]) + u[18:]
 }
 
 // haService runs the commands of an action of the HA service.
