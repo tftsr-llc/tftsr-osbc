@@ -45,6 +45,18 @@ type HAView struct {
 	Switchover *HASwitchover `json:"switchover,omitempty"`
 	// LastChange is the last change of role this node saw since its HA service started; absent when there was none.
 	LastChange *HAChange `json:"last_change,omitempty"`
+	// Accounts is what the pair does to the users this node had of its own; absent when there is nothing to tell.
+	Accounts *HAAccounts `json:"accounts,omitempty"`
+}
+
+// HAAccounts tells that the users of a node are replaced by those of the active node of its pair. State is pending (this node is the standby and has not taken
+// them yet) or taken: then Time is when, SetAside how many users that only this node had are gone, and Replaced how many of the same name have the active
+// node's password and role now. The names are in the audit log only.
+type HAAccounts struct {
+	State    string     `json:"state"`
+	Time     *time.Time `json:"time,omitempty"`
+	SetAside int        `json:"set_aside"`
+	Replaced int        `json:"replaced"`
 }
 
 // HAThisNode is what this node takes: TakingCalls is yes, no or unknown (as the overview's own), Quiesced whether an operator quiesced it.
@@ -195,12 +207,22 @@ func (s *Server) overview(*Call) (any, error) {
 	if s.deps.HAInfo != nil {
 		if info := s.deps.HAInfo(); info.Configured {
 			fillHA(&out, info)
+			s.accountsOfThePair(&out.HA, out.HA.Role)
 		}
 	}
 	if s.deps.Alarms != nil {
 		out.Alarms = summarize(s.deps.Alarms.Active())
 	}
 	return out, nil
+}
+
+func (s *Server) accountsOfThePair(h *HAView, role string) {
+	switch j := s.deps.Auth.Joined(); {
+	case j == nil && role == "standby":
+		h.Accounts = &HAAccounts{State: "pending"}
+	case j != nil && !j.At.IsZero() && j.SetAside+j.Replaced > 0:
+		h.Accounts = &HAAccounts{State: "taken", Time: &j.At, SetAside: j.SetAside, Replaced: j.Replaced}
+	}
 }
 
 // fillHA puts the pair into the overview: the configuration's values as they are, the status as the HA service published it, and "unknown" where there is none.

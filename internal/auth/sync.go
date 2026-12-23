@@ -94,6 +94,72 @@ type AdoptResult struct {
 	Sessions int
 }
 
+// Joined is what the users of the pair did to the accounts this node had: when a document last took their place, how many users were set aside that nobody had
+// deleted, and, the first time, how many of the same name have the active node's password and role now. A time of zero is a note that could not be read.
+type Joined struct {
+	At       time.Time `json:"at"`
+	SetAside int       `json:"set_aside"`
+	Replaced int       `json:"replaced"`
+}
+
+// Joined is nil while this node never took the users of another one.
+func (s *Store) Joined() *Joined {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.joined == nil {
+		return nil
+	}
+	j := *s.joined
+	return &j
+}
+
+// joinedFile is the note beside the store. It is not in the store itself, which an older release refuses when it finds a field it does not know (a rollback).
+func joinedFile(path string) string { return path + ".joined" }
+
+// readJoined reads the note. One that is there and cannot be read says only that users were taken: it never keeps the store from opening.
+func readJoined(path string) *Joined {
+	f, err := os.OpenFile(joinedFile(path), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // the service's own directory
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return &Joined{}
+	}
+	defer func() { _ = f.Close() }()
+	var j Joined
+	if json.NewDecoder(io.LimitReader(f, 4096)).Decode(&j) != nil || j.SetAside < 0 || j.Replaced < 0 {
+		return &Joined{}
+	}
+	return &j
+}
+
+// noteJoined remembers what taking the document did to the users of this node, when that is news: the first document ever, or one that sets a user aside whom
+// nobody deleted (this node was joined to another pair, or both nodes changed users while they did not hear each other). The caller holds s.mu. A note that
+// cannot be written is only kept until the restart: it must not keep the users of the pair from being taken.
+func (s *Store) noteJoined(before map[string]*user, dropped []string) {
+	j := Joined{At: s.wall().UTC()}
+	for _, name := range dropped {
+		if _, deleted := s.tombs[name]; !deleted {
+			j.SetAside++
+		}
+	}
+	if s.joined != nil && j.SetAside == 0 {
+		return
+	}
+	if s.joined == nil {
+		for name, u := range s.users {
+			if old, ok := before[name]; ok && old.Epoch != u.Epoch {
+				j.Replaced++
+			}
+		}
+	}
+	s.joined = &j
+	b, err := json.Marshal(j)
+	if err == nil {
+		_ = writeFile(joinedFile(s.path), append(b, '\n'))
+	}
+}
+
 func newEpoch() (string, error) {
 	b := make([]byte, 8)
 	if _, err := rand.Read(b); err != nil {
@@ -365,6 +431,7 @@ func (s *Store) Adopt(x Sync) (AdoptResult, error) {
 		}
 	}
 	sort.Strings(res.Dropped)
+	before := s.users
 	cur := s.document()
 	next := document{Version: storeVersion, Users: []user{}, Tokens: []apiToken{}}
 	for _, u := range users {
@@ -401,6 +468,7 @@ func (s *Store) Adopt(x Sync) (AdoptResult, error) {
 	} else if x.Rev > s.rev {
 		s.rev = x.Rev
 	}
+	s.noteJoined(before, res.Dropped)
 	// sessions: the document's, those made here since this node last told the other, and none that were ended here
 	kept := map[string]*session{}
 	for h, se := range s.sessions {

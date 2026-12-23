@@ -669,3 +669,92 @@ func TestAnActiveNodeDoesNotAdoptAndAStandbyGateIsCheckedUnderTheLock(t *testing
 		t.Fatal(err)
 	}
 }
+
+// The operator of the standby is told what the first document of the pair does to the accounts of this node: before it (nothing taken yet) and after.
+func TestTheStoreKnowsWhatThePairDidToItsAccounts(t *testing.T) {
+	a, b, c, _, pb := pair(t)
+	mustCreate(t, a, "admin", RoleAdmin)
+	mustCreate(t, b, "admin", RoleAdmin)
+	mustCreate(t, b, "labuser", RoleOperator)
+	if n := b.Joined(); n != nil {
+		t.Fatalf("no document was taken yet: %+v", n)
+	}
+	replicate(t, a, b)
+	want := Joined{At: c.now().UTC(), SetAside: 1, Replaced: 1}
+	check := func(when string, s *Store) {
+		t.Helper()
+		if n := s.Joined(); n == nil || !n.At.Equal(want.At) || n.SetAside != want.SetAside || n.Replaced != want.Replaced {
+			t.Errorf("%s: %+v, want %+v", when, n, want)
+		}
+	}
+	check("after the first document", b)
+	fi, err := os.Stat(pb + ".joined")
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("%v %v", fi, err)
+	}
+	// what the active node's operator does afterwards is no news to tell: a new user, another password, a user deleted
+	c.advance(time.Hour)
+	mustCreate(t, a, "ops", RoleOperator)
+	if err := a.ResetPassword(System, "admin", "a different passphrase 1"); err != nil {
+		t.Fatal(err)
+	}
+	replicate(t, a, b)
+	if err := a.DeleteUser(System, "ops"); err != nil {
+		t.Fatal(err)
+	}
+	replicate(t, a, b)
+	check("after ordinary changes", b)
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	again, err := open(pb, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = again.Close() }()
+	check("after a restart", again)
+	// joined to another pair, or both nodes changed users while apart: users go that nobody deleted
+	again.now = c.now
+	mustCreate(t, again, "apart", RoleViewer)
+	c.advance(time.Hour)
+	replicate(t, a, again)
+	want = Joined{At: c.now().UTC(), SetAside: 1}
+	check("a user nobody deleted was set aside", again)
+}
+
+// A pair that is in step when it gets this release has nothing to be told, and a note that cannot be written never keeps the users from being taken.
+func TestAPairInStepHasNoNewsAndTheNoteNeverStopsTheSync(t *testing.T) {
+	a, b, _, _, pb := pair(t)
+	mustCreate(t, a, "admin", RoleAdmin)
+	replicate(t, a, b)
+	if err := os.Remove(pb + ".joined"); err != nil {
+		t.Fatal(err)
+	}
+	b.joined = nil // as after the upgrade
+	replicate(t, a, b)
+	if n := b.Joined(); n == nil || n.SetAside != 0 || n.Replaced != 0 {
+		t.Errorf("%+v", n)
+	}
+
+	a, b, _, _, pb = pair(t)
+	mustCreate(t, a, "admin", RoleAdmin)
+	if err := os.Mkdir(pb+".joined", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	replicate(t, a, b)
+	if usersOf(t, b) != 1 || b.Joined() == nil {
+		t.Errorf("the users were not taken: %v %+v", usersOf2(b), b.Joined())
+	}
+	// a note that cannot be read: something was taken, and nothing is made up about it
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	again, err := open(pb, 1000)
+	if err != nil {
+		t.Fatalf("a bad note keeps the store from opening: %v", err)
+	}
+	defer func() { _ = again.Close() }()
+	if n := again.Joined(); n == nil || !n.At.IsZero() || n.SetAside != 0 {
+		t.Errorf("%+v", n)
+	}
+}

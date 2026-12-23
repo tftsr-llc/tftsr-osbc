@@ -1015,6 +1015,29 @@ export function recordingsPlace(ha) {
   return { address, text: `This node is the standby; calls and recordings are on ${other}${address ? ` (${address})` : ''}.` };
 }
 
+// ---- the accounts of a node that joins a pair
+
+const ACCOUNTS_NEWS_MS = 7 * 24 * 3600 * 1000;
+
+// What the pair does to the users this node had of its own: {text, key} or null. Before it (the standby has not taken the active node's yet) the key is empty: the
+// notice goes when it has happened. Afterwards it stays for a week or until it is closed; `closed` is the key of the one that was.
+export function accountsNotice(ha, closed, now) {
+  const a = isObj(ha) && ha.configured === true && isObj(ha.accounts) ? ha.accounts : null;
+  if (!a) return null;
+  if (a.state === 'pending') return { key: '', text: 'The users, passwords and API tokens of this node will be replaced by those of the active node as soon as the two nodes are connected. Users that only this node has are set aside. After that, sign in here with an account of the active node.' };
+  const count = v => (Number.isInteger(v) && v > 0 ? v : 0);
+  const at = typeof a.time === 'string' ? Date.parse(a.time) : NaN;
+  const aside = count(a.set_aside), replaced = count(a.replaced);
+  if (a.state !== 'taken' || Number.isNaN(at) || aside + replaced === 0 || a.time === closed || now - at > ACCOUNTS_NEWS_MS) return null;
+  const parts = [];
+  if (aside) parts.push(`${aside} ${aside === 1 ? 'user that only this node had was' : 'users that only this node had were'} set aside`);
+  if (replaced) parts.push(`${replaced} ${replaced === 1 ? 'user has the password and the role' : 'users have the password and the role'} of the active node now`);
+  return { key: a.time, text: `The users of this node were replaced by those of the active node of its pair on ${formatTime(a.time)}: ${parts.join(', and ')}.${aside ? ' The audit log (auth.sync) names them, and the users as they were are kept in auth.json.dropped on this node.' : ''}` };
+}
+
+// Whether a diff of the configuration puts the node into a pair: the section ha comes, and none goes.
+export const addsAPair = diff => typeof diff === 'string' && /^\+ {2}"ha": \{/m.test(diff) && !/^- {2}"ha": \{/m.test(diff);
+
 // The state of a quiesce, from the overview (the live one) and, when there is one, the report of /v1/maintenance. Calls that are up drain; they are not cut.
 export function quiesceStatus(o, m) {
   if (!isObj(o)) return { kind: 'unknown', code: null, calls: null, text: '' };

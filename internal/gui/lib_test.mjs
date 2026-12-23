@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { freezeNote, LIFT_PHRASE, traceLadder, traceProblem, traceStatus, traceLeftOut, cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl, schemaKey, fileField, uploadTarget, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState, peerStateLevel, pairStrip, nodeLines, pairEvents, quiesceStatus, ageText, listedPath, fenceKeys, pruneFence, FENCE_METHODS, hostIdentity, switchoverPlan, switchoverProgress, quiesceHelp, recordingsPlace, recordingsWhy, tokenise, fuzzyScore, buildIndex, search, pathToTarget, deepestPresent, SEARCH_MAX, bmcNetworkRead, referenceField, referenceNames, referenceOptions, peerQuiescePlan, cdrCause, CDR_CAUSES, cdrDirection, cdrDuration, cdrQuery, cdrExportName, cdrTrunkOf, cursorPush, cursorPop, cdrRows, cdrNote, CDR_RANGES } from './assets/ui/lib.js';
+import { accountsNotice, addsAPair, freezeNote, LIFT_PHRASE, traceLadder, traceProblem, traceStatus, traceLeftOut, cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl, schemaKey, fileField, uploadTarget, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState, peerStateLevel, pairStrip, nodeLines, pairEvents, quiesceStatus, ageText, listedPath, fenceKeys, pruneFence, FENCE_METHODS, hostIdentity, switchoverPlan, switchoverProgress, quiesceHelp, recordingsPlace, recordingsWhy, tokenise, fuzzyScore, buildIndex, search, pathToTarget, deepestPresent, SEARCH_MAX, bmcNetworkRead, referenceField, referenceNames, referenceOptions, peerQuiescePlan, cdrCause, CDR_CAUSES, cdrDirection, cdrDuration, cdrQuery, cdrExportName, cdrTrunkOf, cursorPush, cursorPop, cdrRows, cdrNote, CDR_RANGES } from './assets/ui/lib.js';
 import { niceTicks, scaleLinear, yDomain, linePath, downsample, nearestIndex, formatValue, timeTicks, timeLabel, seriesStats, cleanHistory, seriesStyle, markerPath, HISTORY_RANGES, pickRange, chartMode, HISTORY_UNITS, demoNotice, demoLineX, demoLabelX, DEMO_LABEL, measuredOnly } from './assets/ui/lib.js';
 import { grafanaOrigin, grafanaBase, grafanaFrameUrl, grafanaTheme, cleanDashboards, pickDashboard, scrapeJob, hostForScrape, METRICS_TABS, GRAFANA_SETUP, grafanaSameOrigin, frameSrcOk } from './assets/ui/lib.js';
 
@@ -1784,4 +1784,34 @@ test('the note of a freeze says why, and what a change risks once it is lifted',
   const b = freezeNote({ frozen: false, reason: 'releases', release: '1.2.0', peer_release: '1.3.0', lifted_by: 'alice', lifted_until: '2026-12-22T12:00:00Z' });
   assert.equal(b.frozen, false);
   assert.match(b.text, /alice.*lost/);
+});
+
+test('the operator is told before and after the accounts of a node are replaced by those of its pair', () => {
+  const now = Date.parse('2026-12-23T12:00:00Z');
+  const at = '2026-12-22T12:00:00Z';
+  const ha = accounts => ({ configured: true, role: 'standby', accounts });
+  const pending = accountsNotice(ha({ state: 'pending' }), '', now);
+  assert.match(pending.text, /will be replaced by those of the active node/);
+  assert.equal(pending.key, '', 'it goes when it has happened, not when it is closed');
+  const taken = accountsNotice(ha({ state: 'taken', time: at, set_aside: 2, replaced: 1 }), '', now);
+  assert.match(taken.text, /2 users that only this node had were set aside/);
+  assert.match(taken.text, /1 user has the password and the role of the active node now/);
+  assert.match(taken.text, /auth\.json\.dropped/);
+  assert.equal(taken.key, at);
+  assert.doesNotMatch(accountsNotice(ha({ state: 'taken', time: at, set_aside: 0, replaced: 1 }), '', now).text, /dropped|set aside/);
+  assert.equal(accountsNotice(ha({ state: 'taken', time: at, set_aside: 2, replaced: 1 }), at, now), null, 'closed');
+  assert.ok(accountsNotice(ha({ state: 'taken', time: '2026-12-23T11:00:00Z', set_aside: 2 }), at, now), 'another one is news');
+  assert.equal(accountsNotice(ha({ state: 'taken', time: at, set_aside: 0, replaced: 0 }), '', now), null, 'nothing was replaced');
+  assert.equal(accountsNotice(ha({ state: 'taken', time: '2026-12-10T12:00:00Z', set_aside: 2 }), '', now), null, 'old');
+  for (const bad of [undefined, null, 'x', {}, { state: 'taken' }, { state: 'taken', time: 'x', set_aside: 3 }, { state: 'taken', time: at, set_aside: '<b>', replaced: -1 }]) assert.equal(accountsNotice(ha(bad), '', now), null);
+  assert.equal(accountsNotice({ configured: false, accounts: { state: 'pending' } }, '', now), null);
+  assert.equal(accountsNotice(null, '', now), null);
+});
+
+test('a change that puts the node into a pair is seen in the diff', () => {
+  assert.equal(addsAPair('   "drain": 1,\n+  "ha": {\n+    "node_id": 1\n+  },\n'), true);
+  assert.equal(addsAPair('   "ha": {\n-    "node_id": 1\n+    "node_id": 2\n'), false, 'it is in one already');
+  assert.equal(addsAPair('-  "ha": {\n+  "ha": {\n'), false, 'moved');
+  assert.equal(addsAPair('+      "ha": {\n'), false, 'not the section');
+  for (const bad of [undefined, null, 5, '']) assert.equal(addsAPair(bad), false);
 });

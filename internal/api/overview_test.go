@@ -3,10 +3,14 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
 
@@ -150,5 +154,63 @@ func TestTheOverviewIsDrainedWhenTheMaintenanceSaysSo(t *testing.T) {
 	r.sbc.st.Ports.Used = 2
 	if got := get(); got != false {
 		t.Errorf("media still flow: %v", got)
+	}
+}
+
+// What the pair does to the accounts of this node, for the notice of the page: numbers and a time, never a name (a viewer reads the overview).
+func TestTheOverviewSaysWhatThePairDoesToTheAccounts(t *testing.T) {
+	role, configured := "standby", true
+	h := newHarnessWith(t, func(d *Deps) {
+		d.HAInfo = func() HAInfo { return HAInfo{Configured: configured, NodeID: 2, Role: role} }
+	})
+	get := func(token string) any {
+		t.Helper()
+		return h.do("GET", "/v1/overview", token, nil).json(t)["ha"].(map[string]any)["accounts"]
+	}
+	token := h.login("vera")
+	if got, _ := get(token).(map[string]any); got["state"] != "pending" {
+		t.Errorf("a standby that took no users yet: %v", got)
+	}
+	for _, r := range []string{"active", "unknown", "promoting"} {
+		role = r
+		if got := get(token); got != nil {
+			t.Errorf("%s: its accounts are not about to be replaced: %v", r, got)
+		}
+	}
+	configured = false
+	if got := get(token); got != nil {
+		t.Errorf("no pair: %v", got)
+	}
+	role, configured = "standby", true
+
+	other, err := auth.NewStoreCost(filepath.Join(t.TempDir(), "other", "auth.json"), 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = other.Close() }()
+	if err := other.CreateUser(auth.System, "remote-admin", auth.RoleAdmin, "a long passphrase 1"); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := other.Export()
+	if err != nil {
+		t.Fatal(err)
+	}
+	users, err := h.srv.deps.Auth.Users(auth.System)
+	if err != nil {
+		t.Fatal(err)
+	}
+	had := len(users)
+	if _, err := h.srv.deps.Auth.Adopt(doc); err != nil {
+		t.Fatal(err)
+	}
+	out := OverviewResponse{}
+	h.srv.accountsOfThePair(&out.HA, "standby")
+	n := out.HA.Accounts
+	if n == nil || n.State != "taken" || n.SetAside != had || n.Replaced != 0 || n.Time == nil {
+		t.Fatalf("%+v, %d users before", n, had)
+	}
+	b, _ := json.Marshal(n)
+	if strings.Contains(string(b), "vera") || strings.Contains(string(b), "remote") {
+		t.Errorf("a name is told: %s", b)
 	}
 }

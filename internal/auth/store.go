@@ -175,6 +175,7 @@ type Store struct {
 	lastInc string          // the incarnation of the last document taken and its revision
 	lastRev uint64
 	revoked map[string]time.Time // sessions ended here that the active node may still list, until they would have expired
+	joined  *Joined              // what taking the pair's users did to this node's own; nil until a document was taken
 
 	// beforeVerified runs between the password check and the final step of a login (tests change the password there).
 	beforeVerified func()
@@ -224,6 +225,7 @@ func open(path string, iter int) (*Store, error) {
 	if s.dummy, err = s.newHash("a dummy password for names that do not exist"); err != nil {
 		return fail(err)
 	}
+	s.joined = readJoined(path)
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0) //nolint:gosec // the service's own directory
 	if errors.Is(err, os.ErrNotExist) {
 		return s, nil
@@ -409,7 +411,12 @@ func (s *Store) save() error {
 	if err != nil {
 		return fmt.Errorf("auth: %w", err)
 	}
-	dir := filepath.Dir(s.path)
+	return writeFile(s.path, append(b, '\n'))
+}
+
+// writeFile puts b in place of the file at path (mode 0600), whole or not at all.
+func writeFile(path string, b []byte) error {
+	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, ".auth-*")
 	if err != nil {
 		return fmt.Errorf("auth: %w", err)
@@ -425,7 +432,7 @@ func (s *Store) save() error {
 		_ = tmp.Close()
 		return fmt.Errorf("auth: %w", err)
 	}
-	if _, err := tmp.Write(append(b, '\n')); err != nil {
+	if _, err := tmp.Write(b); err != nil {
 		_ = tmp.Close()
 		return fmt.Errorf("auth: %w", err)
 	}
@@ -436,7 +443,7 @@ func (s *Store) save() error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("auth: %w", err)
 	}
-	if err := os.Rename(name, s.path); err != nil {
+	if err := os.Rename(name, path); err != nil {
 		return fmt.Errorf("auth: %w", err)
 	}
 	done = true

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Users, API tokens and the audit log. The service enforces who may do what; the page shows what the service allows and asks before anything that cannot be undone.
 import { h, table } from './dom.js';
+import { accountsBanner } from './overview.js';
+import { refreshNow } from './pair.js';
 import { ROLES, plain, filterRecords, detailText, listOf, errorText, formatTime, parseScalar } from './lib.js';
 
 const notice = (kind, text) => h('p', { class: kind, role: kind === 'error' ? 'alert' : 'status' }, text);
@@ -158,10 +160,12 @@ function issuedPanel(ctx) {
 
 export async function usersView(ctx) {
   const my = ctx.state.epoch;
-  const [u, t] = await Promise.all([ctx.api('GET', '/v1/users', {}), ctx.api('GET', '/v1/tokens', {})]);
+  const [u, t, o] = await Promise.all([ctx.api('GET', '/v1/users', {}), ctx.api('GET', '/v1/tokens', {}), refreshNow(ctx)]);
   if (my !== ctx.state.epoch) return;
   const msg = h('div');
   const body = [h('h1', null, 'Users and tokens'), msg];
+  const joined = accountsBanner(o ? o.body : null);
+  if (joined) body.push(joined);
   if (issued.value) body.push(issuedPanel(ctx));
   body.push(h('h2', null, 'Users'));
   if (u.status !== 200 || !u.body) body.push(notice('error', errorText(u.status, u.body)));
