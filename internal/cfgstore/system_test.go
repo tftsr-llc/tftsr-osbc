@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/deploy"
@@ -593,8 +594,8 @@ func TestTheHostIsToldWhatWasRenderedOnlyWhenTheConfigurationWentLive(t *testing
 	}
 }
 
-// A service that is not running cannot be told to reload: the command starts it, so that a change of the profile can bring a stopped service back.
-func TestTheDefaultReloadStartsAServiceThatIsNotRunning(t *testing.T) {
+// `reload` fails where the unit cannot reload or does not run; `reload-or-restart` would restart the first and start the second.
+func TestTheDefaultReloadNeverRestartsOrStartsTheService(t *testing.T) {
 	if got := strings.Join(reloadCommand, " "); got != "/usr/bin/systemctl reload kamailio" {
 		t.Errorf("%s", got)
 	}
@@ -710,5 +711,36 @@ func TestARelayThatMovedToAnotherHostIsDisabledHere(t *testing.T) {
 func TestTheDisableOfTheRelayIsAFixedArgumentList(t *testing.T) {
 	if got := strings.Join(disableCommand("rtpengine"), " "); got != "/usr/bin/systemctl disable rtpengine" {
 		t.Errorf("%s", got)
+	}
+}
+
+// A load of the TLS profile and the files of an upgrade wait for each other, on an SBC that is no node of a pair too.
+func TestALoadAndTheFilesOfAnUpgradeWaitForTheLock(t *testing.T) {
+	a, _, root := newApplier(t)
+	a.Reload = func(context.Context) error { return nil }
+	c := cfg(5060)
+	c.Listen.TLSPort, c.Listen.TLSContext = 5061, "server"
+	c.TLSContexts = []config.TLSContext{{Name: "server", CertificateFile: "/etc/osbc/tls/server.crt", PrivateKeyFile: "/etc/osbc/tls/server.key"}}
+	if err := a.Apply(c); err != nil {
+		t.Fatal(err)
+	}
+	for name, f := range map[string]func(config.Config) error{"load": a.Reapply, "install": a.InstallFiles} {
+		unlock, err := deploy.LockPair(root, time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- f(c) }()
+		select {
+		case err := <-done:
+			t.Errorf("%s did not wait for the lock: %v", name, err)
+			unlock()
+			continue
+		case <-time.After(300 * time.Millisecond):
+		}
+		unlock()
+		if err := <-done; err != nil {
+			t.Errorf("%s after the lock was free: %v", name, err)
+		}
 	}
 }

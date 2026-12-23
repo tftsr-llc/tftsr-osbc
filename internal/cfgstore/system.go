@@ -323,6 +323,10 @@ func (a *SystemApplier) loadProfile(now, was string) error {
 // pairLockWait is how long an apply of a pair waits for a quiesce command that is running.
 const pairLockWait = 30 * time.Second
 
+// installLockWait is the same for the files of an upgrade: longer than a load of the TLS profile that goes wrong can take (its check and two loads, each with
+// its limit), because giving up fails the upgrade or its way back, and shorter than the 5 minutes osbc-upgrade gives osbc-apply.
+const installLockWait = 4 * time.Minute
+
 // ConfirmNetwork confirms the change of the host's network that belongs to the configuration with this digest. An applier with no host network
 // has nothing to confirm.
 func (a *SystemApplier) ConfirmNetwork(tag string) error {
@@ -446,7 +450,7 @@ func (a *SystemApplier) files(c config.Config, rt render.Runtime) (render.Files,
 // quiesced, and checks and restarts everything itself. The host's network is not touched. The file of the HA service, and its database, are made what the
 // configuration says as in an apply (nothing happens where they are). There is no way back here: that is the upgrade's.
 func (a *SystemApplier) InstallFiles(c config.Config) error {
-	unlock, err := deploy.LockPair(a.Root, pairLockWait) // a load of the TLS profile that is still running must not put its file over the new one
+	unlock, err := deploy.LockPair(a.Root, installLockWait) // a load of the TLS profile that is still running must not put its file over the new one
 	if err != nil {
 		return err
 	}
