@@ -1,0 +1,424 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+// Command osbc-console is the login shell of osbcadmin (docs/CONSOLE.md), on the local console and over SSH: a fixed set of commands of the SBC, and nothing else. It has no
+// rights and starts no program: what a command does is done by the root helper behind a socket (internal/console/host), which checks everything again.
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/signal"
+	"regexp"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
+	"github.com/tftsr-llc/tftsr-osbc/internal/cli"
+	"github.com/tftsr-llc/tftsr-osbc/internal/console"
+	"github.com/tftsr-llc/tftsr-osbc/internal/installer"
+)
+
+// idle ends a login at whose prompt nobody typed a line for this long.
+const idle = 15 * time.Minute
+
+// how is what a login is: who, from where, and the one command of `ssh host COMMAND`.
+type how struct {
+	key, source string
+	command     string
+	once        bool
+}
+
+var forcedRe = regexp.MustCompile(`^` + regexp.QuoteMeta(console.Program) + ` (?:` + console.ArgInstaller + `|` + console.ArgKey + ` (SHA256:[A-Za-z0-9+/]{43}))$`)
+
+var errForm = errors.New("this login is not one of the console")
+
+// form reads how the program was started. There are two ways and no other: login starts it as the shell on the local console, and sshd starts it as the shell with the forced
+// command of the key. The command that an SSH client asks for is only a text in the environment.
+func form(args []string, env func(string) (string, bool), tty string) (how, error) {
+	conn, ssh := env("SSH_CONNECTION")
+	switch {
+	case len(args) == 1 && strings.HasPrefix(args[0], "-") && !ssh:
+		if tty == "" {
+			return how{}, errForm
+		}
+		return how{source: "console " + tty}, nil
+	case len(args) == 3 && args[1] == "-c" && ssh:
+		m := forcedRe.FindStringSubmatch(args[2])
+		if m == nil {
+			return how{}, errForm
+		}
+		h := how{key: m[1]}
+		h.source, _, _ = strings.Cut(conn, " ")
+		h.command, h.once = env("SSH_ORIGINAL_COMMAND")
+		return h, nil
+	}
+	return how{}, errForm
+}
+
+func terminalName() string {
+	if !cli.IsTerminal(os.Stdin) {
+		return ""
+	}
+	p, err := os.Readlink("/proc/self/fd/0")
+	if err != nil {
+		return "terminal"
+	}
+	return strings.TrimPrefix(p, "/dev/")
+}
+
+func main() {
+	h, err := form(os.Args, os.LookupEnv, terminalName())
+	os.Clearenv()
+	signal.Ignore(syscall.SIGTSTP, syscall.SIGTTIN, syscall.SIGTTOU, syscall.SIGPIPE)
+	quit := make(chan os.Signal, 1)
+	signal.Notify(quit, syscall.SIGQUIT, syscall.SIGHUP, syscall.SIGTERM)
+	go func() {
+		// sshd ends without a word to a command that has no terminal: its parent is another one then
+		parent, t := os.Getppid(), time.NewTicker(5*time.Second)
+		for {
+			select {
+			case <-quit:
+				end()
+			case <-t.C:
+				if os.Getppid() != parent {
+					end()
+				}
+			}
+		}
+	}()
+	if err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	term := cli.IsTerminal(os.Stdin)
+	s := &session{how: h, in: bufio.NewReaderSize(os.Stdin, 4096), out: os.Stdout, term: term, interrupted: interrupts,
+		dial: func(ctx context.Context) (net.Conn, error) {
+			return new(net.Dialer).DialContext(ctx, "unix", console.Socket)
+		}}
+	if term {
+		s.echoOff = func() (func(), error) { return cli.EchoOff(os.Stdin) }
+	}
+	os.Exit(s.run())
+}
+
+func end() {
+	cli.RestoreTerminal()
+	os.Exit(1)
+}
+
+// interrupts gives a context that Ctrl-C ends.
+func interrupts() (context.Context, func()) {
+	return signal.NotifyContext(context.Background(), syscall.SIGINT)
+}
+
+type session struct {
+	how
+	in          *bufio.Reader
+	out         io.Writer
+	term        bool // the input is a terminal: somebody can answer
+	echoOff     func() (func(), error)
+	interrupted func() (context.Context, func())
+	dial        func(ctx context.Context) (net.Conn, error)
+
+	name string
+	role auth.Role
+}
+
+func (s *session) say(format string, a ...any) { _, _ = fmt.Fprintf(s.out, format+"\n", a...) }
+
+// ask sends a request and shows the answer. A command that ends with the login ends with Ctrl-C too.
+func (s *session) ask(q console.Request, who func(console.Reply)) int {
+	q.Key, q.Source = s.key, s.source
+	ctx, stop := s.interrupted()
+	defer stop()
+	c, err := s.dial(ctx)
+	if err != nil {
+		s.say("The console service of this SBC does not answer. Try again; if it stays so, switch the SBC off and on.")
+		return 1
+	}
+	defer func() { _ = c.Close() }()
+	done := context.AfterFunc(ctx, func() { _ = c.Close() })
+	defer done()
+	if err := json.NewEncoder(c).Encode(q); err != nil { //nolint:gosec // the secret goes to the helper over a socket that nobody else can read
+		s.say("The command did not reach the SBC.")
+		return 1
+	}
+	d := json.NewDecoder(c)
+	for {
+		var r console.Reply
+		if err := d.Decode(&r); err != nil {
+			if ctx.Err() != nil {
+				s.say("Stopped. A command that changes the SBC goes on to its end.")
+				return 130
+			}
+			s.say("The connection to the console service was lost. A command that changes the SBC goes on to its end.")
+			return 1
+		}
+		switch {
+		case r.End:
+			return r.Code
+		case r.Name != "" && who != nil:
+			who(r)
+		default:
+			if _, err := io.WriteString(s.out, console.Clean(r.Text)); err != nil {
+				return 1 // nobody reads it any more: the connection ends, and with it what shows something
+			}
+		}
+	}
+}
+
+func (s *session) run() int {
+	test := false
+	code := s.ask(console.Request{Who: true}, func(r console.Reply) { s.name, s.role, test = r.Name, auth.Role(r.Role), r.Test })
+	if s.name == "" {
+		if code == 0 {
+			code = 1
+		}
+		return code
+	}
+	warn := func() {
+		if test {
+			_, _ = fmt.Fprintln(os.Stderr, "*** TEST SYSTEM: it has a root login. It must never carry real calls. ***")
+		}
+	}
+	if s.once {
+		warn()
+		return s.line(s.command)
+	}
+	if !s.term {
+		s.say("There is no terminal: give one command, like ssh %s@SBC show status", "osbcadmin")
+		return 1
+	}
+	warn()
+	s.say("OSBC console. You are %s (%s). help shows the commands, exit ends the login.", console.CleanLine(s.name, 64), console.CleanLine(string(s.role), 20))
+	hist, err := cli.LoadHistory("", 200) // in memory only
+	if err != nil {
+		return 1
+	}
+	ed := &cli.Editor{In: s.in, Out: s.out, History: hist, Complete: func(b string) (int, []string) { return console.Complete(b, s.role) },
+		Width: func() int { return cli.TerminalWidth(os.Stdin) }, Raw: func() (func(), error) { return cli.RawMode(os.Stdin) },
+		Flush: func() { cli.FlushInput(os.Stdin) }, Pending: func() int { return cli.PendingInput(os.Stdin) }}
+	for {
+		t := time.AfterFunc(idle, func() {
+			_, _ = fmt.Fprint(s.out, "\r\nNobody typed for 15 minutes: the login ends.\r\n")
+			end()
+		})
+		l, err := ed.ReadLine("osbc> ")
+		t.Stop()
+		if errors.Is(err, cli.ErrLineTooLong) {
+			s.say("%v", err)
+			continue
+		}
+		if err != nil {
+			return 0
+		}
+		if strings.TrimSpace(l) == "" {
+			continue
+		}
+		if l = strings.TrimSpace(l); l == "exit" || l == "quit" || l == "logout" {
+			return 0
+		}
+		if s.line(l) == exitEnded {
+			return 1
+		}
+	}
+}
+
+const exitEnded = 4 // of the helper: the right to the console is gone
+
+func (s *session) line(l string) int {
+	if w := strings.Fields(l); len(w) > 0 && w[0] == "help" {
+		s.help(w[1:])
+		return 0
+	}
+	call, err := console.Parse(l)
+	if err != nil {
+		var ue *console.UsageError
+		s.say("%s", console.CleanLine(err.Error(), 500))
+		// the audit log has every refused line; not its words, which can be a password in the wrong place
+		q := console.Request{Refused: true}
+		if errors.As(err, &ue) && ue.Command != nil {
+			q.Words = strings.Fields(ue.Command.Name)
+		}
+		if code := s.ask(q, nil); code == exitEnded {
+			return code
+		}
+		return 2
+	}
+	c := call.Command
+	switch {
+	case c.Name == "exit":
+		return 0
+	case !c.Allowed(s.role): // the helper says it, and records it
+		return s.ask(console.Request{Words: strings.Fields(call.Words())}, nil)
+	}
+	q := console.Request{Words: strings.Fields(call.Words()), Confirmed: call.Confirmed}
+	if c.Warning != "" && !call.Confirmed {
+		s.warning(call)
+		if !s.term {
+			s.say("Nothing was done. Add the word confirm at the end to do it.")
+			return 2
+		}
+		if a, err := s.prompt("Go on? (y/n): "); err != nil || (a != "y" && a != "yes") {
+			s.say("Nothing was done.")
+			return 1
+		}
+		q.Confirmed = true
+	}
+	if q.Secret, err = s.secret(c.Asks); err != nil {
+		s.say("%v", err)
+		return 1
+	}
+	if c.Paste {
+		if q.Paste, err = s.paste(c); err != nil {
+			s.say("%v", err)
+			return 1
+		}
+	}
+	return s.ask(q, nil)
+}
+
+func (s *session) warning(call console.Call) {
+	s.say("%s", call.Command.Warning)
+	if call.Command.Name == "service restart" {
+		if v, ok := console.ServiceByName(call.Args["service"]); ok && v.Calls != "" {
+			s.say("%s: %s.", v.What, v.Calls)
+		}
+	}
+}
+
+func (s *session) prompt(p string) (string, error) {
+	_, _ = io.WriteString(s.out, p)
+	l, err := cli.ReadLine(s.in)
+	return strings.TrimSpace(l), err
+}
+
+// secret asks for what must not be on the line.
+func (s *session) secret(a console.Asks) (string, error) {
+	if a == console.AskNothing {
+		return "", nil
+	}
+	if s.echoOff == nil {
+		return "", errors.New("this command asks for something that is typed: use a terminal (ssh -t)")
+	}
+	if a == console.AskTakeover {
+		s.say("Type the sentence THE OTHER NODE IS POWERED OFF to go on.")
+		return s.prompt("Sentence: ")
+	}
+	hidden := func(p string) (string, error) {
+		back, err := s.echoOff()
+		if err != nil {
+			return "", errors.New("the terminal would show it: nothing was done")
+		}
+		defer func() { back(); s.say("") }()
+		_, _ = io.WriteString(s.out, p)
+		l, err := cli.ReadLine(s.in)
+		if err == nil && (l == "" || len(l) > console.MaxSecret) {
+			err = errors.New("nothing was typed, or too much")
+		}
+		return l, err
+	}
+	what := map[console.Asks]string{console.AskNewPassword: "New password", console.AskNewPhrase: "Passphrase for the backup", console.AskPhrase: "Passphrase of the backup", console.AskKey: "Key of the pair"}[a]
+	one, err := hidden(what + " (not shown): ")
+	if err != nil || (a != console.AskNewPassword && a != console.AskNewPhrase) {
+		return one, err
+	}
+	two, err := hidden("The same again: ")
+	if err != nil {
+		return "", err
+	}
+	if one != two {
+		return "", errors.New("the two are not the same: nothing was done")
+	}
+	return one, nil
+}
+
+// paste reads a text: from a terminal up to a line with only a dot, otherwise all of the input (ssh host COMMAND < FILE).
+func (s *session) paste(c *console.Command) (string, error) {
+	if c.Name == "setup" {
+		return s.setup()
+	}
+	if s.term {
+		s.say("Paste the text, then type a line with only a dot (.)")
+	}
+	var b strings.Builder
+	for {
+		l, err := cli.ReadLine(s.in)
+		if s.term && err == nil && l == "." {
+			break
+		}
+		if b.Len()+len(l) > console.MaxPaste {
+			return "", errors.New("the text is too long: nothing was done")
+		}
+		b.WriteString(l + "\n")
+		if errors.Is(err, io.EOF) && !s.term {
+			break
+		}
+		if err != nil {
+			return "", errors.New("the text did not end: nothing was done")
+		}
+	}
+	if strings.TrimSpace(b.String()) == "" {
+		return "", errors.New("there was no text: nothing was done")
+	}
+	return b.String(), nil
+}
+
+// setup asks the questions of the installation.
+func (s *session) setup() (string, error) {
+	if !s.term {
+		return "", errors.New("this command asks questions: use a terminal (ssh -t)")
+	}
+	nics, err := installer.FindNICs()
+	if err != nil {
+		return "", errors.New("the network ports of this machine cannot be read")
+	}
+	c := installer.NewConsole(s.in, s.out)
+	c.EchoOff = s.echoOff
+	a, err := installer.AskSetup(c, nics)
+	if err != nil {
+		return "", err
+	}
+	b, err := json.Marshal(a) //nolint:gosec // it goes to the helper over the socket, which nobody else can read
+	return string(b), err
+}
+
+func (s *session) help(words []string) {
+	name := strings.Join(words, " ")
+	if name == "" {
+		s.say("Commands (help GROUP shows the commands of a group):")
+		for _, c := range console.Table {
+			if !strings.Contains(c.Name, " ") && c.Allowed(s.role) {
+				s.say("  %-14s %s", c.Name, c.Help)
+			}
+		}
+		for _, g := range console.Groups {
+			if slices.ContainsFunc(console.Table, func(c *console.Command) bool { return strings.HasPrefix(c.Name, g.Name+" ") && c.Allowed(s.role) }) {
+				s.say("  %-14s %s", g.Name, g.What)
+			}
+		}
+		s.say("Tab completes a word. Ctrl-C stops what shows or measures something.")
+		return
+	}
+	found := false
+	for _, c := range console.Table {
+		if c.Allowed(s.role) && (c.Name == name || strings.HasPrefix(c.Name, name+" ")) {
+			found = true
+			s.say("%s\n    %s", c.Usage(), c.Help)
+			if c.Name == name && c.Warning != "" {
+				s.say("    It asks first. %s", c.Warning)
+			}
+		}
+	}
+	if !found {
+		s.say("There is no such command for the role %s.", s.role)
+	}
+}
