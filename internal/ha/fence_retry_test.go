@@ -171,13 +171,62 @@ func TestAFenceIsNotTriedAgainAtOnceWhenTheGatewayComesBack(t *testing.T) {
 	r.gw = false
 	r.run(2 * time.Minute)
 	r.gw, r.ok = true, true
-	r.run(29 * time.Second)
+	r.run(r.n.Dead)
 	if r.tries != 1 {
 		t.Fatalf("fenced %d times just after the gateway came back", r.tries)
 	}
 	r.run(3 * time.Second)
+	if r.offs != 1 || len(r.listened) == 0 || r.n.State().Role != Active {
+		t.Errorf("%d power offs, %v, listened %v: the peer stayed silent", r.offs, r.n.State(), r.listened)
+	}
+}
+
+// A gateway that misses one probe now and then must not put the next try off for ever.
+func TestAGatewayThatFlapsDoesNotStopTheTries(t *testing.T) {
+	r := newRetryRig(t, 2, HoldOnFenceFailure)
+	r.ok = true
+	for range 10 {
+		r.gw = false
+		_ = r.step(time.Second)
+		r.gw = true
+		r.run(24 * time.Second)
+	}
 	if r.offs != 1 || r.n.State().Role != Active {
-		t.Errorf("%d power offs, %v: the peer stayed silent", r.offs, r.n.State())
+		t.Errorf("%d tries, %d power offs, %v", r.tries, r.offs, r.n.State())
+	}
+}
+
+// "promote": the fence failed, but the peer was heard after it. The old failure says nothing of the silence that follows.
+func TestAFailedFenceIsForgottenOnceThePeerIsHeardWithPromote(t *testing.T) {
+	r := &retryRig{rig: newRig(t, 1)}
+	r.n.Policy = PromoteOnFenceFailure
+	r.n.Listen = func(_ context.Context, d time.Duration) { r.listened = append(r.listened, d); r.now = r.now.Add(d) }
+	heard := seenStandby()
+	heard.Role = Active
+	r.n.Fence = func(ctx context.Context) error {
+		r.tries++
+		if r.tries == 1 {
+			r.peers.p = heard
+			return errors.New("the controller does not answer")
+		}
+		if err := beforePowerOff(ctx); err != nil {
+			return err
+		}
+		r.offs++
+		return nil
+	}
+	r.peers.p = heard
+	_ = r.step(time.Second)
+	r.settle()
+	r.peers.p = Peer{}
+	_ = r.step(time.Second)
+	if r.tries != 1 || r.n.State().Role != Standby {
+		t.Fatalf("%d tries, %v", r.tries, r.n.State())
+	}
+	r.peers.p = Peer{}
+	r.run(8 * time.Second)
+	if r.tries != 2 || r.offs != 1 || len(r.listened) == 0 || r.n.State().Role != Active {
+		t.Errorf("%d tries, %d power offs, listened %v, %v", r.tries, r.offs, r.listened, r.n.State())
 	}
 }
 

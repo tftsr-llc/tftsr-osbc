@@ -258,6 +258,10 @@ func (n *Node) look(now time.Time) (Peer, bool) {
 		if n.fence == FenceDone && n.Fence != nil {
 			n.fence = FenceNotTried // "powered off" is no longer true once the peer has been heard
 		}
+		if n.fence == FenceFailed && n.Policy != HoldOnFenceFailure {
+			// a fence that failed lets "promote" take the role: not over a peer that was heard after it. The next silence is fenced again
+			n.fence, n.fenceHeard, n.fenceFails, n.fenceCause = FenceNotTried, true, 0, ""
+		}
 		n.peerHeard, n.silent = true, false
 		n.maxTerm = max(n.maxTerm, p.Term)
 		if n.handedOver && p.Role == Active && p.Term > n.handoverTerm {
@@ -324,8 +328,10 @@ func (n *Node) fenceRetry() time.Duration {
 // fenceDue says whether a fence that failed is to be tried again: the site chose to hold, and the peer has been silent for the whole wait (one that was heard for a
 // moment is coming up). Whether this node may fence at all is still for Decide.
 func (n *Node) fenceDue(now time.Time) bool {
-	if !n.gw || (!n.gwBackAt.IsZero() && now.Sub(n.gwBackAt) < n.fenceRetry()) {
-		return false // a node that was cut off itself has not had the time to hear its peer
+	if !n.gw || (!n.gwBackAt.IsZero() && now.Sub(n.gwBackAt) < n.Dead) {
+		// a node that was cut off itself has not had the time to hear its peer. No longer than that: the try listens too, and a gateway that misses a
+		// probe now and then must not put it off for ever
+		return false
 	}
 	return n.Policy == HoldOnFenceFailure && n.Fence != nil && n.fence == FenceFailed && n.fenceFor == n.episode && n.silent && n.role == Standby &&
 		!now.Before(n.fenceAgain) && now.Sub(n.silentAt) >= n.fenceRetry()
