@@ -134,7 +134,9 @@ func readNode(path string, now time.Time, owner int, maxAge time.Duration) (Node
 		Pair       *PairStatus        `json:"pair"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(b))
-	// a field that is not known inside the pair or a condition is of a newer service: it is not shown, so it does no harm. The keys of the document are checked above.
+	// A field that is not known inside the pair or a condition is of a newer service, and is passed over without a word. So a later field that RESTRICTS something (what
+	// the reader must not do, or must not offer) does not go there: an older reader would go on as if there were no restriction. It goes to the top level, whose keys
+	// are checked above, so that an older reader refuses the file; or the service raises an alarm for it, which every reader shows.
 	if err := dec.Decode(&st); err != nil {
 		return NodeStatus{}, nil, fmt.Errorf("ha: the status file is damaged: %s", shorten(err.Error())) // the text of the file is in it
 	}

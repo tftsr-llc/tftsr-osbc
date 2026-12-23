@@ -117,6 +117,14 @@ func (n *Node) logf(format string, args ...any) {
 // keepAgain is how long the node waits before it tries again to write down that the pair has formed.
 const keepAgain = 10 * time.Second
 
+// goodbyes is how often the peer has said that it goes to other addresses.
+func (n *Node) goodbyes() uint64 {
+	if g, ok := n.Peers.(interface{ Goodbyes() uint64 }); ok {
+		return g.Goodbyes()
+	}
+	return n.byes
+}
+
 // remember keeps on which paths the two nodes have heard each other (heard.go). The pair is formed when that is both of them; it is written down, so that a node that
 // starts and does not hear its peer knows that there is a pair. A peer that says that it goes to other addresses is forgotten: it will be silent here and may be healthy.
 func (n *Node) remember(now time.Time, p Peer) {
@@ -124,10 +132,8 @@ func (n *Node) remember(now time.Time, p Peer) {
 	was := n.formed
 	moves := seen && p.Moves
 	n.peerMoves = moves
-	if g, ok := n.Peers.(interface{ Goodbyes() uint64 }); ok {
-		if c := g.Goodbyes(); c != n.byes {
-			n.byes, moves = c, true
-		}
+	if c := n.goodbyes(); c != n.byes {
+		n.byes, moves = c, true
 	}
 	if moves {
 		if n.formed || n.heardOn != [2]bool{} || n.proven() != [2]bool{} {

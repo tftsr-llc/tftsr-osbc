@@ -208,11 +208,31 @@ func TestTheDecisionTable(t *testing.T) {
 			i.Peer.Fresh = false
 			return i
 		}(), Stay},
-		{"both standby, the peer handed over: taken at once, also on an old word", func() Input {
+		{"both standby, the peer handed over before it knew of this node's gateway: waits for its next word", func() Input {
 			i := sb(seen(Standby, 0), FenceNotTried, HoldOnFenceFailure)
 			i.ID, i.PeerID, i.Peer.HandedOver, i.Peer.Fresh = 2, 1, true, false
 			return i
+		}(), Stay},
+		{"both standby, lower id, the peer went silent a moment ago: it may have taken the role", func() Input {
+			i := sb(seen(Standby, 0), FenceNotTried, HoldOnFenceFailure)
+			i.Peer.Late = true
+			return i
+		}(), Stay},
+		{"the peer handed over and went silent: taken", func() Input {
+			i := sb(seen(Standby, 0), FenceNotTried, HoldOnFenceFailure)
+			i.ID, i.PeerID, i.Peer.HandedOver, i.Peer.Late = 2, 1, true, true
+			return i
 		}(), Promote},
+		{"handed over, and the peer went silent a moment ago: it may have taken the role", func() Input {
+			i := sb(seen(Standby, 0), FenceNotTried, HoldOnFenceFailure)
+			i.ID, i.PeerID, i.HandedOver, i.Peer.Late = 2, 1, true, true
+			return i
+		}(), Stay},
+		{"handed over, and the peer's word is older than this node's gateway: waits for its next word", func() Input {
+			i := sb(seen(Standby, 0), FenceNotTried, HoldOnFenceFailure)
+			i.ID, i.PeerID, i.HandedOver, i.Peer.Fresh = 2, 1, true, false
+			return i
+		}(), Stay},
 		{"both standby, a peer seen with no role: left alone", sb(Peer{OnLink: true, OnSecond: true, Gateway: true}, FenceNotTried, HoldOnFenceFailure), Stay},
 		{"a standby whose peer is taking over leaves it alone", sb(seen(Promoting, 4), FenceNotTried, HoldOnFenceFailure), Stay},
 		{"a node that comes back while the peer is active does not take the address", sb(seen(Active, 4), FenceNotTried, PromoteOnFenceFailure), Stay},

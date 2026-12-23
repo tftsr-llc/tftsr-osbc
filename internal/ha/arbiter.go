@@ -64,6 +64,7 @@ type Peer struct {
 	QuiescedKnown    bool // ... and whether the heartbeat said so at all (an older version does not: that is not "not quiesced")
 	Moves            bool // it says that it ends and starts again on other addresses of the paths: it will be silent here and may be healthy
 	Fresh            bool // the heartbeat was sent after the peer heard of the last change of this node's gateway (the caller echoes a probe sequence number)
+	Late             bool // the last heartbeat is older than a third of the dead time, so at least one after it did not come
 }
 
 // Input is everything the decision depends on.
@@ -79,6 +80,7 @@ type Input struct {
 	PeerHeard      bool // the peer has been heard at least once since this process started
 	Formed         bool // the two nodes of this pair have heard each other on the addresses that both paths have now, in this process or an earlier one: only then is a silent peer powered off, or its role taken by the policy of the site
 	Takeover       bool // a person said that the peer is powered off, for this loss of the peer, and this node has listened since (takeover.go)
+	WasOff         bool // the controller confirmed the power off of the peer, and the peer was not heard since
 	Quiesced       bool // this node is quiesced by an operator: a standby does not take over, whatever its peer does (owner decision, docs/MAINTENANCE.md)
 	Switchover     bool // an operator asked this node to hand the role to a ready standby (the request is recent)
 	SkipLink       bool // the switchover is for new addresses of the HA link, which may be down until this node starts again on them: the second path is enough
@@ -167,8 +169,10 @@ func Decide(in Input) Action {
 		return Promote
 	}
 	// A node that handed over and sees its peer stay a plain standby past the hold-down takes the role back: the peer cannot take the addresses (a fault of its
-	// own), and the pair would otherwise have no active node. A peer that took the role too is settled by the terms.
-	if in.HandedOver && seen && in.Gateway && !in.HoldDown && in.Peer.Role == Standby && !in.Peer.HandedOver && in.Peer.GatewayKnown && in.Peer.Gateway {
+	// own), and the pair would otherwise have no active node. A peer that took the role too is settled by the terms. Not on an old word (Fresh): this node may have
+	// lost its gateway and got it back since, and the peer may be taking the role over it; and not on the last word of a peer that has gone silent since (Late): it
+	// may have taken the role in the very moment in which the paths went.
+	if in.HandedOver && seen && in.Gateway && !in.HoldDown && in.Peer.Role == Standby && !in.Peer.HandedOver && in.Peer.GatewayKnown && in.Peer.Gateway && in.Peer.Fresh && !in.Peer.Late {
 		return Promote
 	}
 	// A standby with no gateway does nothing: if it cannot reach the gateway the fault may be its own.
@@ -177,10 +181,11 @@ func Decide(in Input) Action {
 	}
 	if seen {
 		// Nobody is active (both started): the node that reaches the gateway takes over, and if both do, the lower id. An active or taking-over peer, or one whose
-		// role is not understood, is left alone: a node that comes back never takes the address from an active peer. But for a hand-over, the peer must have said so
-		// after it heard that this node has its gateway (Fresh): when both paths go in the moment in which both gateways come back, each would otherwise take the
-		// role over a peer that it last heard as a standby without a gateway.
-		if in.Peer.Role == Standby && (in.Peer.HandedOver || in.Peer.Fresh && (in.ID < in.PeerID && !in.HoldDown || in.Peer.GatewayKnown && !in.Peer.Gateway)) {
+		// role is not understood, is left alone: a node that comes back never takes the address from an active peer. The peer must have said so after it heard that
+		// this node has its gateway (Fresh): when both paths go in the moment in which both gateways come back, each would otherwise take the role over a peer that it
+		// last heard as a standby without a gateway, or as one that hands over and may have taken the role back. The lower id, which
+		// takes the role from a peer that could have it as well, does not go by a last word either (Late).
+		if in.Peer.Role == Standby && in.Peer.Fresh && (in.Peer.HandedOver || in.ID < in.PeerID && !in.HoldDown && !in.Peer.Late || in.Peer.GatewayKnown && !in.Peer.Gateway) {
 			return Promote
 		}
 		return Stay
@@ -211,8 +216,11 @@ func Decide(in Input) Action {
 	switch fence {
 	case FenceNotTried:
 		// A peer that was never heard may be a healthy node of a pair that is being set up (its service does not run yet, its key is another): it is not powered
-		// off (owner, 2026-12-23). A person who says that it is off is believed only after its controller was asked, and that asks and changes nothing.
+		// off (owner, 2026-12-23). A person who says that it is off is believed only after its controller was asked, and that asks and changes nothing. The
+		// same goes for a peer whose power off was confirmed already: it may have been switched on since, and gets no second order for the first loss.
 		switch {
+		case in.WasOff:
+			return AskThenPromote
 		case in.Formed:
 			return FenceThenPromote
 		case in.Takeover:
@@ -225,7 +233,7 @@ func Decide(in Input) Action {
 	case FenceNone, FenceFailed:
 		// The statement of a person takes the place of a fence that is missing or failed. The policy of the site is about a pair that works: a peer that was never
 		// heard may be a healthy node behind a wrong cable or key, and both would be active, so there it waits for a person too (owner, 2026-12-23).
-		if in.Takeover || (in.OnFenceFailure == PromoteOnFenceFailure && in.Formed) {
+		if in.Takeover || (in.OnFenceFailure == PromoteOnFenceFailure && (in.Formed || in.WasOff)) {
 			return Promote
 		}
 	}

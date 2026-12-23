@@ -199,6 +199,9 @@ func (r *PairRecord) Keep(heard [2]bool) error {
 	defer func() { _ = d.Close() }()
 	name := filepath.Base(r.path)
 	if err := r.replace(d, name, line); err != nil {
+		if got, rerr := readPairRecord(r.path); rerr == nil && got == line { // it is there: only the flush of the folder failed
+			r.inFile, r.foreign = line, false
+		}
 		if r.Stale() && d.Remove(name) == nil {
 			r.inFile, r.foreign = "", false
 			if serr := syncRoot(d); serr != nil {

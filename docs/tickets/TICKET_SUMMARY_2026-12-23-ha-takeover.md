@@ -20,6 +20,12 @@ Decided after the third review, the same day:
 - A node that crashed while one path had new addresses pending came back on them without a word. Its peer could later power it off, also as the active node. Now it says so after its start.
 - When neither node was active, both paths went and both gateways came back within about 3 s, both nodes could become active. Now a node takes the role over a standby only on a word that is newer than its own gateway.
 
+Decided after the fourth review, the same day:
+
+- A peer that said, while a fence was logging in to the controller, that it goes to other addresses was still powered off. Now the order is not given.
+- A power off that was confirmed was forgotten when the peer had spoken meanwhile: node 1 was off, node 2 waited for a person, nobody was active. Now the controller is asked once more, and "off" is enough. No second order is given.
+- After a hand-over with the gateways lost on both nodes and the paths cut, two nodes could become active (108 of 1500 simulated cases). Now a node also takes a hand-over only on a word that is newer than its own gateway, and does not go by the last word of a peer that has just gone silent (0 of 6000).
+
 The rules and their reasons are in `docs/HA-REPLICATION.md` ("Forming a pair, and taking over by hand"); the steps are in `docs/OPERATIONS.md`.
 
 ## Acceptance Criteria
@@ -37,6 +43,8 @@ The rules and their reasons are in `docs/HA-REPLICATION.md` ("Forming a pair, an
 - A commit (or a rollback by a person) that brings a fence of the node itself is refused, when the machine says its UUID; when it does not within 3 seconds, the answer says that the fence could not be checked and that the test of "Form a pair" is needed (web interface, CLI, API, and `fence=not_checked` in the audit record). A node that runs with such a fence already is not stopped: other changes, the way back of an unconfirmed commit, the recovery, the reapply and what the active node sends go on, with a warning in the journal.
 - With no fence and `promote`, a node whose peer was never heard raises `ha.pair.unformed` and waits; a pair that has formed takes over by itself, also after a restart.
 - After a start in which node 1 is not heard, node 2 with a fence waits twice the dead time plus the limit of the fence (51 s by default), counted while the gateway answers. A takeover by hand that the controller ends with "on" does not end the wait. Not when node 1 was heard, not without a fence, not after a statement of a person, and not when only the service of an active node 2 started again.
+- While a fence runs, a peer that says that it goes to other addresses is not powered off. After a power off that was confirmed the standby becomes active, also when the peer spoke in between, with one order in all.
+- A planned stop of the active node leaves one active node, also when the gateway of the standby went or came back a moment before.
 - `ha.heartbeat.refused` is raised for a peer with another key or the same node id, and a fence that worked is in the log.
 
 ## Work Implemented
@@ -77,5 +85,8 @@ On the lab pair, with no calls that matter:
 22. **A crash on a new address.** Commit a new `ha.link` address on the active node, and `kill -9` its `osbc-ha` before it hands over. Wait a minute, then pull the second path. Expect `ha.pair.unformed` on the other node, and no power off.
 23. **Neither active, paths and gateways.** With no fence and `hold`: take the gateway away from both nodes, start both, pull both paths, and give the gateway back to both within 2 seconds. Expect never two active nodes. If there is none: `ha.fence.hold` on both, and a takeover by hand works.
 24. **A full disk.** Fill the file system of `/var/lib/osbc-ha`, and restart the peer on a new address. Expect the file `peer-heard` gone or written new, and no power off after a restart of `osbc-ha` on this node.
+25. **It comes back while it is powered off.** With a controller that takes some seconds to switch off (a graceful shutdown): stop the `osbc-ha` process of the active node with `kill -STOP`, wait until the controller has the order, and reboot the node at once with a new `ha.link` address pending. Expect it off, the standby active, and one power off in the log of the controller.
+26. **A planned stop with a gateway that has just come back.** Take the gateway away from the standby, give it back, and within a second `systemctl stop osbc-ha` on the active node. Expect the standby active within about 2 seconds, and no power off.
+27. **A new disk with a path down.** Pull the second path, delete `/var/lib/osbc-ha/peer-heard` on the standby and restart its `osbc-ha`. Expect `ha.pair.unformed` on **both** nodes with the second path named. Plug it in: the alarm goes on both within a few seconds.
 
 Also: the integration tests (`TestRealRedfishServiceIsFenced` now also asks without an order), and a security review of the change.

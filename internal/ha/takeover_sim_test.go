@@ -27,6 +27,8 @@ type world struct {
 	epoch  uint64
 	nodes  [2]*worldNode
 	cut    [2][2]bool // [path][the node that sends]
+	hold   [2][2]bool // the same: what is sent is held back on the way, and all of it arrives when that ends
+	held   [2][2][]heldBeat
 	log    []string
 	wrong  bool // a person said that a node that runs is powered off, and the pair has not healed since
 	chose  bool // a node took over because its site chose to when the fence fails ("promote"), and the pair has not healed since
@@ -35,6 +37,11 @@ type world struct {
 	both   time.Duration
 	orders int // power off orders carried out
 	taken  int // takeovers by hand that made a node active
+}
+
+type heldBeat struct {
+	m  []byte
+	at time.Time
 }
 
 type worldNode struct {
@@ -55,6 +62,7 @@ type worldNode struct {
 	al     *fakeAlarms
 	path   string
 	slow   time.Duration // how long an order to power this node off takes to work
+	login  time.Duration // how long its controller takes before it takes an order
 	offAt  []time.Time   // the orders on their way
 	co     *worldStep    // the step it is in, when that takes longer than a moment
 	last   time.Time     // when it was last active, as its note in /run says: a power off wipes that
@@ -65,7 +73,25 @@ type worldNode struct {
 	runs   [2]int        // the ones its service runs on
 	knows  [2]bool       // on which paths it has heard the other since the addresses were changed, here or there: the truth, kept by the test
 	with   time.Duration // for how long it has heard the other one since that one last started: it knows by then what that one runs on
-	leaves time.Time     // when a service that is ending is gone, and starts again
+	leaves time.Time     // since when its service is ending: it says goodbye, and then starts again
+	halts  bool          // it does not start again: the machine is shut down
+}
+
+// ended says whether a service that is ending has said its goodbye for long enough, by the rule of Service.Run.
+func (x *worldNode) ended() bool {
+	el := x.w.now.Sub(x.leaves)
+	return el >= worldTick+x.n.Dead || el >= worldTick+2*worldBeat && (!x.n.State().HandedOver || x.n.PeerTookOver())
+}
+
+// shutDown ends the service in order and then switches the machine off.
+func (x *worldNode) shutDown() {
+	if x.w.note("node %d is shut down", x.id); x.co != nil || !x.leaves.IsZero() {
+		x.powerOff()
+		return
+	}
+	x.n.Leaving(false)
+	_ = x.n.Stop(x.ctx)
+	x.leaves, x.halts = x.w.now, true
 }
 
 // moves gives the node other addresses and starts its service again: in order, so that it can say so, or as after a crash.
@@ -80,7 +106,7 @@ func (x *worldNode) moves(addr [2]int, inOrder bool) {
 	}
 	x.n.Leaving(x.addr != x.runs)
 	_ = x.n.Stop(x.ctx)
-	x.leaves = x.w.now.Add(3 * worldBeat)
+	x.leaves = x.w.now
 }
 
 type worldNote struct {
@@ -171,7 +197,7 @@ func worldKey(k byte) []byte {
 func (x *worldNode) boot() {
 	w := x.w
 	x.killed()
-	x.leaves = time.Time{}
+	x.leaves, x.halts = time.Time{}, false
 	for p := range x.addr {
 		x.knows[p] = x.knows[p] && x.addr[p] == x.runs[p]
 	}
@@ -221,20 +247,21 @@ func (x *worldNode) powerOffOther(ctx context.Context) error {
 		return nil
 	}
 	s := x.co
+	s.wait(o.login)
+	if err := beforePowerOff(ctx); err != nil {
+		return err
+	}
+	if s.dead { // it may have another key and other addresses by now
+		return errors.New("this process has ended")
+	}
 	if !x.heard[x.key] {
 		x.w.fail("node %d powers off a peer that it never heard with this key", x.id)
 	}
 	if x.knows != bothPaths {
 		x.w.fail("node %d powers off a peer that it has not heard on both paths since the addresses changed: %v", x.id, x.knows)
 	}
-	if err := beforePowerOff(ctx); err != nil {
-		return err
-	}
 	if o.on && o.runs != x.runs && x.with >= 4*time.Second {
 		x.w.fail("node %d powers off a healthy peer that runs on other addresses, and had the time to learn that", x.id)
-	}
-	if s.dead {
-		return errors.New("this process has ended")
 	}
 	x.w.orders++
 	if o.on && o.stuck {
@@ -260,7 +287,7 @@ func (x *worldNode) powerOffOther(ctx context.Context) error {
 
 func (x *worldNode) powerOff() {
 	x.w.note("node %d is off", x.id)
-	x.on, x.vip.held, x.offAt, x.last, x.leaves = false, false, nil, time.Time{}, time.Time{}
+	x.on, x.vip.held, x.offAt, x.last, x.leaves, x.halts = false, false, nil, time.Time{}, time.Time{}, false
 	x.killed()
 }
 
@@ -271,7 +298,7 @@ func (w *world) fail(f string, a ...any) {
 
 // arrives says whether what node x sends on a path gets to the other one.
 func (w *world) arrives(p Path, x *worldNode) bool {
-	return !w.cut[p][x.id-1] && x.runs[p] == x.other().runs[p]
+	return !w.cut[p][x.id-1] && !w.hold[p][x.id-1] && x.runs[p] == x.other().runs[p]
 }
 
 // beat sends the heartbeats that are due.
@@ -286,7 +313,22 @@ func (w *world) beat() {
 		}
 		for _, p := range []Path{PathLink, PathSecond} {
 			m := x.tr.BuildFor(p, x.n.State(), w.now)
-			if o := x.other(); o.on && w.arrives(p, x) {
+			o := x.other()
+			if q := &w.held[p][x.id-1]; w.hold[p][x.id-1] {
+				if *q = append(*q, heldBeat{m, w.now}); len(*q) > 100 {
+					*q = (*q)[1:]
+				}
+				continue
+			} else if o.on {
+				for _, old := range *q { // the addresses that they were sent to are those of then: that they do no harm is what is tested
+					n := o.tr.Goodbyes()
+					if _ = o.tr.Receive(p, old.m, w.now); o.tr.Goodbyes() != n && w.now.Sub(old.at) > o.n.Dead {
+						w.fail("node %d believes the word of a heartbeat that was held back for %v", o.id, w.now.Sub(old.at))
+					}
+				}
+				*q = nil
+			}
+			if o.on && w.arrives(p, x) {
 				_ = o.tr.Receive(p, m, w.now)
 			}
 		}
@@ -317,9 +359,12 @@ func (w *world) tick() {
 	for _, i := range w.rng.Perm(2) {
 		x := w.nodes[i]
 		if x.on && !x.leaves.IsZero() { // its service says goodbye, and decides nothing more
-			if !w.now.Before(x.leaves) {
-				x.n.lastLook()
-				x.boot()
+			if x.ended() {
+				if x.n.lastLook(); x.halts {
+					x.powerOff()
+				} else {
+					x.boot()
+				}
 			}
 			continue
 		}
@@ -379,7 +424,7 @@ func (w *world) run(d time.Duration) {
 // something happens to one of the nodes or to what is between them.
 func (w *world) something(liar bool) {
 	x := w.nodes[w.rng.Intn(2)]
-	switch w.rng.Intn(16) {
+	switch w.rng.Intn(19) {
 	case 0:
 		if x.on {
 			x.powerOff()
@@ -423,6 +468,20 @@ func (w *world) something(liar bool) {
 			addr[1-p] = w.rng.Intn(2)
 		}
 		x.moves(addr, w.rng.Intn(3) != 0)
+	case 12: // what is sent on a path is held back for a while
+		p, i := w.rng.Intn(2), w.rng.Intn(2)
+		w.hold[p][i] = !w.hold[p][i]
+		w.note("held back %v", w.hold)
+	case 13: // the gateway of both goes or comes, one a moment after the other
+		gw := !x.gw
+		x.gw = gw
+		w.note("the gateways %v", gw)
+		w.run(time.Duration(w.rng.Intn(12)) * worldTick)
+		x.other().gw = gw
+	case 14:
+		if x.on && w.rng.Intn(2) == 0 {
+			x.shutDown()
+		}
 	default: // a person takes over on x
 		if !x.on || !x.leaves.IsZero() || (!liar && x.other().on) {
 			return
@@ -438,7 +497,7 @@ func (w *world) something(liar bool) {
 // heal puts everything right, and there is one active node soon after.
 func (w *world) heal() {
 	w.note("all is put right")
-	w.cut = [2][2]bool{}
+	w.cut, w.hold = [2][2]bool{}, [2][2]bool{}
 	for range 2 { // twice: a node that starts in the very moment in which the other one acts on its silence is powered off once more
 		for _, x := range w.nodes {
 			x.gw, x.bmc, x.stuck = true, true, false
@@ -475,6 +534,9 @@ func TestWhateverHappensToAPairTheRulesHold(t *testing.T) {
 		w := newWorld(t, seed, policy, seed%4 != 0)
 		if seed%4 == 1 { // a power off takes its time
 			w.nodes[0].slow, w.nodes[1].slow = time.Duration(w.rng.Intn(40))*time.Second, time.Duration(w.rng.Intn(40))*time.Second
+		}
+		if seed%8 > 3 { // and so does the way to it
+			w.nodes[0].login, w.nodes[1].login = time.Duration(w.rng.Intn(15))*time.Second, time.Duration(w.rng.Intn(15))*time.Second
 		}
 		if seed%3 == 0 {
 			w.nodes[1].powerOff() // a pair of which only one node was ever started

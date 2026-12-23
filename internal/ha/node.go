@@ -79,6 +79,7 @@ type Node struct {
 	leaving      bool          // the service ends, and starts again on other addresses (set by Service, before Stop)
 	moved        bool          // it started on addresses that are not proven, and says so until the peer has heard it: a crash leaves no time for a goodbye
 	byes         uint64        // how often the peer had said that it goes to other addresses, when that was last looked at
+	offAt        time.Time     // when the controller last confirmed the power off of the peer (zero: the peer was heard since, or its controller says "on")
 	peerMoves    bool          // it says so now
 	wasActive    bool          // Recent, as it was at the start
 	fenceTakes   time.Duration // the most the fence of the other node takes (fenceTotalTime)
@@ -173,7 +174,7 @@ func (n *Node) Start(ctx context.Context) error {
 	n.lastHeld = n.start
 	n.formed = n.Memory != nil && n.Memory.Formed()
 	n.moved = n.Memory != nil && n.Memory.Proved() != [2]bool{true, true}
-	n.sayUnproven()
+	n.remember(n.start, Peer{}) // a record of other addresses is taken out at once: a service that ends before its first step ran on these all the same
 	n.wasActive, n.fenceTakes = n.Recent != nil && n.Recent.WasActive(), fenceTotalTime
 	if why := n.waitText(n.start); why != "" {
 		n.logf("osbc-ha: unless node %d is heard, %s", n.PeerID, why)
@@ -205,7 +206,7 @@ func (n *Node) input(now time.Time, p Peer) Input {
 	return Input{Role: n.role, Term: n.term, Peer: p, Gateway: n.gw, Settled: now.Sub(n.start) >= n.Dead, PeerHeard: n.peerHeard, HandedOver: n.handedOver,
 		HoldDown: !n.lastChange.IsZero() && now.Sub(n.lastChange) < n.HoldDownFor, GatewayRecent: now.Before(n.holdUntil), Grace: n.graceOver(now), Fence: n.fence, FenceFor: n.fenceFor,
 		Episode: n.episode, OnFenceFailure: n.Policy, ID: n.ID, PeerID: n.PeerID, Switchover: n.switchAsked(now), SkipLink: skipLink, SkipSecond: skipSecond, Quiesced: n.q,
-		Formed: n.formed, Takeover: n.takeoverDue(now)}
+		Formed: n.formed, WasOff: !n.offAt.IsZero(), Takeover: n.takeoverDue(now)}
 }
 
 // switchoverWait is how long a request for a switchover stands: a standby that does not become ready in that time leaves it unanswered, and a later moment must
@@ -321,6 +322,9 @@ func (n *Node) look(now time.Time) (Peer, bool) {
 			}
 		}
 	}
+	if seen && now.Sub(n.offAt) > n.Dead { // heard after it: a path counts as alive for the dead time after the last heartbeat
+		n.offAt = time.Time{}
+	}
 	n.remember(now, p)
 	if n.moved && seen && now.Sub(n.seenSince) >= max(time.Second, n.Dead/2) { // the peer hears this node, and has looked at least twice: a dead time has five heartbeats
 		n.moved = false
@@ -410,7 +414,7 @@ func (n *Node) powerOffCheck(again bool) func(context.Context) error {
 			}
 		}
 		for {
-			if p := n.Peers.Peer(n.Now()); p.OnLink || p.OnSecond {
+			if p := n.Peers.Peer(n.Now()); p.OnLink || p.OnSecond || n.goodbyes() != n.byes { // or it was heard since the last look, and goes to other addresses
 				return errPeerHeard
 			}
 			if err := ctx.Err(); err != nil {
@@ -509,6 +513,9 @@ func (n *Node) Step(ctx context.Context) error {
 		if n.fenceOn = errors.Is(err, errPeerOn); n.fenceOn && n.takeoverStands() {
 			n.endTakeover(n.Now(), fmt.Sprintf("the controller of node %d says that it is powered on: power it off first", n.PeerID))
 		}
+		if n.fenceOn {
+			n.offAt = time.Time{} // somebody has switched it on
+		}
 		if n.fenceOn && act == AskThenPromote {
 			n.fence = FenceNotTried // that was an answer to the person, not a fence that failed
 		} else if errors.Is(err, errPeerHeard) && n.Policy != HoldOnFenceFailure {
@@ -529,6 +536,9 @@ func (n *Node) Step(ctx context.Context) error {
 			}
 		} else {
 			n.fence, n.fenceFails, n.fenceCause, n.fenceHeard = FenceDone, 0, "", false
+			if act == FenceThenPromote {
+				n.offAt = n.Now()
+			}
 			n.logf("osbc-ha: node %d is powered off: its controller confirms it", n.PeerID)
 		}
 		if err := ctx.Err(); err != nil {

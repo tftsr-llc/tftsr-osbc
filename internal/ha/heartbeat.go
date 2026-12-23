@@ -101,6 +101,7 @@ type sent struct {
 type newest struct {
 	quiesceKnown       bool
 	have               bool
+	at                 time.Time // when it arrived
 	epoch, seq         uint64
 	st                 State
 	echoEpoch, echoSeq uint64
@@ -328,11 +329,11 @@ func (t *Tracker) Receive(p Path, b []byte, now time.Time) error {
 		sp.at, sp.live = sentAt, true
 		t.provedAt = now // a lower epoch is refused for a dead time after the last proved heartbeat ARRIVED: a recording cannot be dated before it
 	}
-	if flags&flagMoves != 0 && t.proven {
+	if flags&flagMoves != 0 && proved { // not one that a path held back: it says what was
 		t.byes++
 	}
 	if !t.news.have || seq > t.news.seq {
-		t.news = newest{have: true, epoch: epoch, seq: seq, echoEpoch: echoEpoch, echoSeq: echoSeq,
+		t.news = newest{have: true, at: now, epoch: epoch, seq: seq, echoEpoch: echoEpoch, echoSeq: echoSeq,
 			st: State{Role: role, Term: term, Gateway: flags&flagGateway != 0, Ready: flags&flagReady != 0, HandedOver: flags&flagHandedOver != 0,
 				Quiesced: flags&flagQuiesced != 0, Moves: flags&flagMoves != 0}, quiesceKnown: flags&flagQuiesceKnown != 0}
 	}
@@ -389,6 +390,7 @@ func (t *Tracker) Peer(now time.Time) Peer {
 	n := t.news
 	p.Role, p.Term, p.Gateway, p.GatewayKnown, p.Ready, p.HandedOver = n.st.Role, n.st.Term, n.st.Gateway, true, n.st.Ready, n.st.HandedOver
 	p.Quiesced, p.QuiescedKnown, p.Moves = n.st.Quiesced, n.quiesceKnown, n.st.Moves
+	p.Late = now.Sub(n.at) > t.dead/3
 	p.Fresh = t.lostSeq == 0 || (n.echoEpoch == t.epoch && n.echoSeq >= t.lostSeq)
 	return p
 }
