@@ -106,6 +106,9 @@ func (v Version) Compare(o Version) int {
 	return 0
 }
 
+// SignedBytes is what a signature of a manifest covers: for a signer that holds the private key itself (a key service).
+func SignedBytes(manifest []byte) []byte { return append([]byte(signContext), manifest...) }
+
 // Sign signs the bytes of a manifest (used by the release pipeline's tool, never by the SBC).
 func Sign(priv ed25519.PrivateKey, manifest []byte) []byte {
 	return ed25519.Sign(priv, append([]byte(signContext), manifest...))
@@ -443,6 +446,25 @@ func check(r *os.Root, keys []ed25519.PublicKey) (Manifest, error) {
 	h := sha256.Sum256(mb)
 	m.ManifestSHA256, m.KeyID, m.raw, m.sig = hex.EncodeToString(h[:]), kid, mb, sb
 	return m, nil
+}
+
+// CheckTree says nil when the medium at root holds exactly the files of m, whole. It says nothing about who made it: the release tool asks before it has a
+// signature made. A host uses Open or Stage.
+func CheckTree(root string, m Manifest) error {
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		return errors.New("upgrade: the medium cannot be opened")
+	}
+	defer func() { _ = r.Close() }()
+	if err := noExtras(r, m); err != nil {
+		return err
+	}
+	for _, f := range m.Files {
+		if err := copyVerified(r, f, io.Discard); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Open reads the medium mounted at root: the signature against keys, the manifest, the layout, and every package against the manifest. It is for saying "this

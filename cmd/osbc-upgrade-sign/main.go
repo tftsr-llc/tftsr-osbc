@@ -26,7 +26,8 @@ func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 func run(args []string, stdout, stderr io.Writer) int {
 	usage := func() int {
-		_, _ = fmt.Fprintln(stderr, "usage: osbc-upgrade-sign genkey -key FILE -pub FILE | manifest -iso DIR -version V -min-from V -arch A -released DATE | sign -iso DIR -key FILE")
+		_, _ = fmt.Fprintln(stderr, "usage: osbc-upgrade-sign genkey -key FILE -pub FILE | manifest -iso DIR -version V -min-from V -arch A -released DATE | sign -iso DIR (-key FILE | -vault-key MOUNT/KEY -pub FILE) | pubkey -vault-key MOUNT/KEY -pub FILE")
+		_, _ = fmt.Fprintln(stderr, "       -vault-key: the key stays in Vault; VAULT_ADDR (https) and VAULT_TOKEN are read from the environment")
 		return 2
 	}
 	if len(args) == 0 {
@@ -40,6 +41,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		err = manifest(args[1:], stdout)
 	case "sign":
 		err = sign(args[1:], stdout)
+	case "pubkey":
+		err = pubkey(args[1:], stdout)
 	default:
 		return usage()
 	}
@@ -157,51 +160,112 @@ func manifest(args []string, stdout io.Writer) error {
 	return nil
 }
 
-// sign signs the manifest of the medium with the private key.
+// sign signs the manifest of the medium: with a private key file, or with a key that stays in Vault. With Vault the public key the hosts trust is given too, and
+// a signature that is not of that key is not kept.
 func sign(args []string, stdout io.Writer) error {
-	var iso, key string
+	var iso, key, vkey, pub string
 	if err := flags("sign", args, func(f *flag.FlagSet) {
 		f.StringVar(&iso, "iso", "", "the unpacked medium")
 		f.StringVar(&key, "key", "", "the private key file")
-	}); err != nil || iso == "" || key == "" {
-		return errors.New("sign needs -iso and -key")
-	}
-	kf, err := os.Open(key) //nolint:gosec // the release engineer's key
-	if err != nil {
-		return err
-	}
-	defer func() { _ = kf.Close() }()
-	ki, err := kf.Stat()
-	if err != nil || !ki.Mode().IsRegular() || ki.Mode().Perm()&0o077 != 0 || ki.Size() > 256 {
-		return errors.New("the key file must be a plain file that only its owner can read")
-	}
-	kb, err := io.ReadAll(kf)
-	if err != nil {
-		return err
-	}
-	seed, err := hex.DecodeString(string(trimSpace(kb)))
-	if err != nil || len(seed) != ed25519.SeedSize {
-		return errors.New("the key file does not hold a key of 64 hex digits")
+		f.StringVar(&vkey, "vault-key", "", "the key in Vault, MOUNT/KEY")
+		f.StringVar(&pub, "pub", "", "the public key file the hosts have (with -vault-key)")
+	}); err != nil || iso == "" || (key == "") == (vkey == "") || (vkey == "") != (pub == "") {
+		return errors.New("sign needs -iso and -key, or -iso, -vault-key and -pub")
 	}
 	mb, err := os.ReadFile(filepath.Join(iso, upgrade.ManifestFile)) //nolint:gosec // the release engineer's tree
 	if err != nil {
 		return err
 	}
-	if _, err := upgrade.ParseManifest(mb); err != nil {
+	m, err := upgrade.ParseManifest(mb)
+	if err != nil {
 		return err
 	}
-	priv := ed25519.NewKeyFromSeed(seed)
-	sig := upgrade.Sign(priv, mb)
+	// a tree that is not the manifest's is never signed: a signature that was made exists, kept or not
+	if err := upgrade.CheckTree(iso, m); err != nil {
+		return err
+	}
+	var sig []byte
+	var pk ed25519.PublicKey
+	if key != "" {
+		priv, err := readPrivate(key)
+		if err != nil {
+			return err
+		}
+		sig, pk = upgrade.Sign(priv, mb), priv.Public().(ed25519.PublicKey)
+	} else {
+		if pk, err = readPublic(pub); err != nil {
+			return err
+		}
+		if sig, err = vaultSign(vkey, upgrade.SignedBytes(mb)); err != nil {
+			return err
+		}
+	}
+	if err := upgrade.VerifySignature(mb, sig, []ed25519.PublicKey{pk}); err != nil {
+		return errors.New("the signature is not of the public key given: nothing was written")
+	}
 	sigPath := filepath.Join(iso, upgrade.SignatureFile)
 	if err := os.WriteFile(sigPath, sig, 0o644); err != nil { //nolint:gosec // a medium is world-readable
 		return err
 	}
 	// what a host would refuse is not published: the tree is checked as a host with this key would
-	if _, err := upgrade.Open(iso, []ed25519.PublicKey{priv.Public().(ed25519.PublicKey)}); err != nil {
+	if _, err := upgrade.Open(iso, []ed25519.PublicKey{pk}); err != nil {
 		_ = os.Remove(sigPath)
 		return err
 	}
-	_, _ = fmt.Fprintln(stdout, "manifest signed")
+	_, _ = fmt.Fprintln(stdout, "manifest signed with the key", upgrade.KeyID(pk))
+	return nil
+}
+
+func readPrivate(path string) (ed25519.PrivateKey, error) {
+	kf, err := os.Open(path) //nolint:gosec // the release engineer's key
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = kf.Close() }()
+	ki, err := kf.Stat()
+	if err != nil || !ki.Mode().IsRegular() || ki.Mode().Perm()&0o077 != 0 || ki.Size() > 256 {
+		return nil, errors.New("the key file must be a plain file that only its owner can read")
+	}
+	kb, err := io.ReadAll(kf)
+	if err != nil {
+		return nil, err
+	}
+	seed, err := hex.DecodeString(string(trimSpace(kb)))
+	if err != nil || len(seed) != ed25519.SeedSize {
+		return nil, errors.New("the key file does not hold a key of 64 hex digits")
+	}
+	return ed25519.NewKeyFromSeed(seed), nil
+}
+
+func readPublic(path string) (ed25519.PublicKey, error) {
+	b, err := os.ReadFile(path) //nolint:gosec // the release engineer names it
+	if err != nil {
+		return nil, err
+	}
+	k, err := hex.DecodeString(string(trimSpace(b)))
+	if err != nil || len(k) != ed25519.PublicKeySize {
+		return nil, errors.New("the public key file does not hold a key of 64 hex digits")
+	}
+	return k, nil
+}
+
+// pubkey writes the public key of a key in Vault, in the form the hosts read.
+func pubkey(args []string, stdout io.Writer) error {
+	var vkey, pub string
+	if err := flags("pubkey", args, func(f *flag.FlagSet) {
+		f.StringVar(&vkey, "vault-key", "", "the key in Vault, MOUNT/KEY")
+		f.StringVar(&pub, "pub", "", "the public key file to make")
+	}); err != nil || vkey == "" || pub == "" {
+		return errors.New("pubkey needs -vault-key and -pub")
+	}
+	k, err := vaultPublic(vkey)
+	if err != nil {
+		return err
+	}
+	if err := writeNew(pub, []byte(hex.EncodeToString(k)+"\n"), 0o644); err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintln(stdout, "public key written; its short name is", upgrade.KeyID(k))
 	return nil
 }
 
