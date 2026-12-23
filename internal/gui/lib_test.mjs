@@ -1800,6 +1800,18 @@ test('the note of a freeze says why, and what a change risks once it is lifted',
   assert.match(b.text, /alice.*lost/);
 });
 
+// The page Account gives its form in a list within a list: one level less, and the first login shows "[object HTMLFormElement]" where the password is to be changed.
+test('an element takes its children from lists within lists', async () => {
+  class Node { constructor(text) { this.text = text; this.kids = []; } append(k) { this.kids.push(k); } }
+  const before = { Node: globalThis.Node, document: globalThis.document };
+  Object.assign(globalThis, { Node, document: { createElement: tag => new Node(tag), createTextNode: text => new Node(text) } });
+  try {
+    const { h } = await import('./assets/ui/dom.js');
+    const form = h('form');
+    assert.deepEqual(h('main', null, ['a', null, [h('h2', null, 'Password'), form, [false]]]).kids.map(k => k.text), ['a', 'h2', 'form']);
+  } finally { Object.assign(globalThis, before); }
+});
+
 test('the operator is told before and after the accounts of a node are replaced by those of its pair', () => {
   const now = Date.parse('2026-12-23T12:00:00Z');
   const at = '2026-12-22T12:00:00Z';
