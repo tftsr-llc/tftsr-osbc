@@ -175,6 +175,7 @@ func TestTheFormsProgramsWriteKeysAndPasswordsIn(t *testing.T) {
 		"password: Hunter2, and rest":                                            "password: [removed], and rest",
 		"password=abc,Hunter2Hunter2 x":                                          "password=[removed] x",
 		"password=abc;Hunter2,user=bob":                                          "password=[removed],user=bob",
+		"X-Vault-Token: hvs." + s:                                                "X-Vault-Token: [removed]",
 		"secret_id: 0f0e0d0c-aaaa-bbbb":                                          "secret_id: [removed]",
 		"x --admin-password Hunter2 --bind-token Hunter3 y":                      "x --admin-password [removed] --bind-token [removed] y",
 		"snmp community public1 x":                                               "snmp community [removed] x",
@@ -225,6 +226,9 @@ func TestWhatIsSecretInAFile(t *testing.T) {
 	}
 	k.AddAddress("https://user@hooks.example.org/x/services/Zq9planted?room=Zq8planted")
 	k.AddFile([]byte("db_password = abcd,Zq7planted\n"), false)
+	if got, _ := scrubbed(t, &k, "password=abcd,Zq7plantedMore x"); strings.Contains(got, "More") {
+		t.Errorf("the rest of a longer value stays: %q", got)
+	}
 	if got, _ := scrubbed(t, &k, "404 for /x/services/Zq9planted, room Zq8planted, Zq9planted, services, abcd,Zq7planted"); got != "404 for [removed], room [removed], [removed], services, [removed]" {
 		t.Errorf("%q", got)
 	}

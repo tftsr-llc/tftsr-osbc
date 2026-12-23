@@ -493,7 +493,7 @@ func (s *Scrubber) byName(l []byte) []byte {
 	from := 0
 	for _, m := range at {
 		v := l[m[6]:m[7]]
-		if m[6] < from || notSecretName(l[m[2]:m[3]]) || plainValue(unquote(v)) {
+		if m[6] < from || string(bytes.TrimPrefix(l[m[6]:valueEnd(l, m)], []byte("["))) == Removed[1:] || notSecretName(l[m[2]:m[3]]) || plainValue(unquote(v)) {
 			continue
 		}
 		out = append(out, l[from:m[6]]...)
