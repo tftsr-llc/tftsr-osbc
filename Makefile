@@ -120,13 +120,14 @@ bom:
 
 # Everything that must be true before a release (one target: a second `release-check:` line replaces the first one's commands):
 # no draft, placeholder or internal address left in the legal documents; internal/license/vendor.pub is not the development key (run it in the
-# release pipeline, after the production key is in place); and the binary built with this version and release date says so (the linker
+# release pipeline, after the production key is in place); internal/support/support.pub is not the test key; and the binary built with this version and release date says so (the linker
 # ignores a -X it cannot place, so the built binary is asked). Usage: make release-check VERSION=1.2.3 RELEASE_DATE=2026-12-01
 BUILDINFO := github.com/tftsr-llc/tftsr-osbc/internal/buildinfo
 release-check:
 	@test -n "$(VERSION)" -a -n "$(RELEASE_DATE)" || { echo "usage: make release-check VERSION=X.Y.Z RELEASE_DATE=YYYY-MM-DD" >&2; exit 2; }
 	OSBC_RELEASE=1 go test -count=1 ./internal/hygiene
 	go test -count=1 -tags release -run TestReleaseBuildsDoNotTrustTheDevelopmentKey ./internal/license
+	go test -count=1 -tags release -run TestReleaseBuildsDoNotSealForTheTestKey ./internal/support
 	built=$$(go run -ldflags "-X $(BUILDINFO).Version=$(VERSION) -X $(BUILDINFO).ReleaseDate=$(RELEASE_DATE)" ./cmd/osbc-api version) \
 		&& echo "$$built" | grep -qxF "osbc-api $(VERSION)" && echo "$$built" | grep -qxF "released: $(RELEASE_DATE)" \
 		|| { echo "the built osbc-api does not carry version $(VERSION) released $(RELEASE_DATE)" >&2; exit 1; }
