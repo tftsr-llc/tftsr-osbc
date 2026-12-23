@@ -1,4 +1,4 @@
-# Installed as /usr/lib/systemd/system/osbc-support-clean.service: deletes a support bundle whose 24 hours are over (docs/SUPPORT-BUNDLE.md). Started by
+# Installed as /usr/lib/systemd/system/osbc-support-clean.service: deletes a support bundle whose 24 hours are over, and what a crash left (docs/SUPPORT-BUNDLE.md). Started by
 # osbc-support-clean.timer; never enabled by itself.
 [Unit]
 Description=OSBC support bundle: delete it when its time is over
@@ -13,7 +13,9 @@ LimitCORE=0
 CapabilityBoundingSet=
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=/var/lib/osbc-support
+# the spool is of the group osbc: no capability is needed to delete in it what a crash left
+SupplementaryGroups=osbc
+ReadWritePaths=/var/spool/osbc-support /var/lib/osbc-support
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes

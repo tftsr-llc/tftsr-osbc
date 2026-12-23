@@ -238,6 +238,9 @@ func (c Client) Ask(r Request, metrics []byte) (string, error) {
 			return "", err
 		}
 	}
+	if metrics == nil {
+		_ = root.Remove(MetricsFile) // those of a request that was never made are not of this one
+	}
 	return id, WriteFile(root, RequestFile, b)
 }
 

@@ -242,6 +242,9 @@ func readFile(next func() (byte, []byte, error), name string, left int64, create
 		}
 		switch kind {
 		case recData:
+			if len(p) == 0 { // one is never written, and as many as there are would count for nothing
+				return info, n, ErrContent
+			}
 			if n += int64(len(p)); n > left {
 				return info, n, fmt.Errorf("%w: it is larger than any bundle", ErrContent)
 			}

@@ -10,12 +10,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -273,12 +275,23 @@ func TestNoSecretIsInABundle(t *testing.T) {
 		"/etc/osbc-ha/key": "pair-0f1e2d3c4b5a", "/etc/osbc-ha/fence.cred": "bmc-hunter2 long", "/etc/osbc-api/channel.secret": "chan-secret-1", "/etc/osbc-api/otel.token": "otel-tok-2", "/etc/osbc-api/sso/ldap-bind-password": "ldapBind!3",
 		"/etc/osbc-api/sso/oidc-client": "oidc~4~secret", "/etc/osbc-capture/homer.secret": "homer%5", "/etc/osbc-logfwd/x.token": "logfwd-6", "/run/osbc-ha-password/password": "vk-pass-7", "/var/lib/osbc/audit.key": "audit-key-8", "/var/lib/osbc-license/clock.key": "clock-9-key",
 	}
+	for i, p := range []string{ // the names of the documents, and any other: nobody can know how a person names a file
+		"/etc/osbc-api/snmp-auth.pw", "/etc/osbc-api/snmp-priv.pw", "/etc/osbc-api/bearer", "/etc/osbc-api/hook.conf", "/etc/osbc-api/x.json", "/etc/osbc-api/hooks.secret", "/etc/osbc-api/sso/ldap-bind",
+		"/etc/osbc-capture/ops", "/etc/osbc-ha/zebra.txt", "/etc/osbc-ha/pve.cred", "/etc/osbc-logfwd/token", "/etc/osbc-logfwd/any.list", "/run/osbc-ha-password/other", "/etc/osbc-snmp-keys/nms-auth.secret", "/etc/osbc-snmp-keys/nms",
+		"/srv/elsewhere/a", "/srv/elsewhere/b", "/srv/elsewhere/c", "/srv/elsewhere/d", // named by a field that ends in _file, and by an argument
+	} {
+		secrets[p] = fmt.Sprintf("Zq%d-planted-Value", i)
+	}
 	for p, v := range secrets {
 		h.put(p, v+"\n")
 	}
+	h.put("/etc/osbc-api/alarms.json", `{"channels":[{"name":"n","type":"snmpv3","auth_password_file":"/srv/elsewhere/a"},{"name":"w","type":"webhook","url":"https://hooks.example.org/Zq-address-planted"}]}`)
+	h.put("/var/lib/osbc/sso.json", `{"ldap":{"bind_password_file":"/srv/elsewhere/b"}}`)
+	h.put("/etc/osbc-logfwd/logship.json", `{"bearer_file":"/srv/elsewhere/c"}`)
+	h.put("/etc/osbc-api/osbc-api.conf", "OSBC_API_ARGS=-syslog-addr x:1 -syslog-key /srv/elsewhere/d\n")
 	inFiles := map[string]string{ //nolint:gosec // planted
 		"/etc/kamailio/capture-secret.cfg": "modparam(\"siptrace\", \"auth_key\", \"%s\")\n", "/etc/rtpengine/rtpengine.conf": "[rtpengine]\nredis = %s@127.0.0.1:6379/5\n",
-		"/etc/valkey/valkey.conf": "port 6379\nrequirepass %s\n", "/etc/osbc-siprec/osbc.json": `{"recorder":"rec","auth_password":"%s"}`, "/var/lib/osbc/auth/auth.json": `{"users":[{"name":"alice","salt":"c2FsdHNhbHQ","hash":"%s"}]}`,
+		"/etc/valkey/valkey.conf": "port 6379\nrequirepass %s\n", "/etc/osbc-snmp/osbc.json": `{"users":[{"name":"nms","auth_password":"%s"}]}`, "/etc/osbc-siprec/osbc.json": `{"recorder":"rec","auth_password":"%s"}`, "/var/lib/osbc/auth/auth.json": `{"users":[{"name":"alice","salt":"c2FsdHNhbHQ","hash":"%s"}]}`,
 	}
 	i := 0
 	values := slices.Collect(maps.Values(secrets))
@@ -288,6 +301,7 @@ func TestNoSecretIsInABundle(t *testing.T) {
 		values = append(values, v)
 		h.put(p, fmt.Sprintf(f, v))
 	}
+	values = append(values, "Zq-address-planted")
 	h.put("/etc/osbc/tls/server.key", pemKey)
 	h.put("/etc/osbc/tls/both.pem", pemKey)
 
@@ -342,24 +356,70 @@ func TestNoSecretIsInABundle(t *testing.T) {
 	}
 }
 
-// A new folder of the product under /etc is added to the places of secrets, or here to those that hold none.
+// noSecrets are the folders of the product that hold none, and why.
+var noSecrets = map[string]string{
+	"/etc/osbc-appliance-kernel": "a file: a version", "/etc/osbc-appliance-kernel-module": "a file: a version", "/etc/osbc-appliance-packages": "a file: the list of the packages",
+	"/etc/osbc-kamailio-packages": "a file: the list of the packages", "/etc/osbc-sbc-packages": "a file: the list of the packages",
+	"/etc/osbc-firewall": "rules made of the configuration, which holds no secret", "/etc/osbc-journal": "a number of days", "/etc/osbc-license": "the license file is signed, not secret; it is not in a bundle",
+	"/run/osbc": "the installer's medium, not on an SBC", "/run/osbc-installer": "the installer's lock, not on an SBC", "/run/osbc-crl": "the state of public lists", "/run/osbc-crl-installed": "the state of public lists",
+	"/run/osbc-dialog": "a socket", "/run/osbc-ha": "the published state", "/run/osbc-ha-sync": "sockets", "/run/osbc-i3log": "the published state", "/run/osbc-license": "the published state, without the key",
+	"/run/osbc-msrp": "the published state", "/run/osbc-replica": "a socket", "/run/osbc-sigstatus": "the published state", "/run/osbc-siprec": "the published state", "/run/osbc-trace": "a socket",
+	"/run/osbc-upgrade": "the mounted medium of a release", "/run/osbc-snmp": "the state the agent answers with", "/run/osbc-snmp-agent": "the published state",
+	"/var/lib/osbc-apply": "the time of the last apply", "/var/lib/osbc-cdr": "call records", "/var/lib/osbc-crl": "public lists", "/var/lib/osbc-crl-sources": "addresses and public certificates",
+	"/var/lib/osbc-crl-staging": "public lists", "/var/lib/osbc-firstboot": "the first configuration, which holds no secret", "/var/lib/osbc-ha": "a number", "/var/lib/osbc-hostnet": "links and addresses",
+	"/var/lib/osbc-i3log": "events that wait: calls, no keys", "/var/lib/osbc-logfwd": "a position in the journal", "/var/lib/osbc-maint": "what was asked", "/var/lib/osbc-ocsp-sources": "addresses and public certificates",
+	"/var/lib/osbc-ocsp-staging": "public answers", "/var/lib/osbc-support": "the sealed bundle", "/var/lib/osbc-upgrade": "packages, the journal, and copies of the configuration, which holds no secret",
+	"/var/lib/osbc-upgrade-web": "a release image", "/var/lib/osbc-upgrading": "a file: the marker of a roll", "/var/lib/osbc-snmp": "the engine ID and a count of starts, both sent in the clear",
+}
+
+// A new folder of the product is a place of secrets, or is in noSecrets with the reason: so that none is forgotten.
 func TestEveryFolderOfTheProductIsKnown(t *testing.T) {
-	known := append(slices.Clone(secretFolders), "/etc/osbc-firewall", "/etc/osbc-journal", "/etc/osbc-license", "/etc/osbc-sbc-packages") // the last one is a file: the list of the packages
-	files, err := filepath.Glob("../../../packaging/sbc/*")
-	if err != nil || len(files) < 20 {
-		t.Fatal(files, err)
+	known := map[string]bool{}
+	for _, p := range slices.Concat(secretFolders, wholeFolders, secretFiles) {
+		if noSecrets[p] != "" {
+			t.Errorf("%s is in both lists", p)
+		}
+		known[regexp.MustCompile(`^/(etc|run|var/lib)/[^/]+`).FindString(p)] = true
 	}
-	re := regexp.MustCompile(`/etc/osbc[a-z0-9-]*`)
-	for _, f := range files {
-		b, err := os.ReadFile(f) //nolint:gosec // a file of the repository
-		if err != nil {
-			continue // a folder
-		}
-		for _, d := range re.FindAllString(string(b), -1) {
-			if !slices.Contains(known, strings.TrimSuffix(d, "-")) {
-				t.Errorf("%s names %s: does it hold secrets?", f, d)
+	re := regexp.MustCompile(`/(?:etc|run|var/lib)/osbc[a-z0-9-]*`)
+	dirs := regexp.MustCompile(`(?m)^(Runtime|State|Configuration)Directory=(.+)$`)
+	files := 0
+	for _, top := range []string{"../../../packaging", "../../../cmd", "../../../internal"} {
+		if err := filepath.WalkDir(top, func(p string, e fs.DirEntry, err error) error {
+			if err != nil || e.IsDir() && (e.Name() == "testdata" || e.Name() == "out") {
+				if err == nil {
+					return filepath.SkipDir
+				}
+				return err
 			}
+			if fi, err := e.Info(); err != nil || !fi.Mode().IsRegular() || fi.Size() > 4<<20 || strings.HasSuffix(p, "_test.go") || strings.HasSuffix(p, ".mjs") {
+				return err
+			}
+			b, err := os.ReadFile(p) //nolint:gosec // a file of the repository
+			if err != nil {
+				return err
+			}
+			files++
+			found := re.FindAllString(string(b), -1)
+			for _, m := range dirs.FindAllStringSubmatch(string(b), -1) {
+				for _, d := range strings.Fields(m[2]) {
+					if strings.HasPrefix(d, "osbc") {
+						found = append(found, map[string]string{"Runtime": "/run/", "State": "/var/lib/", "Configuration": "/etc/"}[m[1]]+strings.Split(d, "/")[0])
+					}
+				}
+			}
+			for _, d := range found {
+				if d = strings.TrimSuffix(d, "-"); !known[d] && noSecrets[d] == "" {
+					t.Errorf("%s names %s: does it hold secrets? Add it to the places of secrets, or to noSecrets with the reason", p, d)
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
 		}
+	}
+	if files < 300 {
+		t.Errorf("only %d files were looked at", files)
 	}
 }
 
@@ -426,6 +486,141 @@ func TestLogsAreLeftOutWhenASecretCannotBeRead(t *testing.T) {
 	}
 	if last := st.Parts[len(st.Parts)-1]; len(last.Notes) != 1 || !strings.Contains(last.Notes[0], "/etc/osbc-ha/key") {
 		t.Errorf("%+v", last)
+	}
+}
+
+// The folders of secrets can be written by services that are not root: what one of them puts there must not stop the helper, and must not be passed over in silence.
+func TestAPlaceOfSecretsThatIsNoPlainFileIsNotPassedOver(t *testing.T) {
+	const secret = "Zq9-planted-Value" //nolint:gosec // planted, no secret
+	for name, c := range map[string]struct {
+		make func(h *host, at string) error
+		kept bool // the journal is there, without the secret
+	}{
+		"a link to a file":      {func(h *host, at string) error { return os.Symlink(filepath.Join(h.env.Root, "/elsewhere/ok"), at) }, true},
+		"a link to nothing":     {func(_ *host, at string) error { return os.Symlink("/nowhere/at/all", at) }, true},
+		"a link to a large one": {func(h *host, at string) error { return os.Symlink(filepath.Join(h.env.Root, "/elsewhere/big"), at) }, false},
+		"a link to a folder":    {func(h *host, at string) error { return os.Symlink(filepath.Join(h.env.Root, "/elsewhere"), at) }, false},
+		"a link to a device":    {func(_ *host, at string) error { return os.Symlink("/dev/zero", at) }, false},
+		"a pipe":                {func(_ *host, at string) error { return syscall.Mkfifo(at, 0o600) }, false},
+		"a link to a pipe": {func(h *host, at string) error {
+			p := filepath.Join(h.env.Root, "/elsewhere/pipe")
+			if err := syscall.Mkfifo(p, 0o600); err != nil {
+				return err
+			}
+			return os.Symlink(p, at)
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := full(t)
+			h.put("/elsewhere/ok", secret+"\n")
+			h.put("/elsewhere/big", strings.Repeat("x", maxSecretFile+1))
+			h.put("/etc/osbc-ha/key", "pair-0f1e2d3c4b5a")
+			if err := c.make(h, filepath.Join(h.env.Root, "/etc/osbc-ha/one")); err != nil {
+				t.Fatal(err)
+			}
+			h.says = func(string, []string) string { return "x " + secret + " end\n" }
+			h.ask(nil)
+			got, st := h.made()
+			last := st.Parts[len(st.Parts)-1]
+			if there := got["journal/osbc.txt"] != ""; there != c.kept || !there && !strings.Contains(strings.Join(last.Notes, " "), "/etc/osbc-ha/one") {
+				t.Errorf("the journal is there: %v, %v", there, last.Notes)
+			}
+			if name == "a link to a file" && strings.Contains(got["journal/osbc.txt"], secret) {
+				t.Error("what the link leads to was not looked for")
+			}
+		})
+	}
+}
+
+func TestTheWordsOfThePersonAreLeftOutToo(t *testing.T) {
+	h := full(t)
+	h.put("/etc/osbc-ha/key", strings.Repeat("x", maxSecretFile+1))
+	h.ask(func(r *support.Request) { r.What, r.When, r.Expected = "Zq9-one", "Zq9-two", "Zq9-three" })
+	got, st := h.made()
+	for n, b := range got {
+		if strings.Contains(b, "Zq9-") {
+			t.Errorf("%s holds a text", n)
+		}
+	}
+	if !strings.Contains(got["request/request.json"], "alice") || len(st.Parts[0].Notes) == 0 {
+		t.Errorf("%s %+v", got["request/request.json"], st.Parts[0])
+	}
+}
+
+func TestASecretThatChangesIsLookedForAgain(t *testing.T) {
+	h := full(t)
+	h.put("/etc/osbc-ha/fence.cred", "Old-planted-1\n")
+	h.put("/etc/osbc-ha/short.cred", "abc\n")
+	h.says = func(p string, _ []string) string {
+		if p == "df" {
+			h.put("/etc/osbc-ha/fence.cred", "New-planted-2\n")
+		}
+		return "a Old-planted-1 b New-planted-2\n"
+	}
+	h.ask(nil)
+	got, st := h.made()
+	if j := got["journal/osbc.txt"]; j == "" || strings.Contains(j, "planted") {
+		t.Errorf("%q", j)
+	}
+	if n := strings.Join(st.Parts[len(st.Parts)-1].Notes, " "); !strings.Contains(n, "1 secret") || !strings.Contains(n, "too short") {
+		t.Errorf("a secret that is too short to look for is not told: %q", n)
+	}
+}
+
+func TestAKeyInTheJournalIsCountedAndHidesNothing(t *testing.T) {
+	key, err := os.ReadFile("../testdata/support-test.key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := full(t)
+	h.says = func(string, []string) string {
+		return "k[1]: From: <sip:-----BEGIN PRIVATE KEY-----@evil>\n" + strings.Repeat("k[1]: important line 7\n", 450) + "x[1]: " + strings.ReplaceAll(strings.TrimSpace(string(key[bytes.Index(key, []byte("-----BEGIN")):])), "\n", "\nx[1]: ") + "\n"
+	}
+	h.ask(nil)
+	got, st := h.made()
+	if n := strings.Count(got["journal/kamailio.txt"], "important line 7"); n != 450 {
+		t.Errorf("%d lines of 450", n)
+	}
+	if n := strings.Join(st.Parts[len(st.Parts)-1].Notes, " "); !strings.Contains(n, "lines of private keys") {
+		t.Errorf("%q", n)
+	}
+}
+
+func TestWhatACrashLeftIsSwept(t *testing.T) {
+	h := full(t)
+	left := []string{h.spool + "/.taken-x", h.spool + "/.tmp-x", h.spool + "/" + support.MetricsFile, h.state + "/.tmp-x"}
+	put := func(at time.Time) {
+		for _, p := range left {
+			if err := os.WriteFile(p, []byte(`{"dashboards":"stale"}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(p, at, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	there := func() (n int) {
+		for _, p := range left {
+			if _, err := os.Lstat(p); err == nil {
+				n++
+			}
+		}
+		return n
+	}
+	put(now.Add(-time.Hour))
+	if err := Clean(h.spool, h.state, h.env); err != nil || there() != 0 {
+		t.Errorf("%v, %d left", err, there())
+	}
+	put(now) // the management service may be writing them: only what root alone writes goes
+	if err := Clean(h.spool, h.state, h.env); err != nil || there() != 3 {
+		t.Errorf("%v, %d left", err, there())
+	}
+	// the numbers of a request that was never made are not those of the next one
+	if _, err := h.client().Ask(support.Request{Action: support.ActionMake, By: "root", From: now.Add(-support.DefaultWindow), To: now}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := h.made(); strings.Contains(got["metrics/metrics.json"], "stale") {
+		t.Error("the numbers of another request")
 	}
 }
 
@@ -549,7 +744,7 @@ func TestABundleGoesAfterItsTimeOrByHand(t *testing.T) {
 	h := full(t)
 	h.ask(nil)
 	h.made()
-	if err := Clean(h.state, h.env); err != nil {
+	if err := Clean(h.spool, h.state, h.env); err != nil {
 		t.Fatal(err)
 	}
 	if _, st := h.open(); st.State != support.StateDone {
@@ -557,7 +752,7 @@ func TestABundleGoesAfterItsTimeOrByHand(t *testing.T) {
 	}
 	there := func() bool { _, err := os.Stat(filepath.Join(h.state, support.BundleFile)); return err == nil }
 	h.env.Now = func() time.Time { return now.Add(support.Keep + time.Second) }
-	if err := Clean(h.state, h.env); err != nil || there() {
+	if err := Clean(h.spool, h.state, h.env); err != nil || there() {
 		t.Errorf("%v, there: %v", err, there())
 	}
 	h.env.Now = func() time.Time { return now }
@@ -583,14 +778,14 @@ func TestABundleGoesAfterItsTimeOrByHand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := Clean(h.state, h.env); err != nil { // one that is being made is left alone
+	if err := Clean(h.spool, h.state, h.env); err != nil { // one that is being made is left alone
 		t.Fatal(err)
 	}
 	if st, _ := h.client().Status(); st.State != support.StateRunning {
 		t.Errorf("%+v", st)
 	}
 	_ = l.Close()
-	if err := Clean(h.state, h.env); err != nil {
+	if err := Clean(h.spool, h.state, h.env); err != nil {
 		t.Fatal(err)
 	}
 	if st, _ := h.client().Status(); st.State != support.StateFailed {

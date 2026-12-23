@@ -131,7 +131,8 @@ func Handle(ctx context.Context, spool, state string, env Env) error {
 		return err
 	}
 	defer func() { _ = out.Close() }()
-	_ = out.Remove(tmpBundle)
+	sweep(out, time.Time{})
+	sweep(in, env.Now().Add(-leftover))
 	_ = out.Remove(support.BundleFile) // one at a time: a new one takes the place of the old one
 	if req.Action == support.ActionDelete {
 		env.Logf("%s deleted the support bundle", req.By)
@@ -208,8 +209,31 @@ func build(ctx context.Context, out *os.Root, state string, req support.Request,
 	return writeStatus(out, st)
 }
 
-// Clean deletes a bundle whose time is over, and says of one that was not finished (a restart, a loss of power) that it failed.
-func Clean(state string, env Env) error {
+// leftover is how old a file in the spool is that nobody writes any more.
+const leftover = 10 * time.Minute
+
+// sweep deletes what a crash left in a folder: the files that were being written or taken, and the numbers of the charts with no request. In the folder that the
+// management service writes too, only what is older than before.
+func sweep(root *os.Root, before time.Time) {
+	d, err := root.Open(".")
+	if err != nil {
+		return
+	}
+	defer func() { _ = d.Close() }()
+	ents, _ := d.ReadDir(-1)
+	for _, e := range ents {
+		n := e.Name()
+		if !strings.HasPrefix(n, ".tmp-") && !strings.HasPrefix(n, ".taken-") && n != support.MetricsFile {
+			continue
+		}
+		if fi, err := root.Lstat(n); err == nil && fi.Mode().IsRegular() && (before.IsZero() || fi.ModTime().Before(before)) {
+			_ = root.Remove(n)
+		}
+	}
+}
+
+// Clean deletes a bundle whose time is over and what a crash left, and says of one that was not finished (a restart, a loss of power) that it failed.
+func Clean(spool, state string, env Env) error {
 	l, err := lock(state)
 	if errors.Is(err, support.ErrBusy) {
 		return nil // one is being made
@@ -223,7 +247,11 @@ func Clean(state string, env Env) error {
 		return err
 	}
 	defer func() { _ = out.Close() }()
-	_ = out.Remove(tmpBundle)
+	sweep(out, time.Time{})
+	if in, err := os.OpenRoot(spool); err == nil {
+		sweep(in, env.Now().Add(-leftover))
+		_ = in.Close()
+	}
 	st, err := support.ReadStatus(state)
 	switch {
 	case err == nil && st.State == support.StateRunning:
@@ -301,6 +329,9 @@ func (r *run) all() error {
 		r.reports = append(r.reports, support.PartReport{ID: p.ID})
 		r.cur, r.left = &r.reports[len(r.reports)-1], p.MaxBytes
 		r.progress(p.ID)
+		if p.ID == "journal" { // the last part and the one that tells most: a secret can have been changed since the beginning
+			r.readSecrets()
+		}
 		switch {
 		case r.stopped():
 			r.note("left out: %s", r.over)
@@ -309,6 +340,9 @@ func (r *run) all() error {
 		default:
 			collectors[p.ID](r)
 		}
+	}
+	if len(r.unread) > 0 {
+		r.withoutTexts()
 	}
 	host, _ := r.read("/proc/sys/kernel/hostname", 1<<10)
 	c := contents{Product: r.Version, Host: strings.TrimSpace(string(host)), Made: r.Now().UTC(), Request: r.req, Parts: r.reports, NeverIn: support.NeverIn(), Secrets: r.known.Len(), TooShort: r.known.Short}
@@ -409,6 +443,9 @@ func (r *run) file(name string, max int64, fill func(w io.Writer) error) (n int)
 		}
 		r.note("%s: not whole: %v", name, err)
 	}
+	if s.KeyLines > 0 {
+		r.note("%s: %d lines of private keys were left out", name, s.KeyLines)
+	}
 	if s.Long > 0 {
 		r.note("%s: %d lines were too long and were cut", name, s.Long)
 	}
@@ -497,6 +534,23 @@ func (r *run) read(p string, max int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	return readAll(f, max)
+}
+
+// readThrough is read for a file that may be a link: a program reads its secret through it.
+func (r *run) readThrough(p string, max int64) ([]byte, error) {
+	f, err := os.OpenFile(r.path(p), os.O_RDONLY|syscall.O_NONBLOCK, 0) //nolint:gosec // its content is only looked for, and never given
+	if err != nil {
+		return nil, err
+	}
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, errors.New("not a plain file")
+	}
+	return readAll(f, max)
+}
+
+func readAll(f *os.File, max int64) ([]byte, error) {
 	defer func() { _ = f.Close() }()
 	b, err := io.ReadAll(io.LimitReader(f, max+1))
 	if err == nil && int64(len(b)) > max {

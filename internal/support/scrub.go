@@ -27,7 +27,7 @@ const Removed = "[removed]"
 const (
 	minSecret = 4         // a shorter one cannot be looked for: it would be found everywhere
 	maxLine   = 256 << 10 // a longer line is cut
-	maxKeyGap = 400       // the most lines that are cut after the beginning of a private key whose end does not come
+	maxKeyGap = 400       // in how many lines after the beginning of a private key its text is looked for, when its end does not come
 )
 
 // Secrets are the values that are looked for.
@@ -43,19 +43,21 @@ type Secrets struct {
 func (s *Secrets) Len() int { return s.n }
 
 // Add adds a value and the forms it can be written in.
-func (s *Secrets) Add(v []byte) {
-	v = bytes.TrimSpace(v)
+func (s *Secrets) Add(v []byte) { s.add(bytes.TrimSpace(v)) }
+
+func (s *Secrets) add(v []byte) {
 	if len(v) == 0 {
-		return
-	}
-	if len(v) < minSecret {
-		s.Short++
 		return
 	}
 	if s.seen == nil {
 		s.seen, s.by4 = map[string]bool{}, map[[4]byte][][]byte{}
 	}
 	if s.seen[string(v)] {
+		return
+	}
+	if len(v) < minSecret {
+		s.seen[string(v)] = true
+		s.Short++
 		return
 	}
 	s.n++
@@ -103,18 +105,16 @@ func (s *Secrets) AddFile(b []byte, whole bool) {
 	if whole && !bytes.Contains(b, []byte("-----BEGIN")) {
 		if !utf8.Valid(b) || bytes.IndexByte(b, 0) >= 0 {
 			s.Add(b)
+			s.add(b) // a key of bytes: white space at its ends is part of it
 			return
 		}
 		for _, l := range bytes.Split(b, []byte("\n")) {
-			if l = bytes.TrimSpace(l); len(l) > 0 && l[0] != '#' {
-				s.Add(l)
-			}
+			s.Add(l)
 		}
-		return
 	}
 	for _, l := range bytes.Split(b, []byte("\n")) {
-		for _, f := range named.FindAllSubmatch(l, -1) {
-			if v := unquote(f[3]); !notSecretName(f[1]) && !plainValue(v) {
+		for _, m := range named.FindAllSubmatchIndex(l, -1) {
+			if v := unquote(l[m[6]:valueEnd(l, m)]); !notSecretName(l[m[2]:m[3]]) && !plainValue(v) {
 				s.Add(v)
 			}
 		}
@@ -122,6 +122,43 @@ func (s *Secrets) AddFile(b []byte, whole bool) {
 			s.Add(f[2])
 		}
 	}
+}
+
+// AddAddress adds what is secret in the address of a webhook: whoever knows its path or its query can write to it.
+func (s *Secrets) AddAddress(address string) {
+	u, err := url.Parse(address)
+	if err != nil {
+		s.Add([]byte(address))
+		return
+	}
+	if p := u.EscapedPath(); len(p) >= 8 {
+		s.Add([]byte(p))
+	}
+	parts := strings.Split(strings.TrimRight(u.Path, "/"), "/")
+	if last := parts[len(parts)-1]; len(last) >= 8 { // the token, in most of them
+		s.Add([]byte(last))
+	}
+	for _, q := range u.Query() {
+		parts = append(parts, q...)
+	}
+	for _, p := range parts {
+		if len(p) >= 8 && random([]byte(p)) {
+			s.Add([]byte(p))
+		}
+	}
+	if pw, ok := u.User.Password(); ok {
+		s.Add([]byte(pw))
+	}
+}
+
+// random says that a word is none of a language: it has a digit or a sign in it, or a capital letter that is not its first.
+func random(v []byte) bool {
+	for i, c := range v {
+		if c >= '0' && c <= '9' || c == '+' || c == '/' || c == '=' || i > 0 && c >= 'A' && c <= 'Z' {
+			return true
+		}
+	}
+	return false
 }
 
 // find is the length of the secret that begins at the start of b (0: none).
@@ -174,37 +211,72 @@ var (
 	keyBegin = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----`)
 	keyEnd   = regexp.MustCompile(`-----END [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----`)
 
+	keyLine = regexp.MustCompile(`^[A-Za-z0-9+/]+={0,2}$`)
+	keyRun  = regexp.MustCompile(`[A-Za-z0-9+/]{40,}={0,2}`)
+
 	secretName = regexp.MustCompile(`(?i)(?:` + secretWords + `)`)
 	named      = regexp.MustCompile(`(?i)([\w.-]*(?:` + secretWords + `)[\w.-]*)(\\?["']?\s*(?:=>|[:=])\s*\[?\s*|["']\s*,\s*)` + valueForm)
 	// what programs write without a sign between the name and the value
-	directive = regexp.MustCompile(`(?i)(\b(?:requirepass|masterauth)\s+|--?(?:password|passwd|token|secret|api-key)[= ]+|\bpassword\s+(?:is|was)\s+|\bredis(?:-[a-z]+)?\s*=\s*)([^\s@]+)`)
+	directive = regexp.MustCompile(`(?i)(\b(?:requirepass|masterauth)\s+|--?(?:[a-z0-9]+-)*(?:password|passwd|passphrase|token|secret|api-key)[= ]+|\bsnmp(?:v[123]c?)?\s+community\s+|\b(?:password|passphrase|secret|token)\s+(?:of|for)(?:\s+[^\s:=]+){1,4}\s*(?::\s+|=\s*)|\bpassword\s+(?:is|was)\s+|\bredis(?:-[a-z]+)?\s*=\s*)([^\s@]+)`)
 
-	// words are what a line must have (in small letters) for the expression to find anything: most lines have none, and expressions are slow
-	patterns = []struct {
-		words []string
-		re    *regexp.Regexp
-		with  string
-	}{
-		{[]string{"inline:"}, regexp.MustCompile(`(?i)(\binline:)[A-Za-z0-9+/=_-]+(?:\|[^\s"\\]*)?`), "${1}" + Removed},                                                                 // SDES
-		{[]string{"k="}, regexp.MustCompile(`(?i)(\bk=(?:base64|clear|uri):)[^\s"\\]+`), "${1}" + Removed},                                                                              // the key line of an SDP
-		{[]string{"key-mgmt"}, regexp.MustCompile(`(?i)(\bkey-mgmt:\s*\S+\s+)[^\s"\\]+`), "${1}" + Removed},                                                                             // MIKEY
-		{[]string{"client_random", "secret"}, regexp.MustCompile(`(\b(?:CLIENT_RANDOM|[A-Z_]+_TRAFFIC_SECRET(?:_\d+)?|EXPORTER_SECRET)\s+[0-9a-fA-F]+\s+)[^\s"\\]+`), "${1}" + Removed}, // a TLS key log
-		{[]string{"key", "salt", "secret"}, regexp.MustCompile(`(?i)(\b(?:master|session|srtcp?|encryption|decryption|dtls)[ _-]*(?:srtp[ _-]*)?(?:key|salt|secret)\b[^A-Za-z0-9+/]{0,12})[A-Za-z0-9+/=]{16,}`), "${1}" + Removed},
-		{[]string{"bearer", "basic", "negotiate"}, regexp.MustCompile(`(?i)(\b(?:bearer|basic|negotiate)\s+)[A-Za-z0-9._~+/=-]{16,}`), "${1}" + Removed},
-		{[]string{"response", "nonce", "rspauth"}, regexp.MustCompile(`(?i)(\b(?:response|cnonce|nextnonce|rspauth)\s*=\s*\\?"?)[A-Za-z0-9+/=._-]{8,}`), "${1}" + Removed}, // a digest: a password can be guessed with it
-		{[]string{"cookie"}, regexp.MustCompile(`(?i)(\b(?:set-)?cookie\\?["']?\s*[:=]\s*)[^\r\n]+`), "${1}" + Removed},
-		{[]string{"s.", "hvb.", "hvr."}, regexp.MustCompile(`\b(?:hv[sbr]|s)\.[A-Za-z0-9_-]{20,}`), Removed},                                 // Vault
-		{[]string{"eyj"}, regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}(?:\.[A-Za-z0-9_-]*)?`), Removed},                     // a JWT
-		{[]string{"gh", "glpat-", "xox", "akia"}, regexp.MustCompile(`\b(?:gh[pousr]_|glpat-|xox[abprs]-|AKIA)[A-Za-z0-9_-]{12,}`), Removed}, // tokens of other services
-		{[]string{"$"}, regexp.MustCompile(`\$(?:argon2[a-z]*|pbkdf2[a-z0-9-]*|scrypt|2[aby]|y|gy|[156])\$[^\s"':\\]+`), Removed},            // the hash of a password
-		{[]string{"://"}, regexp.MustCompile(`(?i)(\b[a-z][a-z0-9+.-]*://[^\s/:@"']*:)[^\s/@"']+@`), "${1}" + Removed + "@"},                 // a password in an address
-		{[]string{"@"}, regexp.MustCompile(`(?i)(\bsips?:[^\s:@<>"';]+:)[^\s@<>"']+@`), "${1}" + Removed + "@"},                              // and in a SIP address
+	patterns = []form{
+		{[]string{"inline"}, regexp.MustCompile(`(?i)(\binline(?::|%3a|\\u003a))([A-Za-z0-9+/=_%-]+(?:\|[^\s"\\]*)?)`), nil},                                                 // SDES
+		{[]string{"k="}, regexp.MustCompile(`(?i)(\bk=(?:base64|clear|uri):)([^\s"\\]+)`), nil},                                                                              // the key line of an SDP
+		{[]string{"key-mgmt"}, regexp.MustCompile(`(?i)(\bkey-mgmt:\s*\S+\s+)([^\s"\\]+)`), nil},                                                                             // MIKEY
+		{[]string{"client_random", "secret"}, regexp.MustCompile(`(\b(?:CLIENT_RANDOM|[A-Z_]+_TRAFFIC_SECRET(?:_\d+)?|EXPORTER_SECRET)\s+[0-9a-fA-F]+\s+)([^\s"\\]+)`), nil}, // a TLS key log
+		// the media relay at its most talkative: "master key: ..., session auth key: ...", also byte by byte
+		{[]string{"key", "salt", "secret"}, regexp.MustCompile(`(?i)(\b(?:master|session|srtcp?|encryption|decryption|dtls)[ _-]*(?:(?:srtp|srtcp|auth|authentication|enc|encryption|cipher)[ _-]*){0,2}(?:key|salt|secret)\b[^A-Za-z0-9+/]{0,12})((?:[0-9a-f]{2}[ :]){7,}[0-9a-f]{2}\b|[A-Za-z0-9+/=]{16,})`), nil},
+		// and "AES_CM_128_HMAC_SHA1_80 key ... salt ..."
+		{[]string{"aes_", "aead_", "f8_128", "null_hmac", "srtp"}, regexp.MustCompile(`(?i)(\b(?:key|salt)\b[^A-Za-z0-9+/]{1,12})([A-Za-z0-9+/=]{16,})`), nil},
+		{[]string{"key"}, regexp.MustCompile(`(?i)(\b(?:auth|api|access|mask|pair|shared|private|pre-shared)[ ]key\s*[:=]\s*"?)([A-Za-z0-9+/=_-]{8,})`), random},
+		{[]string{"authorization"}, regexp.MustCompile(`(?i)(\bauthorization\\?["']?\s*[:=]\s*\\?["']?(?:bearer|basic|negotiate|token)\s+)([A-Za-z0-9._~+/=-]+)`), nil},
+		{[]string{"bearer", "basic", "negotiate"}, regexp.MustCompile(`(?i)(\b(?:bearer|basic|negotiate)\s+)([A-Za-z0-9._~+/=-]{16,})`), nil},
+		{[]string{"bearer", "basic", "negotiate"}, regexp.MustCompile(`(?i)(\b(?:bearer|basic|negotiate)\s+)([A-Za-z0-9._~+/=-]{8,})`), random},
+		{[]string{"response", "nonce", "rspauth"}, regexp.MustCompile(`(?i)(\b(?:response|cnonce|nextnonce|rspauth)\s*=\s*\\?"?)([A-Za-z0-9+/=._-]{8,})`), nil}, // a digest: a password can be guessed with it
+		{[]string{"cookie"}, regexp.MustCompile(`(?i)(\b(?:set-)?cookie\\?["']?\s*[:=]\s*)([^\r\n]+)`), nil},
+		{[]string{"s.", "hvb.", "hvr."}, regexp.MustCompile(`()\b((?:hv[sbr]|s)\.[A-Za-z0-9_-]{20,})`), nil},                                              // Vault
+		{[]string{"eyj"}, regexp.MustCompile(`()\b(eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}(?:\.[A-Za-z0-9_-]*)?)`), nil},                                  // a JWT
+		{[]string{"gh", "glpat-", "xox", "akia", "aiza"}, regexp.MustCompile(`()\b((?:gh[pousr]_|glpat-|xox[abprs]-|AKIA|AIza)[A-Za-z0-9_-]{12,})`), nil}, // tokens of other services
+		{[]string{"$"}, regexp.MustCompile(`()(\$(?:argon2[a-z]*|pbkdf2[a-z0-9-]*|scrypt|2[aby]|y|gy|[156])\$[^\s"':\\]+)`), nil},                         // the hash of a password
+		{[]string{"://"}, regexp.MustCompile(`(?i)(\b[a-z][a-z0-9+.-]*://[^\s/:@"']*:)([^\s/@"']+)@`), nil},                                               // a password in an address
+		// the address of a webhook, and a signature in one: whoever has it can use it
+		{[]string{"://"}, regexp.MustCompile(`(?i)(\bhttps?://[^\s"'<>\\]*?/(?:services|webhooks?|webhookb2|hooks?|workflows|triggers|integrations?|incoming)/)([^\s"'<>\\]{8,})`), nil},
+		{[]string{"/bot"}, regexp.MustCompile(`(?i)(/bot)([0-9]+:[a-z0-9_-]{16,})`), nil},
+		{[]string{"sig", "x-amz-", "x-goog-", "key=", "auth=", "code="}, regexp.MustCompile(`(?i)([?&](?:sig|signature|x-(?:amz|goog)-(?:signature|credential|security-token)|key|auth|code)=)([^\s&"'\\]+)`), nil},
+		{[]string{"@"}, regexp.MustCompile(`(?i)(\bsips?:[^\s:@<>"';]+:)([^\s@<>"']+)@`), nil}, // and in a SIP address
 	}
 )
+
+// form is a way a secret is written: the first group of the expression stays, the second is cut when ok (nil: always) says that it is one. words are what a line must
+// have (in small letters) for the expression to find anything: most lines have none, and expressions are slow.
+type form struct {
+	words []string
+	re    *regexp.Regexp
+	ok    func([]byte) bool
+}
+
+func (f form) cut(l []byte) []byte {
+	var out []byte
+	from := 0
+	for _, m := range f.re.FindAllSubmatchIndex(l, -1) {
+		if v := l[m[4]:m[5]]; bytes.HasPrefix(v, []byte(Removed)) || f.ok != nil && !f.ok(v) {
+			continue
+		}
+		out = append(append(out, l[from:m[4]]...), Removed...)
+		from = m[5]
+	}
+	if from == 0 {
+		return l
+	}
+	return append(out, l[from:]...)
+}
 
 // notSecretName says that a name with such a word in it is of something else: the place of a secret, an id, whether there is one.
 func notSecretName(n []byte) bool {
 	l := strings.ToLower(string(n))
+	if strings.HasSuffix(l, "secret_id") || strings.HasSuffix(l, "secret-id") { // of Vault: a secret whatever its name is
+		return false
+	}
 	for _, s := range []string{"_file", "_files", "_path", "_id", "_endpoint", "_at", "_dir", "_set", "_configured", ".service", ".path"} {
 		if strings.HasSuffix(l, s) {
 			return true
@@ -239,9 +311,11 @@ type Scrubber struct {
 	known *Secrets
 	buf   []byte
 	over  bool // the rest of a line that is too long is dropped
-	inKey int  // how many more lines of a private key are dropped
-	// Cut is how many places were cut, Long how many lines were too long.
-	Cut, Long int
+	// keyLeft is in how many more lines the text of a private key is looked for, inBody whether there was such a line
+	keyLeft int
+	inBody  bool
+	// Cut is how many places were cut, Long how many lines were too long, KeyLines how many were left out because they were the text of a private key.
+	Cut, Long, KeyLines int
 }
 
 // NewScrubber is a scrubber in front of w.
@@ -309,19 +383,26 @@ func (s *Scrubber) line(end bool) error {
 	return err
 }
 
-// keys cuts private keys: the lines from the beginning to the end, whatever stands in front of them in each line, and one that stands in one line. A beginning with
-// no end takes the lines that follow with it, up to a limit.
+// keys cuts private keys: one that stands in one line, and one whose lines follow, whatever stands in front of each. Whoever calls the SBC can write the beginning of
+// a key into a header, so that what follows is dropped only when it is key text and nothing else; the lines of other programs may stand between those of a key.
 func (s *Scrubber) keys(l []byte) (out []byte, drop bool) {
-	if s.inKey > 0 {
+	if s.keyLeft > 0 {
+		s.keyLeft--
+		msg := message(l)
 		e := keyEnd.FindIndex(l)
-		if e == nil {
-			s.inKey--
+		switch {
+		case e != nil:
+			s.keyLeft = 0
+			if loc := keyEnd.FindIndex(msg); loc != nil && loc[0] == 0 && loc[1] == len(msg) {
+				return nil, true
+			}
+			l = append(append(keyRun.ReplaceAll(l[:e[0]:e[0]], []byte(Removed)), Removed...), l[e[1]:]...)
+		case keyText(msg, s.inBody):
+			s.inBody = true
+			s.KeyLines++
 			return nil, true
-		}
-		s.inKey = 0
-		l = l[e[1]:]
-		if len(bytes.TrimSpace(l)) == 0 {
-			return nil, true
+		default:
+			l = keyRun.ReplaceAll(l, []byte(Removed)) // a line of a key behind words of a program
 		}
 	}
 	if !bytes.Contains(l, []byte("PRIVATE KEY")) {
@@ -337,12 +418,25 @@ func (s *Scrubber) keys(l []byte) (out []byte, drop bool) {
 		head := append(bytes.Clone(l[:start]), "[private key removed]"...)
 		e := keyEnd.FindIndex(l[start:])
 		if e == nil {
-			s.inKey = maxKeyGap
+			s.keyLeft, s.inBody = maxKeyGap, false
 			return head, false
 		}
 		from = len(head)
 		l = append(head, l[start+e[1]:]...)
 	}
+}
+
+// message is what a program wrote in a line of the journal, without the time and the name in front of it.
+func message(l []byte) []byte {
+	if i := bytes.LastIndex(l, []byte(": ")); i >= 0 {
+		l = l[i+2:]
+	}
+	return bytes.Trim(l, " \t\r\"'")
+}
+
+// keyText says that a message is a line of a key in PEM: 40 characters or more, or, after such a line, the short last one.
+func keyText(m []byte, after bool) bool {
+	return keyLine.Match(m) && (len(m) >= 40 || after && len(m)%4 == 0 && random(m))
 }
 
 func (s *Scrubber) byForm(l []byte) []byte {
@@ -354,7 +448,7 @@ func (s *Scrubber) byForm(l []byte) []byte {
 		if !has(p.words) {
 			continue
 		}
-		if next := p.re.ReplaceAll(l, []byte(p.with)); !bytes.Equal(next, l) {
+		if next := p.cut(l); !bytes.Equal(next, l) {
 			s.Cut++
 			l = next
 		}
@@ -373,6 +467,23 @@ func (s *Scrubber) byForm(l []byte) []byte {
 	})
 }
 
+var nextName = regexp.MustCompile(`^[,;&]\s*[\w.-]+=`)
+
+// valueEnd is where the value of a match of named ends. One without quotes goes on over a comma or the like (a password can have one), up to a space or the next name.
+func valueEnd(l []byte, m []int) int {
+	end := m[7]
+	if c := l[m[6]]; c == '"' || c == '\'' || c == '\\' || l[m[3]] == '"' || l[m[3]] == '\\' {
+		return end
+	}
+	for end < len(l) && !bytes.ContainsRune([]byte(" \t\r\"'\\"), rune(l[end])) {
+		if nextName.Match(l[end:]) || end+1 == len(l) && l[end] == ',' || end+1 < len(l) && (l[end+1] == ' ' || l[end+1] == '\t') && bytes.IndexByte([]byte(",;&"), l[end]) >= 0 {
+			break
+		}
+		end++
+	}
+	return end
+}
+
 func (s *Scrubber) byName(l []byte) []byte {
 	at := named.FindAllSubmatchIndex(l, -1)
 	if at == nil {
@@ -382,7 +493,7 @@ func (s *Scrubber) byName(l []byte) []byte {
 	from := 0
 	for _, m := range at {
 		v := l[m[6]:m[7]]
-		if notSecretName(l[m[2]:m[3]]) || plainValue(unquote(v)) {
+		if m[6] < from || notSecretName(l[m[2]:m[3]]) || plainValue(unquote(v)) {
 			continue
 		}
 		out = append(out, l[from:m[6]]...)
@@ -396,7 +507,7 @@ func (s *Scrubber) byName(l []byte) []byte {
 		default:
 			out = append(out, Removed...)
 		}
-		from = m[7]
+		from = valueEnd(l, m)
 		s.Cut++
 	}
 	return append(out, l[from:]...)

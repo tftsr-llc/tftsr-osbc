@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"os"
 	"strings"
@@ -63,6 +64,7 @@ func TestWhatIsNoSecretStays(t *testing.T) {
 		`"private_key_file": "/etc/osbc/tls/sbc.key",`, `"credentials_file": "/etc/osbc-ha/fence.cred"`, `"auth_password_file": "/etc/osbc-api/x"`, `Failed password for root from 192.0.2.7 port 22 ssh2`,
 		`"must_change_password": false`, `INVITE sip:+13145551234@192.0.2.1:5060;user=phone SIP/2.0`, `From: "Jane" <sip:+13145551234@example.org>;tag=abc`, `a=rtpmap:0 PCMU/8000`, `a=fingerprint:sha-256 AB:CD`,
 		`osbc-support-clean.service: Deactivated successfully.`, `https://example.org:8443/x`, `caller at 38.6270,-90.1994 +13145551234`, `"key": "ha", "severity": "major"`, `the token, which`, ``,
+		`the private key: cannot be read`, `Basic authentication is off`, `no key for the trunk: refused`, `Failed password for root from 2001:db8::7 port 22`, `srtp: no key for call`, `GET https://example.org/api/v2/write?org=a&bucket=b`,
 	} {
 		if got, sc := scrubbed(t, nil, c+"\n"); got != c+"\n" || sc.Cut != 0 {
 			t.Errorf("%s\n -> %s (%d)", c, got, sc.Cut)
@@ -136,10 +138,55 @@ func TestAPrivateKeyIsCutWhateverStandsAroundIt(t *testing.T) {
 	one := strings.ReplaceAll(key, "\n", `\n`)
 	check("in one line", `{"key": "`+one+`", "x": 1}`)
 	check("two in one line", one+one)
-	// no end: the lines that follow go too, and not for ever
-	got, _ := scrubbed(t, nil, "-----BEGIN PRIVATE KEY-----\n"+strings.Repeat("x\n", maxKeyGap)+"after\n")
-	if !strings.HasSuffix(got, "after\n") || strings.Contains(got, "x\n") {
-		t.Errorf("%q", got)
+	// the lines of other programs stand between those of the key: they stay, and the key goes
+	mixed := "x[1]: " + strings.ReplaceAll(key, "\n", "\ny[2]: an important line 1234\nx[1]: ")
+	check("mixed with others", mixed)
+	if got, sc := scrubbed(t, nil, mixed+"\n"); strings.Count(got, "important line") != len(body) || sc.KeyLines != len(body)-1 {
+		t.Errorf("%d of %d lines, %d dropped", strings.Count(got, "important line"), len(body), sc.KeyLines)
+	}
+}
+
+// Whoever calls the SBC can write the beginning of a key into a header: it must not hide what comes after it.
+func TestTheBeginningOfAKeyDoesNotHideTheLinesAfterIt(t *testing.T) {
+	var in strings.Builder
+	in.WriteString("kamailio[1]: From: <sip:-----BEGIN PRIVATE KEY-----@evil>\n")
+	for i := range 450 {
+		fmt.Fprintf(&in, "kamailio[1]: important line %d\nkamailio[1]: done\nkamailio[1]: From: <sip:-----END PRIVATE KEY-----@evil> call %d\n", i, i)
+	}
+	got, sc := scrubbed(t, nil, in.String())
+	if strings.Count(got, "\n") != 1+3*450 || strings.Count(got, "important line ") != 450 || strings.Count(got, " call ") != 450 || sc.KeyLines != 0 {
+		t.Errorf("%d lines, %d dropped", strings.Count(got, "\n"), sc.KeyLines)
+	}
+}
+
+func TestTheFormsProgramsWriteKeysAndPasswordsIn(t *testing.T) {
+	const s = "Zx9kQ2mW7vT4bN8rL5cY1dF6" //nolint:gosec // planted, no secret
+	const h = "00112233445566778899aabbccddeeff"
+	for in, want := range map[string]string{ //nolint:gosec // planted, no secrets
+		"--- AES_CM_128_HMAC_SHA1_80 key " + s + " salt d6JhsN3fGqVe5XaUo1Ti":    "--- AES_CM_128_HMAC_SHA1_80 key [removed] salt [removed]",
+		"AEAD_AES_256_GCM key: " + h + h:                                         "AEAD_AES_256_GCM key: [removed]",
+		"master key: " + h + ", session auth key: " + h + ", session salt: " + h: "master key: [removed], session auth key: [removed], session salt: [removed]",
+		"session key: 00 11 22 33 44 55 66 77 88 99 end":                         "session key: [removed] end",
+		"a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline%3A" + s + "%3D%3D x":          "a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline%3A[removed] x",
+		"Authorization: Basic Ym9iOnB3 x":                                        "Authorization: Basic [removed] x",
+		"sent Basic Ym9iOnB3MTI= x":                                              "sent Basic [removed] x",
+		"initial password of admin: Hunter2 x":                                   "initial password of admin: [removed] x",
+		"password for the user bob = Hunter2":                                    "password for the user bob = [removed]",
+		"password: Hunter2, and rest":                                            "password: [removed], and rest",
+		"password=abc,Hunter2Hunter2 x":                                          "password=[removed] x",
+		"password=abc;Hunter2,user=bob":                                          "password=[removed],user=bob",
+		"secret_id: 0f0e0d0c-aaaa-bbbb":                                          "secret_id: [removed]",
+		"x --admin-password Hunter2 --bind-token Hunter3 y":                      "x --admin-password [removed] --bind-token [removed] y",
+		"snmp community public1 x":                                               "snmp community [removed] x",
+		"auth key: 5f3a9b8c7d x":                                                 "auth key: [removed] x",
+		`Post "https://hooks.example.org/services/T000/B000/XXXX": EOF`:          `Post "https://hooks.example.org/services/[removed]": EOF`,
+		`Post "https://x.example/webhook/abcdefgh?wait=1": EOF`:                  `Post "https://x.example/webhook/[removed]": EOF`,
+		"https://x.blob/y?a=1&sig=Hunter2%2F&b=2":                                "https://x.blob/y?a=1&sig=[removed]&b=2",
+		"https://api.telegram.org/bot123456:" + s + "/sendMessage":               "https://api.telegram.org/bot[removed]/sendMessage",
+	} {
+		if got, _ := scrubbed(t, nil, in+"\n"); got != want+"\n" {
+			t.Errorf("%s\n -> %s want %s", in, got, want)
+		}
 	}
 }
 
@@ -171,6 +218,16 @@ func TestWhatIsSecretInAFile(t *testing.T) {
 	cert := "-----BEGIN CERTIFICATE-----\nQUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo=\n-----END CERTIFICATE-----\n"
 	var k Secrets
 	k.AddFile([]byte(cert+string(key)), true)
+	raw := []byte{'\n', 1, 2, 3, 0, 200, 201, 202, ' '} // a key of bytes: white space at its ends is part of it
+	k.AddFile(raw, true)
+	if got, _ := scrubbed(t, &k, base64.StdEncoding.EncodeToString(raw)); got != Removed {
+		t.Errorf("%q", got)
+	}
+	k.AddAddress("https://user@hooks.example.org/x/services/Zq9planted?room=Zq8planted")
+	k.AddFile([]byte("db_password = abcd,Zq7planted\n"), false)
+	if got, _ := scrubbed(t, &k, "404 for /x/services/Zq9planted, room Zq8planted, Zq9planted, services, abcd,Zq7planted"); got != "404 for [removed], room [removed], [removed], services, [removed]" {
+		t.Errorf("%q", got)
+	}
 	k.AddFile([]byte("# a comment\nhunter2-of-the-bmc\n"), true)
 	k.AddFile([]byte("listen = 5060\nmodparam(\"siptrace\", \"auth_key\", \"captured-by-homer\")\nredis = 0011223344aabbcc@127.0.0.1:6379/5\nrequirepass valkey-secret-9\nport 6379\n"), false)
 	k.AddFile([]byte(`{"url": "https://collector.example.org/x", "token": "logfwd-token-1", "key_file": "/etc/osbc-logfwd/client.key"}`), false)

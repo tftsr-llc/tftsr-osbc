@@ -4,7 +4,7 @@
 // path unit when a request lies in the spool, and the tool of root and of the console, which works also when the management service does not run.
 //
 //	osbc-support run    [-spool DIR] [-state DIR] -owner USER     carry out the request that waits (the service)
-//	osbc-support clean  [-state DIR]                              delete a bundle whose time is over (the timer)
+//	osbc-support clean  [-spool DIR] [-state DIR]                 delete a bundle whose time is over, and what a crash left (the timer)
 //	osbc-support list                                             what a bundle holds
 //	osbc-support make   [-hours N] [-call-id ID] [-what TEXT] [-when TEXT] [-expected TEXT] [-by NAME]
 //	osbc-support status
@@ -91,7 +91,7 @@ func (t tool) run(args []string) int {
 	case "run":
 		err = t.serve(c, *owner)
 	case "clean":
-		err = collect.Clean(c.State, collect.Env{Now: t.now})
+		err = collect.Clean(c.Spool, c.State, collect.Env{Now: t.now})
 	case "list":
 		t.list()
 	case "make":

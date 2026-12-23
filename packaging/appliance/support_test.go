@@ -21,7 +21,7 @@ func TestTheSupportBundleIsMadeWithTheLowestPriority(t *testing.T) {
 		t.Error("the service must not be enabled: a request starts it")
 	}
 	wantLines(t, "../sbc/osbc-support.path", "PathExists="+support.DefaultSpool+"/"+support.RequestFile, "Unit=osbc-support.service", "WantedBy=multi-user.target")
-	wantLines(t, "../sbc/osbc-support-clean.service", "ExecStart=/usr/sbin/osbc-support clean", "CapabilityBoundingSet=", "PrivateNetwork=yes", "ProtectSystem=strict", "ReadWritePaths=/var/lib/osbc-support")
+	wantLines(t, "../sbc/osbc-support-clean.service", "ExecStart=/usr/sbin/osbc-support clean", "CapabilityBoundingSet=", "PrivateNetwork=yes", "ProtectSystem=strict", "SupplementaryGroups=osbc", "ReadWritePaths=/var/spool/osbc-support /var/lib/osbc-support")
 	wantLines(t, "../sbc/osbc-support-clean.timer", "OnUnitActiveSec=15min", "OnBootSec=2min", "Unit=osbc-support-clean.service")
 }
 

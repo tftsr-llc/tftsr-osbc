@@ -40,7 +40,15 @@ const (
 	smallFile    = 256 << 10
 )
 
-func (r *run) request() { r.value("request.json", r.req) }
+func (r *run) request() {
+	if len(r.unread) > 0 {
+		r.withoutTexts()
+		r.note("your words are left out: a file with secrets could not be read, so that they could not be looked for in them (%s)", strings.Join(r.unread, ", "))
+	}
+	r.value("request.json", r.req)
+}
+
+func (r *run) withoutTexts() { r.req.What, r.req.When, r.req.Expected = "", "", "" }
 
 func (r *run) node() {
 	n := map[string]any{"product": r.Version, "time": r.Now().UTC()}
@@ -419,6 +427,9 @@ func (r *run) journal() {
 		{"kernel.txt", 16 << 20, []string{"_TRANSPORT=kernel"}},
 		{"system.txt", 40 << 20, []string{"--unit=init.scope", "--unit=systemd-*", "--unit=NetworkManager*", "--unit=chronyd*", "--unit=sshd*", "--unit=valkey*", "--unit=nftables*", "--unit=session-*"}},
 	} {
+		if j.name == "osbc.txt" && r.known.Short > 0 {
+			r.note("%d secret values of this SBC are too short to look for (under 4 characters)", r.known.Short)
+		}
 		if n := r.command(j.name, j.max, "journalctl", append(slices.Clone(base), j.what...)...); n >= journalLines {
 			r.note("%s: there are more than %d lines in that time: the older ones are left out. Choose a shorter time", j.name, journalLines)
 		}
