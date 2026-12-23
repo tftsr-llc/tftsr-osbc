@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,6 +17,8 @@ import (
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
+	"github.com/tftsr-llc/tftsr-osbc/internal/i3log/service"
+	"github.com/tftsr-llc/tftsr-osbc/internal/msrp"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 	"github.com/tftsr-llc/tftsr-osbc/internal/siprec"
 	"github.com/tftsr-llc/tftsr-osbc/internal/snmpagent"
@@ -336,5 +339,254 @@ func TestASetUpThatPanicsIsAFailure(t *testing.T) {
 	r.want(t, "the next", time.Hour, 1)
 	if _, said := r.look(time.Hour); said == "" {
 		t.Error("no alarm")
+	}
+}
+
+// Each condition by which the state of a trunk is told, one at a time.
+func TestTheStateOfATrunkNeedsWhatItIsReadFrom(t *testing.T) {
+	addrs := func(up ...bool) map[string]bool {
+		m := map[string]bool{}
+		for i, x := range up {
+			m[fmt.Sprintf("1 sip:%d", i)] = x
+		}
+		return m
+	}
+	two := SNMPTrunk{Name: "a", Addresses: []string{"1 sip:0", "1 sip:1"}}
+	tlsTwo := two
+	tlsTwo.TLS = true
+	onlyTLS := SNMPTrunk{Name: "a", TLS: true}
+	running := sigstatus.Service{Active: true}
+	for what, c := range map[string]struct {
+		trunk SNMPTrunk
+		sig   *sigstatus.Status
+		want  string
+	}{
+		"nothing is known":                      {two, nil, "unknown"},
+		"the service does not run":              {two, &sigstatus.Status{Addresses: addrs(true, true)}, "unknown"},
+		"both up":                               {two, &sigstatus.Status{Kamailio: running, Addresses: addrs(true, true)}, "up"},
+		"one up":                                {two, &sigstatus.Status{Kamailio: running, Addresses: addrs(false, true)}, "partly"},
+		"none up":                               {two, &sigstatus.Status{Kamailio: running, Addresses: addrs(false, false)}, "down"},
+		"one is not listed":                     {two, &sigstatus.Status{Kamailio: running, Addresses: addrs(true)}, "partly"},
+		"none is listed":                        {two, &sigstatus.Status{Kamailio: running}, "unknown"},
+		"another trunk's address":               {two, &sigstatus.Status{Kamailio: running, Addresses: map[string]bool{"2 sip:0": true, "2 sip:1": true}}, "unknown"},
+		"no check, nothing known":               {SNMPTrunk{Name: "a"}, nil, "not_checked"},
+		"TLS, the table was not read":           {onlyTLS, &sigstatus.Status{Kamailio: running, TLSOK: []string{"a|x"}}, "unknown"},
+		"TLS, verified":                         {onlyTLS, &sigstatus.Status{Kamailio: running, TLSKnown: true, TLSOK: []string{"a|x"}}, "up"},
+		"TLS, not verified":                     {onlyTLS, &sigstatus.Status{Kamailio: running, TLSKnown: true, TLSOK: []string{"ab|x"}}, "down"},
+		"TLS and addresses, not verified":       {tlsTwo, &sigstatus.Status{Kamailio: running, TLSKnown: true, Addresses: addrs(true, true)}, "down"},
+		"TLS and addresses, the table not read": {tlsTwo, &sigstatus.Status{Kamailio: running, Addresses: addrs(true, true)}, "up"},
+		"TLS and addresses, verified":           {tlsTwo, &sigstatus.Status{Kamailio: running, TLSKnown: true, TLSOK: []string{"a|x"}, Addresses: addrs(true, true)}, "up"},
+	} {
+		got := (&Server{}).snmpTrunks([]SNMPTrunk{c.trunk}, c.sig, tc0)
+		if len(got) != 1 || got[0].State != c.want {
+			t.Errorf("%s: %+v, want %s", what, got, c.want)
+		}
+		if up := c.want == "up" || c.want == "partly"; c.sig != nil && c.sig.Time.IsZero() && up && !got[0].LastAnswer.IsZero() {
+			t.Errorf("%s: a time that is not known is told", what)
+		}
+	}
+}
+
+// The last answer of a trunk is when it was last found up, never after now, and is forgotten with the trunk.
+func TestTheLastAnswerOfATrunk(t *testing.T) {
+	s := &Server{}
+	tr := []SNMPTrunk{{Name: "a", Addresses: []string{"1 sip:0"}}}
+	look := func(trunks []SNMPTrunk, at time.Time, up bool) time.Time {
+		got := s.snmpTrunks(trunks, &sigstatus.Status{Time: at, Kamailio: sigstatus.Service{Active: true}, Addresses: map[string]bool{"1 sip:0": up}}, tc0)
+		if len(got) == 0 {
+			return time.Time{}
+		}
+		return got[0].LastAnswer
+	}
+	first := tc0.Add(-time.Minute)
+	if got := look(tr, first, true); !got.Equal(first) {
+		t.Error(got)
+	}
+	if got := look(tr, tc0, false); !got.Equal(first) {
+		t.Error("a trunk that is down was heard just now:", got)
+	}
+	look(tr, tc0.Add(time.Hour), true) // the clock was set back: not kept
+	if got := look(tr, tc0, false); !got.IsZero() {
+		t.Error(got)
+	}
+	look(tr, first, true)
+	look(nil, first, true)
+	if got := look(tr, tc0, false); !got.IsZero() {
+		t.Error("a trunk that was away has its old time:", got)
+	}
+}
+
+func TestTheCountOfCallsNeedsItsSource(t *testing.T) {
+	h := newHarnessWith(t, func(d *Deps) { snmpDeps(d.Now())(d) })
+	with := func(change func(*sigstatus.Status)) snmpagent.Snapshot {
+		st, _ := h.srv.deps.Signalling()
+		st.Counters = maps.Clone(st.Counters)
+		change(&st)
+		was := h.srv.deps.Signalling
+		defer func() { h.srv.deps.Signalling = was }()
+		h.srv.deps.Signalling = func() (sigstatus.Status, error) { return st, nil }
+		return h.srv.snmpSnapshot()
+	}
+	if s := with(func(*sigstatus.Status) {}); s.Attempts == nil || s.CallsEarly == nil {
+		t.Fatalf("%+v", s)
+	}
+	if s := with(func(st *sigstatus.Status) { st.CountersOK = false }); s.Attempts != nil || !s.AttemptsSince.IsZero() {
+		t.Errorf("counters that were not read: %+v", s)
+	}
+	if s := with(func(st *sigstatus.Status) { delete(st.Counters, callAttempts) }); s.Attempts != nil {
+		t.Errorf("a counter that is not there: %+v", s)
+	}
+	if s := with(func(st *sigstatus.Status) { st.Dialogs = nil }); s.CallsEarly != nil || s.Calls != nil {
+		t.Errorf("no dialogs: %+v", s)
+	}
+}
+
+func TestTheServicesOfTheNode(t *testing.T) {
+	h := newHarnessWith(t, func(d *Deps) { snmpDeps(d.Now())(d) })
+	state := func(n int, o OverviewResponse) string {
+		for _, s := range h.srv.snmpServices(o) {
+			if s.Number == n {
+				return s.State
+			}
+		}
+		return "absent"
+	}
+	lost := func(l *sigstatus.LostInfo, err error) {
+		h.srv.deps.Signalling = func() (sigstatus.Status, error) { return sigstatus.Status{Lost: l}, err }
+	}
+	for _, c := range []struct {
+		l    *sigstatus.LostInfo
+		err  error
+		want string
+	}{{nil, nil, "absent"}, {&sigstatus.LostInfo{}, nil, "absent"}, {&sigstatus.LostInfo{Up: true}, nil, "absent"}, {&sigstatus.LostInfo{Configured: true, Up: true}, nil, "up"}, {&sigstatus.LostInfo{Configured: true}, nil, "down"}, {&sigstatus.LostInfo{Configured: true, Up: true}, errors.New("old"), "absent"}} {
+		if lost(c.l, c.err); state(snmpagent.ServiceLocation, OverviewResponse{}) != c.want {
+			t.Errorf("%+v %v: want %s", c.l, c.err, c.want)
+		}
+	}
+	var o OverviewResponse
+	o.MediaRelay.State, o.Signalling.State = "not here", "down"
+	if state(snmpagent.ServiceMedia, o) != "absent" || state(snmpagent.ServiceSignalling, o) != "down" {
+		t.Error("the relay or the signalling service")
+	}
+	o.MediaRelay.State = "down"
+	if state(snmpagent.ServiceMedia, o) != "down" {
+		t.Error("the relay")
+	}
+	for n, set := range map[int]func(func() (bool, error)){
+		snmpagent.ServicePair: func(f func() (bool, error)) {
+			h.srv.deps.HA = func() ([]alarm.Condition, bool, error) { a, b := f(); return nil, a, b }
+		},
+		snmpagent.ServiceI3: func(f func() (bool, error)) {
+			h.srv.deps.I3 = func() (st service.Status, a bool, b error) { a, b = f(); return st, a, b }
+		},
+		snmpagent.ServiceMSRP: func(f func() (bool, error)) {
+			h.srv.deps.MSRP = func() (st msrp.Status, a bool, b error) { a, b = f(); return st, a, b }
+		},
+		snmpagent.ServiceRecording: func(f func() (bool, error)) {
+			h.srv.deps.SIPREC = func() (st siprec.ServiceStatus, a bool, b error) { a, b = f(); return st, a, b }
+		},
+	} {
+		for want, f := range map[string]func() (bool, error){"up": func() (bool, error) { return true, nil }, "unknown": func() (bool, error) { return true, errors.New("old") }, "absent": func() (bool, error) { return false, errors.New("old") }} {
+			if set(f); state(n, o) != want {
+				t.Errorf("service %d is %s, want %s", n, state(n, o), want)
+			}
+		}
+	}
+}
+
+func TestTheCertificatesInUse(t *testing.T) {
+	h := newHarnessWith(t, nil)
+	h.srv.deps.ServedCert = tls.Certificate{Certificate: [][]byte{[]byte("not a certificate")}}
+	st := &sigstatus.Status{CertsKnown: true, Certs: []sigstatus.CertInfo{{File: "/x/ca.pem", Role: "ca", NotAfter: tc0}, {File: "/x/sbc.pem", Role: "certificate"}}}
+	got := h.srv.snmpCertificates(st)
+	if len(got) != 2 || got[0].Name != "ca.pem" || got[0].Use != "authority" || !got[0].NotAfter.Equal(tc0) || got[1].Use != "signalling" {
+		t.Errorf("%+v", got)
+	}
+	st.CertsKnown = false
+	if got := h.srv.snmpCertificates(st); len(got) != 0 {
+		t.Errorf("certificates that are not known: %+v", got)
+	}
+	if got := h.srv.snmpCertificates(nil); len(got) != 0 {
+		t.Errorf("%+v", got)
+	}
+}
+
+func TestTheAlarmsAreCountedByTheirSeverity(t *testing.T) {
+	var in []alarm.Alarm
+	for i, s := range []alarm.Severity{alarm.Critical, alarm.Major, alarm.Major, alarm.Minor, alarm.Minor, alarm.Minor, alarm.Warning, alarm.Warning, alarm.Warning, alarm.Warning, alarm.Info} {
+		in = append(in, alarm.Alarm{Seq: uint64(i + 1), Severity: s, Acked: i%2 == 0, Title: "T", Raised: tc0}) //nolint:gosec // small
+	}
+	a := snmpAlarms(in)
+	if a.Critical != 1 || a.Major != 2 || a.Minor != 3 || a.Warning != 4 || a.Info != 1 || a.Unacknowledged != 5 || len(a.Active) != 11 {
+		t.Errorf("%+v", a)
+	}
+	if x := a.Active[0]; x.Seq != 11 || x.Severity != "info" || x.Title != "T" || !x.Raised.Equal(tc0) || !x.Acked || a.Active[1].Acked {
+		t.Errorf("%+v", x)
+	}
+	h := newHarnessWith(t, func(d *Deps) { snmpDeps(d.Now())(d) })
+	if h.srv.deps.Alarms != nil {
+		t.Fatal("the harness has alarms: look at them here")
+	}
+}
+
+// Only plain words of the agent are repeated: it is the one service that hears the monitoring network.
+func TestWhatTheAgentSaysIsShownOnlyInPlainWords(t *testing.T) {
+	const not = "the reason the agent gives cannot be shown"
+	for in, want := range map[string]string{"10.0.0.5: address already in use": "10.0.0.5: address already in use", "": not, "<b>x</b>": not, "a\nb": not, "\"x\"": not, strings.Repeat("a", 400): strings.Repeat("a", 400), strings.Repeat("a", 401): not} {
+		if got := snmpPlain(in); got != want {
+			t.Errorf("%q: %q", in, got)
+		}
+	}
+	var r snmpRun
+	c, _ := r.conditions(tc0, snmpagent.Status{Failed: []string{"<i>"}, MissingUsers: []string{"<i>"}}, nil)
+	if len(c) != 2 || strings.Contains(c[0].Detail+c[1].Detail, "<") {
+		t.Errorf("%+v", c)
+	}
+	if c, _ = r.conditions(tc0, snmpagent.Status{}, errors.New("<i>")); len(c) != 1 || strings.Contains(c[0].Detail, "<") {
+		t.Errorf("%+v", c)
+	}
+}
+
+func TestTheAlarmsOfTheAgentEndWithTheSection(t *testing.T) {
+	r := newTakeRig(t)
+	r.h.srv.deps.SNMP = func() (snmpagent.Status, bool, error) {
+		return snmpagent.Status{MissingUsers: []string{"nms"}}, r.on, nil
+	}
+	all := append([]string{"snmp.setup.failed"}, snmpIDs...)
+	c, managed := r.h.srv.snmpConditions()
+	if !slices.Equal(keys(c), []string{"snmp.users.missing"}) || !slices.Equal(managed, all) {
+		t.Errorf("%v %v", keys(c), managed)
+	}
+	r.on = false
+	if c, managed = r.h.srv.snmpConditions(); len(c) != 0 || !slices.Equal(managed, all) {
+		t.Errorf("%v %v", keys(c), managed)
+	}
+	r.h.srv.bg.Wait()
+}
+
+func TestTheMetricsOfTheAgentSayWhatBecameOfAMessage(t *testing.T) {
+	st, on, err := snmpagent.Status{Listening: []string{"a", "b"}, Answered: 1, Refused: 2, BadAuth: 3, Limited: 4, Dropped: 5}, true, error(nil)
+	h := newHarnessWith(t, func(d *Deps) { d.SNMP = func() (snmpagent.Status, bool, error) { return st, on, err } })
+	tok := h.login("vera")
+	get := func() string {
+		var out []string
+		for _, l := range strings.Split(string(h.do("GET", "/v1/metrics", tok, nil).body), "\n") {
+			if strings.HasPrefix(l, "osbc_snmp_") {
+				out = append(out, l)
+			}
+		}
+		return strings.Join(out, "\n")
+	}
+	const m = `osbc_snmp_messages_total{result=`
+	if got, want := get(), "osbc_snmp_up 1\nosbc_snmp_addresses 2\n"+m+`"answered"} 1`+"\n"+m+`"refused"} 2`+"\n"+m+`"bad_auth"} 3`+"\n"+m+`"limited"} 4`+"\n"+m+`"dropped"} 5`; got != want {
+		t.Errorf("%s", got)
+	}
+	err = errors.New("old")
+	if got := get(); got != "osbc_snmp_up 0" {
+		t.Errorf("%s", got)
+	}
+	on = false
+	if got := get(); got != "" {
+		t.Errorf("%s", got)
 	}
 }
