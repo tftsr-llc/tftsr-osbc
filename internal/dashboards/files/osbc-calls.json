@@ -115,7 +115,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "sum(osbc_calls_up{instance=~\"$instance\"} unless on (job, instance) (osbc_ha_active == 0))",
+          "expr": "sum(osbc_calls_up{instance=~\"$instance\"} unless on (job, instance) (osbc_ha_active == 0)) or sum(osbc_calls_up{instance=~\"$instance\"})",
           "legendFormat": "",
           "instant": true
         }
@@ -305,7 +305,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "100 * sum(osbc_calls_up{instance=~\"$instance\"} unless on (job, instance) (osbc_ha_active == 0)) / (max(osbc_license_sessions_max{instance=~\"$instance\"}) > 0)",
+          "expr": "100 * (sum(osbc_calls_up{instance=~\"$instance\"} unless on (job, instance) (osbc_ha_active == 0)) or sum(osbc_calls_up{instance=~\"$instance\"})) / (max(osbc_license_sessions_max{instance=~\"$instance\"}) > 0)",
           "legendFormat": "",
           "instant": true
         }
@@ -409,7 +409,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "sum(osbc_calls_up{instance=~\"$instance\"} unless on (job, instance) (osbc_ha_active == 0))",
+          "expr": "sum(osbc_calls_up{instance=~\"$instance\"} unless on (job, instance) (osbc_ha_active == 0)) or sum(osbc_calls_up{instance=~\"$instance\"})",
           "legendFormat": "calls up",
           "instant": false,
           "range": true

@@ -548,8 +548,9 @@ func TestADrainWaitsForTheListedDialogsToo(t *testing.T) {
 	if r.State == Drained {
 		t.Fatalf("drained with a dialog listed that is in no count: %+v", r)
 	}
-	if r.Calls == nil || *r.Calls != 0 || r.Unsettled != 1 {
-		t.Errorf("no call is up (the count of the dashboard), and one is being set up or ended: %+v", r)
+	// a script that quiesces, waits for calls to be 0 and reboots must not cut the call that is being set up
+	if r.Calls == nil || *r.Calls != 1 || r.CallsUp == nil || *r.CallsUp != 0 {
+		t.Errorf("one call is left, and none is up (the count of the dashboard): %+v", r)
 	}
 	st.Dialogs.Listed = 0
 	if r := Evaluate(Record{Code: 503, Since: since}, st); r.State != Drained {
