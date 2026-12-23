@@ -303,6 +303,10 @@ func parseHead(text string) headInfo {
 
 func user(v string) string {
 	if m := userRe.FindStringSubmatch(v); m != nil {
+		if strings.HasPrefix(m[1], "[") { // an IPv6 address
+			ip, _, _ := strings.Cut(m[1], "]")
+			return ip + "]"
+		}
 		u, _, _ := strings.Cut(m[1], ":") // no password
 		return u
 	}

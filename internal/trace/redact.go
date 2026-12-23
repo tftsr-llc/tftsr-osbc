@@ -204,11 +204,11 @@ func sdpAttribute(a string) string {
 var (
 	geoURI     = regexp.MustCompile(`(?i)geo:[^>]*`)
 	webURI     = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*)://([^<>]*)`)
-	uriSecret  = regexp.MustCompile(`(?i)(sips?:[^:@<>\s]*):[^@<>]*@`) // the password of a SIP address
+	uriSecret  = regexp.MustCompile(`(?i)(sips?:[^:@<>]*):[^<>]*@`) // the password of a SIP address
 	uriHeaders = regexp.MustCompile(`(?i)(<(?:sips?|tel|pres|im):[^<>?]*)\?([^<>]*)`)
-	uriBare    = regexp.MustCompile(`(?i)((?:sips?|tel|pres|im):[^<>?\s"]*)\?([^<>\s"]*)`) // with no brackets it ends at a space or a quote
+	uriBare    = regexp.MustCompile(`(?i)((?:sips?|tel|pres|im):[^<>?\s"]*\s*)\?([^<>\s"]*)`) // with no brackets it ends at a space or a quote
 	uriReason  = regexp.MustCompile(`(?i)^reason=((?:SIP|Q\.850)\s*;\s*cause\s*=\s*[0-9]{1,3})(?:\s*;.*)?$`)
-	cellID     = regexp.MustCompile(`(?i)([a-z0-9-]*cell-?id[a-z0-9-]*\s*=\s*)(?:"[^"]*"|[^;,>]+)`)
+	cellID     = regexp.MustCompile(`(?i)([a-z0-9_-]*(?:cell[-_]?id|cgi-3gpp)[a-z0-9_-]*\s*=\s*)(?:"[^"]*"|[^;,>]+)`)
 	percent    = regexp.MustCompile(`(?i)%[0-9a-f]{2}`)
 	angleURI   = regexp.MustCompile(`<([^<>]*)>`)
 	partURI    = regexp.MustCompile(`(?i)^(?:cid|urn):[a-z0-9.@:_~+%-]+$`)
@@ -218,7 +218,7 @@ var (
 	authScheme = regexp.MustCompile(`(?is)^(digest|bearer|basic)\s+(.*)$`)
 	authParam  = regexp.MustCompile(`^\s*([A-Za-z-]+)\s*=\s*("[^"\\]*"|[A-Za-z0-9._-]+)\s*$`)
 	secretName = regexp.MustCompile(`(?i)auth|token|secret|passw|key|cookie|user-to-user`)
-	placeName  = regexp.MustCompile(`(?i)location|latitude|longitude|cell-?id|civic|pidf|gps|coord|(?:^|[-_])(?:geo|position|pos|lat|lon|long)(?:[-_]|$)`)
+	placeName  = regexp.MustCompile(`(?i)location|latitude|longitude|cell-?id|civic|pidf|gps|coord|geoloc|(?:^|[-_])(?:geo|loc|position|pos|lat|lon|long)(?:[-_]|$)`)
 )
 
 // startLine keeps the method and the version, and the address as any other.
@@ -231,7 +231,10 @@ func startLine(l string) string {
 	if !ok || i < 0 {
 		return noPlace(l)
 	}
-	uri := strings.TrimSuffix(strings.TrimPrefix(noPlace("<"+rest[:i]+">"), "<"), ">") // the address ends where the version starts, whatever is in it
+	uri := removed
+	if !strings.ContainsAny(rest[:i], "<> \t") { // else it is no address
+		uri = strings.TrimSuffix(strings.TrimPrefix(noPlace("<"+rest[:i]+">"), "<"), ">")
+	}
 	return noPlace(method) + " " + uri + noPlace(rest[i:])
 }
 

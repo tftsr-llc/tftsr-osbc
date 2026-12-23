@@ -36,4 +36,4 @@ An operator who looks into a call that fails had to have a capture feed and a co
 
 ## Security review
 
-Three rounds. Fixed after the first: parameters of the authentication headers, addresses in `Geolocation` with broken brackets, encoded and folded places, keys in unusual SDP attributes (what is shown is now a list of what is known to be safe), and a pace for opening calls. Fixed after the second: a password inside a SIP address, the cell of a mobile caller in any header, and useful text that was cut without need.
+Three rounds. Fixed after the first: parameters of the authentication headers, addresses in `Geolocation` with broken brackets, encoded and folded places, keys in unusual SDP attributes (what is shown is now a list of what is known to be safe), and a pace for opening calls. Fixed after the second: a password inside a SIP address, the cell of a mobile caller in any header, and useful text that was cut without need. The third found no more than malformed addresses and unusual header names, closed too. To measure once under load: an answer the SBC gives by itself is parsed once more, also with no trace.

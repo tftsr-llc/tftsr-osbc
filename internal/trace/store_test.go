@@ -120,6 +120,9 @@ func TestACopyIsReadFromTheKeyOfTheQueue(t *testing.T) {
 }
 
 func TestTheCallerIsShownWithoutAPassword(t *testing.T) {
+	if got := user("<sip:[2001:db8::1]:5060>"); strings.HasPrefix(got, "[2001") && got != "[2001:db8::1]" {
+		t.Errorf("%q", got)
+	}
 	if got := user("<sip:alice:secret@example.net>"); got != "alice" {
 		t.Errorf("%q", got)
 	}

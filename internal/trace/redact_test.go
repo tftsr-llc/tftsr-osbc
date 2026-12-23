@@ -176,6 +176,13 @@ func TestNothingSecretGetsThroughAHeader(t *testing.T) {
 		"P-Last-Access-Network-Info: 3GPP; utran-cell-id-3gpp=SECRET",
 		"X-Other: a;utran-cell-id-3gpp=\"SECRET 1\";b",
 		"X-Geo: 38.1234,-90.4567",
+		"X-Geoloc: 38.1234,-90.4567",
+		"X-Loc: 38.1234,-90.4567",
+		"X-Other: a;utran_cell_id=SECRET;cgi-3gpp=SECRET",
+		"From: <sip:al ice:SECRET@x>",
+		"From: <sip: alice:SECRET@x>",
+		"From: <sip:alice:SE@CRETSECRET@x>",
+		"Contact: sip:a@b ?X=SECRET",
 		"X-GPS: 38.1234 -90.4567",
 		"X-Position: 38.1234 -90.4567",
 	} {
@@ -186,7 +193,7 @@ func TestNothingSecretGetsThroughAHeader(t *testing.T) {
 			t.Fatalf("in the case %q", l)
 		}
 	}
-	for _, first := range []string{"INVITE geo:38.1234,-90.4567 SIP/2.0", "INVITE sip:a@b?Geolocation=SECRET SIP/2.0", "INVITE https://lis.example/SECRET SIP/2.0", "INVITE sip:911:SECRET@b SIP/2.0", "INVITE sip:a b?X=SECRET SIP/2.0"} {
+	for _, first := range []string{"INVITE geo:38.1234,-90.4567 SIP/2.0", "INVITE sip:a@b?Geolocation=SECRET SIP/2.0", "INVITE https://lis.example/SECRET SIP/2.0", "INVITE sip:911:SECRET@b SIP/2.0", "INVITE sip:a b?X=SECRET SIP/2.0", "INVITE sip:a>b:SECRET@c?X=SECRET SIP/2.0"} {
 		mustNot(t, Redact(msg([]string{first, "Call-ID: a"}, "")), "SECRET", "38.12", "90.45")
 	}
 	must(t, Redact(msg([]string{"SIP/2.0 401 Unauthorized", `WWW-Authenticate: Digest realm="r", algorithm=MD5, nonce="n"`}, "")), `realm="r"`, "algorithm=MD5", "Digest")
