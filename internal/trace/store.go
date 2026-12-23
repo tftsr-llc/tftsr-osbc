@@ -303,7 +303,8 @@ func parseHead(text string) headInfo {
 
 func user(v string) string {
 	if m := userRe.FindStringSubmatch(v); m != nil {
-		return m[1]
+		u, _, _ := strings.Cut(m[1], ":") // no password
+		return u
 	}
 	return ""
 }

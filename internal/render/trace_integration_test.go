@@ -190,3 +190,28 @@ func TestATraceOfAnEmergencyCallHasNoLocation(t *testing.T) {
 		t.Errorf("%d messages", n)
 	}
 }
+
+// A call the SBC refuses by itself is the one an operator looks for: its answer is in the trace, although the script does not see it on its way out.
+func TestATraceShowsTheAnswerOfARefusedCall(t *testing.T) {
+	s := startSBC(t, nil)
+	c := traceService(t, s)
+	if err := c.Start(t.Context(), trace.Filter{Kind: trace.KindTrunk, Value: "carrier-a", Minutes: 5}); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.probe("no-route"); !strings.HasPrefix(got, "SIP/2.0 404") {
+		t.Fatalf("the call: %s", got)
+	}
+	_, calls := caught(t, c, 2)
+	if len(calls) != 1 || calls[0].LastStatus != 404 {
+		t.Fatalf("%+v", calls)
+	}
+	l := calls[0].Ladder
+	if len(l) < 2 || !l[1].Out || l[1].From != l[0].To || l[1].To != l[0].From || !strings.HasPrefix(l[1].Text, "SIP/2.0 404 ") {
+		t.Errorf("%+v", l)
+	}
+	for _, x := range strings.Split(s.read("kamailio.log"), "\n") {
+		if strings.Contains(x, "ERROR") {
+			t.Errorf("the script: %s", x)
+		}
+	}
+}

@@ -22,7 +22,7 @@ modparam("htable", "htable", "%s=>size=4;")
 modparam("htable", "htable", "%s=>size=8;autoexpire=%d;")`, trace.Queue, trace.QueueSize, trace.Table, trace.CallTable, traceKeepCall)
 }
 
-// messageHooks are the two event routes every message passes, received and sent, with what looks at it there. With LoST routing the first is written by the
+// messageHooks are the event routes every message passes, received and sent, with what looks at it there. With LoST routing the first is written by the
 // script itself, which calls the same routes.
 func messageHooks(capture, i3, lost, dmq bool, dmqPort int) string {
 	var b strings.Builder
@@ -47,6 +47,8 @@ func messageHooks(capture, i3, lost, dmq bool, dmqPort int) string {
 		b.WriteString("\troute(CAPTURE_TX);\n")
 	}
 	b.WriteString("\troute(TRACE_TX);\n}\n")
+	// it runs once the answer is out, with the same view of what was sent as onsend_route
+	b.WriteString("\n# An answer the script gave by itself (sl_send_reply), which does not pass onsend_route: the refusal of a call is in the trace too.\nevent_route[sl:local-response] {\n\troute(TRACE_TX);\n}\n")
 	return b.String()
 }
 

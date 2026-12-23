@@ -32,7 +32,7 @@ func TestTheTraceIsInEveryScriptOnce(t *testing.T) {
 			t.Fatalf("%s: %v", name, err)
 		}
 		k := f["kamailio.cfg"]
-		for _, w := range []string{"event_route[core:pre-routing] {", "onsend_route {", "route(TRACE_RX);", "route(TRACE_TX);", `loadmodule "mqueue.so"`, `"name=trace;size=512;"`, "onsend_route_reply=yes"} {
+		for _, w := range []string{"event_route[core:pre-routing] {", "onsend_route {", "event_route[sl:local-response] {\n\troute(TRACE_TX);\n}", "onsend_route {\n", "route(TRACE_RX);", `loadmodule "mqueue.so"`, `"name=trace;size=512;"`, "onsend_route_reply=yes"} {
 			if n := strings.Count(k, w); n != 1 {
 				t.Errorf("%s: %q is there %d times", name, w, n)
 			}

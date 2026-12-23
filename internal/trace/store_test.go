@@ -118,3 +118,9 @@ func TestACopyIsReadFromTheKeyOfTheQueue(t *testing.T) {
 		}
 	}
 }
+
+func TestTheCallerIsShownWithoutAPassword(t *testing.T) {
+	if got := user("<sip:alice:secret@example.net>"); got != "alice" {
+		t.Errorf("%q", got)
+	}
+}
