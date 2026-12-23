@@ -216,7 +216,7 @@ gives each role exactly the permissions it names, and the document and the table
 | `GET /v1/trace` | `trace.manage` (operator, admin) | the SIP trace of this node: filter, time, counters, calls; see [TRACE.md](TRACE.md); 404 `not_available`, 503 `unavailable` |
 | `POST /v1/trace` | `trace.manage` | start one: `{"filter": "number" or "call_id" or "trunk", "value": "...", "minutes": 1 to 60}`; 409 `running`, 422 `invalid`; audited |
 | `DELETE /v1/trace` | `trace.manage` | end it and forget what it kept; 204; audited |
-| `GET /v1/trace/calls/{id}` | `trace.manage` | the messages of one call, without keys, location and other bodies; 404 `not_found`; audited |
+| `GET /v1/trace/calls/{id}` | `trace.manage` | the messages of one call, without keys, location and other bodies; 404 `not_found`, 429 `rate_limited`; audited |
 | `GET /v1/alarms` | `status.read` | the active alarms (the most severe first) and the newest cleared ones (`?history=N`, 0 to 500, default 20); the status carries a count by severity (`alarms`); see [ALARMS.md](ALARMS.md) |
 | `POST /v1/alarms/{seq}/ack` | `alarms.ack` (operator, admin) | says that the caller has seen an active alarm (204; 404 for one that is not active); audited |
 | `GET /v1/audit?limit=`, `GET /v1/audit/verify` | `audit.read` | verify reads the whole log and is limited to one run every 5 s |

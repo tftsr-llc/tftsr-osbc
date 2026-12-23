@@ -1977,7 +1977,7 @@ export function traceLeftOut(s) {
   const q = isObj(s) && isObj(s.queue) ? s.queue : {};
   const messages = n(st.dropped_calls) + n(st.dropped_messages) + n(st.dropped_long) + n(st.dropped_full) + n(q.long) + n(q.full);
   const parts = [];
-  if (n(q.calls)) parts.push(`${n(q.calls)} call${n(q.calls) === 1 ? '' : 's'}`);
+  if (n(q.calls)) parts.push('the calls after the first 200'); // how many is not known: the counter sees each INVITE, also one sent again
   if (messages) parts.push(`${messages} message${messages === 1 ? '' : 's'}`);
   return parts.length ? `Not everything was kept: ${parts.join(' and ')} went over the limits of a trace. Choose a narrower filter.` : '';
 }

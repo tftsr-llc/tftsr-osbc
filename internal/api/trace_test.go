@@ -89,6 +89,35 @@ func TestATraceIsAuditedWithoutTheNumber(t *testing.T) {
 	}
 }
 
+// Each call that is opened is a record that is never left out: without a limit, one account could fill the audit log.
+func TestTheCallsOfATraceAreOpenedAtAPace(t *testing.T) {
+	h, _ := newTraceRig(t)
+	op, other := h.login("oscar"), h.login("alice")
+	const call = "/v1/trace/calls/0123456789abcdef01234567"
+	for i := range writeBurst {
+		if r := h.do("GET", call, op, nil); r.status != 200 {
+			t.Fatalf("call %d: %d %s", i+1, r.status, r.body)
+		}
+	}
+	r := h.do("GET", call, op, nil)
+	if r.status != 429 || r.errCode(t) != "rate_limited" || r.header.Get("Retry-After") == "" || strings.Contains(string(r.body), "ladder") {
+		t.Fatalf("after the burst: %d %s", r.status, r.body)
+	}
+	if r := h.do("GET", "/v1/trace", op, nil); r.status != 200 {
+		t.Errorf("the state is not limited: %d", r.status)
+	}
+	if r := h.do("DELETE", "/v1/trace", op, nil); r.status != 204 {
+		t.Errorf("the trace can still be ended: %d %s", r.status, r.body)
+	}
+	if r := h.do("GET", call, other, nil); r.status != 200 {
+		t.Errorf("another account: %d", r.status)
+	}
+	h.clk.advance(writeRefill)
+	if r := h.do("GET", call, op, nil); r.status != 200 {
+		t.Errorf("after a pause: %d", r.status)
+	}
+}
+
 func TestTheRefusalsOfATrace(t *testing.T) {
 	h, f := newTraceRig(t)
 	op := h.login("oscar")

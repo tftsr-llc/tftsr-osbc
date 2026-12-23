@@ -10,8 +10,9 @@ import (
 	"io"
 	"mime"
 	"mime/multipart"
-	"net/url"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -40,7 +41,7 @@ func Redact(m string) string {
 	encoded := false
 	for i, l := range lines {
 		if i == 0 {
-			out.WriteString(clean(l) + "\n")
+			out.WriteString(clean(startLine(l)) + "\n")
 			continue
 		}
 		name, value, ok := strings.Cut(l, ":")
@@ -55,7 +56,7 @@ func Redact(m string) string {
 		case "content-encoding", "e":
 			encoded = encoded || !strings.EqualFold(value, "identity")
 		}
-		out.WriteString(name + ": " + clean(headerValue(strings.ToLower(name), value)) + "\n")
+		out.WriteString(name + ": " + clean(noPlace(headerValue(strings.ToLower(name), value))) + "\n")
 	}
 	if body == "" {
 		return out.String()
@@ -117,9 +118,25 @@ func redactBody(contentType, body string, outer bool) string {
 var plainEncoding = map[string]bool{"7bit": true, "8bit": true, "binary": true}
 
 var (
-	sdpLine = regexp.MustCompile(`^([A-Za-z])=(.*)$`)
-	sdpKey  = regexp.MustCompile(`(?i)(inline:|key-mgmt:|ice-pwd:).*$`)
+	sdpLine   = regexp.MustCompile(`^([A-Za-z])=(.*)$`)
+	sdpAttr   = regexp.MustCompile(`^([A-Za-z0-9-]{1,40})(?::(.*))?$`)
+	sdpCrypto = regexp.MustCompile(`(?i)^([0-9]{1,9})\s+((?:AES|AEAD|F8|SEED|ARIA|NULL|DOUBLE)_[A-Z0-9_]{1,60})(?:\s|$)`)
+	sdpCaps   = regexp.MustCompile(`^[A-Za-z0-9=|,/\[\] -]*$`)
+	sdpSecret = regexp.MustCompile(`(?i)key|salt|cryp|pass|secret|token`)
 )
+
+// The lines and the attributes of an SDP that are shown with their value. Of any other the name alone is shown: a key can be in an attribute nobody here knows.
+const sdpLines = "vostcbrzma"
+
+var sdpAttrs = map[string]bool{
+	"rtpmap": true, "ptime": true, "maxptime": true, "minptime": true, "sendrecv": true, "sendonly": true, "recvonly": true, "inactive": true, "rtcp": true, "rtcp-mux": true,
+	"rtcp-mux-only": true, "rtcp-rsize": true, "rtcp-fb": true, "rtcp-xr": true, "setup": true, "connection": true, "fingerprint": true, "mid": true, "group": true, "candidate": true,
+	"remote-candidates": true, "ice-ufrag": true, "ice-lite": true, "ice-options": true, "end-of-candidates": true, "extmap": true, "ssrc": true, "ssrc-group": true, "msid": true,
+	"msid-semantic": true, "label": true, "content": true, "lang": true, "hlang-send": true, "hlang-recv": true, "sqn": true, "cdsc": true, "silencesupp": true, "curr": true, "des": true,
+	"conf": true, "path": true, "accept-types": true, "accept-wrapped-types": true, "max-size": true, "framerate": true, "framesize": true, "imageattr": true, "direction": true,
+	"record": true, "recordpref": true, "t38faxversion": true, "t38maxbitrate": true, "t38faxratemanagement": true, "t38faxmaxbuffer": true, "t38faxmaxdatagram": true,
+	"t38faxudpec": true, "t38faxfillbitremoval": true, "t38faxtranscodingmmr": true, "t38faxtranscodingjbig": true,
+}
 
 // redactSDP keeps the lines that are SDP, without the keys of the media.
 func redactSDP(body string) string {
@@ -127,18 +144,20 @@ func redactSDP(body string) string {
 	left := 0
 	for _, l := range strings.Split(strings.TrimRight(body, "\n"), "\n") {
 		f := sdpLine.FindStringSubmatch(l)
-		switch {
-		case f == nil:
+		if f == nil {
 			if l != "" {
 				left++
 			}
-		case strings.EqualFold(f[1], "k"):
-			out.WriteString("k=" + removed + "\n")
-		case strings.Contains(strings.ToLower(l), "crypto") && !strings.Contains(strings.ToLower(l), "inline:"): // a key in a form that is not known
-			out.WriteString(f[1] + "=" + removed + "\n")
-		default:
-			out.WriteString(clean(sdpKey.ReplaceAllString(l, "${1}"+removed)) + "\n")
+			continue
 		}
+		v := removed
+		switch t := strings.ToLower(f[1]); {
+		case t == "a":
+			v = sdpAttribute(f[2])
+		case strings.Contains(sdpLines, t):
+			v = noPlace(f[2])
+		}
+		out.WriteString(f[1] + "=" + clean(v) + "\n")
 	}
 	if left > 0 {
 		fmt.Fprintf(&out, "[%d lines that are not SDP, not shown]\n", left)
@@ -146,71 +165,227 @@ func redactSDP(body string) string {
 	return out.String()
 }
 
+func sdpAttribute(a string) string {
+	f := sdpAttr.FindStringSubmatch(strings.TrimSpace(a))
+	if f == nil {
+		return removed
+	}
+	name, v := f[1], f[2]
+	if v == "" {
+		return name
+	}
+	switch l := strings.ToLower(name); {
+	case l == "crypto":
+		if c := sdpCrypto.FindStringSubmatch(v); c != nil {
+			return name + ":" + c[1] + " " + c[2] + " " + removed
+		}
+	case l == "fmtp":
+		parts := strings.Split(v, ";")
+		for i, p := range parts {
+			if !sdpSecret.MatchString(p) {
+				continue
+			}
+			parts[i] = " " + removed
+			if format, _, ok := strings.Cut(strings.TrimSpace(p), " "); i == 0 && ok && !sdpSecret.MatchString(format) {
+				parts[i] = format + " " + removed
+			}
+		}
+		return name + ":" + noPlace(strings.Join(parts, ";"))
+	case l == "tcap" || l == "pcfg" || l == "acfg": // these can hold another attribute: only their numbers and profiles are shown
+		if sdpCaps.MatchString(v) && !sdpSecret.MatchString(v) {
+			return name + ":" + v
+		}
+	case sdpAttrs[l]:
+		return name + ":" + noPlace(v)
+	}
+	return name + ":" + removed
+}
+
 var (
-	geoURI    = regexp.MustCompile(`(?i)geo:[^>;,\s"]*(,[^>;\s"]*)?`)
-	angleURI  = regexp.MustCompile(`<([^>]*)>`)
-	authParam = regexp.MustCompile(`(?i)(?:^|[\s,])((?:username|realm|uri|algorithm|qop|opaque|nc)\s*=\s*(?:"[^"]*"|[^\s,"]+))`)
+	geoURI     = regexp.MustCompile(`(?i)geo:[^>]*`)
+	webURI     = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*)://([^<>]*)`)
+	uriHeaders = regexp.MustCompile(`(?i)((?:sips?|tel|pres|im):[^<>?]*)\?[^<>]*`)
+	percent    = regexp.MustCompile(`(?i)%[0-9a-f]{2}`)
+	angleURI   = regexp.MustCompile(`<([^<>]*)>`)
+	partURI    = regexp.MustCompile(`(?i)^(?:cid|urn):[a-z0-9.@:_~+%-]+$`)
+	hostPort   = regexp.MustCompile(`^[A-Za-z0-9.:\[\]-]{1,255}$`)
+	accessType = regexp.MustCompile(`^[A-Za-z0-9.-]{1,64}$`)
+	purpose    = regexp.MustCompile(`(?i);\s*purpose\s*=\s*"?([a-z0-9.-]{1,64})`)
+	authScheme = regexp.MustCompile(`(?is)^(digest|bearer|basic)\s+(.*)$`)
+	authParam  = regexp.MustCompile(`^\s*([A-Za-z-]+)\s*=\s*("[^"\\]*"|[A-Za-z0-9._-]+)\s*$`)
+	secretName = regexp.MustCompile(`(?i)auth|token|secret|passw|key|cookie|user-to-user`)
+	placeName  = regexp.MustCompile(`(?i)location|latitude|longitude|cell-?id|civic|pidf`)
 )
+
+// startLine keeps the method and the version, and the address as any other.
+func startLine(l string) string {
+	if strings.HasPrefix(strings.ToUpper(l), "SIP/") {
+		return noPlace(l)
+	}
+	method, rest, ok := strings.Cut(l, " ")
+	i := strings.LastIndex(rest, " ")
+	if !ok || i < 0 {
+		return noPlace(l)
+	}
+	return noPlace(method) + " " + noPlace(rest[:i]) + noPlace(rest[i:])
+}
+
+// noPlace is a text without what can be, or lead to, the location of the caller wherever it stands: a geo address, the path of a web address, and the headers
+// inside a SIP address. When one is there in an encoded form, nothing of the text is shown.
+func noPlace(v string) string {
+	v = uriHeaders.ReplaceAllString(v, "${1}?"+removed)
+	v = geoURI.ReplaceAllString(v, "[a place, not shown]")
+	v = webURI.ReplaceAllStringFunc(v, cutWeb)
+	plain := v
+	for range 5 {
+		next := percent.ReplaceAllStringFunc(plain, func(s string) string {
+			b, err := strconv.ParseUint(s[1:], 16, 8)
+			if err != nil {
+				return s
+			}
+			return string([]byte{byte(b)})
+		})
+		if next == plain {
+			return v
+		}
+		if geoURI.MatchString(next) || webURI.MatchString(next) {
+			return removed
+		}
+		plain = next
+	}
+	return removed
+}
+
+// cutWeb keeps the scheme and the host of an address: what follows can be a key to what it leads to.
+func cutWeb(s string) string {
+	scheme, rest, _ := strings.Cut(s, "://")
+	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+		rest = rest[:i]
+	}
+	host := strings.TrimSpace(rest[strings.LastIndex(rest, "@")+1:])
+	if !hostPort.MatchString(host) {
+		return scheme + ":" + removed
+	}
+	return scheme + "://" + host + "/" + removed
+}
 
 func headerValue(name, v string) string {
 	switch name {
 	case "authorization", "proxy-authorization":
-		scheme, rest, _ := strings.Cut(v, " ")
-		if !strings.EqualFold(scheme, "digest") {
-			return scheme + " " + removed
-		}
-		var kept []string
-		for _, f := range authParam.FindAllStringSubmatch(rest, -1) {
-			kept = append(kept, f[1])
-		}
-		return scheme + " " + strings.Join(append(kept, "response="+removed), ", ")
-	case "geolocation":
+		return authValue(v, "username", "realm", "uri", "algorithm", "qop", "nc")
+	case "www-authenticate", "proxy-authenticate":
+		return authValue(v, "realm", "algorithm", "qop", "stale")
+	case "authentication-info", "proxy-authentication-info":
+		return authParams(v, "qop", "nc")
+	case "geolocation-routing", "geolocation-error":
+		return v
+	case "call-info":
 		return cutPlaces(v)
 	case "p-access-network-info", "cellular-network-info":
 		access, _, more := strings.Cut(v, ";") // the parameters hold the cell the caller is in
+		access = strings.TrimSpace(access)
+		if !accessType.MatchString(access) {
+			return removed
+		}
 		if more {
 			return access + "; " + removed
 		}
 		return access
-	case "call-info":
-		if strings.Contains(strings.ToLower(v), "emergencycalldata") { // the address of the data of the caller, that anyone who has it can fetch
-			return cutPlaces(v)
-		}
 	}
-	return geoURI.ReplaceAllString(v, "geo:"+removed)
+	switch {
+	case secretName.MatchString(name):
+		return removed
+	case placeName.MatchString(name):
+		return cutPlaces(v)
+	}
+	return v
 }
 
-// cutPlaces keeps of each address its scheme and host: what follows can be a key to the location. An address of a part of the message (cid:) stays.
+func authValue(v string, keep ...string) string {
+	f := authScheme.FindStringSubmatch(v)
+	switch {
+	case f == nil:
+		return removed
+	case !strings.EqualFold(f[1], "digest"):
+		return f[1] + " " + removed
+	}
+	return f[1] + " " + authParams(f[2], keep...)
+}
+
+// authParams keeps the parameters of the list; a password can be guessed with the others, and two of them can be keys. It reads them one after the other, so that
+// what stands inside the quotes of one is not taken for another.
+func authParams(v string, keep ...string) string {
+	var kept []string
+	quoted, from := false, 0
+	take := func(p string) {
+		if f := authParam.FindStringSubmatch(p); f != nil && slices.Contains(keep, strings.ToLower(f[1])) {
+			kept = append(kept, f[1]+"="+f[2])
+		}
+	}
+	for i := 0; i < len(v); i++ {
+		switch {
+		case quoted && v[i] == '\\':
+			i++
+		case v[i] == '"':
+			quoted = !quoted
+		case v[i] == ',' && !quoted:
+			take(v[from:i])
+			from = i + 1
+		}
+	}
+	take(v[from:])
+	return strings.Join(append(kept, "[the rest is not shown]"), ", ")
+}
+
+// cutPlaces writes the addresses of a header anew, each with its scheme and host only, and the purpose it is given for. An address of a part of the message (cid:)
+// stays. Anything else in the header is left out, and all of it when the brackets do not match.
 func cutPlaces(v string) string {
-	if !strings.Contains(v, "<") {
+	if !strings.ContainsAny(v, "<>") {
 		return cutPlace(v)
 	}
-	return geoURI.ReplaceAllString(angleURI.ReplaceAllStringFunc(v, func(s string) string { return "<" + cutPlace(s[1:len(s)-1]) + ">" }), "geo:"+removed)
+	at := angleURI.FindAllStringSubmatchIndex(v, -1)
+	if len(at) != strings.Count(v, "<") || len(at) != strings.Count(v, ">") {
+		return removed
+	}
+	out := make([]string, 0, len(at))
+	for i, m := range at {
+		end := len(v)
+		if i+1 < len(at) {
+			end = at[i+1][0]
+		}
+		e := "<" + cutPlace(v[m[2]:m[3]]) + ">"
+		if p := purpose.FindStringSubmatch(v[m[1]:end]); p != nil {
+			e += ";purpose=" + p[1]
+		}
+		out = append(out, e)
+	}
+	return strings.Join(out, ", ")
 }
 
 func cutPlace(s string) string {
 	s = strings.TrimSpace(s)
-	scheme, rest, ok := strings.Cut(s, ":")
-	switch l := strings.ToLower(scheme); {
-	case !ok:
-		return removed
-	case l == "cid" || l == "urn":
+	if partURI.MatchString(s) {
 		return s
-	case strings.HasPrefix(rest, "//"):
-		if u, err := url.Parse(s); err == nil && u.Host != "" {
-			return u.Scheme + "://" + u.Host + "/" + removed
-		}
-	case l == "sip" || l == "sips" || l == "pres":
+	}
+	scheme, rest, ok := strings.Cut(s, ":")
+	if !ok || !accessType.MatchString(scheme) {
+		return removed
+	}
+	if strings.HasPrefix(rest, "//") {
+		return cutWeb(s)
+	}
+	switch strings.ToLower(scheme) {
+	case "sip", "sips", "pres":
 		if _, host, ok := strings.Cut(rest, "@"); ok {
-			host, _, _ = strings.Cut(host, ";")
-			host, _, _ = strings.Cut(host, "?")
-			return scheme + ":" + removed + "@" + host
+			if i := strings.IndexAny(host, ";?"); i >= 0 {
+				host = host[:i]
+			}
+			if hostPort.MatchString(host) {
+				return scheme + ":" + removed + "@" + host
+			}
 		}
 	}
-	if headerName.MatchString(scheme) {
-		return scheme + ":" + removed
-	}
-	return removed
+	return scheme + ":" + removed
 }
 
 // clean makes a text from the network safe to keep and to show: control characters and bytes that are not UTF-8 become a question mark.

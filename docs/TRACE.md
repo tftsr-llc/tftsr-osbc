@@ -39,8 +39,9 @@ One trace at a time on a node. The time limit is 1 to 60 minutes (10 by default)
 ## What is cut out
 
 - **Bodies:** only `application/sdp` is kept, also as a part of a `multipart` body. Of any other body (PIDF-LO, ADR, ISUP, a message text) the type and the size are shown. A body that cannot be read safely is left out whole.
-- **SDP:** the key of every `a=crypto` line, `a=key-mgmt` and `k=`. The names of the cipher suites stay.
-- **Headers:** the `response`, `nonce` and `cnonce` of `Authorization` and `Proxy-Authorization` (a password can be guessed from them); the address in `Geolocation` but for its scheme and host (a location can be fetched with it, and a `geo:` address is one).
+- **SDP:** the known lines and attributes are shown. Of an `a=crypto` line the number and the cipher suite stay; `k=` and the free text and contact lines (`i=`, `u=`, `e=`, `p=`) lose their value; of an attribute that is not known only the name is shown, because it can hold a key.
+- **Headers:** of the authentication headers, in both directions, only the parameters that hold no secret (user name, realm, algorithm and the like); nothing of a header whose name says it holds a key, a token or a cookie, and nothing of `User-to-User`; of `Geolocation`, `Call-Info` and headers named after a location, each address with its scheme and host only.
+- **Everywhere, the first line and the SDP too:** a `geo:` address, the path of a web address, and the headers inside a SIP address (`?...`: a `Refer-To` with `Replaces` is cut there). A text that holds one of them in an encoded form is left out whole.
 - What is left still names people: numbers, names and addresses of the caller. That is why a trace is for two roles, ends by itself and is audited.
 
 - A message whose lines or parts cannot be read for sure is shown without them.
@@ -55,6 +56,8 @@ The filter of the signalling service, and the copies in its queue, hold what is 
 | `GET /v1/trace` | the same | the state, the counters and the calls |
 | `GET /v1/trace/calls/{id}` | the same | the messages of one call |
 | `DELETE /v1/trace` | the same | ends the trace and forgets it |
+
+The calls of a trace are opened at the pace of changes (30 at once, then 60 a minute; 429 `rate_limited`), because each is a record in the audit log.
 
 Audited: the start (who, the filter, the minutes; of a number the last four digits only, since the audit log is read by people who may not trace), the end, and each call that was opened (its Call-ID), because it can be a 911 call. A trace is not started, and a call not shown, when the audit log cannot take the record.
 

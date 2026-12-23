@@ -1761,5 +1761,5 @@ test('the state of a trace in words', () => {
   assert.match(traceStatus({ running: true, filter: f, ends: '2026-12-22T12:03:05Z', problem: 'x' }, now), /does not answer/);
   assert.equal(traceLeftOut({ stats: {}, queue: {} }), '');
   const t = traceLeftOut({ stats: { dropped_messages: 2, dropped_full: 1, dropped_long: 1 }, queue: { full: 3, calls: 4, long: 0 } });
-  assert.match(t, /4 calls/); assert.match(t, /7 messages/);
+  assert.match(t, /after the first 200/); assert.match(t, /7 messages/);
 });

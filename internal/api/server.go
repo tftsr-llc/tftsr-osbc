@@ -882,6 +882,14 @@ func (s *Server) wrap(rt Route) http.HandlerFunc {
 				return
 			}
 		}
+		if rt.OperationID == "trace.call" { // each call that is opened is a record that must be written: with no limit, one account could fill the audit log
+			if wait, ok := s.takeWrite("trace:" + writeKey(c.P)); !ok {
+				_ = s.record(c, rt, audit.ResultDenied, "rate_limited")
+				w.Header().Set("Retry-After", strconv.Itoa(int(wait/time.Second)+1))
+				writeError(w, errf(http.StatusTooManyRequests, "rate_limited", "too many calls opened from this account, try again in a moment"))
+				return
+			}
+		}
 		body, derr := decode(w, r, rt)
 		if derr != nil {
 			writeError(w, derr)
@@ -966,7 +974,7 @@ func (s *Server) record(c *Call, rt Route, result, why string) error {
 			return nil
 		}
 	case rt.OperationID == "cdrs.export" || rt.OperationID == "trace.call":
-		// never left out for a budget: an export has a limit of its own, a trace has 200 calls, and neither is shown when it cannot be recorded
+		// never left out for a budget: an export has a limit of its own, the calls of a trace are opened at the pace of changes (takeWrite), and neither is shown when it cannot be recorded
 	case rt.Method == http.MethodGet && rt.OperationID == "config.export":
 		if !s.admit(&s.exports, nonEmpty(c.actor, c.Source)) {
 			return nil

@@ -118,5 +118,78 @@ func FuzzRedact(f *testing.F) {
 				t.Fatalf("a control character %q in the text", c)
 			}
 		}
+		// whatever is around them, the headers that lead to the caller or to a password never show what is in them
+		for _, h := range []string{"Geolocation: <https://lis.example/ZQZQ", "Authorization: Digest username=\"a\", response=\"ZQZQ", "Call-Info: <https://a.example/ZQZQ"} {
+			line, _, _ := strings.Cut(strings.ReplaceAll(m, "\r", "\n"), "\n")
+			if strings.Contains(strings.ToUpper(line), "ZQ") {
+				continue
+			}
+			if out := Redact("INVITE sip:a SIP/2.0\r\n" + h + line + "\r\n\r\n"); strings.Contains(out, "ZQZQ") {
+				t.Fatalf("a secret is in the text: %q", out)
+			}
+		}
 	})
+}
+
+// What the review of 2026-12-22 got through the first version, and its neighbours. SECRET, and the coordinates, must not be in the text.
+func TestNothingSecretGetsThroughAHeader(t *testing.T) {
+	for _, l := range []string{
+		"Authorization: Digest\tusername=\"a\",response=\"SECRET\",nonce=\"SECRET\"",
+		"Authorization: SECRETTOKEN",
+		"Authorization: SECRETTOKEN x",
+		"Authorization: Digest response=\"SECRET\"",
+		`Authorization: Digest username="a", response=SECRET , cnonce = "SECRET"`,
+		"Authorization: Basic SECRET",
+		`Authentication-Info: rspauth="SECRET", cnonce="SECRET", nc=00000001, qop=auth`,
+		`Proxy-Authentication-Info: nextnonce="SECRET"`,
+		`WWW-Authenticate: Digest realm="r", nonce="SECRET", ik="SECRET", ck="SECRET"`,
+		`Proxy-Authenticate: Digest realm="r", nonce="SECRET"`,
+		"Geolocation: <https://lis.example/SECRET",
+		"Geolocation: https://lis.example/SECRET>",
+		"Geolocation: <cid:a@b>, https://lis.example/SECRET",
+		`Geolocation: <cid:a@b>;x="https://lis.example/SECRET"`,
+		"Geolocation: <<https://lis.example/SECRET>>",
+		"Geolocation: <held:SECRET@lis.example>",
+		"Geolocation: <https://SECRET:SECRET@lis.example/x>",
+		"X-Loc: <https://lis.example/SECRET>",
+		"X-Loc: <https%3A%2F%2Flis.example%2FSECRET>",
+		"X-Loc: <geo:38.1234,\r\n -90.4567>",
+		"X-Loc: <geo:38.1234;u=5, -90.4567>",
+		"X-Loc: geo%3A38.1234%2C-90.4567",
+		"X-Loc: %67eo:38.1234,-90.4567",
+		"X-Loc: %2567eo%253A38.1234,-90.4567",
+		"Refer-To: <sip:x@y?Geolocation=%3Chttps%3A%2F%2Flis%2FSECRET%3E>",
+		"Refer-To: <sip:x@y?X=SECRET>",
+		"Contact: <sip:a@b>, <sips:x@y;transport=tcp?X=SECRET>",
+		"P-Access-Network-Info: utran-cell-id-3gpp=SECRET",
+		"P-Access-Network-Info: 3GPP-UTRAN ;utran-cell-id-3gpp=SECRET",
+		"Call-Info: <https://adr.example/SECRET>;purpose=EmergencyCallData.ProviderInfo",
+		"Call-Info: https://adr.example/SECRET;purpose=x",
+	} {
+		out := Redact(msg([]string{"INVITE sip:a SIP/2.0", l, "Call-ID: kept"}, ""))
+		mustNot(t, out, "SECRET", "38.12", "90.45")
+		must(t, out, "Call-ID: kept", "INVITE sip:a SIP/2.0")
+		if t.Failed() {
+			t.Fatalf("in the case %q", l)
+		}
+	}
+	for _, first := range []string{"INVITE geo:38.1234,-90.4567 SIP/2.0", "INVITE sip:a@b?Geolocation=SECRET SIP/2.0", "INVITE https://lis.example/SECRET SIP/2.0"} {
+		mustNot(t, Redact(msg([]string{first, "Call-ID: a"}, "")), "SECRET", "38.12", "90.45")
+	}
+	must(t, Redact(msg([]string{"SIP/2.0 401 Unauthorized", `WWW-Authenticate: Digest realm="r", algorithm=MD5, nonce="n"`}, "")), `realm="r"`, "algorithm=MD5", "Digest")
+}
+
+func TestNothingSecretGetsThroughTheSDP(t *testing.T) {
+	for _, l := range []string{
+		"a=crypto:1 AES_CM_128_HMAC_SHA1_80 SECRET inline:x", "a=crypto:1 SECRET", "a=crypto:SECRET AES_CM_128_HMAC_SHA1_80 inline:x", "a=crypto:1\tAES_CM_128_HMAC_SHA1_80\tSECRET",
+		"a=fmtp:96 mode=x; ISMACrypKey=SECRET", "a=fmtp:96 ISMACrypSalt=1;ISMACrypKey = (uri)SECRET", "a=x-secret:SECRET1", "a=x-password=SECRET1", "a=key-mgmt:mikey SECRET", "a=tcap:1 key-mgmt:SECRET",
+		"i=geo:38.1234,-90.4567", "i=the caller is at SECRET street", "u=https://lis.example/SECRET", "e=SECRET", "p=SECRET", "a=x:geo:38.1234,-90.4567", "a=x:geo%3A38.1234", "a=x:https://lis.example/SECRET", "a=pcfg:1 a=crypto:1 AES_CM_128_HMAC_SHA1_80 SECRET",
+	} {
+		out := Redact(msg([]string{"INVITE sip:a SIP/2.0", "Content-Type: application/sdp"}, "v=0\r\n"+l+"\r\nm=audio 4000 RTP/SAVP 0\r\n"))
+		mustNot(t, strings.ReplaceAll(out, "x-secret:", ""), "SECRET", "38.12", "90.45", "street")
+		must(t, out, "m=audio 4000 RTP/SAVP 0", "v=0")
+		if t.Failed() {
+			t.Fatalf("in the case %q", l)
+		}
+	}
 }
