@@ -109,6 +109,17 @@ func watchManagementVIP(ctx context.Context, w vipWatch) {
 	}
 }
 
+// unnamedManagementVIP gives, at each call, the management address of the running configuration when the certificate in use does not name it, and "" otherwise.
+func unnamedManagementVIP(running func() (config.Config, bool), cert tls.Certificate) func() string {
+	return func() string {
+		h, _, err := net.SplitHostPort(managementVIPAddr(running, "0"))
+		if err != nil || certNamesAddress(cert, h) {
+			return ""
+		}
+		return h
+	}
+}
+
 // certNamesAddress says whether the certificate is valid for the address (an IP address in its names).
 func certNamesAddress(c tls.Certificate, addr string) bool {
 	if len(c.Certificate) == 0 {
