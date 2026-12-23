@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -648,14 +649,17 @@ func TestCallsThatDoNotEndInTimeStopTheUpgradeBeforeAnythingIsInstalled(t *testi
 
 func TestTheNamesOfPackagesAreReadFromTheirFiles(t *testing.T) {
 	for in, want := range map[string]string{
-		"osbc-2.1.0-1.x86_64.rpm":         "osbc 2.1.0-1",
-		"kamailio-6.1.5-1.el9.x86_64.rpm": "kamailio 6.1.5-1.el9",
-		"rtpengine-26.3.1.5-2.x86_64.rpm": "rtpengine 26.3.1.5-2",
-		"kamailio-tls-6.1.5-1.x86_64.rpm": "",
-		"osbc-2.1.0.x86_64.rpm":           "",
-		"repomd.xml":                      "",
-		"../osbc-2.1.0-1.x86_64.rpm":      "",
-		"unrelated-1.0-1.x86_64.rpm":      "",
+		"osbc-2.1.0-1.x86_64.rpm":                       "osbc 2.1.0-1",
+		"kamailio-6.1.5-1.el9.x86_64.rpm":               "kamailio 6.1.5-1.el9",
+		"ngcp-rtpengine-26.3.1.5-2.x86_64.rpm":          "ngcp-rtpengine 26.3.1.5-2",
+		"ngcp-rtpengine-kmod-src-26.3.1.5-2.noarch.rpm": "ngcp-rtpengine-kmod-src 26.3.1.5-2",
+		"rtpengine-26.3.1.5-2.x86_64.rpm":               "",
+		"kamailio-tls-6.1.5-1.x86_64.rpm":               "kamailio-tls 6.1.5-1",
+		"kamailio-lost-6.1.5-1.x86_64.rpm":              "",
+		"osbc-2.1.0.x86_64.rpm":                         "",
+		"repomd.xml":                                    "",
+		"../osbc-2.1.0-1.x86_64.rpm":                    "",
+		"unrelated-1.0-1.x86_64.rpm":                    "",
 	} {
 		n, v, ok := parseRPMName(in)
 		got := ""
@@ -665,5 +669,30 @@ func TestTheNamesOfPackagesAreReadFromTheirFiles(t *testing.T) {
 		if got != want {
 			t.Errorf("%s: %q, want %q", in, got, want)
 		}
+	}
+}
+
+// The tool asks the package manager of the host for these names, and one that is not installed refuses every upgrade: they are the ones the image is made of.
+func TestThePackagesAreThoseTheImageInstalls(t *testing.T) {
+	want := []string{"osbc"}
+	list, err := os.ReadFile("../../packaging/rpms.list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range regexp.MustCompile(`(?m)^kamailio (\S+)-[^-\s]+-[^-\s]+$`).FindAllStringSubmatch(string(list), -1) {
+		want = append(want, m[1])
+	}
+	image, err := os.ReadFile("../../packaging/sbc/Containerfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range regexp.MustCompile(`(?m)^\s+set -- /tmp/rtpengine/([a-z-]+)-"`).FindAllStringSubmatch(string(image), -1) {
+		want = append(want, m[1])
+	}
+	got := slices.Clone(Packages)
+	slices.Sort(got)
+	slices.Sort(want)
+	if len(want) != 6 || !slices.Equal(got, want) {
+		t.Errorf("the tool moves %v, the image installs %v", got, want)
 	}
 }

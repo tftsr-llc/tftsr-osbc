@@ -21,8 +21,9 @@ import (
 	"syscall"
 )
 
-// Packages are the packages an upgrade moves, by name.
-var Packages = []string{"osbc", "kamailio", "rtpengine"}
+// Packages are the packages an upgrade moves, by the name the package manager has for them (a name that a package only provides is not found by a query). All of them are on
+// every host: a query for one that is not installed fails.
+var Packages = []string{"osbc", "kamailio", "kamailio-http_client", "kamailio-tls", "ngcp-rtpengine", "ngcp-rtpengine-kmod-src"}
 
 const (
 	stagingDir   = "staging"
