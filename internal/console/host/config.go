@@ -56,6 +56,9 @@ func configImportUSB(ctx context.Context, j *job) error {
 }
 
 func configRollback(ctx context.Context, j *job) error {
+	if j.left != nil && strconv.Itoa(j.left.Version) == j.args["version"] { // it was tried just now, with the files that belong to it
+		return fmt.Errorf("the configuration does not go back to version %d: what was said before this is why", j.left.Version)
+	}
 	return j.configChange(ctx, change{args: []string{"rollback", "-version", j.args["version"]}})
 }
 

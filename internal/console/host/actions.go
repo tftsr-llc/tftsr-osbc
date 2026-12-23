@@ -96,7 +96,7 @@ func init() {
 		"config rollback":      {do: configRollback, lock: lockChange, first: true, repairs: true},
 
 		"backup create":  {do: backupCreate, lock: lockChange},
-		"backup restore": {do: backupRestore, lock: lockChange, repairs: true},
+		"backup restore": {do: backupRestore, lock: lockChange},
 
 		"network revert":      {do: networkRevert, lock: lockChange, first: true, during: true},
 		"network set-address": {do: setAddress, lock: lockChange, first: true, repairs: true},

@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
@@ -263,15 +264,12 @@ func TestALossOfPowerDuringARestore(t *testing.T) {
 		"before the web interface starts":     {start, false, "console tty1"},
 		"while the change waits":              {start, false, "192.0.2.7"},
 	} {
-		// the start: the files are the earlier ones before a service reads them. The ones there were none of stay when the signalling service would not start without them;
-		// a key of the pair is no such file.
+		// the start: the files are the earlier ones before a service reads them, and the certificates are those of the configuration in force
 		m, _ := cutOff(t, c.at, c.after, c.source)
-		if err := m.WaitsBoot(t.Context()); err != nil || m.get(t, "/etc/osbc/tls/sip.key") != "ANOTHER" || m.exists("/etc/osbc-ha/key") {
+		if err := m.WaitsBoot(t.Context()); err != nil || m.exists("/etc/osbc-ha/key") {
 			t.Error(name, ": the services start with the files of the change:", err)
 		}
-		if slices.Contains(m.state.Files, "/etc/osbc/tls/new.key") && !m.exists("/etc/osbc/tls/new.key") {
-			t.Error(name, ": the signalling service does not start, because a file that its configuration names is gone")
-		}
+		m.certsFit(t, name)
 		if err := m.Waits(t.Context(), io.Discard); err != nil || m.state.Pending || !m.exists("/etc/osbc/tls/sip.key") {
 			t.Error(name, err)
 		}
@@ -632,7 +630,7 @@ func givenUp(t *testing.T) (m *machine, back *bool) {
 func TestWhatCannotBeTakenBackIsTold(t *testing.T) {
 	m, back := givenUp(t)
 	s := m.stuck(t)
-	for _, w := range []string{"files are the earlier ones", "version 8, is still in force", "network revert", "config rollback 7"} {
+	for _, w := range []string{"other files are the earlier ones", "NOT BACK: the configuration of the change, version 8, and its certificates", "network revert", "each hour"} {
 		if !strings.Contains(s, w) {
 			t.Errorf("no %q in %q", w, s)
 		}
@@ -667,10 +665,22 @@ func TestWhatCannotBeTakenBackIsTold(t *testing.T) {
 	}
 	m.asBefore(t)
 
-	// the other command of the text
+	// a rollback to that version tries it as well
 	m, back = givenUp(t)
 	*back, m.state.Pending = true, false
 	if out, code := m.screen(t, "config rollback 7"); code != 0 || m.stuck(t) != "" || m.exists(waitFile) {
+		t.Error(out)
+	}
+	// another configuration ends it, and has the certificates that are in place
+	m, _ = givenUp(t)
+	m.state.Pending = false
+	if out, code := m.screen(t, "network web-allow 10.0.0.0/8"); code != 0 || m.stuck(t) != "" || m.exists(waitFile) || m.get(t, "/etc/osbc/tls/sip.key") != "PRIVATE" || !m.exists("/etc/osbc/tls/new.key") {
+		t.Error(out)
+	}
+	m.leftovers(t)
+	// a backup has files of its own: it has to wait
+	m, _ = givenUp(t)
+	if out, code := m.restore(t, "x.osbc"); code != exitFailed || !strings.Contains(out, "nothing was changed") || !m.exists("/etc/osbc/tls/.was-sip.key") {
 		t.Error(out)
 	}
 	// and somebody puts it right in the web interface
@@ -712,7 +722,6 @@ func TestAFileThatDoesNotGoBackIsTold(t *testing.T) {
 func TestAFileThatWentBackIsNotTouchedAgain(t *testing.T) {
 	m, back := givenUp(t)
 	m.put(t, "/etc/osbc-ha/key", "OF SOMEBODY ELSE")
-	m.put(t, "/etc/osbc/tls/sip.key", "ALSO NEW")
 	m.later(2 * time.Hour)
 	_ = m.Waits(t.Context(), io.Discard)
 	m.boots(t, "another")
@@ -723,7 +732,7 @@ func TestAFileThatWentBackIsNotTouchedAgain(t *testing.T) {
 	if out, code := m.screen(t, "network revert"); code != 0 {
 		t.Error(out)
 	}
-	if a, b := m.get(t, "/etc/osbc-ha/key"), m.get(t, "/etc/osbc/tls/sip.key"); a != "OF SOMEBODY ELSE" || b != "ALSO NEW" || m.exists("/etc/osbc/tls/new.key") {
+	if a, b := m.get(t, "/etc/osbc-ha/key"), m.get(t, "/etc/osbc/tls/sip.key"); a != "OF SOMEBODY ELSE" || b != "ANOTHER" || m.exists("/etc/osbc/tls/new.key") {
 		t.Error(a, b)
 	}
 }
@@ -737,7 +746,7 @@ func TestARepairThatNobodyConfirmsLeavesTheAlarm(t *testing.T) {
 		*back = slices.Contains(p.Args, "-wait")
 		return end(p)
 	}
-	if out, code := m.line(t, "config rollback 7"); code != 0 || !m.state.Pending || m.stuck(t) != "" {
+	if out, code := m.line(t, "network web-allow 192.0.2.0/24"); code != 0 || !m.state.Pending || m.stuck(t) != "" {
 		t.Fatal(out, code, m.stuck(t))
 	}
 	if out, _ := m.screen(t, "show status"); !strings.Contains(out, "CHANGE WAITS") || strings.Contains(out, "NOT TAKEN BACK") {
@@ -748,9 +757,14 @@ func TestARepairThatNobodyConfirmsLeavesTheAlarm(t *testing.T) {
 	if err := m.Waits(t.Context(), io.Discard); err != nil {
 		t.Error(err)
 	}
-	if s := m.stuck(t); !strings.Contains(s, "config rollback 7") || !m.exists(waitFile) {
+	if s := m.stuck(t); !strings.Contains(s, "and its certificates") || !m.exists(waitFile) {
 		t.Error("nobody is told any more:", s)
 	}
+	// and the earlier change still has all that its way back needs
+	if out, code := m.screen(t, "network revert"); code != 0 || m.state.Pending {
+		t.Error(out)
+	}
+	m.asBefore(t)
 }
 
 // With its files and its configuration back, a try that fails still stops the web interface: once an hour, not each half minute.
@@ -818,7 +832,7 @@ func TestTheCertificatesStayAsLongAsTheConfigurationNamesThem(t *testing.T) {
 	m.asBefore(t)
 
 	m, _ = givenUp(t)
-	if !m.exists(newKey) || m.exists("/etc/osbc-ha/key") || m.get(t, "/etc/osbc/tls/sip.key") != "ANOTHER" {
+	if !m.exists(newKey) || m.exists("/etc/osbc-ha/key") || m.get(t, "/etc/osbc/tls/sip.key") != "PRIVATE" {
 		t.Error("the change was given up, and its configuration has lost a file")
 	}
 	// somebody else's configuration names it now: then it is theirs
@@ -826,11 +840,82 @@ func TestTheCertificatesStayAsLongAsTheConfigurationNamesThem(t *testing.T) {
 	if err := m.Waits(t.Context(), io.Discard); err != nil || !m.exists(newKey) || m.exists(waitFile) {
 		t.Error(err)
 	}
-	// a cut between the way back of the configuration and the one of its files
-	m, name = backedUp(t, nil)
-	if out, code := m.restore(t, name); code != 0 {
+}
+
+// certsFit says whether the signalling service can start: the certificates that the configuration in force names are all there, and are of one time.
+func (m *machine) certsFit(t *testing.T, when string) {
+	t.Helper()
+	want := m.state.By != "" && slices.Contains(m.state.Files, "/etc/osbc/tls/sip.key") && slices.Contains(m.state.Files, "/etc/osbc/tls/new.key")
+	for _, f := range m.state.Files {
+		b, err := os.ReadFile(m.path(f))
+		if err != nil || (string(b) != "ANOTHER") != want {
+			t.Errorf("%s: version %d starts with %q as %s (%v)", when, m.state.Version, b, f, err)
+		}
+	}
+}
+
+// The configuration does not go back: its certificates return, and a signalling service that the try has stopped is started again.
+func TestAWayBackThatFailsLeavesAServiceThatCanStart(t *testing.T) {
+	m, name := backedUp(t, nil)
+	if out, code := m.restoreOverSSH(t, name); code != 0 {
 		t.Fatal(out)
 	}
+	say, down, asked := m.say, false, false
+	m.say = func(p Proc) (string, error) {
+		switch {
+		case slices.Contains(p.Args, "back"):
+			if asked = true; m.get(t, "/etc/osbc/tls/sip.key") != "ANOTHER" {
+				t.Error("the earlier configuration starts with the certificates of the change")
+			}
+			down = true
+			return "", errExit
+		case p.Prog == "systemctl" && p.Args[0] == "show" && slices.Contains(p.Args, sipUnit) && down:
+			return "ActiveState=failed\nUnitFileState=enabled\n", nil
+		case p.Prog == "systemctl" && slices.Equal(p.Args, []string{"start", sipUnit}):
+			if down = false; m.get(t, "/etc/osbc/tls/sip.key") != "PRIVATE" {
+				t.Error("it is started with the earlier certificates")
+			}
+		}
+		return say(p)
+	}
+	m.later(9 * time.Minute)
+	for range 2 {
+		if err := m.Waits(t.Context(), io.Discard); err == nil || !asked || down {
+			t.Error(err, asked, down)
+		}
+		m.certsFit(t, "after a try")
+		m.later(time.Hour)
+	}
+	m.say = say
+	if err := m.Waits(t.Context(), io.Discard); err != nil {
+		t.Error(err)
+	}
+	m.asBefore(t)
+}
+
+// A certificate that cannot go back keeps the configuration where it is.
+func TestTheConfigurationDoesNotGoBackWithoutItsCertificates(t *testing.T) {
+	m, name := backedUp(t, nil)
+	if out, code := m.restoreOverSSH(t, name); code != 0 {
+		t.Fatal(out)
+	}
+	m.Cut = func(op, p string) error {
+		if op == "rename" && strings.HasSuffix(p, "/sip.key") {
+			return errors.New("the disk does not write")
+		}
+		return nil
+	}
+	m.later(9 * time.Minute)
+	if err := m.Waits(t.Context(), io.Discard); err == nil || !m.state.Pending {
+		t.Error(err)
+	}
+	m.Cut = nil
+	m.certsFit(t, "after the try")
+	m.later(time.Hour)
+	if err := m.Waits(t.Context(), io.Discard); err != nil {
+		t.Error(err)
+	}
+	m.asBefore(t)
 }
 
 // The signalling service is down because of a damaged certificate: the backup that repairs it must not be refused because a service that does not run cannot read it again.
@@ -1148,20 +1233,14 @@ func TestTheEndOfAJournalIsOnTheDiskFirst(t *testing.T) {
 	}
 }
 
-// The power goes before every single change of a restore, and then before every single change of its way back: the files and the configuration are the ones before, or the ones after.
+// The power goes before every single change of a restore, and then before every single change of its way back, also of one that fails. After each cut and start the certificates are
+// those of the configuration in force, so that the signalling service can start; at the end all is as before, or all is of the change. The pair of the change is a new file beside
+// one that was there with another content, in both orders.
 func TestEveryCutEndsWhole(t *testing.T) {
-	names := []string{"/etc/osbc/tls/sip.key", "/etc/osbc/tls/new.key", "/etc/osbc-ha/key", "/etc/osbc-ha/bmc.cred", licenseFile}
-	files := func(m *machine) (s string) {
-		for _, p := range names {
-			b, _ := os.ReadFile(m.path(p))
-			s += map[bool]string{true: "N", false: "o"}[len(b) > 0 && string(b) != "ANOTHER"]
-		}
-		return s
-	}
 	off := errors.New("no power")
 	// cut makes the power go before change n of what do does
 	cut := func(m *machine, n int, do func()) (went bool, where string) {
-		i, say := 0, m.say
+		i, say, calm := 0, m.say, m.Cut
 		at := func(what string) error {
 			if went {
 				return off
@@ -1183,78 +1262,112 @@ func TestEveryCutEndsWhole(t *testing.T) {
 			return say(p)
 		}
 		do()
-		m.Cut, m.say = nil, say
+		m.Cut, m.say = calm, say
 		if went {
 			m.load(t)
 		}
 		return went, where
 	}
-	total := 0
-	for _, source := range []string{"console tty1", "192.0.2.7"} {
-		m, name := backedUp(t, nil)
-		m.boots(t, "one")
-		first, state := m.dir+"-first", m.state
-		if err := os.CopyFS(first, os.DirFS(m.dir)); err != nil {
-			t.Fatal(err)
-		}
-		back := func(from string, st confState) {
-			m.state = st
-			if err := errors.Join(os.RemoveAll(m.dir), os.CopyFS(m.dir, os.DirFS(from))); err != nil {
+	for _, v := range []struct{ source, had, none string }{
+		{"console tty1", "sip.key", "new.key"}, {"192.0.2.7", "sip.key", "new.key"}, {"192.0.2.7", "new.key", "sip.key"},
+	} {
+		t.Run(v.source+" "+v.had, func(t *testing.T) {
+			t.Parallel()
+			total := 0
+			had, none := "/etc/osbc/tls/"+v.had, "/etc/osbc/tls/"+v.none
+			others := []string{"/etc/osbc-ha/key", "/etc/osbc-ha/bmc.cred", licenseFile}
+			m, name := backedUp(t, nil)
+			m.boots(t, "one")
+			_ = os.Remove(m.path(none))
+			m.put(t, had, "ANOTHER")
+			m.state.Files = []string{had}
+			m.Cut = func(string, string) error { return nil } // nothing waits for the disk
+			refuse, say := false, m.say
+			m.say = func(p Proc) (string, error) {
+				if refuse && (slices.Contains(p.Args, "back") || slices.Contains(p.Args, "rollback")) {
+					return "", errExit
+				}
+				return say(p)
+			}
+			first, state := m.dir+"-first", m.state
+			if err := os.CopyFS(first, os.DirFS(m.dir)); err != nil {
 				t.Fatal(err)
 			}
-		}
-		for n := 1; ; n++ {
-			back(first, state)
-			went, where := cut(m, n, func() {
-				_, _ = m.ask(t, console.Request{Words: []string{"backup", "restore", name}, Secret: phrase, Confirmed: true, Source: source})
-			})
-			if !went {
-				break
+			back := func(from string, st confState) {
+				m.state = st
+				if err := errors.Join(os.RemoveAll(m.dir), os.CopyFS(m.dir, os.DirFS(from))); err != nil {
+					t.Fatal(err)
+				}
 			}
-			m.boots(t, "two")
-			if err := m.WaitsBoot(t.Context()); err != nil {
-				t.Error(err)
-			}
-			// what the services find at the start
-			if slices.Contains(m.state.Files, names[1]) && !m.exists(names[1]) {
-				t.Errorf("%s, %s: the configuration names a file that is gone", source, where)
-			}
-			if f := files(m); m.state.Version == 7 && strings.Contains(f[:1]+f[2:], "N") || m.exists(waitFile) && m.state.Version != 7 && f != "oNooo" {
-				t.Errorf("%s, %s: version %d starts with the files %s", source, where, m.state.Version, f)
-			}
-			second, st := m.dir+"-second", m.state
-			if err := errors.Join(os.RemoveAll(second), os.CopyFS(second, os.DirFS(m.dir))); err != nil {
-				t.Fatal(err)
-			}
-			for k := 1; ; k++ {
-				back(second, st)
-				total++
-				again, where2 := cut(m, k, func() { _ = m.Waits(t.Context(), io.Discard) })
-				if again {
-					m.boots(t, "three")
-					if err := errors.Join(m.WaitsBoot(t.Context()), m.Waits(t.Context(), io.Discard)); err != nil {
-						t.Error(where, where2, err)
+			whole := func(when string) { // nothing waits any more
+				t.Helper()
+				m.certsFit(t, when)
+				for _, p := range others {
+					if m.exists(p) != (m.state.Version == 8) {
+						t.Errorf("%s: version %d, %s is there: %v", when, m.state.Version, p, m.exists(p))
 					}
 				}
-				want := "ooooo"
-				if m.state.Version == 8 {
-					want = "NNNNN"
+				if m.exists(waitFile) || m.state.Pending || m.state.Version != 8 && m.exists(none) {
+					t.Errorf("%s: it is not at its end: %+v", when, m.state)
 				}
-				if f := files(m); m.exists(waitFile) || f != want || m.state.Pending {
-					t.Errorf("%s, %s, then %s: version %d, files %s, pending %v, journal %v", source, where, where2, m.state.Version, f, m.state.Pending, m.exists(waitFile))
-				}
-				if !again {
+				m.leftovers(t)
+			}
+			for n := 1; ; n++ {
+				back(first, state)
+				went, where := cut(m, n, func() {
+					_, _ = m.ask(t, console.Request{Words: []string{"backup", "restore", name}, Secret: phrase, Confirmed: true, Source: v.source})
+				})
+				if !went {
 					break
 				}
+				where = v.source + " " + v.had + ", " + where
+				m.boots(t, "two")
+				if err := m.WaitsBoot(t.Context()); err != nil {
+					t.Error(err)
+				}
+				m.certsFit(t, where)
+				for _, p := range others[:2] {
+					if m.exists(waitFile) && m.exists(p) {
+						t.Errorf("%s: %s is there at the start", where, p)
+					}
+				}
+				second, st := m.dir+"-second", m.state
+				if err := errors.Join(os.RemoveAll(second), os.CopyFS(second, os.DirFS(m.dir))); err != nil {
+					t.Fatal(err)
+				}
+				for _, refuse = range []bool{false, true} {
+					for k := 1; ; k++ {
+						back(second, st)
+						total++
+						again, where2 := cut(m, k, func() { _ = m.Waits(t.Context(), io.Discard) })
+						when := fmt.Sprintf("%s, then %s, refused %v", where, where2, refuse)
+						if again {
+							m.boots(t, "three")
+							if err := m.WaitsBoot(t.Context()); err != nil {
+								t.Error(when, err)
+							}
+						}
+						m.certsFit(t, when)
+						was := refuse
+						refuse = false
+						m.later(2 * time.Hour)
+						if err := m.Waits(t.Context(), io.Discard); err != nil {
+							t.Error(when, err)
+						}
+						refuse = was
+						whole(when)
+						if !again {
+							break
+						}
+					}
+				}
+				refuse = false
 			}
-			if err := m.WaitsBoot(t.Context()); err != nil {
-				t.Error(err)
+			if total < 300 {
+				t.Error("only", total, "cuts")
 			}
-			m.leftovers(t)
-		}
-	}
-	if total < 100 {
-		t.Error("only", total, "cuts")
+			t.Log(total, "cuts")
+		})
 	}
 }
 
@@ -1287,7 +1400,51 @@ func TestAWayBackThatBeganGoesOnAtTheStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.boots(t, "two")
-	if err := m.WaitsBoot(t.Context()); err != nil || m.get(t, "/etc/osbc/tls/sip.key") != "ANOTHER" {
-		t.Error("the services start with the files of the change:", err)
+	if err := m.WaitsBoot(t.Context()); err != nil || m.exists("/etc/osbc-ha/key") || m.get(t, "/etc/osbc/tls/sip.key") != "PRIVATE" {
+		t.Error("the files at the start:", err)
 	}
+}
+
+// The way out of a damaged journal keeps the signalling service able to start as well.
+func TestTheWayOutOfADamagedJournalKeepsTheCertificatesOfTheConfiguration(t *testing.T) {
+	for _, pending := range []bool{true, false} {
+		m, name := backedUp(t, nil)
+		if out, code := m.restoreOverSSH(t, name); code != 0 {
+			t.Fatal(out)
+		}
+		m.put(t, waitFile, "{}")
+		m.put(t, "/etc/kamailio/tls.cfg", "[server:any]\ncertificate = /etc/osbc/tls/new.key\nprivate_key = /etc/osbc/tls/sip.key\n")
+		m.state.Pending = pending
+		say := m.say
+		m.say = func(p Proc) (string, error) {
+			if slices.Contains(p.Args, "back") {
+				return "", errExit
+			}
+			return say(p)
+		}
+		out, code := m.screen(t, "network revert")
+		if (code == 0) == pending || m.exists(waitFile) != pending || strings.Contains(out, "certificates of the change stay") == pending {
+			t.Errorf("pending %v: %d %s", pending, code, out)
+		}
+		m.certsFit(t, out)
+	}
+}
+
+// A rollback to the configuration before the change is the way back of the change. Beside it, it would start that configuration with the certificates of the change.
+func TestARollbackIsNoWayAroundTheCertificates(t *testing.T) {
+	m, back := givenUp(t)
+	*back, m.state.Pending = true, false
+	say, n := m.say, 0
+	m.say = func(p Proc) (string, error) {
+		if slices.Contains(p.Args, "rollback") {
+			if n++; n <= 2 { // the way back, and its second try
+				return "", errExit
+			}
+		}
+		return say(p)
+	}
+	if out, code := m.screen(t, "config rollback 7"); code != exitFailed || m.state.Version != 8 || m.stuck(t) == "" {
+		t.Error(out)
+	}
+	m.certsFit(t, "after the rollback")
 }

@@ -3,6 +3,7 @@
 package host
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -107,7 +108,7 @@ func (e *Env) keepJournal(w journal) error {
 // begin writes the journal of a change of these files. Nothing is changed before it is on the disk.
 func (e *Env) begin(ctx context.Context, w *journal, paths []string, out io.Writer) error {
 	w.Boot = e.bootID()
-	e.sweep() // no journal names them: what is there is of a change that has ended
+	e.sweep(w.Prior) // no journal names the others: what is there is of a change that has ended
 	for _, p := range paths {
 		w.Files = append(w.Files, wasFile{p, !e.exists(p)})
 	}
@@ -129,7 +130,7 @@ func (e *Env) forget() error {
 		}
 	}
 	e.syncDir(filepath.Dir(e.path(waitFile)))
-	e.sweep()
+	e.sweep(nil)
 	return nil
 }
 
@@ -143,7 +144,7 @@ func (e *Env) confirmed(ctx context.Context, w journal) error {
 	return e.forget()
 }
 
-var rests = regexp.MustCompile(`^(\.was-[A-Za-z0-9_][A-Za-z0-9._-]{0,200}|\.osbc-console-[0-9]{1,20}|\.new\.(lic|crt|key))$`)
+var rests = regexp.MustCompile(`^(\.(was|chg)-[A-Za-z0-9_][A-Za-z0-9._-]{0,200}|\.osbc-console-[0-9]{1,20}|\.new\.(lic|crt|key))$`)
 
 // restsIn are the files with a name of rests in the folders of a backup. No link is followed, and no folder is entered.
 func (e *Env) restsIn() (l []string) {
@@ -165,10 +166,19 @@ func (e *Env) restsIn() (l []string) {
 	return l
 }
 
-// sweep removes what a cut left of a change whose journal has ended: earlier files, private keys among them, and files that were half written.
-func (e *Env) sweep() {
+// sweep removes what a cut left of a change whose journal has ended: earlier files, private keys among them, and files that were half written. What an earlier change needs for its
+// way back stays.
+func (e *Env) sweep(earlier *journal) {
+	var keep []string
+	if earlier != nil {
+		for _, f := range earlier.Files {
+			keep = append(keep, e.was(f.Path))
+		}
+	}
 	for _, p := range e.restsIn() {
-		_ = e.remove(p)
+		if !slices.Contains(keep, p) {
+			_ = e.remove(p)
+		}
 	}
 }
 
@@ -233,11 +243,7 @@ func (e *Env) aside(w journal) error {
 		if f.New {
 			continue
 		}
-		err := e.cut("link", e.was(f.Path))
-		if err == nil {
-			err = os.Link(e.path(f.Path), e.was(f.Path))
-		}
-		if err != nil {
+		if err := e.link(e.path(f.Path), e.was(f.Path)); err != nil {
 			return fmt.Errorf("%s: %w", filepath.Base(f.Path), err)
 		}
 	}
@@ -254,16 +260,98 @@ func (e *Env) place(files []placed) error {
 	return nil
 }
 
+// chg is where a certificate of the change waits while the earlier one is in place.
+func (e *Env) chg(p string) string {
+	return filepath.Join(filepath.Dir(e.path(p)), ".chg-"+filepath.Base(p))
+}
+
+// tls says that the signalling service reads the file when it starts. Whenever no way back is being made, these files are the ones of the configuration in force, or a start of the
+// service would fail and there would be no calls: tlsBack goes right before the configuration, and tlsForth undoes it when the configuration does not go back.
+func (f wasFile) tls() bool { return filepath.Dir(f.Path) == tlsDir }
+
+func sameFile(a, b string) bool {
+	x, err := readPlain(a, 16<<20)
+	y, berr := readPlain(b, 16<<20)
+	return err == nil && berr == nil && bytes.Equal(x, y)
+}
+
+func there(p string) bool {
+	_, err := os.Lstat(p)
+	return !errors.Is(err, os.ErrNotExist)
+}
+
+func (e *Env) link(from, to string) error {
+	if err := e.cut("link", to); err != nil {
+		return err
+	}
+	return os.Link(from, to)
+}
+
+// tlsBack puts the earlier certificates in place and keeps both: the earlier ones as was, the ones of the change as chg. It can be done again.
+func (e *Env) tlsBack(w journal) error {
+	var errs []error
+	for _, f := range w.Files {
+		p, was, chg := e.path(f.Path), e.was(f.Path), e.chg(f.Path)
+		if !f.tls() || f.New || !there(was) || sameFile(p, was) {
+			continue
+		}
+		err := error(nil)
+		if there(p) {
+			if err = e.remove(chg); err == nil {
+				err = e.link(p, chg)
+			}
+		}
+		if tmp := filepath.Join(filepath.Dir(p), ".osbc-console-0"); err == nil {
+			if err = e.remove(tmp); err == nil {
+				if err = e.link(was, tmp); err == nil {
+					err = e.rename(tmp, p)
+				}
+			}
+		}
+		errs = append(errs, err)
+	}
+	e.syncDirs(w.Files)
+	return filesError(errs)
+}
+
+// tlsForth puts the certificates of the change in place again.
+func (e *Env) tlsForth(w journal) error {
+	var errs []error
+	for _, f := range w.Files {
+		p, chg := e.path(f.Path), e.chg(f.Path)
+		switch {
+		case !f.tls() || !there(chg):
+		case sameFile(p, chg): // two names of one file: a rename would leave both
+			errs = append(errs, e.remove(chg))
+		default:
+			errs = append(errs, e.rename(chg, p))
+		}
+	}
+	e.syncDirs(w.Files)
+	return filesError(errs)
+}
+
+// tlsDone ends the way back of the certificates: the configuration has gone back too.
+func (e *Env) tlsDone(w journal) error {
+	var errs []error
+	for _, f := range w.Files {
+		if f.tls() {
+			errs = append(errs, e.remove(e.chg(f.Path)))
+		}
+	}
+	return filesError(errs)
+}
+
 // newTLS says that this file is a certificate or a key of the signalling service that was not there before. Without it the service does not start as long as the configuration names
 // it, and there are no calls: it goes after the configuration, and not at once.
-func (f wasFile) newTLS() bool { return f.New && filepath.Dir(f.Path) == tlsDir }
+func (f wasFile) newTLS() bool { return f.New && f.tls() }
 
-// filesBack puts the earlier files back, and removes the ones there were none of, except newTLS. It can be done again: a file whose earlier one does not wait is the earlier one.
+// filesBack puts the earlier files back, and removes the ones there were none of, except the ones of the signalling service. It can be done again: a file whose earlier one does not wait is the earlier one.
 func (e *Env) filesBack(w journal) error {
 	var errs []error
 	for _, f := range w.Files {
 		switch {
-		case f.newTLS():
+		case f.tls():
 		case f.New:
 			errs = append(errs, e.remove(e.path(f.Path)))
 		default:
@@ -358,7 +446,8 @@ func (w journal) fate(st confState) fate {
 }
 
 // takeBack undoes the change while the web interface is stopped: the files first, so that the earlier configuration never starts with the certificates of the change, then the
-// configuration, then the certificates that only the change had, then the settings of the web interface. It gives the settings that hold then. What fails leaves the journal, and the timer tries again.
+// configuration, then the certificates that only the change had, then the settings of the web interface. When the configuration does not go back, the certificates of the change
+// return. It gives the settings that hold then. What fails leaves the journal, and the timer tries again.
 func (j *job) takeBack(ctx context.Context, w journal) (conf string, was fate, err error) {
 	if !w.Undo {
 		w.Undo = true
@@ -377,13 +466,18 @@ func (j *job) takeBack(ctx context.Context, w journal) (conf string, was fate, e
 		st, err = j.confState(ctx)
 	}
 	was = w.fate(st)
+	if err == nil && was != another {
+		if err = j.tlsBack(w); err != nil {
+			files, err = errors.Join(files, err), errFiles
+		}
+	}
 	switch {
 	case err != nil:
 	case was == waiting:
 		err = j.goBack(ctx, st, "back")
 	case was == stays && w.Version != st.Version:
 		err = j.goBack(ctx, st, "rollback", "-version", strconv.Itoa(w.Version))
-	case w.Loaded || was == gone && slices.ContainsFunc(w.Files, func(f wasFile) bool { return filepath.Dir(f.Path) == tlsDir }):
+	case w.Loaded || was == gone && slices.ContainsFunc(w.Files, wasFile.tls):
 		if j.useTLS(ctx) != nil {
 			j.pause(ctx, helperWait)
 			if j.useTLS(ctx) != nil {
@@ -391,11 +485,11 @@ func (j *job) takeBack(ctx context.Context, w journal) (conf string, was fate, e
 			}
 		}
 	}
-	if err != nil { // the command may have done its work and failed after it
+	if err != nil && !errors.Is(err, errFiles) { // the command may have done its work and failed after it
 		if now, serr := j.confState(ctx); serr == nil && (was == waiting || was == stays) && now.Version != st.Version && !now.Pending {
 			err = nil
 		} else {
-			err = fmt.Errorf("the configuration could not be taken back: use config rollback %d", w.Version)
+			err = fmt.Errorf("the configuration could not be taken back to version %d", w.Version)
 		}
 	}
 	if w.Version != 0 {
@@ -406,16 +500,42 @@ func (j *job) takeBack(ctx context.Context, w journal) (conf string, was fate, e
 		}
 	}
 	if err == nil {
-		err = j.newTLSBack(ctx, w)
+		if err = j.tlsDone(w); err == nil {
+			err = j.newTLSBack(ctx, w)
+		}
+	} else {
+		files = errors.Join(files, j.changeStays(ctx, w))
 	}
 	err = errors.Join(files, err, j.putAPIConf(conf))
-	if err == nil {
+	switch {
+	case err != nil:
+	case w.Prior != nil:
+		err = j.leftAgain(ctx, *w.Prior)
+	default:
 		err = j.forget()
 	}
-	if err == nil && w.Prior != nil {
-		j.leftAgain(ctx, *w.Prior)
-	}
 	return conf, was, err
+}
+
+// changeStays gives a configuration that did not go back its certificates again. A try may have stopped the signalling service with the earlier ones: then it is started.
+func (j *job) changeStays(ctx context.Context, w journal) error {
+	if !slices.ContainsFunc(w.Files, func(f wasFile) bool { return f.tls() && there(j.chg(f.Path)) }) {
+		return nil
+	}
+	st, err := j.confState(ctx)
+	if err != nil {
+		return err
+	}
+	if f := w.fate(st); f != waiting && f != stays {
+		return nil
+	}
+	if err := j.tlsForth(w); err != nil {
+		return err
+	}
+	if state, _ := j.signalling(ctx); state != "" {
+		_ = j.useTLS(ctx) // it has said why
+	}
+	return nil
 }
 
 // helperWait is more than the helper of the configuration wants between two of them: one may have been made just now.
@@ -435,40 +555,53 @@ func (j *job) goBack(ctx context.Context, before confState, args ...string) erro
 	return j.asService(ctx, "", commitLimit, "osbc-api", args...)
 }
 
-const signalling = "kamailio.service"
+const sipUnit = "kamailio.service"
 
 // useTLS has the signalling service use the certificates that are in place. One that runs reads them again. One that does not run cannot, and a certificate may be why: then they are
 // checked, and it is started, because there is no call that a start could end. The error says that the files are no good, and that the service has not taken them.
 func (j *job) useTLS(ctx context.Context) error {
-	out, _ := j.output(ctx, "systemctl", "show", "--property=ActiveState,UnitFileState", signalling)
-	u := map[string]string{}
-	for l := range strings.Lines(out) {
-		k, v, _ := strings.Cut(strings.TrimSpace(l), "=")
-		u[k] = v
-	}
-	state := u["ActiveState"]
-	if !slices.Contains([]string{"failed", "activating", "inactive", "deactivating"}, state) {
+	state, enabled := j.signalling(ctx)
+	if state == "" {
 		return j.asService(ctx, "", commitLimit, "osbc-api", "config", "load-tls")
 	}
-	profile, err := j.readFile(render.TLSConfigPath, 4<<20)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	if err := tlspair.CheckProfile(j.Root, string(profile), func(err error) { j.say("%s", console.CleanLine(err.Error(), 300)) }); err != nil {
+	if err := j.pairs(); err != nil {
 		j.say("%s", console.CleanLine(err.Error(), 300))
 		return err
 	}
-	if state != "failed" && state != "activating" && (u["UnitFileState"] != "enabled" || j.stoppedOnPurpose()) {
+	if state != "failed" && state != "activating" && (!enabled || j.stoppedOnPurpose()) {
 		j.say("The signalling service is stopped. It reads the certificates when it is started.")
 		return nil
 	}
-	_ = j.Run(ctx, Proc{Prog: "systemctl", Args: []string{"reset-failed", signalling}, Out: io.Discard, Limit: time.Minute})
-	if err := j.Run(ctx, Proc{Prog: "systemctl", Args: []string{"start", signalling}, Out: j.out, Limit: 5 * time.Minute}); err != nil {
+	_ = j.Run(ctx, Proc{Prog: "systemctl", Args: []string{"reset-failed", sipUnit}, Out: io.Discard, Limit: time.Minute})
+	if err := j.Run(ctx, Proc{Prog: "systemctl", Args: []string{"start", sipUnit}, Out: j.out, Limit: 5 * time.Minute}); err != nil {
 		j.say("THE SIGNALLING SERVICE DOES NOT RUN. It did not run before either, and does not start with the certificates that are in place now: show logs signalling says why.")
 		return nil //nolint:nilerr // the certificates are a pair: something else is wrong, and the files stay
 	}
 	j.say("The signalling service did not run. It was started with the certificates that are in place now.")
 	return nil
+}
+
+// signalling gives the state of the signalling service when it does not run ("": it runs).
+func (j *job) signalling(ctx context.Context) (state string, enabled bool) {
+	out, _ := j.output(ctx, "systemctl", "show", "--property=ActiveState,UnitFileState", sipUnit)
+	u := map[string]string{}
+	for l := range strings.Lines(out) {
+		k, v, _ := strings.Cut(strings.TrimSpace(l), "=")
+		u[k] = v
+	}
+	if state = u["ActiveState"]; !slices.Contains([]string{"failed", "activating", "inactive", "deactivating"}, state) {
+		return "", true
+	}
+	return state, u["UnitFileState"] == "enabled"
+}
+
+// pairs says whether the certificates in place fit the configuration of the signalling service.
+func (j *job) pairs() error {
+	profile, err := j.readFile(render.TLSConfigPath, 4<<20)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return tlspair.CheckProfile(j.Root, string(profile), func(err error) { j.say("%s", console.CleanLine(err.Error(), 300)) })
 }
 
 // stoppedOnPurpose says that this node may have to stay without calls: it is quiesced, or it is in a pair and not known to be the active node.
@@ -573,29 +706,27 @@ func (j *job) settled(ctx context.Context, repairs bool) (left *journal, err err
 }
 
 // leftAgain puts the journal of an earlier change back when the new one repaired nothing.
-func (j *job) leftAgain(ctx context.Context, w journal) {
-	if _, there, _ := j.journal(); there {
-		return
-	}
+func (j *job) leftAgain(ctx context.Context, w journal) error {
 	if st, err := j.confState(ctx); err == nil && w.fate(st) != waiting && w.fate(st) != stays {
 		w.Made = st.Version // the new change was made and taken back, so what is in force is still the earlier one
 	}
-	if err := errors.Join(j.keepJournal(w), j.giveUp(ctx, &w)); err != nil {
-		j.say("%v", err)
-	}
+	return j.giveUp(ctx, &w)
 }
 
-// filesLeft are the files that are still the ones of the change. The newTLS ones count when the configuration has gone back.
+// filesLeft are the files that are still the ones of the change. Those of the signalling service count when the configuration has gone back: before that they have to be there.
 func (e *Env) filesLeft(w journal, confBack bool) (l []string) {
 	for _, f := range w.Files {
-		if f.newTLS() && !confBack {
-			continue
+		p, was := e.path(f.Path), e.was(f.Path)
+		left := there(was)
+		switch {
+		case f.tls() && !confBack:
+			left = false
+		case f.New:
+			left = there(p)
+		case f.tls():
+			left = left && !sameFile(p, was)
 		}
-		p := e.path(f.Path)
-		if !f.New {
-			p = e.was(f.Path)
-		}
-		if _, err := os.Lstat(p); !errors.Is(err, os.ErrNotExist) {
+		if left {
 			l = append(l, f.Path)
 		}
 	}
@@ -604,7 +735,7 @@ func (e *Env) filesLeft(w journal, confBack bool) (l []string) {
 
 // giveUp raises the alarm: nobody reads the journal of the system, so the text has all an operator needs.
 func (e *Env) giveUp(ctx context.Context, w *journal) error {
-	advice, conf, back := "Use network revert.", "", true
+	advice, conf, back := "", "", true
 	if w.Version != 0 {
 		st, err := e.confState(ctx)
 		f := w.fate(st)
@@ -613,7 +744,10 @@ func (e *Env) giveUp(ctx context.Context, w *journal) error {
 			conf, back = "Which configuration is in force cannot be read.", false
 		case f == waiting || f == stays:
 			conf, back = fmt.Sprintf("NOT BACK: the configuration of the change, version %d, is still in force.", st.Version), false
-			advice = fmt.Sprintf("Use network revert, or config rollback %d.", w.Version)
+			if slices.ContainsFunc(w.Files, wasFile.tls) {
+				conf = fmt.Sprintf("NOT BACK: the configuration of the change, version %d, and its certificates are still in force.", st.Version)
+			}
+			advice = "Another configuration ends this too."
 		default:
 			conf = "The configuration is the earlier one."
 		}
@@ -622,8 +756,8 @@ func (e *Env) giveUp(ctx context.Context, w *journal) error {
 	files := e.filesLeft(*w, back)
 	w.GaveUp, w.Undo = true, true
 	w.Back = w.Back || len(files) < len(w.Files)
-	w.Loaded = w.Loaded || slices.ContainsFunc(w.Files, func(f wasFile) bool { return filepath.Dir(f.Path) == tlsDir })
-	w.Files = slices.DeleteFunc(slices.Clone(w.Files), func(f wasFile) bool { return !slices.Contains(files, f.Path) && (back || !f.newTLS()) })
+	w.Loaded = w.Loaded || slices.ContainsFunc(w.Files, wasFile.tls)
+	w.Files = slices.DeleteFunc(slices.Clone(w.Files), func(f wasFile) bool { return !slices.Contains(files, f.Path) && (back || !f.tls()) })
 	switch {
 	case len(files) != 0:
 		names := files[:min(3, len(files))]
@@ -633,7 +767,11 @@ func (e *Env) giveUp(ctx context.Context, w *journal) error {
 		}
 		l = append(l, "NOT BACK: the files "+strings.Join(names, ", ")+more+".")
 	case w.Back:
-		l = append(l, "Its files are the earlier ones again.")
+		if back || !slices.ContainsFunc(w.Files, wasFile.tls) {
+			l = append(l, "Its files are the earlier ones again.")
+		} else {
+			l = append(l, "Its other files are the earlier ones again.")
+		}
 	}
 	if conf != "" {
 		l = append(l, conf)
@@ -641,7 +779,10 @@ func (e *Env) giveUp(ctx context.Context, w *journal) error {
 	if len(files) == 0 && back {
 		l = append(l, "NOT BACK: the settings of the web interface.")
 	}
-	l = append(l, "The console tries again each hour.", advice+" It says why, when it does not succeed.")
+	l = append(l, "The console tries again each hour.", "Use network revert to try it now: it says why, when it does not succeed.")
+	if advice != "" {
+		l = append(l, advice)
+	}
 	return errors.Join(e.tellStuck(l...), e.keepJournal(*w))
 }
 
@@ -717,22 +858,40 @@ func (e *Env) WaitsBoot(ctx context.Context) error {
 	defer free()
 	w, there, err := e.journal()
 	if !there {
-		e.sweep()
+		e.sweep(nil)
 		return nil
 	}
 	if err != nil || w.Boot == e.bootID() {
 		return nil //nolint:nilerr // the timer tells it
 	}
+	var st confState
+	var serr error
+	if w.Version != 0 {
+		st, serr = e.confState(ctx)
+	}
+	f := w.fate(st)
 	if w.Made != 0 && !w.Undo {
-		st, err := e.confState(ctx)
-		if err != nil {
-			return err
+		if serr != nil {
+			return serr
 		}
-		if f := w.fate(st); f == stays || f == another {
+		if f == stays || f == another {
 			return nil
 		}
 	}
-	return e.filesBack(w)
+	err = errors.Join(e.filesBack(w), serr)
+	switch {
+	case serr != nil: // which certificates the configuration needs is not known
+	case f == waiting || f == stays:
+		err = errors.Join(err, e.tlsForth(w))
+	case f == another: // it went back, or somebody made it with the certificates that are in place
+		err = errors.Join(err, e.tlsDone(w))
+	default:
+		if terr := e.tlsBack(w); terr != nil {
+			return errors.Join(err, terr)
+		}
+		err = errors.Join(err, e.tlsDone(w))
+	}
+	return err
 }
 
 // ---- its confirmation ----------------------------------------------------------------------------
@@ -842,23 +1001,34 @@ func (j *job) salvage(ctx context.Context) error {
 	if err := j.stopAPI(ctx, j.out); err != nil {
 		return err
 	}
-	var errs []error
-	certs := false
+	var w journal // of the files that have an earlier one
 	for _, p := range j.restsIn() {
 		if name, is := strings.CutPrefix(filepath.Base(p), ".was-"); is {
-			errs = append(errs, j.rename(p, filepath.Join(filepath.Dir(p), name)))
-			j.syncDir(filepath.Dir(p))
-			certs = certs || filepath.Dir(p) == j.path(tlsDir)
+			rel, err := filepath.Rel(j.Root, filepath.Join(filepath.Dir(p), name))
+			if err != nil {
+				return err
+			}
+			w.Files = append(w.Files, wasFile{Path: "/" + rel})
 		}
 	}
+	errs := []error{j.filesBack(w), j.tlsBack(w)}
 	st, err := j.confState(ctx)
 	switch {
 	case err != nil:
 		errs = append(errs, err)
+	case errors.Join(errs...) != nil:
 	case st.Pending:
-		errs = append(errs, j.goBack(ctx, st, "back"))
-	case certs:
-		if j.useTLS(ctx) != nil {
+		if err := j.goBack(ctx, st, "back"); err != nil {
+			errs = append(errs, err)
+			if now, serr := j.confState(ctx); serr == nil && now.Version == st.Version {
+				errs = append(errs, j.tlsForth(w))
+			}
+		}
+	case slices.ContainsFunc(w.Files, wasFile.tls):
+		if j.pairs() != nil { // the configuration in force is the one of the change
+			errs = append(errs, j.tlsForth(w))
+			j.say("The certificates of the change stay, because the configuration in force does not work with the earlier ones.")
+		} else if j.useTLS(ctx) != nil {
 			j.pause(ctx, helperWait)
 			if j.useTLS(ctx) != nil {
 				j.say("The signalling service did not read the earlier certificates again. When it uses the ones of the change, service restart signalling ends that, and every call.")

@@ -202,8 +202,10 @@ func (j *job) configChange(ctx context.Context, c change) error {
 	made := false
 	if j.left != nil {
 		defer func() {
-			if !made {
-				j.leftAgain(ctx, *j.left)
+			if _, there, _ := j.journal(); !made && !there {
+				if err := j.leftAgain(ctx, *j.left); err != nil {
+					j.say("%v", err)
+				}
 			}
 		}()
 	}
