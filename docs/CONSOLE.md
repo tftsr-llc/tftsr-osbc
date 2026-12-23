@@ -134,17 +134,19 @@ Keys are ed25519, ECDSA, RSA from 3072 bits, or one of these on a security key (
 A change that takes effect whole or not at all: a configuration, a backup, a certificate and a change of the network are checked first. When the web interface does not answer afterwards, the console puts the old state back, files included, and says so.
 
 - **A change of the network over SSH waits for you.** After `network set-address`, `config rollback`, `config import` or `backup restore` that changes the links, log in again (at the new address) and type `config confirm`. Only a login made after the change can confirm, because it proves that the way in still works. Without it the change is taken back after nine minutes (the console says at what time), and at once when the SBC restarts meanwhile; `network revert` takes it back at once. With a `backup restore` the certificates and keys go back too, right before the configuration does. The signalling service always has the certificates of the configuration in force, so that it can start at any moment: when the configuration does not go back, the certificates of the change return. On the screen of the machine nothing waits.
-- **While a change waits, nothing else is changed**, because it would be lost when the change is taken back: the console refuses its other commands that change something, and the web interface refuses to upload or delete a file and to save the channels of the alarms. Both say until when. No upgrade of this SBC starts either. `config confirm`, `network revert`, `service restart`, `ha switchover`, `ha takeover` and the clock work. The web interface can confirm the change too, as long as it only waits: once it is being taken back, nobody can.
+- **While a change waits, nothing else is changed**, because it would be lost when the change is taken back: the console refuses its other commands that change something, and the web interface refuses to upload or delete a file and to save the channels of the alarms. Both say until when. No upgrade of this SBC starts either. `config confirm`, `network revert`, `service restart`, `ha switchover`, `ha takeover`, the clock and `console key remove` work. The web interface can confirm the change too, as long as it only waits: once it is being taken back, nobody can.
 - **The same is refused while a change could not be taken back** (`NOT TAKEN BACK` in `show status`), for as long as that lasts. The table says what works then. Everything that only looks, and the network tools, work at any time.
 
   | Command | While a change waits | After it could not be taken back | With a damaged record of it |
   |---|---|---|---|
   | `config confirm` | yes, from a new login | no | no |
-  | `network revert`, `service restart`, `ha switchover`, `ha takeover`, `time sync`, `time set` | yes | yes | yes |
-  | `support bundle`, `config export usb`, `backup create`, `net capture-export`, `user list`, `user reset`, `console password`, `upgrade verify`, `upgrade recover` | no | yes | yes |
-  | `upgrade apply`, and an upgrade in the web interface | no | yes, after the five tries (about half an hour) | no: `network revert` first |
+  | `network revert`, `service restart`, `ha switchover`, `ha takeover`, `time sync`, `time set`, `console key remove` | yes | yes | yes |
+  | `support bundle`, `config export usb`, `backup create`, `net capture-export`, `user list`, `user reset`, `console password`, `console key add`, `upgrade verify`, `upgrade recover` | no | yes | yes |
+  | `upgrade apply`, and an upgrade in the web interface | no | yes, after the five tries (about half an hour) | yes, when no configuration waits and none is unfinished; try `network revert` first |
   | `config import`, `config rollback`, `network set-address`, `network web-address`, `network web-allow` | no | yes, because another configuration ends it | no: `network revert` first |
-  | `backup restore` and every other change: license, certificates, the key of the pair, log disk, collector, keys of the console | no | no | no |
+  | `backup restore` and every other change: license, certificates, the key of the pair, log disk, collector, keyboard | no | no | no |
+
+  With a damaged record, a configuration that waits or is unfinished, and a `network revert` that does not succeed, `upgrade apply` runs in the console half an hour after the alarm was raised. So a release that cannot repair itself can always be replaced by another one.
 
   An upgrade changes nothing of the change that could not be taken back: its files stay as they are, the console does not try again until the upgrade has ended, and then it goes on.
 - `network web-allow` refuses a list that leaves out the address you come from. Add `without-me` when that is what you want.

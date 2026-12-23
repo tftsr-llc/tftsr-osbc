@@ -227,10 +227,15 @@ func TakingBack(path string) string {
 }
 
 // BeforeUpgrade says which change of the console has to end before the SBC is upgraded ("": none). One that could not be taken back does not hold an upgrade up: the files are
-// those of the configuration in force then, and the other release may be what it needs.
-func BeforeUpgrade(path string) string {
-	if w, there, good := readWaiting(path); there && good && w.GaveUp {
+// those of the configuration in force then, and the other release may be what it needs. A damaged journal does not either while the configuration is settled: nothing of it waits
+// for a confirmation or is unfinished.
+func BeforeUpgrade(path string, settled func() bool) string {
+	w, there, good := readWaiting(path)
+	switch {
+	case there && good && w.GaveUp, there && !good && settled():
 		return ""
+	case there && !good:
+		return "the journal of a change made in the console of the SBC is damaged, and a configuration waits for its confirmation or is not finished: use network revert in the console first"
 	}
 	return Waits(path)
 }

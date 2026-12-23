@@ -99,7 +99,7 @@ Commands of branches that merge later have their place in the table: `ha takeove
 - **After the third look**:
   - Whenever no way back is being made, the files under `/etc/osbc/tls` are those of the configuration in force, so that the signalling service can start. A start leaves the certificates of a change that waits; the other files go back before their services start. The way back puts the earlier certificates in place, then the configuration at once; when that does not go back, the certificates of the change return. Both are kept beside each other (`.was-`, `.chg-`) until the journal ends. New certificates go after the configuration that names them (`osbc-api config state` lists them).
   - A restore repairs a signalling service that is down: the pairs are checked, the files stay, the service is started. A service that is only stopped stays so when it is not enabled, on a quiesced node, and on a node of a pair that is not known to be active.
-  - While a change waits, no other command with the lock for changes runs, except `config confirm`, `network revert`, `service restart`, `ha switchover`, `ha takeover` and the clock; the web interface refuses files and channels with 409 `console_change_waits`.
+  - While a change waits, no other command with the lock for changes runs, except `config confirm`, `network revert`, `service restart`, `ha switchover`, `ha takeover`, the clock and `console key remove`; the web interface refuses files and channels with 409 `console_change_waits`.
   - The journal has a format number. A journal that is damaged or of another format is not guessed at: nothing is touched, no change is made, the alarm is raised, and `network revert` ends it.
   - After five tries `config.takeback.failed` is raised, and the console tries again each hour. The journal stays until the change is back or another configuration is committed.
   - A take-back that began is in the journal: nobody can confirm the change after that. The way back waits 11 seconds and tries once more when the helper refuses.
@@ -107,7 +107,8 @@ Commands of branches that merge later have their place in the table: `ha takeove
 - **After the last look**:
   - The web interface cannot confirm a change whose way back has begun, or whose journal is damaged (409 `console_change_waits`), and starts no upgrade while a change of the console waits or is being taken back.
   - After a change that was given up the console refuses only what has files that the change can have too. The table is in docs/CONSOLE.md; a test has every command of the console in it, and fails for a new one that is not.
-  - An upgrade is possible after the five tries. It touches neither the journal nor the files under `/etc/osbc/tls`, on its way and on its way back; the hourly try waits for its end.
+  - An upgrade is possible after the five tries. It touches neither the journal nor the files under `/etc/osbc/tls`, on its way and on its way back; the hourly try waits for its end. With a damaged journal it is possible when the configuration is at rest, else in the console half an hour after the alarm, so that no state is left in which only a new installation helps.
+  - `console key remove` works at any time; the last key without a password stays. `console key add` works after a change was given up.
   - A commit whose outcome is not known (the intent in the store) is in `osbc-api config state` as `unfinished`. The certificates and the journal stay until the management service has put the recorded configuration in force again.
 - **New alarms of this branch**, for the MIB of the SNMP module (none has a key beside its id):
 

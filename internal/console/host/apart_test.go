@@ -3,6 +3,7 @@
 package host
 
 import (
+	"context"
 	"errors"
 	"io"
 	"maps"
@@ -15,6 +16,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/console"
 	"github.com/tftsr-llc/tftsr-osbc/internal/console/spool"
 	"github.com/tftsr-llc/tftsr-osbc/internal/freeze"
+	"github.com/tftsr-llc/tftsr-osbc/internal/sshkey"
 )
 
 // What a command does about a change that has not come to its end. A new command has to be put into passes.
@@ -25,7 +27,7 @@ type passing struct {
 var (
 	always  = passing{true, true, true}    // it changes nothing that can go back, or it is what ends the change
 	apart   = passing{false, true, true}   // it has nothing to do with the files of a change
-	upgrade = passing{false, true, false}  // it brings another release, which may be what the change needs to go back
+	upgrade = passing{false, true, true}   // it brings another release, which may be what the change needs to go back; more in TestAnUpgradeWithADamagedJournal
 	repair  = passing{false, true, false}  // another configuration ends the change
 	refused = passing{false, false, false} // it has files that the change has too
 )
@@ -68,7 +70,7 @@ var passes = map[string]passing{
 
 	"support bundle": apart,
 
-	"console password": apart, "console keyboard list": always, "console keyboard set": refused, "console key list": always, "console key add": refused, "console key remove": refused,
+	"console password": apart, "console keyboard list": always, "console keyboard set": refused, "console key list": always, "console key add": apart, "console key remove": always, // a stolen key does not wait
 
 	"restart": always, "poweroff": always,
 }
@@ -134,6 +136,92 @@ func TestACommandApartFromAChangeThatIsBeingTakenBack(t *testing.T) {
 	}
 	if out, code := m.screen(t, "upgrade apply usb"); code != exitFailed || !strings.Contains(out, "half an hour") || len(m.ran("osbc-upgrade")) != 0 {
 		t.Error(code, out)
+	}
+}
+
+// With a damaged journal an upgrade needs a configuration that is at rest, or an alarm that is old enough: no state is left in which only a new installation helps.
+func TestAnUpgradeWithADamagedJournal(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		set  func(m *machine)
+	}{
+		{"pending", func(m *machine) { m.state.Pending = true }},
+		{"unfinished", func(m *machine) { m.state.Unfinished = true }},
+		{"unreadable", func(m *machine) {
+			run := m.Run
+			m.Run = func(ctx context.Context, p Proc) error {
+				if p.Prog == "osbc-api" {
+					return errExit
+				}
+				return run(ctx, p)
+			}
+		}},
+	} {
+		m, _ := givenUp(t)
+		m.state.Pending = false
+		m.put(t, waitFile, "{")
+		if err := os.Remove(m.path(spool.StuckFile)); err != nil {
+			t.Fatal(err)
+		}
+		var out strings.Builder
+		try := func() error {
+			out.Reset()
+			_, err := (&job{Env: m.Env, out: &out, who: who{plain: AdminUser}}).ready(t.Context(), actions["upgrade apply usb"])
+			return err
+		}
+		if c.name != "unreadable" {
+			if err := try(); err != nil || !strings.Contains(out.String(), "network revert first") {
+				t.Errorf("at rest: %v %s", err, out.String())
+			}
+		}
+		c.set(m)
+		if err := try(); err == nil || !strings.Contains(err.Error(), "network revert") || !strings.Contains(err.Error(), "half an hour") || !strings.Contains(err.Error(), "nothing was changed") {
+			t.Errorf("%s, without the alarm: %v", c.name, err)
+		}
+		if err := m.Waits(t.Context(), io.Discard); err != nil || !strings.Contains(m.stuck(t), "upgrade") || len(m.stuck(t)) > 500 {
+			t.Error(err, m.stuck(t))
+		}
+		for _, a := range []struct {
+			age  time.Duration
+			pass bool
+		}{{time.Minute, false}, {29 * time.Minute, false}, {31 * time.Minute, true}, {-time.Hour, true}} { // the last one: the clock was put back
+			at := m.Now().Add(-a.age)
+			if err := os.Chtimes(m.path(spool.StuckFile), at, at); err != nil {
+				t.Fatal(err)
+			}
+			if err := try(); (err == nil) != a.pass {
+				t.Errorf("%s, an alarm of %v: %v", c.name, a.age, err)
+			}
+		}
+	}
+}
+
+func TestAKeyIsRemovedWhileAChangeWaits(t *testing.T) {
+	m, name := backedUp(t, nil)
+	if out, code := m.restoreOverSSH(t, name); code != 0 {
+		t.Fatal(out)
+	}
+	var l []sshkey.Key
+	for range 2 {
+		s, _ := sshKeyOf(t)
+		k, err := sshkey.Parse(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		l = append(l, k)
+	}
+	if err := m.setAdminKeys("x", l); err != nil {
+		t.Fatal(err)
+	}
+	m.put(t, "/etc/shadow", "osbcadmin:!:1::::::\n")
+	if out, code := m.screen(t, "console key remove 1"); code != 0 || strings.Contains(m.get(t, sshdKeys), l[0].Line()) {
+		t.Error("a stolen key still opens the console:", out)
+	}
+	if out, code := m.screen(t, "console key remove 1"); code == 0 || !strings.Contains(out, "only key") || !strings.Contains(m.get(t, sshdKeys), l[1].Line()) {
+		t.Error("nobody can log in as osbcadmin:", out)
+	}
+	if !m.exists(waitFile) || !m.state.Pending {
+		t.Error("the change does not wait any more")
 	}
 }
 

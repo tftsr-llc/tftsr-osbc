@@ -143,8 +143,8 @@ func init() {
 		"console keyboard list": {do: keyboardList},
 		"console keyboard set":  {do: keyboardSet, lock: lockChange},
 		"console key list":      {do: consoleKeyList},
-		"console key add":       {do: consoleKeyAdd, lock: lockChange},
-		"console key remove":    {do: consoleKeyRemove, lock: lockChange},
+		"console key add":       {do: consoleKeyAdd, lock: lockChange, apart: true},
+		"console key remove":    {do: consoleKeyRemove, lock: lockChange, during: true},
 
 		"restart":  {do: tool("systemctl", "--no-block", "reboot"), first: true},
 		"poweroff": {do: tool("systemctl", "--no-block", "poweroff"), first: true},

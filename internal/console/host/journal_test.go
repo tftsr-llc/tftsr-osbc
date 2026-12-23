@@ -997,7 +997,7 @@ func pairPEM(t *testing.T) string {
 
 // Whatever is put in place while a change waits would be lost with it.
 func TestNothingElseIsChangedWhileAChangeWaits(t *testing.T) {
-	during := []string{"service restart", "ha switchover", "ha takeover", "time sync", "time set", "config confirm", "network revert"}
+	during := []string{"service restart", "ha switchover", "ha takeover", "time sync", "time set", "config confirm", "network revert", "console key remove"}
 	for name, a := range actions {
 		if a.lock == lockChange && a.during != slices.Contains(during, name) {
 			t.Errorf("%s: %v", name, a.during)

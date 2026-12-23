@@ -704,6 +704,9 @@ func (j *job) ready(ctx context.Context, act action) (left *journal, err error) 
 		j.say(notEnded)
 		return nil, nil //nolint:nilerr // the damage is told by the alarm and by show status
 	}
+	if err != nil && act.upgrades {
+		return nil, j.upgradeDamaged(ctx)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -736,6 +739,25 @@ func (j *job) ready(ctx context.Context, act action) (left *journal, err error) 
 	}
 	return &w, nil
 }
+
+// upgradeDamaged says whether an upgrade may start with a damaged journal: when no configuration waits and none is unfinished. When that does not come, or nobody can say, it may
+// all the same once the alarm has been up for half an hour: the release that is there does not repair it, and the other one may.
+func (j *job) upgradeDamaged(ctx context.Context) error {
+	st, err := j.confState(ctx)
+	if err != nil || st.Pending || st.Unfinished {
+		fi, serr := os.Lstat(j.path(spool.StuckFile))
+		if serr != nil {
+			return errNotAtRest
+		}
+		if age := j.Now().Sub(fi.ModTime()); age >= 0 && age < 30*time.Minute { // less than nothing: the clock was put back
+			return errNotAtRest
+		}
+	}
+	j.say("The journal of an earlier change is damaged. It is better to try network revert first, which puts the earlier files back. This command runs all the same.")
+	return nil
+}
+
+var errNotAtRest = errors.New("the journal of an earlier change is damaged, and a configuration waits, is not finished or cannot be read: nothing was changed. Use network revert first. When that does not help, this command runs half an hour after the alarm config.takeback.failed was raised")
 
 // leftAgain puts the journal of an earlier change back when the new one repaired nothing.
 func (j *job) leftAgain(ctx context.Context, w journal) error {
@@ -844,7 +866,7 @@ func (e *Env) Waits(ctx context.Context, out io.Writer) error {
 			return nil
 		}
 		return e.tellStuck("The journal of a change made in the console is damaged, so nobody knows how far the change came.", "Nothing was touched, and the console makes no other change.",
-			"Use network revert: it puts the earlier files back, and takes back a configuration that waits.", "Then look at config versions.")
+			"Use network revert: it puts the earlier files back, and takes back a configuration that waits.", "Then look at config versions. When it does not succeed, an upgrade is possible.")
 	}
 	again := w.Again
 	if w.GaveUp && freeze.FileThere(e.path(freeze.File)) { // the files stay with the configuration in force, which the upgrade checks and starts

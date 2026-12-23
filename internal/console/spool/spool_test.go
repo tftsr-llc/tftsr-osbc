@@ -131,23 +131,25 @@ func TestWhatTheWebInterfaceSaysOfAChangeThatWaits(t *testing.T) {
 }
 
 func TestWhatTheWebInterfaceMayDoWhileAChangeIsNotFinished(t *testing.T) {
+	no, yes := func() bool { return false }, func() bool { return true }
 	p := filepath.Join(t.TempDir(), "waits.json")
-	if s := TakingBack(p) + BeforeUpgrade(p); s != "" {
+	if s := TakingBack(p) + BeforeUpgrade(p, no); s != "" {
 		t.Error("there is none:", s)
 	}
 	for _, c := range []struct {
 		doc              string
 		confirm, upgrade bool
+		damaged          bool
 	}{
-		{`{"format":2,"conf":"x","made":8,"deadline":"2026-12-23T10:09:00Z"}`, true, false},
-		{`{"format":2,"conf":"x"}`, false, false}, // it was cut off, and goes back
-		{`{"format":2,"conf":"x","made":8,"undo":true,"deadline":"2026-12-23T10:09:00Z"}`, false, false},
-		{`{"format":2,"conf":"x","made":8,"undo":true,"gave_up":true,"deadline":"2026-12-23T10:09:00Z"}`, false, true},
-		{`{"format":2,"conf":"x","undo":true,"gave_up":true}`, false, true},
-		{`{"format":3,"conf":"x","made":8,"gave_up":true,"deadline":"2026-12-23T10:09:00Z"}`, false, false},
-		{`{"format":2,"made":8,"gave_up":true,"deadline":"2026-12-23T10:09:00Z"}`, false, false},
-		{`{`, false, false},
-		{``, false, false},
+		{`{"format":2,"conf":"x","made":8,"deadline":"2026-12-23T10:09:00Z"}`, true, false, false},
+		{`{"format":2,"conf":"x"}`, false, false, false}, // it was cut off, and goes back
+		{`{"format":2,"conf":"x","made":8,"undo":true,"deadline":"2026-12-23T10:09:00Z"}`, false, false, false},
+		{`{"format":2,"conf":"x","made":8,"undo":true,"gave_up":true,"deadline":"2026-12-23T10:09:00Z"}`, false, true, false},
+		{`{"format":2,"conf":"x","undo":true,"gave_up":true}`, false, true, false},
+		{`{"format":3,"conf":"x","made":8,"gave_up":true,"deadline":"2026-12-23T10:09:00Z"}`, false, false, true},
+		{`{"format":2,"made":8,"gave_up":true,"deadline":"2026-12-23T10:09:00Z"}`, false, false, true},
+		{`{`, false, false, true},
+		{``, false, false, true},
 	} {
 		if err := os.WriteFile(p, []byte(c.doc), 0o600); err != nil {
 			t.Fatal(err)
@@ -155,14 +157,20 @@ func TestWhatTheWebInterfaceMayDoWhileAChangeIsNotFinished(t *testing.T) {
 		if s := TakingBack(p); (s == "") != c.confirm {
 			t.Errorf("confirm, %s: %q", c.doc, s)
 		}
-		if s := BeforeUpgrade(p); (s == "") != c.upgrade {
+		if s := BeforeUpgrade(p, no); (s == "") != c.upgrade {
 			t.Errorf("upgrade, %s: %q", c.doc, s)
+		}
+		// with a configuration at rest only a journal that can be read holds it up
+		if s := BeforeUpgrade(p, yes); (s == "") != (c.upgrade || c.damaged) {
+			t.Errorf("upgrade at rest, %s: %q", c.doc, s)
+		} else if c.damaged && !strings.Contains(BeforeUpgrade(p, no), "network revert") {
+			t.Errorf("%s: nobody is told what to do", c.doc)
 		}
 	}
 	if err := errors.Join(os.Remove(p), os.Mkdir(p, 0o700)); err != nil {
 		t.Fatal(err)
 	}
-	if TakingBack(p) == "" || BeforeUpgrade(p) == "" {
+	if TakingBack(p) == "" || BeforeUpgrade(p, no) == "" {
 		t.Error("what cannot be read is no change that only waits")
 	}
 }
