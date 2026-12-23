@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -17,25 +18,41 @@ import (
 
 // host is a fake host that keeps what dnf and rpm would: the installed versions, changed by a transaction from a repository.
 type host struct {
-	t         *testing.T
-	log       []string
-	stage     string
-	iso       *rig
-	free      uint64
-	mounts    string
-	fail      map[string]error // a step (the first words of a command, or the name of a hook) that fails
-	healthy   []bool           // the answers of the health check, in order
-	audits    []string
-	resumed   int
-	restored  int
-	locked    int
-	installed map[string]string
-	skip      string // a package that a transaction leaves alone (an exclude in dnf.conf)
-	crashAt   string // a command at which the host loses power
-	frozen    bool
+	t                             *testing.T
+	log                           []string
+	stage                         string
+	iso                           *rig
+	free                          uint64
+	mounts                        string
+	fail                          map[string]error // a step (the first words of a command, or the name of a hook) that fails
+	healthy                       []bool           // the answers of the health check, in order
+	audits                        []string
+	resumed                       int
+	restored                      int
+	locked                        int
+	installed                     map[string]string
+	skip                          string // a package that a transaction leaves alone (an exclude in dnf.conf)
+	rescue, damaged, stillDamaged bool
+	reinstalled                   []string
+	crashAt                       string // a command at which the host loses power
+	frozen                        bool
 }
 
 type crash struct{}
+
+// lostWrites is a host that lost its power while the packages were written: their files are there and empty, the tool and its recovery among them.
+func lostWrites(t *testing.T) *host {
+	t.Helper()
+	h := newHost(t)
+	if !h.applyCrashing("dnf upgrade") {
+		t.Fatal("no crash")
+	}
+	if !h.rescue {
+		t.Fatal("nothing outside of the packages is there to repair them")
+	}
+	h.damaged, h.log = true, nil
+	return h
+}
 
 func (h *host) note(s string) {
 	h.log = append(h.log, s)
@@ -176,7 +193,25 @@ func (h *host) env() Env {
 		RestoreConfig: func() error { h.note("restore-config"); h.restored++; return h.fail["restore-config"] },
 		Check:         func() error { h.note("check"); return h.fail["check"] },
 		Settle:        func() error { h.note("settle"); return h.fail["settle"] },
-		Restart:       func() error { h.note("restart"); return h.fail["restart"] },
+		Sync:          func() { h.note("sync") },
+		Rescue: func(on bool) error {
+			h.note(fmt.Sprintf("rescue %v", on))
+			if on {
+				if err := h.fail["rescue"]; err != nil {
+					return err
+				}
+			}
+			h.rescue = on
+			return nil
+		},
+		Damaged: func() (bool, error) { return h.damaged, h.fail["damaged"] },
+		Reinstall: func(rpms []string) error {
+			h.note("reinstall")
+			h.reinstalled = rpms
+			h.damaged = h.stillDamaged
+			return h.fail["reinstall"]
+		},
+		Restart: func() error { h.note("restart"); return h.fail["restart"] },
 		Health: func() error {
 			h.note("health")
 			if h.crashAt == "health" {
@@ -756,5 +791,74 @@ func TestAMediumThatLacksAPackageIsRefused(t *testing.T) {
 	h.iso.carry(t, release("2.0.9-1", "6.1.5-1", "26.3.1.5-1")) // the manifest says 2.1.0
 	if err := h.apply(); err == nil || h.idx("quiesce") >= 0 {
 		t.Errorf("a package of another version than the medium's: %v", err)
+	}
+}
+
+// The package manager does not make what it writes durable. What repairs the host is outside of the packages before they are touched, and goes when the upgrade ended,
+// however it ended; and what was installed is on the disk before anything is built on it.
+func TestTheRescueIsThereFromBeforeThePackagesUntilTheEnd(t *testing.T) {
+	h := newHost(t)
+	if err := h.apply(); err != nil {
+		t.Fatal(err)
+	}
+	if a, b, c, d := h.idx("rescue true"), h.idx("dnf upgrade"), h.idx("sync"), h.idx("settle"); a < 0 || b < a || c < b || d < c || h.rescue {
+		t.Errorf("%v", h.log)
+	}
+	h = newHost(t)
+	h.healthy = []bool{false, true}
+	if err := h.apply(); err == nil || h.rescue {
+		t.Errorf("after the way back: %v %v", err, h.log)
+	}
+	h = newHost(t)
+	h.fail["dnf distro-sync"] = errors.New("no")
+	h.healthy = []bool{false}
+	if err := h.apply(); err == nil || !h.rescue {
+		t.Errorf("a way back that failed is not at its end: %v", h.log)
+	}
+	h = newHost(t)
+	h.fail["rescue"] = errors.New("no room")
+	if err := h.apply(); err == nil || h.idx("dnf") >= 0 || h.resumed != 1 {
+		t.Errorf("without it nothing is installed: %v %v", err, h.log)
+	}
+}
+
+func TestRepairPutsTheKeptPackagesBackOverDamagedFiles(t *testing.T) {
+	h := lostWrites(t)
+	again, err := Repair(h.keys(), h.env())
+	if err != nil || !again || len(h.reinstalled) != len(Packages) || h.idx("sync") < h.idx("reinstall") {
+		t.Fatalf("%v %v %v %v", again, err, h.reinstalled, h.log)
+	}
+	for _, p := range h.reinstalled {
+		if !strings.HasPrefix(p, filepath.Join(h.stage, "previous", "repo")+"/") {
+			t.Errorf("%s is not of the kept release", p)
+		}
+	}
+	// the next boot finds nothing damaged, and the recovery takes the ordinary way back
+	if again, err := Repair(h.keys(), h.env()); err != nil || again {
+		t.Errorf("a second time: %v %v", again, err)
+	}
+	h.healthy = []bool{true}
+	if err := Recover(h.keys(), h.env()); err != nil || h.rescue || h.resumed != 1 {
+		t.Errorf("%v rescue %v resumed %d", err, h.rescue, h.resumed)
+	}
+}
+
+func TestRepairNeverStartsTheHostAgainForNothing(t *testing.T) {
+	h := newHost(t)
+	h.damaged = true
+	if again, err := Repair(h.keys(), h.env()); err != nil || again || h.idx("reinstall") >= 0 {
+		t.Errorf("no upgrade is under way: %v %v", again, err)
+	}
+	for name, set := range map[string]func(h *host){
+		"still damaged":     func(h *host) { h.stillDamaged = true },
+		"not reinstalled":   func(h *host) { h.fail["reinstall"] = errors.New("no") },
+		"cannot be checked": func(h *host) { h.fail["damaged"] = errors.New("no") },
+		"no kept release":   func(h *host) { _ = os.RemoveAll(filepath.Join(h.stage, "previous")) },
+	} {
+		h := lostWrites(t)
+		set(h)
+		if again, err := Repair(h.keys(), h.env()); err == nil || again {
+			t.Errorf("%s: again %v, %v (it would start again and again)", name, again, err)
+		}
 	}
 }

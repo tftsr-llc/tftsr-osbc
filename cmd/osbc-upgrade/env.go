@@ -43,7 +43,7 @@ var unitRE = regexp.MustCompile(unitPattern)
 var core = map[string]bool{"osbc-api.service": true, "osbc-ha.service": true}
 
 // notRestarted are units of the SBC that a restart must not touch: the helpers that run as one-shots from path units, and this tool's own recovery.
-var notRestarted = map[string]bool{"osbc-apply.service": true, "osbc-maint.service": true, "osbc-upgrade-recover.service": true, "osbc-upgrade-web.service": true}
+var notRestarted = map[string]bool{"osbc-apply.service": true, "osbc-maint.service": true, "osbc-upgrade-recover.service": true, "osbc-upgrade-rescue.service": true, "osbc-upgrade-web.service": true}
 
 // options is what the real environment of an upgrade is made of; tests give it fakes.
 type options struct {
@@ -149,6 +149,7 @@ func newEnv(o options) upgrade.Env {
 		}
 		return nil
 	}
+	repairSteps(o, &env)
 	env.Settle = func() error {
 		if _, err := o.Run("osbc-settle"); err != nil {
 			return errors.New("the ownership, the folders or the units could not be put right")

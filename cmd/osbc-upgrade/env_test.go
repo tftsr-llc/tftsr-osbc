@@ -3,8 +3,10 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,18 +23,19 @@ import (
 )
 
 type rig struct {
-	t      *testing.T
-	log    []string
-	outs   map[string]string // the answer of a command, by its first words
-	errs   map[string]error
-	cfg    string
-	stage  string
-	root   string
-	stdin  []byte
-	now    time.Time
-	out    strings.Builder
-	rpcErr error
-	calls  int
+	t       *testing.T
+	log     []string
+	outs    map[string]string // the answer of a command, by its first words
+	errs    map[string]error
+	cfg     string
+	stage   string
+	root    string
+	stdin   []byte
+	now     time.Time
+	out     strings.Builder
+	rpcErr  error
+	calls   int
+	partial map[string]string
 	// what systemd counts: the automatic restarts so far, and how often a service that cannot stay up is started again
 	restarts map[string]int
 	looping  map[string]time.Duration
@@ -104,7 +107,12 @@ func (r *rig) run(name string, args ...string) ([]byte, error) {
 	c := name + " " + strings.Join(args, " ")
 	r.log = append(r.log, c)
 	for k, err := range r.errs {
-		if strings.HasPrefix(c, k) {
+		if err != nil && strings.HasPrefix(c, k) {
+			for p, o := range r.partial { // what it said before it failed
+				if strings.HasPrefix(c, p) {
+					return []byte(o), err
+				}
+			}
 			return nil, err
 		}
 	}
@@ -574,5 +582,122 @@ func TestAHelperThatRestartedByItselfBeforeDecidesNothingAndIsSaid(t *testing.T)
 	}
 	if err := e.Health(); err == nil {
 		t.Error("the management service cannot stay up and the release was kept")
+	}
+}
+
+func TestDamagedIsAFileOfThePackagesThatIsNotWhatItWasMadeAs(t *testing.T) {
+	r := newEnvRig(t)
+	conf := filepath.Join(r.root, "emptied.conf")
+	if err := os.WriteFile(conf, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fail := errors.New("exit status 1")
+	for name, c := range map[string]struct {
+		out  string
+		err  error
+		want bool
+	}{
+		"clean":              {"", nil, false},
+		"settled, set up":    {".....UG..    /etc/kamailio\nS.5....T.  c /etc/kamailio/kamailio.cfg\nmissing   c /etc/kamailio/tls.cfg\n", fail, false},
+		"emptied":            {"S.5......    /usr/sbin/osbc-api\n", fail, true},
+		"gone":               {"missing     /usr/sbin/osbc-api\n", fail, true},
+		"an emptied setting": {"S.5......  c " + conf + "\n", fail, true},
+		"not installed":      {"package osbc is not installed\n", fail, true},
+		"two at once":        {"", nil, true},
+	} {
+		r := newEnvRig(t)
+		r.partial = map[string]string{"rpm -V osbc kamailio ": c.out}
+		r.errs["rpm -V osbc kamailio "] = c.err
+		var all []string
+		for _, p := range upgrade.Packages {
+			all = append(all, p+" 1.0.0-1")
+		}
+		if name == "two at once" { // the new one is recorded and the old one not yet taken off
+			all = append(all, "osbc 1.1.0-1")
+		}
+		r.outs["rpm -q "] = strings.Join(all, "\n") + "\n"
+		if got, err := r.env(false).Damaged(); err != nil || got != c.want {
+			t.Errorf("%s: %v %v", name, got, err)
+		}
+	}
+	r.errs["rpm -V osbc kamailio "] = fail // it failed and said nothing
+	if _, err := r.env(false).Damaged(); err == nil {
+		t.Error("a check that failed without a word was taken for an answer")
+	}
+}
+
+func TestTheRescueIsACopyOfThisProgramWithAUnitOfItsOwn(t *testing.T) {
+	r := newEnvRig(t)
+	for _, d := range []string{"usr/libexec", "etc/systemd/system"} {
+		if err := os.MkdirAll(filepath.Join(r.root, d), 0o755); err != nil { //nolint:gosec // a test tree
+			t.Fatal(err)
+		}
+	}
+	e := r.env(false)
+	if err := e.Rescue(true); err != nil {
+		t.Fatal(err)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := os.ReadFile(self) //nolint:gosec // this test
+	if err != nil {
+		t.Fatal(err)
+	}
+	prog, unit, link := filepath.Join(r.root, rescueProgram), filepath.Join(r.root, rescueUnit), filepath.Join(r.root, rescueLink)
+	got, err := os.ReadFile(prog) //nolint:gosec // a test tree
+	if err != nil || !bytes.Equal(got, want) {
+		t.Errorf("the copy is not this program: %v", err)
+	}
+	if fi, err := os.Stat(prog); err != nil || fi.Mode().Perm() != 0o755 {
+		t.Errorf("%v %v", fi, err)
+	}
+	b, err := os.ReadFile(link) //nolint:gosec // a test tree
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range []string{"ExecStart=/" + rescueProgram + " repair\n", "ConditionPathExists=/var/lib/osbc-upgrade/upgrade.journal\n", "Before=kamailio.service rtpengine.service osbc-api.service osbc-ha.service osbc-upgrade-recover.service\n"} {
+		if !strings.Contains(string(b), w) {
+			t.Errorf("the unit lacks %q", w)
+		}
+	}
+	if err := e.Rescue(true); err != nil {
+		t.Errorf("a second time: %v", err)
+	}
+	if err := e.Rescue(false); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{prog, unit, link} {
+		if _, err := os.Lstat(p); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s is left", p)
+		}
+	}
+	if err := e.Rescue(false); err != nil {
+		t.Errorf("nothing to take away: %v", err)
+	}
+}
+
+func TestReinstallTakesTheEmptiedSettingsAwayFirst(t *testing.T) {
+	r := newEnvRig(t)
+	conf, kept := filepath.Join(r.root, "emptied.conf"), filepath.Join(r.root, "mine.conf")
+	for p, b := range map[string]string{conf: "", kept: "mine"} {
+		if err := os.WriteFile(p, []byte(b), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.partial = map[string]string{"rpm -V osbc kamailio ": "S.5......  c " + conf + "\nS.5......  c " + kept + "\n"}
+	r.errs["rpm -V osbc kamailio "] = errors.New("exit status 2")
+	if err := r.env(false).Reinstall([]string{"/x/osbc-1.0.0-1.x86_64.rpm"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(conf); !errors.Is(err, fs.ErrNotExist) {
+		t.Error("the package manager keeps a setting that is there, and it is empty")
+	}
+	if _, err := os.Lstat(kept); err != nil {
+		t.Error("a setting of the operator was taken away")
+	}
+	if r.idx("env SYSTEMD_OFFLINE=1 rpm -U --force --nosignature /x/osbc-1.0.0-1.x86_64.rpm") < 0 {
+		t.Errorf("%v", r.log)
 	}
 }
