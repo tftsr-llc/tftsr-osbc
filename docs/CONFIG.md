@@ -52,7 +52,7 @@ A `pattern` matches the whole number: `0`-`9` that digit, `x` any digit, `[...]`
 
 A rule needs a `prefix`, a `pattern`, `from_trunks` or `from_rules`. With both lists, a call from any entry of either matches. A rule that can never be reached, because earlier rules take every call it could, is refused.
 
-**Emergency calls.** A rule takes an emergency call only if its `prefix` or `pattern` is written for an emergency number, digit for digit: it starts with 911, or with one of `emergency.numbers` (`911` and `911*` do, `91x` and `[2-9]11` do not). A call for one of those numbers, or one marked as an emergency by an eligible source (`emergency`), is otherwise routed by `routes[]`, so a rule for everything from a PBX does not take its 911 calls. To send them elsewhere, write a rule with that prefix. Whatever the rules say, a call to 911 (or one of `emergency.numbers`) from a trusted source is always routed: a rule limited to some trunks, or no rule at all, cannot make it fail (it goes on to every trunk; see [EMERGENCY.md](EMERGENCY.md), "A call to 911 is always routed"). The configuration warns when no route or rule is written for the number, and when a call to it that comes in from a trunk would be offered back to that trunk first (see [Warnings](#warnings)).
+**Emergency calls.** A rule takes an emergency call only if its `prefix` or `pattern` is written for an emergency number, digit for digit: it starts with 911, or with one of `emergency.numbers` (`911` and `911*` do, `91x` and `[2-9]11` do not). A call for one of those numbers, or one marked as an emergency by an eligible source (`emergency`), is otherwise routed by `routes[]`, so a rule for everything from a PBX does not take its 911 calls. To send them elsewhere, write a rule with that prefix. A marked call to an ordinary number that no route has then follows the other rules as an ordinary call does, and stays an emergency call ([EMERGENCY.md](EMERGENCY.md#where-a-marked-call-goes)); a `parallel` rule is tried in order for it. Whatever the rules say, a call to 911 (or one of `emergency.numbers`) from a trusted source is always routed: a rule limited to some trunks, or no rule at all, cannot make it fail (it goes on to every trunk, and where no rule takes it to the trunk it came from last; see [EMERGENCY.md](EMERGENCY.md), "A call to 911 is always routed"). The configuration warns when no route or rule is written for the number, and when a call to it that comes in from a trunk would be offered back to that trunk first (see [Warnings](#warnings)).
 
 The source of a call is known by its address (not its transport), so:
 
@@ -275,12 +275,13 @@ signalling service, except when only the sidecar's settings change.
 | `max_cache_seconds` | The longest an answer is kept: 1 to 86400, default 3600. |
 | `workers` | How many processes ask the sidecar: 1 to 64, default 16. At most this many calls wait for an answer at once; a further one goes to `default_trunk` without a query. See [LOST.md](LOST.md). |
 
-Two fields of `trunks[]` belong to it, and are refused without a `lost` section:
+Three fields of `trunks[]` belong to it, and are refused without a `lost` section:
 
 | Field | Meaning |
 |---|---|
 | `lost_uris` | Up to 16 `sip:` or `sips:` URIs by which a LoST answer names this trunk: an optional user, a host, an optional port and parameters; no password, headers or escapes; at most 255 characters. No URI may appear twice, on one trunk or on two (the host and parameters compare without regard to case, the parameters in any order, the user part as written). |
 | `emergency_request_uri` | What a call routed by LoST carries to this trunk: `keep` (default) leaves the service URN and adds a `Route` to the trunk; `rewrite` sends `sip:911@trunk` for `urn:service:sos` and its sub-services. With either, a dialled number stays that number and `urn:service:test.sos` stays the URN. |
+| `emergency_by_rules` | `true`: a call from this trunk to a number of `emergency.numbers` follows `routing[]` and `routes[]` instead of a location lookup. Off by default. The trunk needs addresses that no other trunk sends from. See [LOST.md](LOST.md#a-trunk-whose-calls-follow-the-rules). |
 
 ## `msrp` (the MSRP relay, a paid feature)
 

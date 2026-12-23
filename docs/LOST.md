@@ -103,6 +103,30 @@ All of these: the `emergency` section is present, the license has `nena` and `lo
 sub-service) or a configured emergency number. `Priority` or `Resource-Priority` alone is not enough: a callback must not be rerouted. `test.sos` is queried,
 without the emergency exemptions. A service URN from a source that is not eligible is refused (403), as without `lost`.
 
+### A trunk whose calls follow the rules
+
+A call taker who dials 911 has the call handling system send an emergency call **out**. The location in it (or none) leads to the PSAP the call taker sits in, so
+the location lookup, or `default_trunk`, can send the call straight back to the same system. `emergency_by_rules` on the trunk of that system prevents it: a call
+from this trunk to a number of `emergency.numbers` is not looked up, and follows the routing rules and `routes[]` as if there were no `lost` section. Write the
+rule that sends it to the ESInet:
+
+```json
+"trunks": [{"name": "chs", "host": "203.0.113.20", "port": 5060, "transport": "udp", "emergency_by_rules": true}],
+"routing": [{"name": "sos-out", "pattern": "911", "from_trunks": ["chs"], "to": ["esinet"]}]
+```
+
+- Off by default. It is refused without the `lost` section, and for a trunk that cannot be told by its address (a host name without `sources`, or an address
+  another trunk sends from too): the call could not be told from one that must be looked up.
+- Only a dialled number follows the rules. A service URN (`urn:service:sos`, and the test service) has no number that a rule could read, and is still routed by
+  location, also from this trunk.
+- The call stays an emergency call, with the limits, the reserve and preemption of one. Its i3 log has a `Route` event with the cause `route` and no `LostQuery`
+  or `LostResponse`; its call record names the trunk it went to, as for every call.
+- The call is **not** routed by its location, and the ESInet may send it back. If it comes back with the same Call-ID (a proxy sent it), the SBC refuses it with
+  `482 Loop Detected`. The ESInet then hands a failure to the SBC, and the caller gets that reply: a `482` or `483` does not move a call to another trunk, unless the
+  rule has several trunks in `to` and names the replies in `failover_on`. If it comes back as a new call (the ESInet has a session controller of its own), the SBC
+  takes it as any call from the ESInet, looks its location up, and may offer it to the call handling system. `Max-Forwards` ends a longer loop with `483`, as long
+  as the other systems count it down.
+
 ## Location
 
 In this order: the PIDF-LO part named by `Geolocation: cid:`, else any PIDF-LO part, else a `geo:` URI. A location by value always wins: it is used and nothing is fetched. Location by reference is described
