@@ -51,7 +51,7 @@ scrape_configs:
 | `osbc_signalling_up` | gauge | | 1 while the signalling service runs |
 | `osbc_signalling_restarts_total` | counter | | restarts systemd made of the signalling service |
 | `osbc_media_relay_up` | gauge | | 1 while the media relay of this host runs (only when there is one) |
-| `osbc_calls_up` | gauge | | calls that are up, from the last listing of the dialogs (left out while that listing is older than 90 s) |
+| `osbc_calls_up` | gauge | | calls that are up, from the last listing of the dialogs (left out while that listing is older than 90 s). The standby of a pair has a copy of each call of the active node: a sum over both nodes must leave it out, `sum(osbc_calls_up unless on (job, instance) (osbc_ha_active == 0)) or sum(osbc_calls_up)`, as the prebuilt dashboards do. The part after `or` is for when only the standby is chosen or answers: its copies are shown then, not "No data". While the role of a node is not known, or it is just taking over, `osbc_ha_active` is missing and its calls are added: for that time (seconds in a switchover, longer when its HA service does not run) the sum can show the calls of the pair twice; "Calls up by node" shows each node |
 | `osbc_signalling_quiesced` | gauge | | 1 while the signalling service refuses new calls (a quiesce), 0 while it takes them (left out when not known) |
 | `osbc_signalling_memory_used_percent` | gauge | | the share of the signalling service's shared memory in use; at 100 calls fail (left out when it could not be read) |
 | `osbc_media_relay_ports_used_percent` | gauge | | the share of the media relay's ports that are bound (left out when it could not be read, and on a host whose relay is elsewhere) |
@@ -59,6 +59,7 @@ scrape_configs:
 | `osbc_ha_term` | gauge | | the term this node has in its pair: it grows with each change of the active node (only with `osbc_ha_active`) |
 | `osbc_ha_peer_path_up` | gauge | `path` | 1 while heartbeats of the peer arrive on the path: `link` (the HA link) or `second` (the management network) (only with `osbc_ha_active`) |
 | `osbc_signalling_counters_available` | gauge | | 1 while the counters could be read |
+| `osbc_call_attempts_total` | counter | | new calls that reached this node; what counts is below ([Call attempts](#call-attempts)); from 0 with each start of the signalling service (left out when the counters could not be read, or while the service still runs the configuration of a release that did not count) |
 | `osbc_signalling_events_total` | counter | `kind` | counters of the signalling service: `cac_refused`, `license_refused`, `license_refused_emergency`, `cps_refused`, `rate_refused_source`, `rate_refused_global`, `tls_gate_refused`, `cac_refused_emergency`, `emergency_refused_cap`, `emergency_refused_source`, `emergency_guarantee_refused` (a call to 911 from a trusted source over the bound the guarantee has of its own), `tls_gate_refused_emergency` (refusals of emergency calls) and `emergency_admitted` (emergency calls let through: not a fault), `cac_exceeded_emergency` (a call to 911 let through over a trunk's `max_calls`: not a fault, but a reason to look at the cap), `preempt_early` and `preempt_established` (a regular call ended for an emergency call, the second counted when its BYE is sent: not a fault) and `preempt_failed` (an emergency call that no call could make room for) and `preempt_lastresort` (a call with a strong marker from a source that may not mark, ended because no ordinary call was left; a forged marker can cause it, so watch the rate) and `preempt_unregistered` (a regular call left out of the list of calls that may be ended, because no free number was found: it cannot be ended for an emergency call) and the like; they restart from zero with the service |
 | `osbc_tls_trunk_addresses_verified` | gauge | `trunk` | addresses of a TLS trunk that showed a certificate naming it (0: none) |
 | `osbc_lost_up` | gauge | | 1 while the LoST sidecar answers its health check (only with LoST routing) |
@@ -285,6 +286,20 @@ groups:
         labels: {severity: page}
 ```
 
+## Call attempts
+
+`osbc_call_attempts_total` is what a calls-per-second (CPS) figure is made of: `rate(osbc_call_attempts_total[5m])`, the panel "Call attempts (per second)" of **calls and capacity**, built in and for Grafana. The signalling service adds one for each:
+
+- **new INVITE** (no tag in the To header: a re-INVITE inside a call is not a new call), emergency calls included,
+- **from a trusted source**: a trunk's address or an allowed source. An INVITE from any other address is answered 403 (and its sender banned past a limit) and is not counted, so a scanner on the internet does not look like traffic,
+- **whatever becomes of it.** It is counted before any limit: a call refused for the rate limits, a trunk's cap, the license or a quiesce is an attempt too. So is a malformed INVITE of a trusted source.
+
+A retransmission is not counted again: neither one of a call that has its transaction, nor one that comes while the call still waits for the media relay or the LoST sidecar. One case is: a caller that did not get the refusal of its call (a lost packet) and sends the INVITE again, because nothing is kept of a refused call. A call that forks to several trunks or goes to an alternate is one attempt.
+
+The metric has no label, so nothing a caller sends can add a series. The count costs one entry in a table in shared memory, the way emergency calls and refusals are counted already, and the call goes on if that cannot be written. Each node of a pair counts the calls that reached it; the counter is not copied, so the sum over both nodes is right.
+
+The counters are published every 30 seconds, so the finest rate is an average over 30 seconds: a shorter burst is seen in the refusals of the rate limits, not here.
+
 ## Built-in charts
 
 The Dashboards tab of the Metrics page draws the five dashboards (overview and health, calls and capacity, signalling and media relay, alarms, the HA pair) as charts in the page itself. Nothing else is installed: no Prometheus, no Grafana. Each chart mirrors a panel of the Grafana dashboard of the same name (same title, unit and series); a test keeps every chart's metric one that the Grafana dashboard queries.
@@ -296,7 +311,7 @@ The Dashboards tab of the Metrics page draws the five dashboards (overview and h
 | Last hour | 15 seconds | 240 | the last hour |
 | Last 24 hours | 5-minute averages | 288 | the last day |
 
-Gauges are kept as they are; counters are kept as a rate per second computed between two samples (a counter that goes down was reset, for example by a restart of the signalling service: that interval is a gap, not a spike). Charts of "per hour" are that rate times 3600. Derived series made from others of the same sample: the share of the license in use, the license limit (when there is one), the lag of the audit forwarding, "takes new calls" and the alarms in all. Two texts (the license state and the version) are kept as the last value. Not charted: the Grafana tables of the active alarms and the per-alarm timelines (alarm ids are not kept in the history; see the Alarms page), the LoST 95th percentile answer time, the "by node" panels (a node keeps only its own numbers), and the changes of role per hour (the HA dashboard shows the term instead).
+Gauges are kept as they are; counters are kept as a rate per second computed between two readings (the signalling service's counters are published every 30 seconds, so a rate stands for two samples; a counter that goes down was reset, for example by a restart of the signalling service: that interval is a gap, not a spike). Charts of "per hour" are that rate times 3600. Derived series made from others of the same sample: the share of the license in use, the license limit (when there is one), the lag of the audit forwarding, "takes new calls" and the alarms in all. Two texts (the license state and the version) are kept as the last value. Not charted: the Grafana tables of the active alarms and the per-alarm timelines (alarm ids are not kept in the history; see the Alarms page), the LoST 95th percentile answer time, the "by node" panels (a node keeps only its own numbers), and the changes of role per hour (the HA dashboard shows the term instead).
 
 **Memory is bounded.** At most 256 series, at most 32 values of one label for one metric, a label value only of letters, digits and `_ . : -` up to 64 characters, and a metric or label that is not on the allowlist is dropped. A series that has had no value for a day leaves. The numbers take at most 256 x (240 + 288) x 8 bytes, about 1.1 MB, plus a few tens of kilobytes for names. Nothing else grows: an answer holds at most 40 panels, 40 series each and 300 points each in the page's reading of it.
 
@@ -312,9 +327,9 @@ Grafana is not needed for the charts above. If you run one, the same dashboards 
 
 ### The prebuilt dashboards
 
-Five dashboards are built into the program (`internal/dashboards/files`, not editable at run time): **overview and health** (`osbc-overview`), **calls and capacity** (`osbc-calls`: calls up against the sessions the license allows, the calls refused and why, the memory and the ports calls use), **signalling and media relay** (`osbc-signalling`), **alarms** (`osbc-alarms`) and **the HA pair** (`osbc-ha`: who is active, the term, the heartbeat paths). Download them from the management interface (Metrics, Dashboards) or with `GET /v1/dashboards/{uid}` (`status.read`), and import each into Grafana (Dashboards, New, Import, Upload JSON file); pick the Prometheus data source that scrapes the SBC when it asks for `DS_PROMETHEUS`. The uids are fixed, so a later import of a newer file replaces the dashboard. A variable **SBC node** (the `instance` label) filters one node of a pair.
+Five dashboards are built into the program (`internal/dashboards/files`, not editable at run time): **overview and health** (`osbc-overview`), **calls and capacity** (`osbc-calls`: calls up against the sessions the license allows, the call attempts per second, the calls refused and why, the memory and the ports calls use), **signalling and media relay** (`osbc-signalling`), **alarms** (`osbc-alarms`) and **the HA pair** (`osbc-ha`: who is active, the term, the heartbeat paths). Download them from the management interface (Metrics, Dashboards) or with `GET /v1/dashboards/{uid}` (`status.read`), and import each into Grafana (Dashboards, New, Import, Upload JSON file); pick the Prometheus data source that scrapes the SBC when it asks for `DS_PROMETHEUS`. The uids are fixed, so a later import of a newer file replaces the dashboard. A variable **SBC node** (the `instance` label) filters one node of a pair.
 
-They are made only of the metrics in the table above; a test fails when a query asks for a metric the exporter does not declare, when `rate()` or `increase()` is asked of a gauge, or when a counter kind is not in this manual. **There is no counter of calls offered or accepted** (a calls-per-second rate cannot be drawn): the dashboards show the calls that are up and the refusals per second by reason.
+They are made only of the metrics in the table above; a test fails when a query asks for a metric the exporter does not declare, when `rate()` or `increase()` is asked of a gauge, or when a counter kind is not in this manual. The dashboards show the calls that are up, the call attempts per second and the refusals per second by reason.
 
 ### Grafana dashboards in the management interface
 

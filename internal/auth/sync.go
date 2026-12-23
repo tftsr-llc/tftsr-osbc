@@ -89,9 +89,79 @@ type Sync struct {
 type AdoptResult struct {
 	Changed  bool     // the users, the tokens or the tombstones changed
 	Dropped  []string // users this node had and the document did not
+	SetAside int      // how many of them nobody had deleted (the document has no tombstone of them)
+	Kept     bool     // the store with those users was copied to the file .dropped now (it is written once: a file from an earlier time has not these users)
 	Users    int
 	Tokens   int
 	Sessions int
+}
+
+// Joined says whose the users of this node are, and what the users of the pair did to the accounts it had of its own: when a document last took their place, how
+// many users were set aside that nobody had deleted, and, the first time, how many of the same name are the active node's now. A user is another one when it was
+// made at another time: a new password or role is a change of the same user. A time of zero has nothing to tell.
+type Joined struct {
+	At       time.Time `json:"at"`
+	SetAside int       `json:"set_aside"`
+	Replaced int       `json:"replaced"`
+	Kept     bool      `json:"kept"`          // those set aside are in the file .dropped
+	Own      bool      `json:"own,omitempty"` // this store never had the users of a pair
+}
+
+// Joined is nil when that is not known: a store of a release before the note, until its users are sent or taken.
+func (s *Store) Joined() *Joined {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.joined == nil {
+		return nil
+	}
+	j := *s.joined
+	return &j
+}
+
+// joinedFile is the note beside the store. It is not in the store itself, which an older release refuses when it finds a field it does not know (a rollback).
+func joinedFile(path string) string { return path + ".joined" }
+
+// readJoined reads the note. One that is there and cannot be read says only that users were taken: it never keeps the store from opening.
+func readJoined(path string) *Joined {
+	f, err := os.OpenFile(joinedFile(path), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // the service's own directory
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return &Joined{}
+	}
+	defer func() { _ = f.Close() }()
+	var j Joined
+	if json.NewDecoder(io.LimitReader(f, 4096)).Decode(&j) != nil || j.SetAside < 0 || j.Replaced < 0 {
+		return &Joined{}
+	}
+	return &j
+}
+
+// noteJoined remembers what taking the document did to the users of this node, when that is news: the first document ever, or one that sets a user aside whom
+// nobody deleted (this node was joined to another pair, or both nodes changed users while they did not hear each other). The caller holds s.mu. A note that
+// cannot be written is only kept until the restart: it must not keep the users of the pair from being taken.
+func (s *Store) noteJoined(before map[string]*user, res AdoptResult) {
+	j := Joined{At: s.wall().UTC(), SetAside: res.SetAside, Kept: res.Kept}
+	first := s.joined == nil || s.joined.Own
+	if !first && j.SetAside == 0 {
+		return
+	}
+	if first {
+		for name, u := range s.users {
+			if old, ok := before[name]; ok && !old.Created.Equal(u.Created) {
+				j.Replaced++
+			}
+		}
+	}
+	s.setJoined(j)
+}
+
+func (s *Store) setJoined(j Joined) {
+	s.joined = &j
+	if b, err := json.Marshal(j); err == nil {
+		_ = writeFile(joinedFile(s.path), append(b, '\n'))
+	}
 }
 
 func newEpoch() (string, error) {
@@ -230,7 +300,7 @@ func (s *Store) Export() (Sync, error) {
 	return x, nil
 }
 
-// MarkSent notes that the other node has taken the sessions of x: they are no longer ones that only this node knows.
+// MarkSent notes that the other node has taken x: its sessions are no longer ones that only this node knows, and the users of this node are the pair's.
 func (s *Store) MarkSent(x Sync) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -238,6 +308,9 @@ func (s *Store) MarkSent(x Sync) {
 		if se, ok := s.sessions[e.Hash]; ok {
 			se.pending = false
 		}
+	}
+	if s.joined == nil || s.joined.Own {
+		s.setJoined(Joined{})
 	}
 }
 
@@ -342,8 +415,8 @@ func (s *Store) checkSync(x Sync, now time.Time) (users map[string]*user, tokens
 
 // Adopt makes the document of the active node this node's: its users, tokens and tombstones replace this node's own, and its sessions replace this node's, except
 // the ones this node made and has not told the other. A document that cannot be right (no administrator, a bad record, over the caps, older than one already taken
-// from the same run) is refused whole and nothing changes. The users this node had that the document has not are listed in the result and the store as it was is
-// kept once in a file of its own (`.dropped`, mode 0600) before they go.
+// from the same run) is refused whole and nothing changes. The users this node had that the document has not are listed in the result, and when there is one that nobody
+// deleted the store as it was is kept once in a file of its own (`.dropped`, mode 0600) before they go.
 func (s *Store) Adopt(x Sync) (AdoptResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -362,9 +435,13 @@ func (s *Store) Adopt(x Sync) (AdoptResult, error) {
 	for name := range s.users {
 		if _, ok := users[name]; !ok {
 			res.Dropped = append(res.Dropped, name)
+			if _, deleted := tombs[name]; !deleted {
+				res.SetAside++
+			}
 		}
 	}
 	sort.Strings(res.Dropped)
+	before := s.users
 	cur := s.document()
 	next := document{Version: storeVersion, Users: []user{}, Tokens: []apiToken{}}
 	for _, u := range users {
@@ -385,8 +462,8 @@ func (s *Store) Adopt(x Sync) (AdoptResult, error) {
 	res.Changed = !bytes.Equal(a, b)
 	if res.Changed {
 		sn := s.snap()
-		if len(res.Dropped) > 0 {
-			if err := s.keepDropped(); err != nil {
+		if res.SetAside > 0 { // a deleted user is not kept, and does not use up the one copy
+			if res.Kept, err = s.keepDropped(); err != nil {
 				return AdoptResult{}, err
 			}
 		}
@@ -396,11 +473,15 @@ func (s *Store) Adopt(x Sync) (AdoptResult, error) {
 		}
 		if err := s.save(); err != nil {
 			s.restore(sn)
+			if res.Kept {
+				_ = os.Remove(s.path + ".dropped") // nothing was set aside: the next try makes it again
+			}
 			return AdoptResult{}, err
 		}
 	} else if x.Rev > s.rev {
 		s.rev = x.Rev
 	}
+	s.noteJoined(before, res)
 	// sessions: the document's, those made here since this node last told the other, and none that were ended here
 	kept := map[string]*session{}
 	for h, se := range s.sessions {
@@ -456,18 +537,18 @@ func minTime(a, b time.Time) time.Time {
 }
 
 // keepDropped writes the store as it is now to a file of its own, once, so that users set aside by the first sync of a pair can be read by the operator who needs
-// them (mode 0600 in the store's own folder, like the store). The caller holds s.mu.
-func (s *Store) keepDropped() error {
+// them (mode 0600 in the store's own folder, like the store). It says whether it wrote it. The caller holds s.mu.
+func (s *Store) keepDropped() (bool, error) {
 	b, err := json.MarshalIndent(s.document(), "", "  ")
 	if err != nil {
-		return fmt.Errorf("auth: %w", err)
+		return false, fmt.Errorf("auth: %w", err)
 	}
 	f, err := os.OpenFile(s.path+".dropped", os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600) //nolint:gosec // the service's own directory
 	if errors.Is(err, os.ErrExist) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return fmt.Errorf("auth: the users this node had could not be kept before they are replaced: %w", err)
+		return false, fmt.Errorf("auth: the users this node had could not be kept before they are replaced: %w", err)
 	}
 	_, err = f.Write(append(b, '\n'))
 	if err == nil {
@@ -478,7 +559,7 @@ func (s *Store) keepDropped() error {
 	}
 	if err != nil {
 		_ = os.Remove(s.path + ".dropped")
-		return fmt.Errorf("auth: the users this node had could not be kept before they are replaced: %w", err)
+		return false, fmt.Errorf("auth: the users this node had could not be kept before they are replaced: %w", err)
 	}
-	return nil
+	return true, nil
 }

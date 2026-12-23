@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { freezeNote, LIFT_PHRASE, traceLadder, traceProblem, traceStatus, traceLeftOut, cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl, schemaKey, fileField, uploadTarget, uploadedText, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState, peerStateLevel, pairStrip, nodeLines, pairEvents, quiesceStatus, ageText, listedPath, fenceKeys, pruneFence, FENCE_METHODS, hostIdentity, switchoverPlan, switchoverProgress, quiesceHelp, recordingsPlace, recordingsWhy, tokenise, fuzzyScore, buildIndex, search, pathToTarget, deepestPresent, SEARCH_MAX, bmcNetworkRead, referenceField, referenceNames, referenceOptions, peerQuiescePlan, cdrCause, CDR_CAUSES, cdrDirection, cdrDuration, cdrQuery, cdrExportName, cdrTrunkOf, cursorPush, cursorPop, cdrRows, cdrNote, CDR_RANGES } from './assets/ui/lib.js';
+import { accountsNotice, addsAPair, freezeNote, LIFT_PHRASE, traceLadder, traceProblem, traceStatus, traceLeftOut, cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl, schemaKey, fileField, uploadTarget, uploadedText, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState, peerStateLevel, pairStrip, nodeLines, pairEvents, quiesceStatus, ageText, listedPath, fenceKeys, pruneFence, FENCE_METHODS, hostIdentity, switchoverPlan, switchoverProgress, quiesceHelp, recordingsPlace, recordingsWhy, tokenise, fuzzyScore, buildIndex, search, pathToTarget, deepestPresent, SEARCH_MAX, bmcNetworkRead, referenceField, referenceNames, referenceOptions, peerQuiescePlan, cdrCause, CDR_CAUSES, cdrDirection, cdrDuration, cdrQuery, cdrExportName, cdrTrunkOf, cursorPush, cursorPop, cdrRows, cdrNote, CDR_RANGES } from './assets/ui/lib.js';
 import { niceTicks, scaleLinear, yDomain, linePath, downsample, nearestIndex, formatValue, timeTicks, timeLabel, seriesStats, cleanHistory, seriesStyle, markerPath, HISTORY_RANGES, pickRange, chartMode, HISTORY_UNITS, demoNotice, demoLineX, demoLabelX, DEMO_LABEL, measuredOnly } from './assets/ui/lib.js';
 import { grafanaOrigin, grafanaBase, grafanaFrameUrl, grafanaTheme, cleanDashboards, pickDashboard, scrapeJob, hostForScrape, METRICS_TABS, GRAFANA_SETUP, grafanaSameOrigin, frameSrcOk } from './assets/ui/lib.js';
 
@@ -216,6 +216,9 @@ test('the state of maintenance is said in words, and a count that is not known i
   assert.match(maintenanceText({ state: 'quiescing', code: 503 }), /not known/i);
   assert.match(maintenanceText({ state: 'drained', code: 503, calls: 0 }), /no calls/i);
   assert.match(maintenanceText({ state: 'quiescing', code: 503, calls: 1 }), /1 call\b/);
+  assert.match(maintenanceText({ state: 'quiescing', code: 503, calls: 1, calls_up: 0 }), /no calls are up, and 1 is being set up or has just ended/);
+  assert.match(maintenanceText({ state: 'quiescing', code: 503, calls: 5, calls_up: 2 }), /2 calls are still up, and 3 are being set up or have just ended/);
+  assert.match(maintenanceText({ state: 'quiescing', code: 503, calls: 3 }), /3 calls are still up\./, 'a service that does not say how many are up');
   assert.match(maintenanceText({ state: 'unknown', detail: 'x\u001by' }), /x y/);
   assert.equal(maintenanceText(null), '');
   assert.match(maintenanceText({ state: 'something new' }), /something new/);
@@ -782,10 +785,11 @@ test('events between two polls are said in words', () => {
 });
 
 test('a quiesce is told when it starts, drains and ends', () => {
-  const q = (calls, quiesced = true) => ({ ha: HA({ this_node: { taking_calls: quiesced ? 'no' : 'yes', quiesced } }), calls, taking_calls: quiesced ? 'no' : 'yes', refusing_code: quiesced ? 503 : undefined });
+  const q = (calls, quiesced = true) => ({ ha: HA({ this_node: { taking_calls: quiesced ? 'no' : 'yes', quiesced } }), calls, taking_calls: quiesced ? 'no' : 'yes', refusing_code: quiesced ? 503 : undefined, drained: quiesced ? calls === 0 : undefined });
   const t = (a, b) => pairEvents(a, b).map(e => e.text);
   assert.deepEqual(t(q(3, false), q(3)), ['This node is quiesced: it refuses new calls with 503, 3 calls still up']);
   assert.deepEqual(t(q(3), q(0)), ['Draining finished: no calls are up']);
+  assert.deepEqual(t(q(3), { ...q(0), drained: false }), [], 'a call is still being set up');
   assert.deepEqual(t(q(0), q(0, false)), ['This node takes new calls again']);
   assert.deepEqual(t(q(3), q(2)), [], 'a count that moves is not an event');
   assert.deepEqual(pairEvents({ calls: 1, taking_calls: 'yes' }, { calls: 1, taking_calls: 'no', refusing_code: 503 }).map(e => e.text), ['This node is quiesced: it refuses new calls with 503, 1 call still up'], 'no pair needed');
@@ -793,8 +797,14 @@ test('a quiesce is told when it starts, drains and ends', () => {
 
 test('the quiesce status is read from the overview and the maintenance report', () => {
   assert.deepEqual(quiesceStatus({ calls: 4, taking_calls: 'no', refusing_code: 503 }, null), { kind: 'draining', code: 503, calls: 4, text: 'QUIESCED: refusing new calls with 503. 4 calls are still up and drain; they are not cut.' });
-  assert.equal(quiesceStatus({ calls: 0, taking_calls: 'no', refusing_code: 486 }, null).kind, 'drained');
-  assert.match(quiesceStatus({ calls: 0, taking_calls: 'no', refusing_code: 486 }, null).text, /Drained.*no calls are up/);
+  assert.equal(quiesceStatus({ calls: 0, taking_calls: 'no', refusing_code: 486, drained: true }, null).kind, 'drained');
+  assert.match(quiesceStatus({ calls: 0, taking_calls: 'no', refusing_code: 486, drained: true }, null).text, /Drained.*no calls are up/);
+  for (const drained of [false, undefined, 'yes']) { // no call is counted, and the service does not say it is drained: a call may be being set up
+    const q = quiesceStatus({ calls: 0, taking_calls: 'no', refusing_code: 503, drained }, null);
+    assert.equal(q.kind, 'draining');
+    assert.match(q.text, /not drained yet/);
+  }
+  assert.equal(quiesceStatus({ calls: 0, taking_calls: 'no', refusing_code: 503 }, { state: 'drained', code: 503 }).kind, 'drained', 'the maintenance report says so');
   assert.equal(quiesceStatus({ calls: 1, taking_calls: 'yes' }, null).kind, 'off');
   assert.equal(quiesceStatus({ calls: 1, taking_calls: 'yes' }, { state: 'quiescing', code: 503 }).kind, 'draining', 'the maintenance report counts');
   assert.equal(quiesceStatus({ taking_calls: 'no', refusing_code: 503 }, null).kind, 'quiesced', 'calls not known');
@@ -808,6 +818,7 @@ test('a standby that takes no calls is as it should be, and an active node that 
   assert.equal(pairStrip(sb, 'h').level, 'ok');
   assert.deepEqual(pairStrip(sb, 'h').flags, []);
   assert.equal(nodeLines(sb, 0).mine.rows.find(r => r.label === 'Takes new calls').level, 'none');
+  assert.equal(nodeLines(sb, 3).mine.rows.find(r => r.label === 'Calls up').value, "3 (copies of the active node's)", 'the calls of a pair are not counted twice');
   assert.equal(nodeLines(HA({ this_node: { taking_calls: 'no', quiesced: false } }), 0).mine.rows.find(r => r.label === 'Takes new calls').level, 'warn');
   assert.ok(pairStrip(HA({ this_node: { taking_calls: 'no', quiesced: false } }), 'h').flags.some(f => /not taking/.test(f.text)));
 });
@@ -1787,4 +1798,39 @@ test('the note of a freeze says why, and what a change risks once it is lifted',
   const b = freezeNote({ frozen: false, reason: 'releases', release: '1.2.0', peer_release: '1.3.0', lifted_by: 'alice', lifted_until: '2026-12-22T12:00:00Z' });
   assert.equal(b.frozen, false);
   assert.match(b.text, /alice.*lost/);
+});
+
+test('the operator is told before and after the accounts of a node are replaced by those of its pair', () => {
+  const now = Date.parse('2026-12-23T12:00:00Z');
+  const at = '2026-12-22T12:00:00Z';
+  const ha = accounts => ({ configured: true, role: 'standby', accounts });
+  const pending = accountsNotice(ha({ state: 'pending' }), '', now);
+  assert.match(pending.text, /will be replaced by those of the active node/);
+  assert.equal(pending.key, '', 'it goes when it has happened, not when it is closed');
+  const taken = accountsNotice(ha({ state: 'taken', time: at, set_aside: 2, replaced: 1, kept: true }), '', now);
+  assert.match(taken.text, /2 users that only this node had were set aside/);
+  assert.match(taken.text, /1 user has the password and the role of the active node now/);
+  assert.match(taken.text, /auth\.json\.dropped/);
+  assert.equal(taken.key, at);
+  for (const kept of [false, undefined, 'yes']) { // the file was there already: it does not have these users
+    const later = accountsNotice(ha({ state: 'taken', time: at, set_aside: 1, replaced: 0, kept }), '', now).text;
+    assert.match(later, /No copy of them was kept/);
+    assert.match(later, /auth\.sync/);
+  }
+  assert.doesNotMatch(accountsNotice(ha({ state: 'taken', time: at, set_aside: 0, replaced: 1 }), '', now).text, /dropped|set aside/);
+  assert.equal(accountsNotice(ha({ state: 'taken', time: at, set_aside: 2, replaced: 1 }), at, now), null, 'closed');
+  assert.ok(accountsNotice(ha({ state: 'taken', time: '2026-12-23T11:00:00Z', set_aside: 2 }), at, now), 'another one is news');
+  assert.equal(accountsNotice(ha({ state: 'taken', time: at, set_aside: 0, replaced: 0 }), '', now), null, 'nothing was replaced');
+  assert.equal(accountsNotice(ha({ state: 'taken', time: '2026-12-10T12:00:00Z', set_aside: 2 }), '', now), null, 'old');
+  for (const bad of [undefined, null, 'x', {}, { state: 'taken' }, { state: 'taken', time: 'x', set_aside: 3 }, { state: 'taken', time: at, set_aside: '<b>', replaced: -1 }]) assert.equal(accountsNotice(ha(bad), '', now), null);
+  assert.equal(accountsNotice({ configured: false, accounts: { state: 'pending' } }, '', now), null);
+  assert.equal(accountsNotice(null, '', now), null);
+});
+
+test('a change that puts the node into a pair is seen in the diff', () => {
+  assert.equal(addsAPair('   "drain": 1,\n+  "ha": {\n+    "node_id": 1\n+  },\n'), true);
+  assert.equal(addsAPair('   "ha": {\n-    "node_id": 1\n+    "node_id": 2\n'), false, 'it is in one already');
+  assert.equal(addsAPair('-  "ha": {\n+  "ha": {\n'), false, 'moved');
+  assert.equal(addsAPair('+      "ha": {\n'), false, 'not the section');
+  for (const bad of [undefined, null, 5, '']) assert.equal(addsAPair(bad), false);
 });

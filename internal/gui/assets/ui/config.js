@@ -3,7 +3,7 @@
 // history with roll back, export and import. The service checks every candidate; the page only helps to write one.
 import { h, table, download } from './dom.js';
 import { PREFILL_EXAMPLES } from './preview.js';
-import { blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, errorText, formatTime, startValue, newItem, placeholderOf, isOpen, toggleOpen, plain, bytesToBase64, schemaKey, fileField, uploadTarget, certStatus, uploadedText, hiddenField, fieldVisible, listedPath, pruneFence, hostIdentity, parentChoices, nicChoices, referenceField, referenceNames, referenceOptions, bmcNetworkRead, freezeNote, LIFT_PHRASE } from './lib.js';
+import { addsAPair, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, errorText, formatTime, startValue, newItem, placeholderOf, isOpen, toggleOpen, plain, bytesToBase64, schemaKey, fileField, uploadTarget, uploadedText, certStatus, hiddenField, fieldVisible, listedPath, pruneFence, hostIdentity, parentChoices, nicChoices, referenceField, referenceNames, referenceOptions, bmcNetworkRead, freezeNote, LIFT_PHRASE } from './lib.js';
 
 const TABS = [['edit', 'Edit'], ['review', 'Review and commit'], ['history', 'History'], ['transfer', 'Export and import']];
 
@@ -476,6 +476,7 @@ async function reviewTab(ctx, box, banner) {
   box.append(banner);
   if (!present) { box.append(h('p', null, 'There is no candidate: nothing to commit.')); return; }
   box.append(h('p', null, d.body.changed ? 'The candidate differs from the running configuration:' : 'The candidate is the same as the running configuration.'), diffBlock(d.body.diff));
+  if (addsAPair(d.body.diff)) box.append(notice('notice warn', 'This puts the node into a pair. The users, passwords and API tokens of a pair are one set, the active node\'s: if this node becomes the standby, its own are replaced when the two nodes connect, and users that only it has are set aside. Make sure that you can sign in with an administrator of the node that will be active.'));
   if (page.dirty) box.append(notice('notice warn', 'The form holds changes that are not saved. This is the saved candidate: save first if you want those changes in it.'));
   if (!d.body.changed || !can(ctx.state, 'config.commit')) return;
   const secs = h('input', { type: 'text', id: 'cs', inputmode: 'numeric', autocomplete: 'off', placeholder: 'for example 120' });

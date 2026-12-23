@@ -171,7 +171,12 @@ func adoptAuthState(st *auth.Store, record func(audit.Event) error, logf func(st
 				names = append(append([]string(nil), names[:10]...), "and "+strconv.Itoa(len(res.Dropped)-10)+" more")
 			}
 			d["dropped"] = strings.Join(names, ",")
-			d["note"] = "users this node had that the active node has not were set aside (a copy of the store is kept beside it as auth.json.dropped)"
+			if res.SetAside > 0 {
+				d["note"] = "users this node had that the active node has not were set aside (a copy of the store is kept beside it as auth.json.dropped)"
+				if !res.Kept {
+					d["note"] = "users this node had that the active node has not were set aside; no copy of them was kept (auth.json.dropped is from an earlier time)"
+				}
+			}
 		}
 		if record != nil {
 			if err := record(audit.Event{Actor: "replication", Action: "auth.sync", Target: "users", Result: audit.ResultOK, Detail: d}); err != nil {

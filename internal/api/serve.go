@@ -125,22 +125,9 @@ func Serve(ctx context.Context, ln net.Listener, srv *http.Server) error {
 	return nil
 }
 
-// NewListener wraps a listener so that a connection from outside the access list is closed as soon as it is accepted, before any TLS
-// handshake costs anything, and so that no more than maxConns (MaxConns when zero) are open at once, and no more than MaxConnsPerSource
-// from one address; one more is closed at once.
-func NewListener(ln net.Listener, allow []netip.Prefix, maxConns int) net.Listener {
-	if maxConns <= 0 {
-		maxConns = MaxConns
-	}
-	return newGuard(ln, allow, maxConns, MaxConnsPerSource)
-}
-
-func newGuard(ln net.Listener, allow []netip.Prefix, maxConns, perSource int) net.Listener {
-	return &guardedListener{Listener: ln, allow: allow, slots: make(chan struct{}, maxConns), perSource: perSource, open: map[string]int{}}
-}
-
-type guardedListener struct {
-	net.Listener
+// ConnLimit is the connections the management plane may hold: every listener of the service (its own address, the management address of a pair) takes from the same
+// one, so that a second listener does not double what one host, or all of them, can hold.
+type ConnLimit struct {
 	allow     []netip.Prefix
 	slots     chan struct{}
 	perSource int
@@ -148,13 +135,36 @@ type guardedListener struct {
 	open      map[string]int
 }
 
-func (l *guardedListener) permitted(c net.Conn) (netip.Addr, bool) {
+// NewConnLimit is a limit of maxConns connections (MaxConns when zero), at most MaxConnsPerSource of them from one address, for the addresses of the access list.
+func NewConnLimit(allow []netip.Prefix, maxConns int) *ConnLimit {
+	if maxConns <= 0 {
+		maxConns = MaxConns
+	}
+	return newConnLimit(allow, maxConns, MaxConnsPerSource)
+}
+
+func newConnLimit(allow []netip.Prefix, maxConns, perSource int) *ConnLimit {
+	return &ConnLimit{allow: allow, slots: make(chan struct{}, maxConns), perSource: perSource, open: map[string]int{}}
+}
+
+// Listener wraps a listener so that a connection from outside the access list is closed as soon as it is accepted, before any TLS
+// handshake costs anything, and so that one over the limit is closed at once.
+func (b *ConnLimit) Listener(ln net.Listener) net.Listener {
+	return &guardedListener{Listener: ln, ConnLimit: b}
+}
+
+type guardedListener struct {
+	net.Listener
+	*ConnLimit
+}
+
+func (b *ConnLimit) permitted(c net.Conn) (netip.Addr, bool) {
 	ap, err := netip.ParseAddrPort(c.RemoteAddr().String())
 	if err != nil {
 		return netip.Addr{}, false
 	}
 	a := ap.Addr().Unmap()
-	for _, p := range l.allow {
+	for _, p := range b.allow {
 		if p.Contains(a) {
 			return a, true
 		}
@@ -184,7 +194,7 @@ func (l *guardedListener) Accept() (net.Conn, error) {
 		case l.slots <- struct{}{}:
 			l.open[key]++
 			l.mu.Unlock()
-			return &guardedConn{Conn: c, l: l, key: key}, nil
+			return &guardedConn{Conn: c, b: l.ConnLimit, key: key}, nil
 		default:
 			l.mu.Unlock()
 			_ = c.Close()
@@ -194,19 +204,19 @@ func (l *guardedListener) Accept() (net.Conn, error) {
 
 type guardedConn struct {
 	net.Conn
-	l    *guardedListener
+	b    *ConnLimit
 	key  string
 	once sync.Once
 }
 
 func (c *guardedConn) Close() error {
 	c.once.Do(func() {
-		c.l.mu.Lock()
-		if c.l.open[c.key]--; c.l.open[c.key] <= 0 {
-			delete(c.l.open, c.key)
+		c.b.mu.Lock()
+		if c.b.open[c.key]--; c.b.open[c.key] <= 0 {
+			delete(c.b.open, c.key)
 		}
-		c.l.mu.Unlock()
-		<-c.l.slots
+		c.b.mu.Unlock()
+		<-c.b.slots
 	})
 	return c.Conn.Close()
 }

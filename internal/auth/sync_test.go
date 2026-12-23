@@ -669,3 +669,207 @@ func TestAnActiveNodeDoesNotAdoptAndAStandbyGateIsCheckedUnderTheLock(t *testing
 		t.Fatal(err)
 	}
 }
+
+// The operator of the standby is told what the first document of the pair does to the accounts of this node: before it (nothing taken yet) and after.
+func TestTheStoreKnowsWhatThePairDidToItsAccounts(t *testing.T) {
+	a, b, c, _, pb := pair(t)
+	mustCreate(t, a, "admin", RoleAdmin)
+	c.advance(time.Minute)
+	mustCreate(t, b, "admin", RoleAdmin)
+	mustCreate(t, b, "labuser", RoleOperator)
+	if n := b.Joined(); n == nil || !n.Own {
+		t.Fatalf("no document was taken yet: %+v", n)
+	}
+	replicate(t, a, b)
+	if n := a.Joined(); n == nil || n.Own || !n.At.IsZero() {
+		t.Errorf("the users of the node that sent them are the pair's now: %+v", n)
+	}
+	want := Joined{At: c.now().UTC(), SetAside: 1, Replaced: 1, Kept: true}
+	check := func(when string, s *Store) {
+		t.Helper()
+		if n := s.Joined(); n == nil || !n.At.Equal(want.At) || n.SetAside != want.SetAside || n.Replaced != want.Replaced || n.Kept != want.Kept || n.Own {
+			t.Errorf("%s: %+v, want %+v", when, n, want)
+		}
+	}
+	check("after the first document", b)
+	fi, err := os.Stat(pb + ".joined")
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("%v %v", fi, err)
+	}
+	// what the active node's operator does afterwards is no news to tell: a new user, another password, a user deleted
+	c.advance(time.Hour)
+	mustCreate(t, a, "ops", RoleOperator)
+	if err := a.ResetPassword(System, "admin", "a different passphrase 1"); err != nil {
+		t.Fatal(err)
+	}
+	replicate(t, a, b)
+	if err := a.DeleteUser(System, "ops"); err != nil {
+		t.Fatal(err)
+	}
+	replicate(t, a, b)
+	check("after ordinary changes", b)
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	again, err := open(pb, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = again.Close() }()
+	check("after a restart", again)
+	// joined to another pair, or both nodes changed users while apart: users go that nobody deleted
+	again.now = c.now
+	mustCreate(t, again, "apart", RoleViewer)
+	c.advance(time.Hour)
+	replicate(t, a, again)
+	want = Joined{At: c.now().UTC(), SetAside: 1} // the copy is the one of the first time: it has not this user
+	check("a user nobody deleted was set aside", again)
+}
+
+// A pair that is in step when it gets this release has nothing to be told, and a note that cannot be written never keeps the users from being taken.
+func TestAPairInStepHasNoNewsAndTheNoteNeverStopsTheSync(t *testing.T) {
+	a, b, _, _, pb := pair(t)
+	mustCreate(t, a, "admin", RoleAdmin)
+	replicate(t, a, b)
+	if err := os.Remove(pb + ".joined"); err != nil {
+		t.Fatal(err)
+	}
+	// as after the upgrade to the release that writes the note: whether the users are the pair's is not known, so nothing is said
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	b, err := open(pb, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b.Close() }()
+	if n := b.Joined(); n != nil {
+		t.Errorf("%+v", n)
+	}
+	// a password changed while this node was away is a change of the pair's user, not another user
+	if err := a.ResetPassword(System, "admin", "a different passphrase 1"); err != nil {
+		t.Fatal(err)
+	}
+	replicate(t, a, b)
+	if n := b.Joined(); n == nil || n.SetAside != 0 || n.Replaced != 0 {
+		t.Errorf("%+v", n)
+	}
+
+	a, b, _, _, pb = pair(t)
+	mustCreate(t, a, "admin", RoleAdmin)
+	if err := os.Remove(pb + ".joined"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(pb+".joined", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	replicate(t, a, b)
+	if usersOf(t, b) != 1 || b.Joined() == nil {
+		t.Errorf("the users were not taken: %v %+v", usersOf2(b), b.Joined())
+	}
+	// a note that cannot be read: something was taken, and nothing is made up about it
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	again, err := open(pb, 1000)
+	if err != nil {
+		t.Fatalf("a bad note keeps the store from opening: %v", err)
+	}
+	defer func() { _ = again.Close() }()
+	if n := again.Joined(); n == nil || !n.At.IsZero() || n.SetAside != 0 {
+		t.Errorf("%+v", n)
+	}
+}
+
+// A node that was only ever active told its users to the other one. When it becomes the standby it takes them back, with what was changed since: no news.
+func TestANodeThatWasOnlyActiveHasNoNewsAsAStandby(t *testing.T) {
+	a, b, c, pa, _ := pair(t)
+	mustCreate(t, a, "admin", RoleAdmin)
+	mustCreate(t, a, "ops", RoleOperator)
+	replicate(t, a, b)
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	a, err := open(pa, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = a.Close() }()
+	a.now = c.now
+	if n := a.Joined(); n == nil || n.Own {
+		t.Errorf("after a restart: %+v", n)
+	}
+	if err := b.ResetPassword(System, "admin", "a different passphrase 1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.DeleteUser(System, "ops"); err != nil {
+		t.Fatal(err)
+	}
+	replicate(t, b, a)
+	if n := a.Joined(); n == nil || n.Own || n.SetAside+n.Replaced != 0 {
+		t.Errorf("%+v", n)
+	}
+}
+
+// A copy that was made for a change that then failed is taken away, so that the next try makes it again and says so.
+func TestTheCopyOfAFailedSyncDoesNotStay(t *testing.T) {
+	_, b, _, _, pb := pair(t)
+	mustCreate(t, b, "admin", RoleAdmin)
+	made, err := b.keepDropped()
+	if err != nil || !made {
+		t.Fatalf("%v %v", made, err)
+	}
+	if made, err := b.keepDropped(); err != nil || made {
+		t.Errorf("the second time nothing is written: %v %v", made, err)
+	}
+	if err := os.Remove(pb + ".dropped"); err != nil {
+		t.Fatal(err)
+	}
+	a, _, _ := newTestStore(t)
+	mustCreate(t, a, "other", RoleAdmin)
+	x, err := a.Export()
+	if err != nil {
+		t.Fatal(err)
+	}
+	good := b.path
+	b.path = filepath.Join(t.TempDir(), "auth.json")
+	if err := os.Mkdir(b.path, 0o700); err != nil { // the store cannot be put in place of a folder
+		t.Fatal(err)
+	}
+	if _, err := b.Adopt(x); err == nil {
+		t.Fatal("adopted")
+	}
+	if _, err := os.Stat(b.path + ".dropped"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the copy stayed: %v", err)
+	}
+	b.path = good
+	if r, err := b.Adopt(x); err != nil || !r.Kept {
+		t.Errorf("%+v %v", r, err)
+	}
+}
+
+// A user deleted on the active node is no user set aside: its hash is not kept, and the one copy there is stays free for a user nobody deleted.
+func TestADeletedUserDoesNotUseUpTheCopy(t *testing.T) {
+	a, b, _, _, pb := pair(t)
+	mustCreate(t, a, "admin", RoleAdmin)
+	mustCreate(t, a, "ops", RoleOperator)
+	replicate(t, a, b)
+	if err := a.DeleteUser(System, "ops"); err != nil {
+		t.Fatal(err)
+	}
+	r := replicate(t, a, b)
+	if len(r.Dropped) != 1 || r.SetAside != 0 || r.Kept {
+		t.Errorf("a deletion: %+v", r)
+	}
+	if _, err := os.Stat(pb + ".dropped"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the deleted user's hash is kept: %v", err)
+	}
+	mustCreate(t, b, "apart", RoleViewer)
+	r = replicate(t, a, b)
+	if len(r.Dropped) != 1 || r.SetAside != 1 || !r.Kept {
+		t.Errorf("a user nobody deleted: %+v", r)
+	}
+	if doc, err := os.ReadFile(pb + ".dropped"); err != nil || !strings.Contains(string(doc), `"apart"`) { //nolint:gosec // a test file
+		t.Errorf("the user is not in the copy: %v", err)
+	}
+}

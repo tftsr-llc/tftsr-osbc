@@ -5,6 +5,8 @@ package cfgstore
 import (
 	"strings"
 	"testing"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 )
 
 func TestADiffOfEqualTextsIsEmptyAndOtherwiseShowsHunksWithContext(t *testing.T) {
@@ -51,5 +53,15 @@ func TestAHugeComparisonFallsBackToWholeReplacement(t *testing.T) {
 	d := unifiedDiff(a, b)
 	if strings.Count(d, "\n-") < 2999 || strings.Count(d, "\n+") < 2999 {
 		t.Errorf("%d bytes", len(d))
+	}
+}
+
+// The page that reviews a change knows by this line that it puts the node into a pair (addsAPair in the GUI's lib.js).
+func TestTheDiffOfANewPairHasTheLineTheReviewPageLooksFor(t *testing.T) {
+	var c config.Config
+	before := string(canonical(c))
+	c.HA = &config.HA{NodeID: 1}
+	if d := unifiedDiff(before, string(canonical(c))); !strings.Contains(d, "\n+  \"ha\": {\n") {
+		t.Errorf("%s", d)
 	}
 }
