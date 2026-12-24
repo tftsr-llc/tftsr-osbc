@@ -28,5 +28,5 @@ func TerminalWidth(*os.File) int { return 0 }
 // FlushInput does nothing on this system.
 func FlushInput(*os.File) {}
 
-// PendingInput does nothing on this system.
-func PendingInput(*os.File) int { return 0 }
+// PendingInput is not known on this system.
+func PendingInput(*os.File) int { return -1 }

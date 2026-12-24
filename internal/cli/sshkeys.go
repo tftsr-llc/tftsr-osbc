@@ -48,7 +48,7 @@ func (s *Shell) ownPassword(ctx context.Context, name string) (string, error) {
 	if me.Name != name {
 		return "", nil
 	}
-	return s.Password("Your password: ")
+	return s.lastPassword("Your password: ")
 }
 
 func (s *Shell) userKeyList(ctx context.Context, args []string, _ string) error {

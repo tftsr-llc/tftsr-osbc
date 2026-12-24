@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -86,7 +87,7 @@ func (y *typist) Read(b []byte) (int, error) {
 func (f *fake) session(t *testing.T, in string, h how) (*session, *bytes.Buffer) {
 	t.Helper()
 	var out bytes.Buffer
-	return &session{how: h, in: bufio.NewReader(&typist{lines: strings.SplitAfter(in, "\n")}), out: &out, calm: time.Millisecond, interrupted: func() (context.Context, func()) { return context.WithCancel(t.Context()) },
+	return &session{how: h, in: bufio.NewReader(&typist{lines: strings.SplitAfter(in, "\n")}), out: &out, calm: time.Millisecond, short: time.Millisecond, long: patience, interrupted: func() (context.Context, func()) { return context.WithCancel(t.Context()) },
 		dial: func(context.Context) (net.Conn, error) {
 			a, b := net.Pipe()
 			go func() {
@@ -428,6 +429,28 @@ func TestAPasteEndsWhereTheTerminalSaysSo(t *testing.T) {
 		}
 		if s.in.Buffered() != 0 || s.pending() != 0 {
 			t.Errorf("%s: something is left for the prompt", name)
+		}
+	}
+}
+
+// Without single keys half a line that comes behind an answer would not be seen: the answer does not count.
+func TestATerminalThatCannotBeWatchedAnswersNothing(t *testing.T) {
+	for line, in := range map[string]string{"restart": "y\n", "ha takeover confirm": "THE OTHER NODE IS POWERED OFF\n", "license install paste": "LICENSE\n.\n", "console password": "one one one one\none one one one\n"} {
+		for name, set := range map[string]func(s *session){
+			"no single keys": func(s *session) { s.raw = func() (func(), error) { return nil, errors.New("no") } },
+			"no number":      func(s *session) { s.pending = func() int { return -1 } },
+		} {
+			f := &fake{role: "admin"}
+			s, _ := f.session(t, in, how{})
+			s.role, s.term = "admin", true
+			s.echoOff = func() (func(), error) { return func() {}, nil }
+			set(s)
+			if code := s.line(line); code == 0 || len(f.got) != 0 {
+				t.Errorf("%s, %s: it was done", line, name)
+			}
+			if !s.asked {
+				t.Errorf("%s: the next line is trusted", line)
+			}
 		}
 	}
 }

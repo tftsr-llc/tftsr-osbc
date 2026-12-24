@@ -118,6 +118,7 @@ Commands of branches that merge later have their place in the table: `ha takeove
   | `system.close.unchecked` | major | not all of a closed system could be checked or closed again |
   | `config.takeback.failed` | major | a change of the console could not be taken back as a whole |
 
+- **What comes behind an answer** (`y`, the sentence of `ha takeover`, a password, a pasted text) is thrown away and the command refused, also when the machine was paused meanwhile, and when the terminal cannot be watched. The look takes 0.3 seconds behind `y` and 1 second behind the others. The first line at the prompt after such a command is not run by an Enter that comes with it. The same in `osbc-cli`. Tests run both programs on a real terminal (a pty), with pauses by SIGSTOP.
 - **`service restart`** asks afterwards whether the service runs. It says when the service is not in use on this SBC, or did not start; both count as a failure.
 - **SNMP** (merged from main): the console restarts and shows the service `snmp`, and a backup has the password files of `/etc/osbc-snmp-keys`. The user `osbc-console` has the number 264, because 263 is the one of `osbc-snmp`. Nothing changes the number on a machine built from this branch before the merge: there is none, and nothing was released.
 - **Merge notes**:
@@ -190,6 +191,13 @@ From the second review (network tools, commits, backup):
 11. A capture of DTMF, SRTP, MSRP, INFO, VLAN tags and an INVITE larger than the MTU: headers and SIP only, no digits and no keys.
 12. A role that is lowered during `show logs follow`.
 13. `/proc/PID/status` of a network tool: its user, no right but raw packets, no new privileges.
+
+What comes behind an answer, over a real sshd and on the screen of a virtual machine:
+
+1. Paste the sentence of `ha takeover` with `poweroff confirm` as the next line, on a test pair; the same with `y` behind `restart`: nothing is done, and nothing of it runs.
+2. The same, with the virtual machine paused in the hypervisor for 5 seconds right after the paste, and with the network of the SSH client held for 5 seconds: `poweroff confirm` runs in no case. At most it stands at the prompt with the reason.
+3. Answer `y` by hand: the command starts without a wait that a person notices.
+4. `ssh host license install paste < FILE`: the text is taken as before.
 
 From the second look at the network and the configuration (on a real system):
 

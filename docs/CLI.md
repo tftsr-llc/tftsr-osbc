@@ -138,6 +138,8 @@ out of step with the line. The characters kept are ASCII, the Latin, Greek and C
 shell ends or is ended by `SIGTERM`, `SIGHUP` or `SIGQUIT` (the exit is forced after half a second even if the terminal does not take the
 restore, for instance because its output is stopped); a process killed by `SIGKILL` cannot put anything back, and `reset` does.
 
+**Behind a question.** After `yes` and after a password the shell looks for a moment whether more comes (0.3 seconds, and 1 second behind a password). When it does, the command is cancelled and what came is thrown away. The next line at the prompt is not run by an Enter that comes together with it: it stays there, the shell says why, and Enter runs it or Ctrl-C drops it.
+
 **Pastes.** (A paste made while a command is running is not marked by the terminal, because the terminal is then back in its normal mode: its lines are typed-ahead input, as in any shell.) Where the terminal supports *bracketed paste* (almost every one), what lies between its marks is text and nothing else: no key in
 it is acted on, only the **first line** of it is kept (at its first line break the rest is dropped and the bell rings once, so a password pasted
 after a command, `login admin` and the password on the next line, never reaches the command line), and the line waits for your own Enter, so you

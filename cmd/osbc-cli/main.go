@@ -162,6 +162,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if f, ok := stdin.(*os.File); ok && terminal {
 		s.Editor = lineEditor(f, in, stdout, stderr, s, *noHistory || getenv("OSBC_NO_HISTORY") != "")
 		s.FlushInput = func() { cli.FlushInput(f) }
+		q := &cli.Quiet{In: in, Raw: func() (func(), error) { return cli.TakeTerminal(func() (func(), error) { return cli.RawMode(f) }) },
+			Flush: s.FlushInput, Pending: func() int { return cli.PendingInput(f) }}
+		s.Behind = func(first time.Duration) bool { some, _ := q.Settle(first, cli.Calm, cli.LongPaste); return some }
 	}
 	if terminal {
 		out(stdout, "osbc-cli: ? lists the commands, Tab completes, the arrows recall; exit leaves.")

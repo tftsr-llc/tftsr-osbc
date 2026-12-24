@@ -30,9 +30,6 @@ import (
 const (
 	// idle ends a login that waits this long for a key, at the prompt or in the middle of a question or a pasted text.
 	idle = 15 * time.Minute
-	// calm is how long nothing may come before what was pasted counts as ended, and longPaste when a text that does not end ends the login.
-	calm      = time.Second
-	longPaste = time.Minute
 )
 
 // idleReader ends the login when a read waits too long.
@@ -124,17 +121,22 @@ func main() {
 		_, _ = fmt.Fprint(os.Stdout, "\r\nNobody typed for 15 minutes: the login ends.\r\n")
 		end()
 	}}
-	s := &session{how: h, in: bufio.NewReaderSize(in, 4096), out: os.Stdout, term: term, calm: calm, interrupted: interrupts,
+	s := &session{how: h, in: bufio.NewReaderSize(in, 4096), out: os.Stdout, term: term, calm: cli.Calm, short: cli.AnswerCalm, long: cli.LongPaste, interrupted: interrupts,
 		dial: func(ctx context.Context) (net.Conn, error) {
 			return new(net.Dialer).DialContext(ctx, "unix", console.Socket)
 		}}
 	if term {
-		s.echoOff = func() (func(), error) { return cli.EchoOff(os.Stdin) }
-		s.raw = func() (func(), error) { return cli.RawMode(os.Stdin) }
-		s.flush = func() { cli.FlushInput(os.Stdin) }
-		s.pending = func() int { return cli.PendingInput(os.Stdin) }
+		s.at(os.Stdin)
 	}
 	os.Exit(s.run())
+}
+
+// at makes f the terminal of the session.
+func (s *session) at(f *os.File) {
+	s.echoOff = func() (func(), error) { return cli.TakeTerminal(func() (func(), error) { return cli.EchoOff(f) }) }
+	s.raw = func() (func(), error) { return cli.TakeTerminal(func() (func(), error) { return cli.RawMode(f) }) }
+	s.flush = func() { cli.FlushInput(f) }
+	s.pending = func() int { return cli.PendingInput(f) }
 }
 
 func end() {
@@ -152,16 +154,17 @@ func interrupts() (context.Context, func()) {
 
 type session struct {
 	how
-	in          *bufio.Reader
-	out         io.Writer
-	term        bool // the input is a terminal: somebody can answer
-	calm        time.Duration
-	echoOff     func() (func(), error)
-	raw         func() (func(), error)
-	flush       func()     // throws away what the terminal has received
-	pending     func() int // how much that is
-	interrupted func() (context.Context, func())
-	dial        func(ctx context.Context) (net.Conn, error)
+	in                *bufio.Reader
+	out               io.Writer
+	term              bool          // the input is a terminal: somebody can answer
+	calm, short, long time.Duration // cli.Calm, cli.AnswerCalm and cli.LongPaste
+	asked             bool          // the command asked for something: the next line may be the rest of what was pasted
+	echoOff           func() (func(), error)
+	raw               func() (func(), error)
+	flush             func()     // throws away what the terminal has received
+	pending           func() int // how much that is
+	interrupted       func() (context.Context, func())
+	dial              func(ctx context.Context) (net.Conn, error)
 
 	name string
 	role auth.Role
@@ -259,9 +262,11 @@ func (s *session) run() int {
 		if l = strings.TrimSpace(l); l == "exit" || l == "quit" || l == "logout" {
 			return 0
 		}
+		s.asked = false
 		if s.line(l) == exitEnded {
 			return 1
 		}
+		ed.Distrust = ed.Distrust || s.asked
 	}
 }
 
@@ -306,7 +311,12 @@ func (s *session) line(l string) int {
 			s.say("Nothing was done. Add the word confirm at the end to do it.")
 			return 2
 		}
-		if a, err := s.prompt("Go on? (y/n): "); err != nil || (a != "y" && a != "yes") {
+		a, err := s.prompt("Go on? (y/n): ")
+		if err == nil && s.settle(s.short) {
+			s.say("%v", errBehind)
+			return 1
+		}
+		if err != nil || (a != "y" && a != "yes") {
 			s.say("Nothing was done.")
 			return 1
 		}
@@ -328,51 +338,27 @@ func (s *session) warning(call console.Call) {
 	}
 }
 
+func (s *session) quiet() *cli.Quiet {
+	return &cli.Quiet{In: s.in, Raw: s.raw, Flush: s.flush, Pending: s.pending}
+}
+
 // drop throws away what was typed or pasted before a question was asked: it is no answer to it.
-func (s *session) drop() (some bool) {
-	if n := s.in.Buffered(); n > 0 {
-		some = true
-		_, _ = s.in.Discard(n)
-	}
-	if s.pending != nil && s.pending() > 0 {
-		some = true
-	}
-	if s.flush != nil { // always: a line without its end is thrown away too, and is not in the number
-		s.flush()
+func (s *session) drop() { s.quiet().Drop() }
+
+// settle waits until nothing comes any more behind a text or an answer, throws away what does, and says whether there was anything. first is how long it looks when nothing comes.
+func (s *session) settle(first time.Duration) bool {
+	some, endless := s.quiet().Settle(first, s.calm, s.long)
+	if endless {
+		s.say("The text does not end: the login does.")
+		end()
 	}
 	return some
 }
 
-// settle waits until nothing comes any more, throws away what does, and says whether there was anything: the rest of a pasted text, which may look like commands.
-func (s *session) settle() (some bool) {
-	every := false // every byte is seen, not only a line with its end
-	if s.raw != nil {
-		if back, err := s.raw(); err == nil {
-			every = true
-			defer back()
-		}
-	}
-	start := time.Now()
-	for last := start; ; time.Sleep(s.calm / 50) {
-		now := time.Now() // before the look: what comes while this process stands still is found by the next one
-		if every && s.in.Buffered() == 0 && s.pending != nil && s.pending() == 0 {
-			// Nothing is there, and nothing is thrown away: what comes from now on is for the next look. Thrown away here, nobody would know of it.
-			if now.Sub(last) >= s.calm {
-				return some
-			}
-		} else if s.drop() {
-			some, last = true, time.Now()
-		} else if now.Sub(last) >= s.calm {
-			return some
-		}
-		if time.Since(start) > longPaste {
-			s.say("The text does not end: the login does.")
-			end()
-		}
-	}
-}
+var errBehind = errors.New("something came behind the answer, or the terminal cannot be watched: nothing was done")
 
 func (s *session) prompt(p string) (string, error) {
+	s.asked = true
 	s.drop()
 	_, _ = io.WriteString(s.out, p)
 	l, err := cli.ReadLine(s.in)
@@ -389,8 +375,13 @@ func (s *session) secret(a console.Asks) (string, error) {
 	}
 	if a == console.AskTakeover {
 		s.say("Type the sentence THE OTHER NODE IS POWERED OFF to go on.")
-		return s.prompt("Sentence: ")
+		a, err := s.prompt("Sentence: ")
+		if err == nil && s.settle(s.calm) {
+			return "", errBehind
+		}
+		return a, err
 	}
+	s.asked = true
 	hidden := func(p string) (string, error) {
 		back, err := s.echoOff()
 		if err != nil {
@@ -413,8 +404,8 @@ func (s *session) secret(a console.Asks) (string, error) {
 			err = errors.New("the two are not the same: nothing was done")
 		}
 	}
-	if s.settle() && err == nil { // a pasted text whose first line was taken as the secret
-		err = errors.New("more than one line came: nothing was done")
+	if s.settle(s.calm) && err == nil { // a pasted text whose first line was taken as the secret
+		err = errors.New("more than one line came, or the terminal cannot be watched: nothing was done")
 	}
 	if err != nil {
 		return "", err
@@ -459,9 +450,11 @@ func (m *marks) strip(l string) string {
 // toMark reads up to the end of the paste, however slowly it comes, and says whether there was any text.
 func (s *session) toMark() (some bool) {
 	if s.raw != nil { // the mark has no line end
-		if back, err := s.raw(); err == nil {
-			defer back()
+		back, err := s.raw()
+		if err != nil {
+			return true // the mark would not be seen: what comes is thrown away
 		}
+		defer back()
 	}
 	last := ""
 	for {
@@ -494,13 +487,14 @@ func (s *session) paste(c *console.Command) (text string, err error) {
 		}()
 	}
 	if s.term {
+		s.asked = true
 		if c.Name != "setup" {
 			_, _ = io.WriteString(s.out, marksOn)
 			defer func() { _, _ = io.WriteString(s.out, marksOff) }()
 		}
 		defer func() { // whatever comes behind the text, or behind a mistake in it, is no command
 			late := m.in && s.toMark()
-			if late = s.settle() || late || m.behind; late && err == nil {
+			if late = s.settle(s.calm) || late || m.behind; late && err == nil {
 				text, err = "", errors.New("something came behind the end of the text (the line with a dot): it was not read, and nothing was done")
 			}
 		}()
