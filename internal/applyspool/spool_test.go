@@ -97,7 +97,11 @@ func TestAConfigurationGoesThroughTheSpoolAndTheAnswerComesBack(t *testing.T) {
 	if ap.n() != 1 || ap.got[0].Listen.UDPPort != 5060 {
 		t.Errorf("%+v", ap.got)
 	}
+	// the helper takes the request away right after its answer, which the client may have read by then
 	ents, _ := os.ReadDir(dir)
+	for end := time.Now().Add(10 * time.Second); len(ents) != 0 && time.Now().Before(end); ents, _ = os.ReadDir(dir) {
+		time.Sleep(5 * time.Millisecond)
+	}
 	if len(ents) != 0 {
 		t.Errorf("the spool is not empty after an apply: %v", ents)
 	}
