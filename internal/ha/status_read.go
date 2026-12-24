@@ -134,7 +134,9 @@ func readNode(path string, now time.Time, owner int, maxAge time.Duration) (Node
 		Pair       *PairStatus        `json:"pair"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
+	// A field that is not known inside the pair or a condition is of a newer service, and is passed over without a word. So a later field that RESTRICTS something (what
+	// the reader must not do, or must not offer) does not go there: an older reader would go on as if there were no restriction. It goes to the top level, whose keys
+	// are checked above, so that an older reader refuses the file; or the service raises an alarm for it, which every reader shows.
 	if err := dec.Decode(&st); err != nil {
 		return NodeStatus{}, nil, fmt.Errorf("ha: the status file is damaged: %s", shorten(err.Error())) // the text of the file is in it
 	}
@@ -268,8 +270,18 @@ func checkPair(p *PairStatus) error {
 	default:
 		return bad("the switchover")
 	}
-	if c := p.LastChange; c != nil && (c.Time.IsZero() || len(c.Reason) > maxPairReason || strings.ContainsFunc(c.Reason, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) })) {
+	if tk := p.Takeover; tk != nil {
+		if !slices.Contains([]string{"offered", "in_progress", "failed"}, tk.State) || (tk.State == "offered") != (tk.Since == nil) || (tk.State != "failed" && tk.Reason != "") || !plainReason(tk.Reason) {
+			return bad("the takeover")
+		}
+	}
+	if c := p.LastChange; c != nil && (c.Time.IsZero() || !plainReason(c.Reason)) {
 		return bad("the last change")
 	}
 	return nil
+}
+
+// plainReason says whether a reason is short and has nothing in it that a terminal or a page would act on.
+func plainReason(s string) bool {
+	return len(s) <= maxPairReason && !strings.ContainsFunc(s, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) })
 }

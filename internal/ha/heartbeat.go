@@ -54,6 +54,8 @@ const (
 	// older version (which sets neither) is "not known" and not "not quiesced". Both are under the MAC.
 	flagQuiesced     = 32
 	flagQuiesceKnown = 64
+	// flagMoves says that the node ends and starts again on other addresses of the paths, or has just started on others (an older version neither says nor knows it).
+	flagMoves = 128
 )
 
 func pathFlag(p Path) byte {
@@ -81,6 +83,7 @@ type State struct {
 	HandedOver bool
 	// Quiesced is whether an operator has quiesced the node (it refuses new calls). It is always sent, so the peer knows it.
 	Quiesced bool
+	Moves    bool // it ends, and starts again on other addresses of the paths
 }
 
 type lastHeard struct {
@@ -98,6 +101,7 @@ type sent struct {
 type newest struct {
 	quiesceKnown       bool
 	have               bool
+	at                 time.Time // when it arrived
 	epoch, seq         uint64
 	st                 State
 	echoEpoch, echoSeq uint64
@@ -111,15 +115,45 @@ type Tracker struct {
 	epoch     uint64
 	dead      time.Duration
 	seq       uint64 // the last sent
-	lostSeq   uint64 // the first sequence number sent after the loss of the gateway (0: none)
+	lostSeq   uint64 // the first sequence number sent after the last change of the gateway (0: none)
 	peerEpoch uint64
 	proven    bool // peerEpoch was proved by a heartbeat that echoed this process
 	ring      []sent
 	paths     [2]lastHeard
 	news      newest
 	conflicts int
+	byes      uint64
 	provedAt  time.Time // when a heartbeat of the epoch held last proved a round trip (arrival)
 	clock     time.Time // the latest time given: a clock that goes back is not believed
+	sign      sign
+}
+
+// sign is the last authentic heartbeat of the peer that was not seen before, whether or not it proves a round trip.
+type sign struct {
+	epoch, seq uint64
+	at         time.Time
+}
+
+// What a heartbeat is refused for, where the caller tells the reasons apart.
+var (
+	errNotAuthentic = errors.New("ha: the heartbeat is not authentic")
+	errOwnID        = errors.New("ha: a heartbeat with this node's own id")
+)
+
+// LastSign is when an authentic heartbeat of the peer last arrived on either path, also one that proves no round trip or whose state is not taken (zero: none
+// has). A peer that is heard one way only is not "seen", but it is powered on, and nobody may take over by hand from it.
+func (t *Tracker) LastSign() time.Time {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.sign.at
+}
+
+// Goodbyes counts the heartbeats in which the peer said that it runs, or will run, on other addresses. A step can take most of a minute (a fence), and the peer may have
+// said it and gone on meanwhile.
+func (t *Tracker) Goodbyes() uint64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.byes
 }
 
 // clamp keeps the times the tracker uses from going back: a heartbeat proved at a time is not made alive again by a clock that stepped back. The caller gives
@@ -205,6 +239,9 @@ func (t *Tracker) BuildFor(p Path, s State, now time.Time) []byte {
 	if s.Quiesced {
 		flags |= flagQuiesced
 	}
+	if s.Moves {
+		flags |= flagMoves
+	}
 	b = append(b, version, nodeByte(t.id), roleByte(s.Role), flags)
 	for _, v := range []uint64{t.epoch, t.seq, s.Term, t.news.epoch, t.news.seq} {
 		b = binary.BigEndian.AppendUint64(b, v)
@@ -212,8 +249,9 @@ func (t *Tracker) BuildFor(p Path, s State, now time.Time) []byte {
 	return append(b, t.mac(b)...)
 }
 
-// GatewayLost tells the tracker that this node has just lost the gateway: a report of the peer is fresh only once the peer has heard a heartbeat sent after it.
-func (t *Tracker) GatewayLost() {
+// GatewayChanged tells the tracker that this node has just lost the gateway, or has it back: a report of the peer is fresh only once the peer has heard a heartbeat
+// sent after that. What the peer said before, it said without knowing it, and may act on it itself.
+func (t *Tracker) GatewayChanged() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.lostSeq = t.seq + 1
@@ -236,7 +274,7 @@ func (t *Tracker) Receive(p Path, b []byte, now time.Time) error {
 		return errors.New("ha: not a heartbeat")
 	}
 	if !hmac.Equal(t.mac(b[:MessageSize-32]), b[MessageSize-32:]) {
-		return errors.New("ha: the heartbeat is not authentic")
+		return errNotAuthentic
 	}
 	node, role, flags := int(b[1]), roleOf(b[2]), b[3]
 	if flags&(flagPathLink|flagPathSecond) != pathFlag(p) {
@@ -250,11 +288,15 @@ func (t *Tracker) Receive(p Path, b []byte, now time.Time) error {
 	if node == t.id {
 		if epoch != t.epoch { // a heartbeat of this node itself, sent back, is not a second node
 			t.conflicts++
+			return errOwnID
 		}
-		return errors.New("ha: a heartbeat with this node's own id")
+		return errors.New("ha: a heartbeat of this node itself, sent back")
 	}
 	if node != 3-t.id {
 		return errors.New("ha: a heartbeat of an unknown node")
+	}
+	if epoch > t.sign.epoch || (epoch == t.sign.epoch && seq > t.sign.seq) { // a recording that is played again is no sign of life
+		t.sign = sign{epoch, seq, now}
 	}
 	// an echo of a heartbeat this node did not send (a number beyond its own, or one it no longer remembers) proves nothing
 	sentAt, known := t.sentAt(echoSeq)
@@ -287,10 +329,13 @@ func (t *Tracker) Receive(p Path, b []byte, now time.Time) error {
 		sp.at, sp.live = sentAt, true
 		t.provedAt = now // a lower epoch is refused for a dead time after the last proved heartbeat ARRIVED: a recording cannot be dated before it
 	}
+	if flags&flagMoves != 0 && proved { // not one that a path held back: it says what was
+		t.byes++
+	}
 	if !t.news.have || seq > t.news.seq {
-		t.news = newest{have: true, epoch: epoch, seq: seq, echoEpoch: echoEpoch, echoSeq: echoSeq,
+		t.news = newest{have: true, at: now, epoch: epoch, seq: seq, echoEpoch: echoEpoch, echoSeq: echoSeq,
 			st: State{Role: role, Term: term, Gateway: flags&flagGateway != 0, Ready: flags&flagReady != 0, HandedOver: flags&flagHandedOver != 0,
-				Quiesced: flags&flagQuiesced != 0}, quiesceKnown: flags&flagQuiesceKnown != 0}
+				Quiesced: flags&flagQuiesced != 0, Moves: flags&flagMoves != 0}, quiesceKnown: flags&flagQuiesceKnown != 0}
 	}
 	return nil
 }
@@ -344,7 +389,8 @@ func (t *Tracker) Peer(now time.Time) Peer {
 	}
 	n := t.news
 	p.Role, p.Term, p.Gateway, p.GatewayKnown, p.Ready, p.HandedOver = n.st.Role, n.st.Term, n.st.Gateway, true, n.st.Ready, n.st.HandedOver
-	p.Quiesced, p.QuiescedKnown = n.st.Quiesced, n.quiesceKnown
+	p.Quiesced, p.QuiescedKnown, p.Moves = n.st.Quiesced, n.quiesceKnown, n.st.Moves
+	p.Late = now.Sub(n.at) > t.dead/3
 	p.Fresh = t.lostSeq == 0 || (n.echoEpoch == t.epoch && n.echoSeq >= t.lostSeq)
 	return p
 }

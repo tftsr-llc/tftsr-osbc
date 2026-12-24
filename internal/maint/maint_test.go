@@ -447,7 +447,7 @@ func TestAPairNodeWhoseRoleIsNotKnownForSureIsNotQuiesced(t *testing.T) {
 }
 
 func TestAStandbyOfAPairInTroubleIsNotQuiesced(t *testing.T) {
-	for _, id := range []string{"ha.peer.lost", "ha.path.lost", "ha.gateway.lost", "ha.fence.hold", "ha.fence.failed", "ha.split.brain", "ha.release.failed"} {
+	for _, id := range []string{"ha.peer.lost", "ha.path.lost", "ha.gateway.lost", "ha.fence.hold", "ha.fence.failed", "ha.split.brain", "ha.release.failed", "ha.pair.unformed", "ha.heartbeat.refused"} {
 		r := newRig(t)
 		r.pair(t)
 		r.haStatusWith(t, "standby", time.Second, `{"id":"`+id+`","key":"ha","detail":"x"}`)

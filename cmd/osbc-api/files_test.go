@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/filesweb"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sso"
 )
 
@@ -17,6 +18,32 @@ func TestFileRoutesExistOnlyWhereTheHelperHasASpool(t *testing.T) {
 	}
 	if filesClientOf(t.TempDir()) == nil {
 		t.Error("a spool that exists")
+	}
+}
+
+type uuidHelper struct {
+	res filesweb.Result
+	err error
+	op  string
+}
+
+func (h *uuidHelper) Do(r filesweb.Request) (filesweb.Result, error) {
+	h.op = r.Op
+	return h.res, h.err
+}
+
+func TestTheStoreAsksTheFileHelperWhatMachineThisIs(t *testing.T) {
+	if ownUUIDOf(nil) != nil {
+		t.Error("no helper: nobody to ask")
+	}
+	h := &uuidHelper{res: filesweb.Result{OK: true, UUID: "u"}}
+	if got, err := ownUUIDOf(h)(); err != nil || got != "u" || h.op != filesweb.OpSystemUUID {
+		t.Errorf("%q %v %q", got, err, h.op)
+	}
+	for _, h := range []*uuidHelper{{res: filesweb.Result{Error: "no"}}, {err: filesweb.ErrNoAnswer}} {
+		if _, err := ownUUIDOf(h)(); err == nil {
+			t.Error("no answer is no UUID")
+		}
 	}
 }
 

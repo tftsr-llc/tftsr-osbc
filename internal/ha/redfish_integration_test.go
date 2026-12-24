@@ -172,6 +172,15 @@ func TestRealRedfishServiceIsFenced(t *testing.T) {
 		}
 	}
 
+	// asked only (a takeover by hand from a peer that was never heard): the state is read, and nothing is powered off
+	if err := fencer().Fence(withAskOnly(ctx)); !errors.Is(err, errPeerOn) {
+		t.Fatalf("asked for the state of a peer that is on: %v", err)
+	}
+	time.Sleep(12 * time.Second)
+	if st, err := power(testUUID); err != nil || st != "On" {
+		t.Fatalf("a question powered the peer off: %q %v", st, err)
+	}
+
 	start := time.Now()
 	if err := fencer().Fence(ctx); err != nil {
 		t.Fatal(err)
@@ -185,5 +194,8 @@ func TestRealRedfishServiceIsFenced(t *testing.T) {
 	}
 	if err := fencer().Fence(ctx); err != nil {
 		t.Fatalf("a peer that is off already: %v", err)
+	}
+	if err := fencer().Fence(withAskOnly(ctx)); err != nil {
+		t.Fatalf("asked for the state of a peer that is off: %v", err)
 	}
 }
