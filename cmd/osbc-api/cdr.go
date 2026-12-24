@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/cdr"
@@ -20,6 +21,10 @@ type cdrSet struct {
 	logf        func(format string, args ...any)
 	stop        context.CancelFunc
 	done        chan struct{}
+	conflicts   int // logged so far (maintain)
+
+	ownMu sync.Mutex
+	walk  *cdr.Walk // where the active node is in its look at this node's own records
 }
 
 // start runs the maintenance every `every` until ctx ends or the set is closed.
@@ -62,6 +67,10 @@ func (c *cdrSet) maintain() {
 	if err := c.peer.Prune(); err != nil && c.logf != nil {
 		c.logf("osbc-api: the copy of the call records was not pruned: %v", err)
 	}
+	if n := c.local.Conflicts(); n > c.conflicts && c.logf != nil {
+		c.logf("osbc-api: %d call records of the other node have the identifier of a record of this node and say another call: this node's own are shown", n)
+		c.conflicts = n
+	}
 }
 
 // run maintains the copy now and every `every` until ctx ends.
@@ -98,6 +107,29 @@ func (c *cdrSet) stores() []*cdr.Store {
 // source is what the active node tells its standby: the records of the calls it handled.
 func (c *cdrSet) source(afterEnd int64, max int) ([]cdr.Record, error) {
 	return c.local.Since(afterEnd, max)
+}
+
+// own gives the active node the marks of the next part of the records this node made, the newest first; from the start when it says so, or when this service has started since.
+func (c *cdrSet) own(start bool) ([]cdr.Mark, error) {
+	c.ownMu.Lock()
+	defer c.ownMu.Unlock()
+	if start || c.walk == nil {
+		c.walk = c.local.Walk()
+	}
+	return c.walk.Next(cdr.MaxMarks)
+}
+
+// give gives the active node the records of the marks, as many as one answer holds.
+func (c *cdrSet) give(marks []cdr.Mark) ([]cdr.Record, error) {
+	all := make([]bool, len(marks))
+	for i := range all {
+		all[i] = true
+	}
+	recs, err := c.local.Walk().Fetch(marks, all)
+	if err != nil {
+		return nil, err
+	}
+	return cdr.Batch(recs), nil
 }
 
 // adopt takes the records the other node tells into the copy.

@@ -98,3 +98,24 @@ func TestTheExportNamesWhatIsNotKnown(t *testing.T) {
 		t.Errorf("%q", rows)
 	}
 }
+
+// The clocks of two nodes: a duration that cannot be is not known, and is never a number.
+func TestADurationThatCannotBeIsNotKnown(t *testing.T) {
+	for name, tc := range map[string]struct {
+		end  string
+		want bool
+	}{
+		"the end is before the answer": {"1700000004", true},
+		"the end is before the start":  {"1699990000", true},
+		"two days, the longest call":   {"1700172805", false},
+		"longer than any call":         {"1700190000", true},
+	} {
+		r, err := ParseQueueValue(value(map[int]string{5: tc.end}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := !r.knows(UnknownDuration); got != tc.want || tc.want && r.DurationSeconds != 0 || !r.Answered || r.AnswerTime == nil {
+			t.Errorf("%s: %+v", name, r)
+		}
+	}
+}

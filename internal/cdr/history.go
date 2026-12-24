@@ -130,14 +130,14 @@ func (w *Walk) Next(n int) ([]Mark, error) {
 
 // Fetch gives the records of the marks for which lack is true, in the order of the marks. The files are listed again: the open one may have got its closed name since.
 func (w *Walk) Fetch(marks []Mark, lack []bool) ([]Record, error) {
-	at := map[string]int{}
+	at := map[Mark]int{} // by the end too: a record without its end can stand beside the one that has it
 	var from, to int64
 	for i, m := range marks {
 		if i < len(lack) && lack[i] {
 			if len(at) == 0 {
 				from, to = m.End, m.End
 			}
-			at[m.ID] = i
+			at[m] = i
 			from, to = min(from, m.End), max(to, m.End)
 		}
 	}
@@ -156,9 +156,10 @@ func (w *Walk) Fetch(marks []Mark, lack []bool) ([]Record, error) {
 			continue
 		}
 		if _, err := w.s.scan(f, func(r Record) bool {
-			if i, ok := at[r.ID]; ok {
+			m := Mark{r.ID, r.EndTime.Unix()}
+			if i, ok := at[m]; ok {
 				got = append(got, found{i, r})
-				delete(at, r.ID)
+				delete(at, m)
 			}
 			return len(at) > 0
 		}); err != nil {
@@ -221,6 +222,7 @@ func (s *Store) Lack(marks []Mark) ([]bool, error) {
 	defer s.mu.Unlock()
 	lack := make([]bool, len(marks))
 	raw := make([]rawID, len(marks))
+	again := make([]bool, len(marks))
 	files := s.files()
 	oldest := s.o.Now().Add(-time.Duration(s.o.RetentionDays) * 24 * time.Hour).Unix()
 	var total, first int64
@@ -240,8 +242,10 @@ func (s *Store) Lack(marks []Mark) ([]bool, error) {
 			return nil, errors.New("cdr: a mark has no identifier")
 		}
 		raw[i] = id
-		_, have := s.ids[m.ID]
-		if lack[i] = !have && m.End >= oldest; lack[i] {
+		e, have := s.ids[m.ID]
+		ended := have && e.Value.(held).lost && e.Value.(held).end != m.End // what is here does not know its end, and the other node has another one
+		again[i] = ended
+		if lack[i] = (!have || ended) && m.End >= oldest; lack[i] {
 			left++
 		}
 	}
@@ -255,7 +259,7 @@ func (s *Store) Lack(marks []Mark) ([]bool, error) {
 			return nil, err
 		}
 		for j := range marks {
-			if _, have := ids[raw[j]]; lack[j] && have {
+			if _, have := ids[raw[j]]; lack[j] && have && !again[j] {
 				lack[j] = false
 				left--
 			}
@@ -285,6 +289,8 @@ func (s *Store) AdoptOld(recs []Record, peerNode string) (int, error) {
 		s.old = old
 	}
 	s.old.o = s.o // the limits as they are now
+	oldest := s.o.Now().Add(-time.Duration(s.o.RetentionDays) * 24 * time.Hour)
+	good = slices.DeleteFunc(good, func(r Record) bool { return r.EndTime.Before(oldest) }) // sent though it was not asked for: it would be removed at once
 	day := func(r Record) int64 { return r.EndTime.Unix() / 86400 }
 	n := 0
 	for len(good) > 0 {
@@ -294,7 +300,7 @@ func (s *Store) AdoptOld(recs []Record, peerNode string) (int, error) {
 		}
 		var fresh []Record
 		for _, r := range good[:k] {
-			if _, have := s.ids[r.ID]; !have {
+			if !s.has(r) {
 				fresh = append(fresh, r)
 			}
 		}

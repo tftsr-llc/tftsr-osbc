@@ -36,12 +36,47 @@ func nullChecksIn(text string) []string {
 	return out
 }
 
+var (
+	bareRead   = regexp.MustCompile(`\$var\((\w+)\)\s*=\s*\$\(?(sht|dlg_var|avp)\([^;+"]*;`)
+	emptyCheck = regexp.MustCompile(`\$var\((\w+)\)\s*[!=]=\s*\\?"\\?"`)
+)
+
+// bareReadsIn finds what the null checks above cannot: a $var that is given an htable entry, a dialog variable or an $avp as it is, and is compared with "" somewhere (the routes hand each other
+// their variables, so the whole of the texts is looked at). For a value that is missing the $var holds the number 0, which is not "". Read as text ("" + $sht(t=>k)) it is "".
+func bareReadsIn(texts ...string) []string {
+	var out []string
+	lines := func(fn func(l string)) {
+		for _, text := range texts {
+			for _, l := range strings.Split(text, "\n") {
+				if t := strings.TrimSpace(l); !strings.HasPrefix(t, "//") && !strings.HasPrefix(t, "#") {
+					fn(l)
+				}
+			}
+		}
+	}
+	compared := map[string]bool{}
+	lines(func(l string) {
+		for _, m := range emptyCheck.FindAllStringSubmatch(l, -1) {
+			compared[m[1]] = true
+		}
+	})
+	lines(func(l string) {
+		for _, m := range bareRead.FindAllStringSubmatch(l, -1) {
+			if compared[m[1]] {
+				out = append(out, m[0])
+			}
+		}
+	})
+	return out
+}
+
 // The sources are read and not a rendered script: a part that only some configuration turns on is looked at too.
 func TestNoVariableOfTheScriptIsComparedWithNull(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	if err != nil || len(files) < 20 {
 		t.Fatalf("the sources: %d, %v", len(files), err)
 	}
+	var texts []string
 	for _, name := range files {
 		if strings.HasSuffix(name, "_test.go") {
 			continue
@@ -53,6 +88,10 @@ func TestNoVariableOfTheScriptIsComparedWithNull(t *testing.T) {
 		for _, m := range nullChecksIn(string(b)) {
 			t.Errorf("%s: %s is decided when it is written: a $var is never null", name, m)
 		}
+		texts = append(texts, string(b))
+	}
+	for _, m := range bareReadsIn(texts...) {
+		t.Errorf("%s and the variable is compared with \"\": a value that is missing is 0 there", m)
 	}
 }
 
@@ -71,6 +110,24 @@ func TestTheNullCheckOfVariables(t *testing.T) {
 		`	# $var(x) == $null is never true`,
 	} {
 		if m := nullChecksIn(good); len(m) != 0 {
+			t.Errorf("found in %s: %v", good, m)
+		}
+	}
+}
+
+func TestTheCheckOfValuesReadAsTheyAre(t *testing.T) {
+	for _, bad := range []string{
+		"\t$var(x) = $sht(t=>k);\n\tif ($var(x) == \"\") {", "\t$var(x) = $dlg_var(a);\n\t$var(y) = 1;\n\tif ($var(y) == 1 && $var(x) != \"\") {",
+		"\t$var(x) = $(avp(a){s.trim});\n\tif ($var(x)==\"\") {", "b.WriteString(\"\\t$var(x) = $sht(t=>k);\\n\\tif (1) {\")\n}\nroute[B] {\nif ($var(x) == \\\"\\\") {",
+	} {
+		if len(bareReadsIn(bad)) != 1 {
+			t.Errorf("not found: %s", bad)
+		}
+	}
+	for _, good := range []string{
+		"\t$var(x) = \"\" + $sht(t=>k);\n\tif ($var(x) == \"\") {", "\t$var(x) = $dlg_var(a) + \"_\";\n\tif ($var(x) == \"\") {", "\t$var(x) = $sht(t=>k);\n\tif ($var(x) == 0) {",
+	} {
+		if m := bareReadsIn(good); len(m) != 0 {
 			t.Errorf("found in %s: %v", good, m)
 		}
 	}

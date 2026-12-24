@@ -93,7 +93,7 @@ func TestAnAlarmOfTheCDRServiceIsHeldAcrossARestartOfTheManagementService(t *tes
 
 // The alarm says which loss it was and how many records, and nothing of the losses that did not happen.
 func TestTheAlarmOfALostRecordSaysWhatIsKnownOfIt(t *testing.T) {
-	const flood, unmade, waited, bad = "over the limit", "no data of the call", "waited more than two minutes", "were not records"
+	const flood, unmade, waited, bad = "over the limit", "no data of the call", "waited in the queue", "were not records"
 	for _, c := range []struct {
 		name string
 		n    cdrCounts
@@ -117,6 +117,23 @@ func TestTheAlarmOfALostRecordSaysWhatIsKnownOfIt(t *testing.T) {
 			n, want := c.want[w]
 			if strings.Contains(got[0].Detail, w) != want || !strings.Contains(got[0].Detail, n) {
 				t.Errorf("%s: %q (%s)", c.name, got[0].Detail, w)
+			}
+		}
+	}
+}
+
+// With less than 128 MB of shared memory the queue keeps a finished call for a minute, not for two: whoever reads the alarm must not think there is more time.
+func TestTheAlarmsSayHowLongTheQueueKeepsACall(t *testing.T) {
+	var r cdrRun
+	r.conditions(tc0, cdr.Status{}, nil, cdrCounts{known: true})
+	for name, st := range map[string]cdr.Status{"the store": {Failing: true}, "the queue": {QueueDown: true}} {
+		got, _ := r.conditions(tc0.Add(time.Second), st, nil, cdrCounts{known: true, expired: 1})
+		if len(got) != 2 {
+			t.Fatalf("%s: %v", name, keys(got))
+		}
+		for _, c := range got {
+			if !strings.Contains(c.Detail, "one minute with less than 128 MB of shared memory") {
+				t.Errorf("%s: %s: %q", name, c.ID, c.Detail)
 			}
 		}
 	}
@@ -149,5 +166,8 @@ func TestTheAlarmOfLostRecordsCountsEveryOne(t *testing.T) {
 	}
 	if d := at(61*time.Minute, u(3)); !strings.Contains(d, "2 ") || strings.Contains(d, "442") {
 		t.Errorf("the next alarm: %q", d)
+	}
+	if d := at(120*time.Minute, u(8)); !strings.Contains(d, " 5 of calls") { // nothing was looked at in between
+		t.Errorf("the alarm after a gap: %q", d)
 	}
 }

@@ -144,7 +144,7 @@ func (s *Sender) pushLive(ctx context.Context, now time.Time) bool {
 	}
 	var out []cdr.Record
 	for _, r := range recs {
-		if _, told := s.cdrTold[r.ID]; !told && r.SourceNode == "" { // what came from the other node goes back to nobody
+		if e, told := s.cdrTold[r.ID]; (!told || e != r.EndTime.Unix()) && r.SourceNode == "" { // what came from the other node goes back to nobody
 			out = append(out, r)
 		}
 	}

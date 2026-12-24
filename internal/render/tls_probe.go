@@ -244,7 +244,7 @@ func tlsProbeRoutes(c config.Config) string {
 	}
 	fmt.Fprintf(&b, "\tif (!(%s)) {\n\t\treturn;\n\t}\n", strings.Join(conds, " || "))
 	// The entry the call went through: the trunk's, or for a trunk with alternates the address's (kept in the dialog when the call was sent).
-	b.WriteString("\t$var(tn) = $dlg_var(trunk_id);\n\t$var(tk) = $var(tn);\n")
+	b.WriteString("\t$var(tn) = \"\" + $dlg_var(trunk_id);\n\t$var(tk) = $var(tn);\n")
 	alts := tlsAltTrunks(c)
 	for _, t := range alts {
 		// the entry of the address the answer came from (a late answer of an address the call has left must not end the one it went on to)

@@ -231,3 +231,46 @@ func TestMarksCrossAsBytes(t *testing.T) {
 		t.Error("an answer that is too short was taken")
 	}
 }
+
+// What is past the retention is not taken as history either: a partner may send it unasked.
+func TestOldRecordsPastTheRetentionAreNotTaken(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	s := openT(t, Options{RetentionDays: 30, Now: func() time.Time { return now }})
+	n, err := s.AdoptOld([]Record{histRec(1, now.Add(-29*24*time.Hour)), histRec(2, now.Add(-31*24*time.Hour))}, "node1")
+	if err != nil || n != 1 {
+		t.Errorf("%d taken, %v", n, err)
+	}
+}
+
+func TestTheMarksOfARequestAreBounded(t *testing.T) {
+	s := openT(t, Options{})
+	many := make([]Mark, MaxMarks+1)
+	for i := range many {
+		many[i] = Mark{ID: foldID, End: 1}
+	}
+	if _, err := s.Lack(many[1:]); err != nil {
+		t.Error(err)
+	}
+	if _, err := s.Lack(many); err == nil {
+		t.Error("more marks than a request may hold were looked at")
+	}
+	if _, err := ParseMarks(MarkBytes([]Mark{{ID: foldID, End: maxEpoch + 1}})); err == nil {
+		t.Error("a mark after the last time a record may have was read")
+	}
+}
+
+// What came from the other node is given to nobody as this node's own, and what this store has already is not written a second time as history.
+func TestTheHistoryHoldsNothingTwiceAndNothingOfTheOtherNode(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	s := openT(t, Options{Now: func() time.Time { return now }})
+	put(t, s, histRec(1, now))
+	theirs := histRec(2, now)
+	theirs.SourceNode = "node2"
+	put(t, s, theirs)
+	if m, err := s.Walk().Next(10); err != nil || len(m) != 1 || m[0].ID != histRec(1, now).ID {
+		t.Errorf("the marks of this node's own records: %v %v", m, err)
+	}
+	if n, err := s.AdoptOld([]Record{histRec(1, now), histRec(3, now)}, "node2"); err != nil || n != 1 {
+		t.Errorf("%d written, %v", n, err)
+	}
+}

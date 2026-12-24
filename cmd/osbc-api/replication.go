@@ -48,6 +48,8 @@ type replicationOpts struct {
 	cdrWalk     func() *cdr.Walk                                    // starts a look at the records this node made, newest first; nil: the history is told from the oldest on
 	cdrLack     func(marks []cdr.Mark) ([]bool, error)              // says which records of the active node this node lacks; nil: it does not know the question
 	cdrOld      func(recs []cdr.Record) error                       // takes those
+	cdrOwn      func(start bool) ([]cdr.Mark, error)                // the marks of the records this node made, a part at a time, for the active node; nil: it does not know the question
+	cdrGive     func(marks []cdr.Mark) ([]cdr.Record, error)        // ... and the records
 	freeze      *freeze.Gate                                        // hears the release of the other node and tells this one's; nil: neither
 	uidOf       func(name string) (int, error)
 	logf        func(format string, args ...any)
@@ -499,6 +501,10 @@ func startReplication(ctx context.Context, cs *cfgstore.Store, o replicationOpts
 	if o.cdrAdopt != nil {
 		cs.SetCDRAdopter(o.cdrAdopt)
 		cs.SetCDRHistory(o.cdrLack, o.cdrOld)
+		snd.CDRLack, snd.CDRAdopt = o.cdrLack, o.cdrOld
+	}
+	if o.cdrOwn != nil {
+		cs.SetCDRSource(o.cdrOwn, o.cdrGive)
 	}
 	var watch *replica.CallWatch
 	if o.dialogs != nil {

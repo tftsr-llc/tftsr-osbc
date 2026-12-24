@@ -35,6 +35,8 @@ const (
 	rememberIDs = 50000
 	// maxSlack is how long after its start a call can end: no call is longer than the longest max_call_seconds the configuration takes (48 h), plus a day.
 	maxSlack = 72 * time.Hour
+	// maxCall is the longest call there can be: the longest max_call_seconds the configuration takes (48 h), and an hour for the end to come.
+	maxCall = 49 * time.Hour
 	// MaxPage is the most records a page holds.
 	MaxPage = 200
 	// MaxReaders is how many reads of the stores (a page, a record, an export) go on at once in this process: a read can parse every file of the store, so a viewer
@@ -143,13 +145,16 @@ type Store struct {
 	curLast  int64
 	curOpen  time.Time
 
-	ids   map[string]*list.Element
+	ids   map[string]*list.Element // of a held
 	order *list.List
 
 	// torn says that a write failed and the file could not be cut back to what it held: it ends in bytes that no record may follow.
 	torn bool
 	// peerSkipped counts the records of the other node that were not taken (AdoptPeer).
 	peerSkipped atomic.Uint64
+	// conflicts are the identifiers of the records of the other node that say another call than this node's (compare).
+	conflictMu sync.Mutex
+	conflicts  map[string]struct{}
 	// name is the open file of this store: currentName, or oldName for the one below.
 	name string
 	// old writes the records of the other node's past beside the others, in the same directory (AdoptOld); nil until there is one.
@@ -251,10 +256,10 @@ func (s *Store) repair() error {
 func (s *Store) remember() {
 	files := s.files()
 	for i := len(files) - 1; i >= 0 && s.order.Len() < rememberIDs; i-- {
-		var ids []string
-		_, _ = s.scan(files[i], func(r Record) bool { ids = append(ids, r.ID); return true })
-		for _, id := range ids {
-			s.note(id)
+		var ids []held
+		_, _ = s.scan(files[i], func(r Record) bool { ids = append(ids, heldOf(r)); return true })
+		for _, h := range ids {
+			s.note(h)
 		}
 	}
 	if s.order.Len() > rememberIDs {
@@ -262,19 +267,37 @@ func (s *Store) remember() {
 	}
 }
 
-func (s *Store) note(id string) {
-	if e, ok := s.ids[id]; ok {
+// held is what is remembered of a record that is in the store.
+type held struct {
+	id   string
+	end  int64
+	lost bool // it does not know its end: a record that does is still taken
+}
+
+func heldOf(r Record) held { return held{r.ID, r.EndTime.Unix(), endRank(r) == 0} }
+
+func (s *Store) note(h held) {
+	if e, ok := s.ids[h.id]; ok {
+		if e.Value.(held).lost {
+			e.Value = h
+		}
 		s.order.MoveToFront(e)
 		return
 	}
-	s.ids[id] = s.order.PushFront(id)
+	s.ids[h.id] = s.order.PushFront(h)
 	s.trim()
+}
+
+// has says whether the store needs no more record with this identifier than it holds: r is there, or one that knows its end as well.
+func (s *Store) has(r Record) bool {
+	e, ok := s.ids[r.ID]
+	return ok && (!e.Value.(held).lost || endRank(r) == 0)
 }
 
 func (s *Store) trim() {
 	for s.order.Len() > rememberIDs {
 		e := s.order.Back()
-		delete(s.ids, e.Value.(string))
+		delete(s.ids, e.Value.(held).id)
 		s.order.Remove(e)
 	}
 }
@@ -424,7 +447,7 @@ func (s *Store) scanWith(alive func() error, f fileInfo, fn func(Record) bool) (
 	}
 }
 
-// Append writes the records that are not in the store already, and returns how many it wrote. A failure leaves no half written line: the file is cut back to
+// Append writes the records that are not in the store already (one that knows the end of a call is written after one that does not), and returns how many it wrote. A failure leaves no half written line: the file is cut back to
 // what it held, and none of the records is taken (the caller keeps them and tries again).
 func (s *Store) Append(recs []Record) (int, error) {
 	if s.o.ReadOnly {
@@ -433,20 +456,21 @@ func (s *Store) Append(recs []Record) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var buf bytes.Buffer
-	var wrote []string
+	var wrote []held
 	var first, last int64
-	seen := map[string]bool{}
+	seen := map[string]bool{} // true: it is among these, and knows its end
 	for _, r := range recs {
-		if _, dup := s.ids[r.ID]; dup || seen[r.ID] {
+		h := heldOf(r)
+		if ended, dup := seen[r.ID]; s.has(r) || dup && (ended || h.lost) {
 			continue
 		}
 		line, err := r.Line()
 		if err != nil {
 			continue // a record that does not fit a line is never written; the parser keeps these out
 		}
-		seen[r.ID] = true
+		seen[r.ID] = !h.lost
 		buf.Write(line)
-		wrote = append(wrote, r.ID)
+		wrote = append(wrote, h)
 		if e := r.EndTime.Unix(); first == 0 || e < first {
 			first = e
 		}
@@ -485,8 +509,8 @@ func (s *Store) Append(recs []Record) (int, error) {
 	if last > s.curLast {
 		s.curLast = last
 	}
-	for _, id := range wrote {
-		s.note(id)
+	for _, h := range wrote {
+		s.note(h)
 	}
 	return len(wrote), nil
 }
@@ -875,7 +899,7 @@ func (s *Store) Get(id string) (Record, bool, error) {
 	return GetAll(context.Background(), []*Store{s}, id)
 }
 
-// get looks for id in the files, the newest first, and stops at the first that has it (an identifier is in one record).
+// get looks for id in the files, the newest first, and stops at the first that has a record of it that knows its end.
 func (s *Store) get(ctx context.Context, id string) (Record, bool, error) {
 	files := s.files()
 	sort.SliceStable(files, func(i, j int) bool {
@@ -891,35 +915,39 @@ func (s *Store) get(ctx context.Context, id string) (Record, bool, error) {
 			return Record{}, false, err
 		}
 		if _, err := s.scanCtx(ctx, fi, func(r Record) bool {
-			if r.ID == id {
+			if r.ID == id && (!ok || better(r, found)) {
 				found, ok = r, true
-				return false
 			}
-			return true
+			return !ok || endRank(found) == 0
 		}); err != nil {
 			return Record{}, false, err
 		}
-		if ok {
+		if ok && endRank(found) > 0 {
 			break
 		}
 	}
 	return found, ok, nil
 }
 
-// merge gives the want newest records of what each store collected, a record that is in more than one once (the better copy, or the one of the first store).
-func merge(all []Record, want int) []Record {
+// merge gives the want newest records of what each store collected, a record that is in more than one once (the better copy, fold.go).
+func merge(stores []*Store, all []Record, want int) []Record {
 	sort.SliceStable(all, func(i, j int) bool { return newer(all[i], all[j]) })
 	at := map[string]int{}
+	moved := false // a record took the place of one with another start
 	var out []Record
 	for _, r := range all {
 		if i, ok := at[r.ID]; ok {
-			if better(r, out[i]) {
+			if stores[0].compare(r, out[i]) {
+				moved = moved || !r.StartTime.Equal(out[i].StartTime)
 				out[i] = r
 			}
 			continue
 		}
 		at[r.ID] = len(out)
 		out = append(out, r)
+	}
+	if moved {
+		sort.SliceStable(out, func(i, j int) bool { return newer(out[i], out[j]) })
 	}
 	if len(out) > want {
 		out = out[:want]
@@ -953,7 +981,7 @@ func QueryAll(ctx context.Context, stores []*Store, f Filter, cursor string, lim
 		skipped += sk
 		all = append(all, top...)
 	}
-	p := finish(merge(all, limit+1), limit, skipped)
+	p := finish(merge(stores, all, limit+1), limit, skipped)
 	p.Records, err = folded(ctx, stores, f, p.Records)
 	if err != nil {
 		return Page{}, err
@@ -982,7 +1010,7 @@ func GetAll(ctx context.Context, stores []*Store, id string) (Record, bool, erro
 		// the stores before this one do not have it; one after it may have the better copy
 		for _, o := range stores[i+1:] {
 			if err := o.copies(ctx, map[string]bool{id: true}, r.StartTime.Unix(), r.StartTime.Unix(), func(c Record) {
-				if better(c, r) {
+				if stores[0].compare(c, r) {
 					r = c
 				}
 			}); err != nil {
@@ -1013,7 +1041,7 @@ func Export(ctx context.Context, stores []*Store, f Filter, max int, fn func(Rec
 		}
 		all = append(all, top...)
 	}
-	all, err = folded(ctx, stores, f, merge(all, max))
+	all, err = folded(ctx, stores, f, merge(stores, all, max))
 	if err != nil {
 		return err
 	}

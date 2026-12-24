@@ -68,6 +68,9 @@ func (r *cdrRun) seed(now time.Time, active []alarm.Alarm) {
 	}
 }
 
+// cdrWait is how long a finished call waits in the queue of the signalling service (cdrPlanFor of internal/render): the operator has that long to act.
+const cdrWait = "two minutes (one minute with less than 128 MB of shared memory)"
+
 // conditions are the alarms that hold, and the ones this look decides. c are the signalling service's counts.
 func (r *cdrRun) conditions(now time.Time, st cdr.Status, err error, c cdrCounts) ([]alarm.Condition, []string) {
 	if err != nil {
@@ -76,9 +79,9 @@ func (r *cdrRun) conditions(now time.Time, st cdr.Status, err error, c cdrCounts
 	}
 	var out []alarm.Condition
 	if st.Failing {
-		out = append(out, alarm.Condition{ID: "cdr.write.failing", Detail: "the call detail record store cannot be written (a full or failing disk?): finished calls wait in the signalling service's queue for two minutes and are then lost"})
+		out = append(out, alarm.Condition{ID: "cdr.write.failing", Detail: "the call detail record store cannot be written (a full or failing disk?): finished calls wait in the signalling service's queue for " + cdrWait + " and are then lost"})
 	} else if st.QueueDown {
-		out = append(out, alarm.Condition{ID: "cdr.write.failing", Detail: "the call detail record service cannot read the signalling service's queue: finished calls are lost after two minutes"})
+		out = append(out, alarm.Condition{ID: "cdr.write.failing", Detail: "the call detail record service cannot read the signalling service's queue: finished calls are lost after " + cdrWait})
 	}
 	// each is noted, whatever the others say
 	var why []string
@@ -88,7 +91,7 @@ func (r *cdrRun) conditions(now time.Time, st cdr.Status, err error, c cdrCounts
 	}{
 		{r.unmade.note(now, c.unmade, c.known), "of calls that ended with no data of the call on this node (a takeover, when the other node could not tell it, or this node's signalling service was started again)"},
 		{r.dropped.note(now, c.dropped, c.known), "over the limit of records in a second (a flood of refused calls, or too little shared memory)"},
-		{r.expired.note(now, c.expired, c.known), "that waited more than two minutes in the queue (the call detail record service did not run or could not write)"},
+		{r.expired.note(now, c.expired, c.known), "that waited in the queue for longer than it keeps them, " + cdrWait + " (the call detail record service did not run or could not write)"},
 		{r.bad.note(now, st.Bad, true), "whose entries of the queue were not records"},
 	} {
 		if l.n > 0 {
