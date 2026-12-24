@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/api"
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 )
 
 // The configuration mode edits the candidate as a JSON document by path. The server checks what is stored (strictly: an unknown field at
@@ -35,14 +36,15 @@ func (s *Shell) cmdConfigure(ctx context.Context, args []string, _ string) error
 // loadEditor reads the stored candidate, or the running configuration when there is none.
 func (s *Shell) loadEditor(ctx context.Context) (*editor, error) {
 	var cand struct {
-		Revision int  `json:"revision"`
-		Present  bool `json:"present"`
+		Revision int              `json:"revision"`
+		Present  bool             `json:"present"`
+		Warnings []config.Warning `json:"warnings"`
 	}
 	raw, err := s.get(ctx, "/v1/config/candidate", &cand)
 	if err != nil {
 		return nil, err
 	}
-	e := &editor{rev: cand.Revision, present: cand.Present}
+	e := &editor{rev: cand.Revision, present: cand.Present, warnings: cand.Warnings}
 	if cand.Present {
 		if e.doc, err = decodeEnvelope(raw, &cand); err != nil {
 			return nil, err
@@ -116,6 +118,17 @@ func (s *Shell) cfgUnset(_ context.Context, args []string, _ string) error {
 	return nil
 }
 
+// outWarnings prints what the server finds worth a look in a configuration, each with what to do; prefix is put before every line.
+func (s *Shell) outWarnings(prefix string, ws []config.Warning) {
+	for _, w := range ws {
+		head := "WARNING"
+		if w.Level != config.LevelWarning {
+			head = "NOTE"
+		}
+		s.outf("%s%s: %s\n%s  What to do: %s\n", prefix, head, safe(w.Text), prefix, safe(w.Do))
+	}
+}
+
 // save stores the document as the candidate when it differs from the stored one (or none is stored).
 func (s *Shell) save(ctx context.Context) error {
 	e := s.cfg
@@ -131,7 +144,7 @@ func (s *Shell) save(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	e.rev, e.present, e.dirty = res.Revision, true, false
+	e.rev, e.present, e.dirty, e.warnings = res.Revision, true, false, res.Warnings
 	return nil
 }
 
@@ -143,6 +156,7 @@ func (s *Shell) cfgSave(ctx context.Context, args []string, _ string) error {
 		return err
 	}
 	s.outf("candidate stored (revision %d)\n", s.cfg.rev)
+	s.outWarnings("", s.cfg.warnings)
 	return nil
 }
 
@@ -222,6 +236,9 @@ func (s *Shell) cfgCommit(ctx context.Context, args []string, _ string) error {
 		s.outf("NOTICE: it reverts by itself at %s unless you run `confirm`\n", ts(*res.ConfirmBy))
 	}
 	s.commitWarning(res)
+	if !s.Interactive { // at a terminal they were shown before the question
+		s.outWarnings("", res.Warnings)
+	}
 	return nil
 }
 
@@ -253,6 +270,7 @@ func (s *Shell) cfgRollback(ctx context.Context, args []string, _ string) error 
 	}
 	s.outf("version %d is running again, as version %d\n", n, res.Version.N)
 	s.commitWarning(res)
+	s.outWarnings("", res.Warnings)
 	return nil
 }
 

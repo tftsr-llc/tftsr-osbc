@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The node at a glance: its place in its pair, whether it takes calls and how many are up, what runs, how full it is and what is alarming. Drawn from what
 // /v1/overview says; a part that was not reported is shown as unknown, never as well.
-import { h } from './dom.js';
+import { h, warningNotices } from './dom.js';
 import { accountsNotice, overviewDiagram, errorText, nodeLines, quiesceStatus } from './lib.js';
 import { refreshNow, subscribe } from './pair.js';
 
@@ -89,7 +89,7 @@ export async function overviewBox(ctx, opts = {}) {
     const on = refusing !== 'off' && refusing !== 'unknown';
     if (was !== null && on !== was && !fired && opts.onQuiesceChange) { fired = true; opts.onQuiesceChange(); }
     was = on;
-    box.replaceChildren(...[quiesceBanner(resp.body), accountsBanner(resp.body), nodeCard(resp.body), pairPanel(resp.body)].filter(Boolean));
+    box.replaceChildren(...[quiesceBanner(resp.body), accountsBanner(resp.body), ...warningNotices(resp.body.config_warnings), nodeCard(resp.body), pairPanel(resp.body)].filter(Boolean));
   };
   draw(r);
   subscribe(box, draw);

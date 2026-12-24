@@ -16,6 +16,8 @@ import (
 	"text/tabwriter"
 	"time"
 	"unicode"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 )
 
 // ErrExit is what Exec returns for exit and quit at the top level: the caller ends.
@@ -54,6 +56,8 @@ type editor struct {
 	rev     int
 	present bool // a candidate is stored on the server
 	dirty   bool // the document differs from the stored candidate
+
+	warnings []config.Warning // of the stored candidate
 }
 
 type command struct {

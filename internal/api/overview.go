@@ -12,6 +12,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 )
 
 // ServiceView is the state of one service as the last published status shows it: up, down, or unknown (no current status).
@@ -150,6 +151,22 @@ type OverviewResponse struct {
 	PortsPercent  *int          `json:"ports_percent,omitempty"`
 	HA            HAView        `json:"ha"`
 	Alarms        *AlarmSummary `json:"alarms,omitempty"`
+	// ConfigWarnings are the warnings of the running configuration that ask for a change (its notes are not here); absent when there is none.
+	ConfigWarnings []config.Warning `json:"config_warnings,omitempty"`
+}
+
+// configWarnings are the warnings of the running configuration that ask for a change.
+func (s *Server) configWarnings() []config.Warning {
+	if s.deps.ConfigWarnings == nil {
+		return nil
+	}
+	var out []config.Warning
+	for _, w := range s.deps.ConfigWarnings() {
+		if w.Level == config.LevelWarning {
+			out = append(out, w)
+		}
+	}
+	return out
 }
 
 func (s *Server) overviewRoutes() []Route {
@@ -226,6 +243,7 @@ func (s *Server) overview(*Call) (any, error) {
 	if s.deps.Alarms != nil {
 		out.Alarms = summarize(s.deps.Alarms.Active())
 	}
+	out.ConfigWarnings = s.configWarnings()
 	return out, nil
 }
 

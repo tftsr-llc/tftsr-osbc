@@ -131,14 +131,14 @@ route[CDR_ENTRY] {
 	}
 }
 
-# route[CDR_RUSER]: the number called in $var(cdr_u): the user of a sip, sips or tel Request-URI, and the whole of any other. It is read as text: $rU parses the URI,
+# route[CDR_RUSER]: the number called in $var(cdr_u): the user of a sip, sips or tel Request-URI, and the whole of any other (of a tel URI with an @ too: Kamailio dials what follows it). It is read as text: $rU parses the URI,
 # and Kamailio logs an ERROR for one that cannot be parsed, here before any limit (a banned address too would write a line with every packet).
 # For the same reason there is no re.subst here: it logs an ERROR for a text over 8 kB.
 route[CDR_RUSER] {
 	$var(cdr_u) = $ru;
 	if ($var(cdr_u) =~ "^sips?:[^@:]+(:[^@]*)?@") {
 		$var(cdr_u) = $(ru{s.select,0,@}{s.select,1,:});
-	} else if ($var(cdr_u) =~ "^tel:[^;]") {
+	} else if ($var(cdr_u) =~ "^tel:[^;@][^@]*$") {
 		$var(cdr_u) = $(ru{s.select,0,;}{s.select,1,:});
 	}
 }

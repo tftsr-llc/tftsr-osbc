@@ -64,7 +64,7 @@ func TestRoutingRulesAreReadInOrderBeforeTheRouteTable(t *testing.T) {
 	if k < 0 || l <= k {
 		t.Errorf("rules then trunks, got %d %d in\n%s", k, l, group)
 	}
-	if strings.Contains(group, "\"psap\"") {
+	if strings.Contains(group, "\"pbx\"") {
 		t.Error("a trunk no rule selects on is looked for")
 	}
 }
@@ -96,6 +96,9 @@ func TestRoutingRulesNeedNoRouteTable(t *testing.T) {
 func TestSourceGroupsOnlyWhenARuleNamesASource(t *testing.T) {
 	c := routedByRules()
 	c.Routing = c.Routing[2:]
+	// a route to each trunk that has an address leaves nothing for the safety net to choose by the source
+	c.Routes = append(c.Routes, config.Route{Name: "s1", Prefix: "9", Trunk: "carrier-a"}, config.Route{Name: "s2", Prefix: "91", Trunk: "psap"},
+		config.Route{Name: "s3", Prefix: "911", Trunk: "spare"})
 	f := mustRender(t, c)
 	if strings.Contains(f["routes.cfg"], "SRC_GROUP") {
 		t.Error("SRC_GROUP without a rule that names a source")
