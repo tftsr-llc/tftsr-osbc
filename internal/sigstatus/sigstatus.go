@@ -37,11 +37,17 @@ var ErrStale = errors.New("sigstatus: the published status is stale")
 
 // Service is one systemd unit as the helper saw it.
 type Service struct {
-	Present  bool   `json:"present"` // the unit exists (a relay on another host has no unit here)
-	Active   bool   `json:"active"`
+	Present bool `json:"present"` // the unit exists (a relay on another host has no unit here)
+	Active  bool `json:"active"`
+	// Changing says that it is being stopped, or is at the last steps of its start. It may well take calls: before a stop the signalling service waits for the calls that
+	// are being set up (docs/KEEP-CALLS.md).
+	Changing bool   `json:"changing,omitempty"`
 	State    string `json:"state"` // systemd's ActiveState
 	Restarts int    `json:"restarts"`
 }
+
+// Serves says that the service may answer.
+func (s Service) Serves() bool { return s.Active || s.Changing }
 
 // Status is the published state.
 type Status struct {
@@ -198,7 +204,7 @@ func ParseDump(b []byte) (map[string]int64, error) {
 }
 
 func unit(run Run, name string) Service {
-	b, err := run("systemctl", "show", name, "-p", "LoadState,ActiveState,NRestarts")
+	b, err := run("systemctl", "show", name, "-p", "LoadState,ActiveState,SubState,NRestarts")
 	if err != nil {
 		return Service{}
 	}
@@ -214,6 +220,7 @@ func unit(run Run, name string) Service {
 		s.Restarts = n
 	}
 	s.Active = s.Present && err == nil && n >= 0 && kv["ActiveState"] == "active"
+	s.Changing = s.Present && err == nil && n >= 0 && (kv["ActiveState"] == "deactivating" || kv["ActiveState"] == "activating" && kv["SubState"] == "start-post")
 	return s
 }
 
@@ -240,7 +247,7 @@ func Collect(run Run, now time.Time) Status {
 		st.Ports = ports()
 	}
 	st.Lost = collectLost() // the sidecar is a service of its own: it is asked whether or not the signalling service runs
-	if !st.Kamailio.Active {
+	if !st.Kamailio.Serves() {
 		return st // nothing to ask a service that is not running
 	}
 	st.Calls, st.Restored = keptCalls(now)

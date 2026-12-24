@@ -57,7 +57,7 @@ func run(args []string, stdout, stderr io.Writer, runner sigstatus.Run, rpc binr
 	// one would say that no call is up); the old file grows stale and the reaper does nothing. The status says when the last listing was made, and the
 	// management service alarms when that stops.
 	var dlg *sigstatus.Dialogs
-	if st.Kamailio.Active {
+	if st.Kamailio.Serves() {
 		if d, err := sigstatus.CollectDialogs(rpc, now()); err != nil {
 			_, _ = fmt.Fprintln(stderr, "osbc-sigstatus: the dialogs were not listed:", err)
 		} else {

@@ -811,7 +811,7 @@ export function toggleOpen(set, key, open) {
 
 // ---- the overview of a node
 
-const TONES = { up: 'ok', down: 'bad', unknown: 'unknown' };
+const TONES = { up: 'ok', stopping: 'warn', starting: 'warn', down: 'bad', unknown: 'unknown' };
 const ROLE_NAMES = ['active', 'standby', 'promoting'];
 
 // What the node diagram shows, from the answer of /v1/overview: only what the service said. A part that was not reported is "unknown", never "up".

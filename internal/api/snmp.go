@@ -314,7 +314,7 @@ func (s *Server) snmpTrunks(trunks []SNMPTrunk, sig *sigstatus.Status, now time.
 		switch {
 		case len(t.Addresses) == 0 && !t.TLS:
 			x.State = "not_checked"
-		case sig == nil || !sig.Kamailio.Active:
+		case sig == nil || !sig.Kamailio.Serves():
 		case t.TLS && sig.TLSKnown && !verified[t.Name], all > 0 && up == 0:
 			x.State = "down"
 		case all > 0 && (up < all || all < len(t.Addresses)):

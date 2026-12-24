@@ -338,7 +338,7 @@ func (s *Server) collectMetrics(now time.Time) *prom {
 			}
 			p.sample("osbc_signalling_status_age_seconds", age)
 			p.family("osbc_signalling_up", "gauge", "1 while the signalling service runs.")
-			p.sample("osbc_signalling_up", b2i(st.Kamailio.Present && st.Kamailio.Active))
+			p.sample("osbc_signalling_up", b2i(st.Kamailio.Serves()))
 			p.family("osbc_signalling_restarts_total", "counter", "Restarts of the signalling service that systemd made.")
 			p.sample("osbc_signalling_restarts_total", int64(st.Kamailio.Restarts))
 			if st.Relay.Present {

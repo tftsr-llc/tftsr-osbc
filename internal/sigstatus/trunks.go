@@ -27,7 +27,7 @@ func AddressKey(set int, uri string) string { return strconv.Itoa(set) + " " + u
 
 // CollectTrunks asks a service that runs what only the SNMPv3 agent shows of the trunks, and when the service was started. prev is the status before.
 func CollectTrunks(run Run, rpc binrpc.RPC, st *Status, prev Status) {
-	if !st.Kamailio.Active {
+	if !st.Kamailio.Serves() {
 		return
 	}
 	st.KamailioSince = since(run, "kamailio")

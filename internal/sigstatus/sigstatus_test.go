@@ -90,10 +90,10 @@ func TestACounterDumpIsParsedAndTextIsLeftOut(t *testing.T) {
 
 func collectCmds() map[string]string {
 	return map[string]string{
-		"systemctl show kamailio -p LoadState,ActiveState,NRestarts":  "LoadState=loaded\nActiveState=active\nNRestarts=2\n",
-		"systemctl show rtpengine -p LoadState,ActiveState,NRestarts": "LoadState=loaded\nActiveState=active\nNRestarts=0\n",
-		"kamcmd -s unix:/run/kamailio/kamailio_ctl htable.dump stats": dumpStats,
-		"kamcmd -s unix:/run/kamailio/kamailio_ctl htable.dump tlsok": dumpTLS,
+		"systemctl show kamailio -p LoadState,ActiveState,SubState,NRestarts":  "LoadState=loaded\nActiveState=active\nNRestarts=2\n",
+		"systemctl show rtpengine -p LoadState,ActiveState,SubState,NRestarts": "LoadState=loaded\nActiveState=active\nNRestarts=0\n",
+		"kamcmd -s unix:/run/kamailio/kamailio_ctl htable.dump stats":          dumpStats,
+		"kamcmd -s unix:/run/kamailio/kamailio_ctl htable.dump tlsok":          dumpTLS,
 	}
 }
 
@@ -113,8 +113,8 @@ func TestTheStatusIsCollectedFromTheServicesAndTheTables(t *testing.T) {
 
 func TestAServiceThatIsNotThereOrIsDownIsSaidSo(t *testing.T) {
 	cmds := collectCmds()
-	cmds["systemctl show rtpengine -p LoadState,ActiveState,NRestarts"] = "LoadState=not-found\nActiveState=inactive\nNRestarts=0\n"
-	cmds["systemctl show kamailio -p LoadState,ActiveState,NRestarts"] = "LoadState=loaded\nActiveState=failed\nNRestarts=9\n"
+	cmds["systemctl show rtpengine -p LoadState,ActiveState,SubState,NRestarts"] = "LoadState=not-found\nActiveState=inactive\nNRestarts=0\n"
+	cmds["systemctl show kamailio -p LoadState,ActiveState,SubState,NRestarts"] = "LoadState=loaded\nActiveState=failed\nNRestarts=9\n"
 	errs := map[string]error{
 		"kamcmd -s unix:/run/kamailio/kamailio_ctl htable.dump stats": errors.New("connection refused"),
 		"kamcmd -s unix:/run/kamailio/kamailio_ctl htable.dump tlsok": errors.New("connection refused"),
@@ -128,9 +128,21 @@ func TestAServiceThatIsNotThereOrIsDownIsSaidSo(t *testing.T) {
 	}
 }
 
+// Before a planned stop the service waits for calls, and takes and counts them all the time; at the end of its start as well.
+func TestAServiceThatIsStoppingIsStillAsked(t *testing.T) {
+	const ask = "systemctl show kamailio -p LoadState,ActiveState,SubState,NRestarts"
+	for state, serves := range map[string]bool{"deactivating\nSubState=stop": true, "activating\nSubState=start-post": true, "activating\nSubState=auto-restart": false, "activating\nSubState=start-pre": false} {
+		cmds := collectCmds()
+		cmds[ask] = "LoadState=loaded\nActiveState=" + state + "\nNRestarts=0\n"
+		if st := Collect(fakeRun(cmds, nil), time.Now()); st.Kamailio.Active || st.Kamailio.Changing != serves || st.Kamailio.Serves() != serves || st.CountersOK != serves {
+			t.Errorf("%s: %+v, counters %v", state, st.Kamailio, st.CountersOK)
+		}
+	}
+}
+
 func TestOutputThatIsNotWhatItShouldBeIsNotTrusted(t *testing.T) {
 	cmds := collectCmds()
-	cmds["systemctl show kamailio -p LoadState,ActiveState,NRestarts"] = "ActiveState=active\nNRestarts=not a number\n"
+	cmds["systemctl show kamailio -p LoadState,ActiveState,SubState,NRestarts"] = "ActiveState=active\nNRestarts=not a number\n"
 	st := Collect(fakeRun(cmds, nil), time.Now())
 	if st.Kamailio.Active {
 		t.Errorf("a status with no LoadState or a bad count was taken for a running service: %+v", st.Kamailio)

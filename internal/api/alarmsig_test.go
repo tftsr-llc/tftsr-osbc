@@ -418,6 +418,29 @@ func TestCertificateAlarmsAreRaisedBytheRealEngineAndEndWhenTheFileIsRenewed(t *
 	}
 }
 
+func TestAPlannedStopIsNoAlarmUntilItLastsTooLong(t *testing.T) {
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	var tr sigTracker
+	tr.conditions(now, up(), nil, nil)
+	st := up()
+	st.Kamailio = sigstatus.Service{Present: true, Changing: true, State: "deactivating"}
+	for _, s := range []struct {
+		after time.Duration
+		want  string
+	}{{30 * time.Second, ""}, {keepcalls.LongestWait, ""}, {4 * time.Minute, "signalling.down"}} {
+		if c, _ := tr.conditions(now.Add(s.after), st, nil, nil); ids(c) != s.want {
+			t.Errorf("after %v: %q, want %q", s.after, ids(c), s.want)
+		}
+	}
+	tr.conditions(now.Add(5*time.Minute), up(), nil, nil)
+	if c, _ := tr.conditions(now.Add(6*time.Minute), st, nil, nil); ids(c) != "" {
+		t.Errorf("the next one: %q", ids(c))
+	}
+	if changingAfter <= keepcalls.LongestWait {
+		t.Error("a wait that goes on to its end is an alarm")
+	}
+}
+
 func TestTheSignallingServicesSharedMemoryRaisesAlarmsWithHysteresis(t *testing.T) {
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	var tr sigTracker

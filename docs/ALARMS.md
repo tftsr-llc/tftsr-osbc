@@ -66,7 +66,7 @@ unknown or damaged file stops the service from starting instead of being ignored
   ```
 - **Sources today.** The service decides the license, clock, time-source and audit alarms itself, every 30 s, from what its status shows. The
   alarms of the signalling service and the media relay come from `osbc-sigstatus` (a helper run every 30 s by `osbc-sigstatus.timer` as a user of its own in the group of the signalling service, not as root; it
-  asks systemd and the signalling service's control socket (mode 0660) and publishes `/run/osbc-sigstatus/status.json`): the service down (`signalling.down`),
+  asks systemd and the signalling service's control socket (mode 0660) and publishes `/run/osbc-sigstatus/status.json`): the service down (`signalling.down`; also when it has been stopping or finishing its start for 3 minutes: a planned stop waits for calls and is no fault, [KEEP-CALLS.md](KEEP-CALLS.md)),
   three restarts in ten minutes (`signalling.restarting`), the media relay down when it runs on this host (`media.relay.down`), a TLS trunk
   with no address that showed a certificate naming it for a minute (`trunk.tls`, one per trunk), and an emergency call refused (`emergency.refused`,
   while an emergency refusal counter has risen in the last ten minutes). A control socket that gives no counters is `signalling.counters.unknown`. A status older than two minutes is `signalling.status.unknown` (the helper

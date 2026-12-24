@@ -181,6 +181,12 @@ func (s *Server) overview(*Call) (any, error) {
 	if s.deps.Signalling != nil {
 		if st, err := s.deps.Signalling(); err == nil {
 			out.Signalling.State = serviceState(true, st.Kamailio.Present, st.Kamailio.Active)
+			switch {
+			case st.Kamailio.Changing && st.Kamailio.State == "deactivating":
+				out.Signalling.State = "stopping"
+			case st.Kamailio.Changing:
+				out.Signalling.State = "starting"
+			}
 			out.MediaRelay.State = serviceState(true, st.Relay.Present, st.Relay.Active)
 			if st.Dialogs != nil && st.Dialogs.Count >= 0 && s.deps.Now().Sub(st.Dialogs.Time) <= sigstatus.MaxDialogsAge {
 				n := st.Dialogs.Count
@@ -191,7 +197,7 @@ func (s *Server) overview(*Call) (any, error) {
 				c := *st.Maintenance
 				out.RefusingCode = &c
 				out.TakingCalls = "no"
-			case st.Maintenance != nil && st.Kamailio.Present && st.Kamailio.Active:
+			case st.Maintenance != nil && st.Kamailio.Serves():
 				out.TakingCalls = "yes"
 			case st.Maintenance != nil:
 				out.TakingCalls = "no"

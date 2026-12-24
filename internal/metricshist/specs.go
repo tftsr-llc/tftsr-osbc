@@ -59,7 +59,7 @@ func by(metric, label string, values ...string) Line {
 }
 
 var (
-	refusedKinds   = []string{"cac_refused", "cps_refused", "license_refused", "rate_refused_source", "rate_refused_global", "tls_gate_refused"}
+	refusedKinds   = []string{"cac_refused", "cps_refused", "license_refused", "rate_refused_source", "rate_refused_global", "tls_gate_refused", "restart_refused"}
 	emergRefused   = []string{"cac_refused_emergency", "license_refused_emergency", "emergency_refused_cap", "emergency_refused_source", "emergency_guarantee_refused", "tls_gate_refused_emergency"}
 	emergAdmitted  = []string{"emergency_admitted", "cac_exceeded_emergency"}
 	preemptKinds   = []string{"preempt_early", "preempt_established", "preempt_failed"}
