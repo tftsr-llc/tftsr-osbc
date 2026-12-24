@@ -156,6 +156,30 @@ func TestTheNewestLinesStay(t *testing.T) {
 	}
 }
 
+// The journal of the node itself can begin later than the time that is asked for.
+func TestAJournalThatIsYoungerIsTold(t *testing.T) {
+	for _, c := range []struct {
+		from time.Duration // before the first line
+		told bool
+	}{{time.Minute, false}, {time.Hour, true}} {
+		h := full(t)
+		first := entry(0, "systemd", "first")
+		h.env.Run = func(_ context.Context, w io.Writer, p string, args ...string) error {
+			text := ""
+			if p == "journalctl" && slices.Contains(args, "--lines=1") && !slices.Contains(args, "--reverse") {
+				text = first
+			}
+			_, err := io.WriteString(w, text)
+			return err
+		}
+		h.ask(func(r *support.Request) { r.From = now.Add(-2*time.Hour - c.from) })
+		_, st := h.made()
+		if got := strings.Contains(journalNotes(st), "goes back to 2026-12-23T10:00:00Z only"); got != c.told {
+			t.Errorf("%v: %q", c.from, journalNotes(st))
+		}
+	}
+}
+
 // A private key whose lines are in two pieces, and one whose beginning is left out.
 func TestAKeyOverTheBorderOfAPieceIsCut(t *testing.T) {
 	raw, err := os.ReadFile("../testdata/support-test.key")

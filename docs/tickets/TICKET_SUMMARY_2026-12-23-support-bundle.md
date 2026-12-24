@@ -24,15 +24,20 @@ A customer who needs help had to collect the version, alarms, configuration, cal
 - `packaging/release-keys.sh`: refuses the keys of development, asked by the Makefile, the build of the ISO and the stage that compiles every program.
 - `docs/SUPPORT-BUNDLE.md`, and the API, CLI, GUI, operations and roadmap documents.
 
+Found in the test on the lab pair and corrected:
+
+- `journalctl --since` with `--lines` gives the oldest lines: the newest were missing. The journal is read from its end, and the bundle says from when each file covers.
+- `no-redis-required = true` and words in comments were taken for passwords, so that every `true` was cut. Only a value that can be a secret is looked for everywhere, and a document stays one that can be read.
+- A unit for each login session made the query slow; the free disk was looked at too seldom; the bundle before was deleted although the new one was refused; `support.made` was missing after a restart of `osbc-api`; `os-release` was missing; `chronyc` was denied by SELinux; after a loss of power the state was wrong for two minutes.
+
 ## Testing Needed
 
 Done: unit tests of all packages, with secrets planted in every part, the journal included; the page in a real browser against the real API with a stand-in for the helper (form, progress, download). Open:
 
-- **On a real SBC:** the units and their sandbox, SELinux, the output of `rpm`, `nft`, `ss`, `journalctl` and `chronyc`, the time and size of a real bundle.
-- **Under load:** that calls are not disturbed. It is argued from the limits and was not measured.
+- **On the lab pair (done, 2026-12-23):** bundles of 2 hours and of 7 days on both nodes with calls (0 failed, numbers in `docs/SUPPORT-BUNDLE.md`), a search for every secret of the nodes in all forms (none found), low disk, a restart of `osbc-api`, a killed helper, a loss of power, SELinux.
+- **Under a full load:** measured with 3 calls a second only.
 - **The builds:** the refusal of the keys was tested without a build; the images, the test ISO and the labels were not built. A manifest that is made by hand without `-test` is not found out.
 - **With Vault:** the opening tool was tested against a stand-in only.
-- **On a pair:** a bundle from each node.
 
 ## For the owner: the key (nothing was created)
 

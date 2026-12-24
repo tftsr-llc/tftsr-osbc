@@ -27,6 +27,8 @@ const (
 	// tailTime is kept of the time of the bundle for its end.
 	tailTime = 20 * time.Second
 	maxNames = 1000
+	// journalGap is how long a journal can be without a line for no reason.
+	journalGap = 10 * time.Minute
 )
 
 type source struct {
@@ -54,7 +56,9 @@ func (r *run) journal() {
 		r.note("%d secrets of this SBC are too short or too ordinary to look for everywhere: they are cut only where a name says that a secret follows", r.known.Weak)
 	}
 	at := func(t time.Time) string { return "@" + strconv.FormatInt(t.Unix(), 10) }
-	base := []string{"--reverse", "--utc", "--no-pager", "--quiet", "--output=short-iso-precise", "--since=" + at(r.req.From), "--until=" + at(r.req.To.Add(time.Second))}
+	base := []string{"--utc", "--no-pager", "--quiet", "--output=short-iso-precise", "--since=" + at(r.req.From), "--until=" + at(r.req.To.Add(time.Second))}
+	r.oldest(append(slices.Clone(base), "--lines=1"))
+	base = append(base, "--reverse")
 	for i, s := range sources {
 		if r.stopped() {
 			r.note("%s: left out: %s", s.name, r.over)
@@ -65,6 +69,20 @@ func (r *run) journal() {
 			limit = min(limit, max((time.Until(end)-tailTime)/time.Duration(len(sources)-i), time.Second))
 		}
 		r.newestOf(s, limit, append(slices.Clone(base), s.what...))
+	}
+}
+
+// oldest says so when the journal of this SBC does not go back to the time that is asked for: it has a limit of its own. (--since with --lines=1 gives the first line.)
+func (r *run) oldest(args []string) {
+	ctx, cancel := context.WithTimeout(r.ctx, 20*time.Second)
+	defer cancel()
+	var b bytes.Buffer
+	if r.Run(ctx, &b, "journalctl", args...) != nil {
+		return
+	}
+	first, err := time.Parse(time.RFC3339, timeOf(b.Bytes()))
+	if err == nil && first.Sub(r.req.From) > journalGap {
+		r.note("the journal of this SBC goes back to %s only, and the time that was asked for begins at %s", first.Format(time.RFC3339), r.req.From.UTC().Format(time.RFC3339))
 	}
 }
 

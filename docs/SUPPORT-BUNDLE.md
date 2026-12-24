@@ -54,7 +54,7 @@ Sizes are before compression. A part that reaches its limit says so in the bundl
 
 `contents.json`, the last file, lists the parts with their files, sizes, what was cut and what went wrong. The finished file is at most 256 MiB.
 
-**The newest lines stay.** The journal is read from its end, so that what a limit leaves out (lines, size, time, disk) is always the oldest. The bundle then says from when the file really covers and why. Where several programs write into one file (`osbc.txt`, `system.txt`), one of them may take half of it at most, so that a flood of one leaves the lines of the others; the media relay, which writes the most, is read last. The bundle says that too.
+**The newest lines stay.** The journal is read from its end, so that what a limit leaves out (lines, size, time, disk) is always the oldest. The bundle then says from when the file really covers and why. Where several programs write into one file (`osbc.txt`, `system.txt`), one of them may take half of it at most, so that a flood of one leaves the lines of the others; the media relay, which writes the most, is read last. The bundle says that too. It also says when the journal of the SBC itself does not go back to the time you chose.
 
 ## How secrets are kept out
 
@@ -76,7 +76,20 @@ Settings files of programs are read without their comments, and an ordinary word
 
 ## Calls come first
 
-The helper runs only when nobody else wants the processor or the disk (idle scheduling), on half a processor at most, with 512 MB of memory of its own, and is the first to be ended when memory is short. It stops after 10 minutes, begins only with 1 GiB of free disk (what the bundle before it leaves is counted) and stops below 512 MiB; the free disk is looked at every second and every 4 MB. It does not ask the signalling service anything: it reads files and the journal. A download goes at 10 MB a second at most, and only one at a time. A line slower than 64 KB a second does not finish a large bundle: the time for the largest one (256 MiB) is about 68 minutes, less for a smaller one. The check for secrets, the slowest step, does 15 to 24 MB a second on one core of a development machine, and less for lines that name many keys and passwords. @@MEASURED@@
+The helper runs only when nobody else wants the processor or the disk (idle scheduling), on half a processor at most, with 512 MB of memory of its own, and is the first to be ended when memory is short. It stops after 10 minutes, begins only with 1 GiB of free disk (what the bundle before it leaves is counted) and stops below 512 MiB; the free disk is looked at every second and every 4 MB. It does not ask the signalling service anything: it reads files and the journal. A download goes at 10 MB a second at most, and only one at a time. A line slower than 64 KB a second does not finish a large bundle: the time for the largest one (256 MiB) is about 68 minutes, less for a smaller one. The check for secrets, the slowest step, does 15 to 24 MB a second on one core of a development machine, and less for lines that name many keys and passwords.
+
+**Measured** on 2026-12-23 on a pair of virtual machines (node 1: 16 cores, active; node 2: 4 cores, standby), a bundle on both nodes at once while 3 calls a second were set up:
+
+| | no bundle | the last 2 hours | the last 7 days |
+|---|---|---|---|
+| calls, failed | 571, 0 | 601, 0 | 2,041, 0 |
+| setup time p50 / p95 / p99, ms | 23.0 / 27.0 / 29.4 | 22.9 / 26.6 / 28.9 | 22.9 / 26.6 / 29.9 |
+| duration, node 1 / node 2 | | 26 s / 55 s | 84 s / 104 s |
+| processor time of the helper | | 13 s / 27 s | 42 s / 52 s |
+| memory of the helper, at most | | 50 MB / 57 MB | 90 MB / 136 MB |
+| size of the file | | 1.0 MB / 1.8 MB | 4.1 MB / 4.0 MB |
+
+That is a light load. A bundle on an SBC at the limit of its calls was not measured.
 
 ## How it is built
 
