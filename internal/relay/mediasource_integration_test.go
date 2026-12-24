@@ -201,24 +201,50 @@ func TestRepeatedPacketsOfAnEncryptedParty(t *testing.T) {
 	wg.Wait()
 }
 
-// follow is weaker than its name: a party that sent from its signalled address first and then moves is sent about every other packet. The relay goes back to the
-// signalled address after each packet from the new one, because it once heard from there. A party behind a translation never sent from there, and gets everything.
+// follow is weaker than its name: the relay remembers the best address a party ever sent from (the signalled one, then the same host, then the same port, then any
+// other) and goes back to it after each packet from a worse one, so a party that moves to a worse one is sent about every other packet.
 func TestFollowLosesPacketsOfAPartyThatMovesAway(t *testing.T) {
 	if !mediaRig(t) {
 		return
 	}
 	ng, _, _ := rigRelay(t, 0)
-	for _, nat := range []bool{false, true} {
-		c := newMediaCall(t, ng, fmt.Sprintf("follow-%v", nat), config.MediaSourceFlags(config.MediaSourceFollow), false, func(c *mediaCall) {
-			if nat {
-				c.signalled = behindNAT
+	const translated = "127.0.0.77" // where a party behind a translation says it is
+	for _, k := range []struct {
+		name               string
+		signalled          string // the host it signals, or "" for its own
+		signalsPort        bool   // the port it signals is the one it sends from
+		keepsPort, allHere bool   // it moves to another host with the same port; it hears everything afterwards
+	}{
+		{"no translation, another host", "", true, false, false},
+		{"a translation that changes the port", translated, false, false, true},
+		{"a translation that keeps the port, before and after", translated, true, true, true},
+		{"a translation that keeps the port, then another port", translated, true, false, false},
+	} {
+		c := newMediaCall(t, ng, "follow-"+strings.ReplaceAll(k.name, " ", "-"), config.MediaSourceFlags(config.MediaSourceFollow), false, func(c *mediaCall) {
+			if k.signalled != "" {
+				port := 30000
+				if k.signalsPort {
+					port = c.caller.port()
+				}
+				c.signalled = fmt.Sprintf("%s:%d", k.signalled, port)
 			}
 		})
 		c.settle()
+		old := c.caller
 		c.move("127.0.0.8")
+		if k.keepsPort {
+			conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.8"), Port: old.port()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = conn.Close() })
+			c.caller.conn = conn
+		}
 		heard, _, _ := c.listen(func() { c.talk(150, true, true) })
-		if n := heard[calleeMark]; (nat && n < 130) || (!nat && (n < 45 || n > 105)) {
-			t.Errorf("behind a translation %v: heard %d of 150", nat, n)
+		n := heard[calleeMark]
+		t.Logf("%s: heard %d of 150", k.name, n)
+		if (k.allHere && n < 130) || (!k.allHere && (n < 45 || n > 105)) {
+			t.Errorf("%s: heard %d of 150, all of it %v", k.name, n, k.allHere)
 		}
 	}
 }

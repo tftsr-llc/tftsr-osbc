@@ -335,3 +335,32 @@ func TestANoteForAMediaAddressNobodyUses(t *testing.T) {
 		t.Errorf("both are used: %v", w)
 	}
 }
+
+// follow helps a party behind NAT only, and gives the audio to whoever sends: whoever chooses it is told, on a trunk with emergency calls or not.
+func TestANoteWhereFollowIsChosen(t *testing.T) {
+	c := linksAB()
+	if w, ok := warningOf(c, WarnMediaFollow); ok {
+		t.Errorf("not chosen: %v", w)
+	}
+	c.Trunks[0].MediaSource = MediaSourceFollow
+	if w, ok := warningOf(c, WarnMediaFollow); !ok || w.Level != LevelNote || !strings.Contains(w.Text, "trunk "+c.Trunks[0].Name) || !strings.Contains(w.Text, "NAT") {
+		t.Errorf("%v %v", ok, w)
+	}
+	c.Trunks[0].MediaSource, c.Security.MediaSource = "", MediaSourceFollow
+	if _, ok := warningOf(c, WarnMediaFollow); ok {
+		t.Error("there are no other callers")
+	}
+	c.Security.AllowedSources = []string{"192.0.2.0/24"}
+	if w, ok := warningOf(c, WarnMediaFollow); !ok || !strings.Contains(w.Text, "no trunk") {
+		t.Errorf("%v %v", ok, w)
+	}
+}
+
+// The sentence somebody who sets a trunk up must see stands beside the field.
+func TestTheFormSaysThatMediaNetworksStopEveryStranger(t *testing.T) {
+	for _, k := range []string{"trunks[].media_networks", "security.media_networks"} {
+		if h := fieldDocs[k].Help; !strings.HasPrefix(h, "The one setting that stops every way a stranger outside these networks has to the audio; a network missing from the list costs that audio.") {
+			t.Errorf("%s: %q", k, h)
+		}
+	}
+}

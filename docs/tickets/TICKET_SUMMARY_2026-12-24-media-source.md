@@ -20,7 +20,7 @@ A stricter relay is not safe for every peer: a party behind NAT, one that sends 
 
 ## Work Implemented
 
-- Configuration: `media_source` (`any`, `learned`, `signalled`, `follow`) and `media_networks` for a trunk and in `security` (`internal/config/mediasource.go`), with validation, help texts, the notes `media_ports_open` and `media_address_unused`, the warnings `media_learned_open` and `media_source_emergency`, and the
+- Configuration: `media_source` (`any`, `learned`, `signalled`, `follow`) and `media_networks` for a trunk and in `security` (`internal/config/mediasource.go`), with validation, help texts, the notes `media_ports_open`, `media_address_unused` and `media_source_follow`, the warnings `media_learned_open` and `media_source_emergency`, and the
   export format (documents made before still import). The trunks of a parallel rule must have the same `media_source`. `security.media_source` other than `any` needs the addresses of every trunk.
 - Script (`internal/render/kamailio.go`, `routing.go`): the words for the relay are kept for each side of the dialog and go with every offer and answer of that side. A configuration without a choice renders the same script as before.
   A caller known only by the address a host name resolved to gets no choice.
@@ -43,5 +43,4 @@ A stricter relay is not safe for every peer: a party behind NAT, one that sends 
 - A pair: a call with a choice taken over by the other node through the whole SBC (the relay's part and the copy of the dialog are tested apart).
 - With carriers: whether each sends from the address and port it signals, and from which networks, before any choice other than `any`.
 - The relay with kernel forwarding: every test here ran with forwarding in user space. By its source the module drops what a strict side refuses and counts each stream apart, but that was read, not run.
-- `follow` with a carrier or a peer that needs it: at the relay a party that was not behind NAT hears only about half of the packets after it moves.
-- The decision about a stricter default for new trunks.
+- `follow` with a carrier or a peer that needs it: at the relay it gives all of the audio only to a party behind NAT, and not behind every NAT ([NETWORK.md](../NETWORK.md#where-media-may-come-from)).

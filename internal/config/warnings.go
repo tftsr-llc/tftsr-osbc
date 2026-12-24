@@ -36,6 +36,8 @@ const (
 	WarnMediaEmergency = "media_source_emergency"
 	// WarnMediaUnused: media_networks are written, and the ports of a media address nobody uses stay open.
 	WarnMediaUnused = "media_address_unused"
+	// WarnMediaFollow: media_source follow, which fits a party behind NAT only.
+	WarnMediaFollow = "media_source_follow"
 	// WarnHACrash: the dead time of a pair is so short that the other node powers a node off whose HA service has only crashed and is on its way back.
 	WarnHACrash = "ha_dead_time_short"
 )

@@ -156,7 +156,11 @@ inside such a network is not stopped. An address the relay already sends to is l
 | `any` | from anywhere, and sends to the address it learned (to the signalled one until then) | every peer; the only choice for one that is not known well | nobody who is heard today |
 | `learned` | from the address it learned, until the next offer or answer | a peer behind NAT that keeps its address for the whole call, **with** `media_networks` | a party whose address or port changes without a re-INVITE: both directions. And a party for whom a stranger sent first: both directions |
 | `signalled` | from exactly the address and port in the SDP | a carrier or gateway with fixed media addresses that sends from the port it receives on | a party behind NAT, or one that sends from another port or address than it signals: both directions, from the start |
-| `follow` | from anywhere, and sends to where the last packet came from | a peer behind NAT that roams without a re-INVITE | nobody, but a stranger takes over the audio while he sends. A party that sent from its signalled address first and then moves hears only about every other packet |
+| `follow` | from anywhere, and sends to where the last packet came from | only a party behind NAT whose address changes without a re-INVITE (note `media_source_follow`) | nobody, but a stranger takes over the audio while he sends, and some parties that move hear about every other packet: see below |
+
+**`follow` is right in one case only.** The relay remembers the best address a party ever sent from (the signalled one, then the same host, then the same port, then any other) and goes back to it after each packet from a
+worse one. So a party gets all of the audio after a move when its NAT changes the port, or keeps the same port before and after. One that is not behind NAT, or whose NAT kept the port first and then not, hears about
+every other packet (measured: 71 and 64 of 150). With `any` each of them hears nothing until the next re-INVITE. A party that sends a re-INVITE when it moves needs only `any`.
 
 What a stranger who reaches the port can still do (plain RTP, or SRTP that is passed on as it is; for SRTP that the relay decrypts see below):
 

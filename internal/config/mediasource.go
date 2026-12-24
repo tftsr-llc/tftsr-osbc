@@ -228,9 +228,12 @@ func (c Config) mediaWarnings() []Warning {
 			Text: "A media address of the relay is used by no trunk and no caller, so nothing is known about who may send to it: its media ports stay open to every address.",
 			Do:   "Take the address out of rtpengine.media_addresses when nothing else, such as recording, needs it."})
 	}
-	var learned, silencing, followed []string
+	var learned, silencing, followed, follow []string
 	for _, t := range c.Trunks {
 		who := "trunk " + t.Name
+		if t.MediaSource == MediaSourceFollow {
+			follow = append(follow, who)
+		}
 		switch {
 		case t.MediaSource == MediaSourceLearned && slices.ContainsFunc(c.Realms(), func(m string) bool { return exposed[m] && c.mediaAt(t, m) }):
 			learned = append(learned, who)
@@ -245,8 +248,13 @@ func (c Config) mediaWarnings() []Warning {
 		case MediaSourceSignalled:
 			silencing = append(silencing, "the callers that are no trunk")
 		case MediaSourceFollow:
-			followed = append(followed, "the callers that are no trunk")
+			followed, follow = append(followed, "the callers that are no trunk"), append(follow, "the callers that are no trunk")
 		}
+	}
+	if len(follow) > 0 {
+		out = append(out, Warning{Code: WarnMediaFollow, Level: LevelNote,
+			Text: "media_source follow is set for " + strings.Join(shorten(follow), ", ") + ". It fits only a party behind NAT whose address changes without a re-INVITE: any other party that moves is sent about half of the audio.",
+			Do:   "Use any for a party that is not behind NAT, or that sends a re-INVITE when its address changes."})
 	}
 	if len(silencing) > 0 {
 		out = append(out, Warning{Code: WarnMediaEmergency, Level: LevelWarning,

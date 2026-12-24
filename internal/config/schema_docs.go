@@ -161,12 +161,12 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `100`,
 	},
 	"trunks[].media_source": {
-		Help:    "From where the media relay takes this trunk's audio. any (the default) works with every peer: the relay takes it from anywhere and sends to the address it learns. Anyone who can reach the media ports can speak into a call, and can take over the audio of a party that is silent. Write media_networks to prevent this. When such a stranger goes on for more than 3 s, the party hears nothing until the next re-INVITE. signalled takes it only from the address and port the trunk writes in its SDP: safest, but silent in both directions for a trunk behind NAT or one that sends from another port. learned takes it only from the address learned first, until the next re-INVITE: silent in both directions when the trunk changes its media address without a re-INVITE, and when a stranger sends first (after more than 3 s of it until the next re-INVITE); every re-INVITE opens that chance again, so use it only with media_networks. follow sends to wherever the last packet came from: for a peer behind NAT that roams; a stranger takes over the audio while he sends, and a peer that was not behind NAT hears only part of the audio after it moves. Leave any unless the carrier has confirmed how it sends; see docs/NETWORK.md.",
+		Help:    "From where the relay takes this trunk's audio. any (the default) works with every peer. Anyone who can reach the media ports can speak into a call, and can take over the audio of a party that is silent (for more than 3 s: the party hears nothing until the next re-INVITE). Write media_networks to prevent this. signalled: only the address and port in its SDP; silent both ways behind NAT. learned: only the first address, until the next re-INVITE; silent both ways when it changes or a stranger sends first, and every re-INVITE opens that chance again. follow: only for a peer behind NAT that changes its address without a re-INVITE; a stranger who sends takes the audio. See docs/NETWORK.md.",
 		Example: `"any"`,
 		Choices: []string{"any", "learned", "signalled", "follow"},
 	},
 	"trunks[].media_networks": {
-		Help:    "The addresses and networks (CIDR) this trunk's audio comes from, all of them: ask the carrier for its media nodes, which often differ from its SIP addresses. When every trunk on the same media address has a list, and the callers that are no trunk too (security.media_networks), the firewall opens the media ports to these networks alone; until then nothing is limited and a note says for whom. An address that is missing from the list is silent. Up to 64.",
+		Help:    "The one setting that stops every way a stranger outside these networks has to the audio; a network missing from the list costs that audio. List every address and network (CIDR) this trunk's audio comes from: ask the carrier for its media nodes, which often differ from its SIP addresses. The firewall opens the media ports to these networks alone once every trunk on the same media address has a list, and the callers that are no trunk too (security.media_networks); until then nothing is limited and a note says for whom. Up to 64.",
 		Example: `["203.0.113.0/26"]`,
 	},
 	"trunks[].redirects": {
@@ -264,12 +264,12 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `256`,
 	},
 	"security.media_source": {
-		Help:    "What media_source of a trunk is, for calls that come in from a source that is no trunk (allowed_sources, classification rules). any (the default) works with every caller, also behind NAT. Anyone who can reach the media ports can speak into a call, and can take over the audio of a party that is silent. Write security.media_networks to prevent this. signalled, learned and follow as for a trunk; signalled silences every caller behind NAT, on an emergency call too. Every trunk with a host name must list its sources for a choice other than any, so that its calls are not taken for those of another caller.",
+		Help:    "What media_source of a trunk is, for calls that come in from a source that is no trunk (allowed_sources, classification rules). any (the default) works with every caller, also behind NAT. Anyone who can reach the media ports can speak into a call, and can take over the audio of a party that is silent. Write security.media_networks to prevent this. signalled, learned and follow as for a trunk: follow is only for callers behind NAT whose address changes without a re-INVITE, and signalled silences every caller behind NAT, on an emergency call too. Every trunk with a host name must list its sources for a choice other than any, so that its calls are not taken for those of another caller.",
 		Example: `"any"`,
 		Choices: []string{"any", "learned", "signalled", "follow"},
 	},
 	"security.media_networks": {
-		Help:    "The addresses and networks (CIDR) the audio of callers that are no trunk comes from. Together with media_networks of every trunk on the same media address it limits the media ports in the firewall to these networks. An address that is missing from the list is silent. Up to 64.",
+		Help:    "The one setting that stops every way a stranger outside these networks has to the audio; a network missing from the list costs that audio. List every address and network (CIDR) the audio of callers that are no trunk comes from. The firewall limits the media ports once every trunk on the same media address has media_networks too. Up to 64.",
 		Example: `["192.0.2.0/24"]`,
 	},
 	"security.allow_clear_srtp_keys": {
