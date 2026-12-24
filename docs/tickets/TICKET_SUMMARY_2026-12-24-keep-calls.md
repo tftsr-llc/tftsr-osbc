@@ -18,13 +18,17 @@ Nearly every commit restarts Kamailio. Until now the calls that were up lost the
 - `osbc-keepcalls` (`internal/keepcalls`): `drain`, `restore` and `confirm` in the unit of the signalling service, `watch` as a unit of its own. State only in `/run/osbc-calls` (memory, 0700).
 - The script reads the kept calls (`dialog` `db_mode` 3 with `db_text`, tables of the slots, contacts, recordings and i3 identifiers), and refuses new calls that are not to 911 just before a restart.
 - `cfgstore.ImpactOf` (which change ends calls), `GET /v1/config/impact`, `restart` and `calls_text` in the answers of commit and rollback, the same in the console and the web interface.
+- Only as many calls are brought back as the shared memory has room for, emergency calls first, and `confirm` checks that each one is whole. After an unclean end the media relay is asked which sessions are over. Three ends by itself within 2 minutes: the next start is without the calls. The service starts with a full `/run`.
+- A new configuration of the media relay restarts both services together, the signalling service waiting for its calls first.
+- `Priority: psap-callback` from a trusted source is not refused before a restart. New counter `restart_refused`. The overview has the states `stopping` and `starting`.
 - Alarms `signalling.calls.lost` (major) and `signalling.calls.uncopied` (minor).
 - The replication holds the offer to the standby back while the active node misses calls (a quarter of an hour at most).
 - Tests in containers: three kinds of end, with and without topology hiding, TCP and TLS, a TLS trunk, limits and preemption, damaged state, other configurations, a pair in six orders, and the units under systemd.
 
 ### For the release notes
 
-- A commit no longer drops calls that are up. A commit can take up to a minute longer, because it waits for calls that are being set up.
+- A commit no longer drops calls that are up. A commit can take up to 20 seconds longer, and with emergency calls two and a half minutes, because it waits for calls that are being set up.
+- An SBC for 6,000 calls with SRTP, topology hiding, records and i3 logging needs `security.limits.shared_memory_mb` 640 to keep all of them through a restart; the default of 256 keeps about 3,000 of them.
 - The first restart after the upgrade from an older release still loses the calls that are up: drain the node first.
 - A commit still harms: calls that are being set up when the wait is over; the audio, when the media relay restarts; text and recordings, when their services restart; calls at a listening address or port that the commit closes; callers on TCP or TLS that do not listen at their Contact (they are not told when the other side hangs up).
 
@@ -32,6 +36,6 @@ Nearly every commit restarts Kamailio. Until now the calls that were up lost the
 
 - On the lab pair: a commit with calls up and one ringing, a rollback, a commit that is not confirmed, an upgrade, a `kill -9`, with a real trunk and phones.
 - A failover while the active node restarts (the test has the two stores and the replication, not two whole hosts).
-- SELinux enforcing on Rocky 9: the service writes and reads `/run/osbc-calls`.
+- SELinux enforcing on Rocky 9: the list in [KEEP-CALLS.md](../KEEP-CALLS.md#to-check-on-a-machine-with-selinux-enforcing).
 - The times at several thousand calls on the real hardware (measured only on an emulated processor).
 - TLS trunks and PBXs of customers: whether they listen at their Contact.
