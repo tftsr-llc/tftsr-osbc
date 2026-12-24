@@ -161,7 +161,7 @@ func (h *Helper) standbyOnly() error {
 		// node took the role, so on a node that is the standby now it only says that it handed the role over. The role is checked below, and a quiesced standby
 		// never takes over whatever the notice says (the HA service reads the record).
 		// What the standby says of its own media sessions is no trouble of the active node, and a restart of the standby, which the quiesce prepares, is what may help.
-		if !strings.HasSuffix(c.ID, ".quiesced") && c.ID != "ha.sessions.unwritable" && c.ID != "ha.failover" && c.ID != "ha.media.owner" {
+		if !strings.HasSuffix(c.ID, ".quiesced") && c.ID != "ha.sessions.unwritable" && c.ID != "ha.failover" && c.ID != "ha.media.owner" && !strings.HasPrefix(c.ID, "ha.sessions.missing") && c.ID != "ha.sessions.unproven" {
 			return refusal{"the pair is not healthy (" + c.ID + "): the standby is not quiesced"}
 		}
 	}

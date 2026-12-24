@@ -70,3 +70,29 @@ func TestASwitchoverAskedOnTheStandbyIsAuditedAsForwarded(t *testing.T) {
 		t.Errorf("%s", a)
 	}
 }
+
+func TestASwitchoverThatCostsCallsTheirAudioIsConfirmedWithThePhraseAndAudited(t *testing.T) {
+	got := ""
+	h := newHarnessWith(t, func(d *Deps) {
+		d.Switchover = func(context.Context) error { return &SwitchRefused{Reason: `confirm with "3 CALLS LOSE THEIR AUDIO"`} }
+		d.SwitchoverConfirmed = func(_ context.Context, p string) error { got = p; return nil }
+	})
+	tok := h.login("alice")
+	if res := h.do("POST", "/v1/ha/switchover", tok, map[string]string{}); res.status != 409 || !strings.Contains(string(res.body), "3 CALLS LOSE THEIR AUDIO") {
+		t.Errorf("%d %s", res.status, res.body)
+	}
+	for _, bad := range []string{"yes", "3 calls lose their audio", "3 CALLS LOSE THEIR AUDIO x", "1234567 CALLS LOSE THEIR AUDIO"} {
+		if res := h.do("POST", "/v1/ha/switchover", tok, map[string]string{"confirm": bad}); res.status != 422 || got != "" {
+			t.Errorf("%q: %d %s %q", bad, res.status, res.body, got)
+		}
+	}
+	if res := h.do("POST", "/v1/ha/switchover", tok, map[string]string{"confirm": "3 CALLS LOSE THEIR AUDIO"}); res.status != 200 || got != "3 CALLS LOSE THEIR AUDIO" {
+		t.Errorf("%d %s %q", res.status, res.body, got)
+	}
+	if a := h.auditText(); !strings.Contains(a, "3 CALLS LOSE THEIR AUDIO") || !strings.Contains(a, "alice") {
+		t.Errorf("%s", a)
+	}
+	if res := h.do("POST", "/v1/ha/switchover", h.login("oscar"), map[string]string{"confirm": "3 CALLS LOSE THEIR AUDIO"}); res.status != 403 {
+		t.Errorf("%d", res.status)
+	}
+}

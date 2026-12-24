@@ -6,8 +6,10 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/netip"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -78,14 +80,19 @@ func readCommand(r *bufio.Reader) ([]string, error) {
 	}
 	var out []string
 	for i := 0; i < n; i++ {
-		if _, err := r.ReadString('\n'); err != nil { // the length line
-			return nil, err
-		}
-		s, err := r.ReadString('\n')
+		line, err := r.ReadString('\n')
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, strings.TrimSuffix(strings.TrimSuffix(s, "\n"), "\r"))
+		size, err := strconv.Atoi(strings.TrimSpace(line)[1:])
+		if err != nil {
+			return nil, err
+		}
+		b := make([]byte, size+2)
+		if _, err := io.ReadFull(r, b); err != nil {
+			return nil, err
+		}
+		out = append(out, string(b[:size]))
 	}
 	return out, nil
 }
@@ -235,5 +242,28 @@ func TestARefusalOfAuthIsReportedByItsCodeOnly(t *testing.T) {
 	err := (&SessionProbe{Addr: addr, Password: pw}).Probe(context.Background())
 	if err == nil || strings.Contains(err.Error(), pw[:8]) {
 		t.Fatalf("%v", err)
+	}
+}
+
+// The key of the probe lives longer than the time between two probes: a database that does not have it was restarted or was away, and lacks sessions.
+func TestTheProbeSaysWhenTheDatabaseIsAFreshOne(t *testing.T) {
+	pw := strings.Repeat("ab", 32)
+	for answer, want := range map[string]int{":0\r\n": 1, ":1\r\n": 0, "-ERR no\r\n": 0} {
+		addr := fakeDB(t, pw, func(cmd []string) string {
+			if cmd[0] == "EXISTS" {
+				return answer
+			}
+			return ""
+		})
+		fresh := 0
+		if err := (&SessionProbe{Addr: addr, Password: pw, Fresh: func() { fresh++ }}).Probe(context.Background()); err != nil || fresh != want {
+			t.Errorf("%q: %d %v", answer, fresh, err)
+		}
+	}
+	full := fakeDB(t, pw, func(cmd []string) string {
+		return map[string]string{"EXISTS": ":0\r\n", "SET": "-OOM\r\n"}[cmd[0]]
+	})
+	if err := (&SessionProbe{Addr: full, Password: pw, Fresh: func() { t.Error("a database that takes nothing") }}).Probe(context.Background()); err == nil {
+		t.Error("the refusal is lost")
 	}
 }

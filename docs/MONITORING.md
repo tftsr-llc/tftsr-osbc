@@ -57,6 +57,8 @@ scrape_configs:
 | `osbc_media_relay_ports_used_percent` | gauge | | the share of the media relay's ports that are bound (left out when it could not be read, and on a host whose relay is elsewhere) |
 | `osbc_ha_active` | gauge | | 1 while this node is the active node of its pair, 0 while it is the standby (only on a node of a pair whose role is known) |
 | `osbc_ha_term` | gauge | | the term this node has in its pair: it grows with each change of the active node (only with `osbc_ha_active`) |
+| `osbc_ha_media_compared` | gauge | | 1 while the media sessions of the two nodes are compared, 0 when it is not known whether the standby has the media of every call (only with `osbc_ha_active`) |
+| `osbc_ha_media_missing_calls` | gauge | | calls that are up whose media the standby does not have: no audio after a takeover (only while they are compared) |
 | `osbc_ha_peer_path_up` | gauge | `path` | 1 while heartbeats of the peer arrive on the path: `link` (the HA link) or `second` (the management network) (only with `osbc_ha_active`) |
 | `osbc_signalling_counters_available` | gauge | | 1 while the counters could be read |
 | `osbc_call_attempts_total` | counter | | new calls that reached this node; what counts is below ([Call attempts](#call-attempts)); from 0 with each start of the signalling service (left out when the counters could not be read, or while the service still runs the configuration of a release that did not count) |

@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -123,18 +124,26 @@ func startDBs(t *testing.T) (killOne func()) {
 
 // mediaNode is a node of the rig: its relay, and what osbc-ha runs for its sessions when it has that.
 type mediaNode struct {
-	t     *testing.T
-	n     int
-	ng    *relay.Client
-	role  atomic.Int32
-	owner *MediaOwner
-	kill  func()
-	stop  func()
+	t           *testing.T
+	n           int
+	ng          *relay.Client
+	role        atomic.Int32
+	owner       *MediaOwner
+	missing     atomic.Int64 // the calls without a session here, as last found, and the highest there were, of them emergency calls
+	most        atomic.Int64
+	urgent      atomic.Int64
+	peerKnown   atomic.Bool // what the standby reported to this node
+	peerMissing atomic.Int64
+	kept        atomic.Int64 // sessions that stay in doubt
+	kill        func()
+	stop        func()
 }
 
 type nodeWith struct {
-	keep  bool // the keeper of the sessions
-	delay int  // the relay's delete-delay
+	keep bool // the keeper and the comparison of the sessions
+	// fresh says that the signalling service of the node was started with it, as after a power cut; otherwise it has run since long before
+	fresh bool
+	delay int // the relay's delete-delay
 	ports [2]int
 }
 
@@ -161,8 +170,25 @@ func startNode(t *testing.T, n int, role Role, w nodeWith) *mediaNode {
 				t.Errorf("node %d: %s", n, why)
 			}
 		}, logf)
+		at := func(of int) netip.AddrPort { return netip.MustParseAddrPort(rigIP(of) + ":6379") }
+		since := time.Now()
+		if !w.fresh {
+			since = since.Add(-time.Hour)
+		}
+		same := &SessionSync{Relay: m.ng, Own: at(n), Peer: at(3 - n), Password: rigPW, Role: m.roleNow, Push: m.owner.Push, Logf: logf, Now: time.Now,
+			Dialogs:   func() (KnownCalls, error) { return KnownCalls{Since: since, At: time.Now()}, nil },
+			Kept:      func(n int) { m.kept.Store(int64(n)) },
+			PeerFound: func(known bool, missing, _ int) { m.peerKnown.Store(known); m.peerMissing.Store(int64(missing)) },
+			Found: func(_ bool, missing, emergency int) {
+				m.missing.Store(int64(missing))
+				m.most.Store(max(m.most.Load(), int64(missing)))
+				m.urgent.Store(max(m.urgent.Load(), int64(emergency)))
+			}}
 		var wg sync.WaitGroup
 		wg.Go(func() { m.owner.Run(ctx) })
+		wg.Go(func() { same.Run(ctx) })
+		probe := &SessionProbe{Addr: at(3 - n), Password: rigPW, Fresh: m.owner.Push}
+		wg.Go(func() { keepSessions(ctx, probe.Probe, sessionProbeEvery, func(bool, string) {}) })
 		m.stop = sync.OnceFunc(func() { cancel(); wg.Wait() })
 		t.Cleanup(m.stop)
 	}
@@ -374,6 +400,111 @@ func TestTheNodeThatGaveACallUpCannotTouchItAnyMore(t *testing.T) {
 	}
 }
 
+// A leftover on the standby holds the port that the active node gives to a new call: the standby cannot load the call, and after a takeover it had no audio. The
+// relays have the ports of one call only, so that there is no other port to be had. The call is an emergency call, and the alarm has to know.
+func TestALeftoverOnTheStandbyDoesNotCostACallItsAudio(t *testing.T) {
+	if !mediaRig(t) {
+		return
+	}
+	for _, fixed := range []bool{false, true} {
+		t.Run(map[bool]string{false: "the fault", true: "fixed"}[fixed], func(t *testing.T) {
+			startDBs(t)
+			w := nodeWith{keep: fixed, ports: [2]int{20000, 20003}}
+			a, b := startNode(t, 1, Active, w), startNode(t, 2, Standby, w)
+			b.call("left", 40000, 40002, "flags", []any{"no-redis-update"})
+			if _, foreign, err := a.counts(); err != nil || foreign != 0 {
+				t.Fatalf("the leftover is on the active node too (%v)", err)
+			}
+			caller, callee := rigUDP(t), rigUDP(t)
+			p := a.call("live", udpPort(caller), udpPort(callee), "label", relay.EmergencyLabel)
+			loaded := func() bool { _, err := b.ng.Query(context.Background(), "live"); return err == nil }
+			if !fixed {
+				time.Sleep(3 * time.Second)
+				if loaded() {
+					t.Fatal("the fault this test is for is not there")
+				}
+				return
+			}
+			b.until("the call that is up is loaded", loaded)
+			b.until("the alarm is over", func() bool { return b.most.Load() > 0 && b.missing.Load() == 0 })
+			if b.most.Load() != 1 || b.urgent.Load() != 1 {
+				t.Errorf("%d calls were missing, %d of them emergency calls", b.most.Load(), b.urgent.Load())
+			}
+			if _, err := b.ng.Query(context.Background(), "left"); err == nil {
+				t.Error("the leftover is still there")
+			}
+			a.stop()
+			a.kill()
+			b.setRole(Active)
+			b.has(1, 0)
+			sendRTP(caller, 2, p, 0, 50)
+			if n := heardPackets(callee); n != 50 {
+				t.Errorf("%d of 50 packets came through after the takeover", n)
+			}
+		})
+	}
+}
+
+// The role goes there and back, with a node that was away in between: every call that is up is known to whichever node is the standby, and ends on both.
+func TestTheSessionsFollowTheRoleThereAndBack(t *testing.T) {
+	if !mediaRig(t) {
+		return
+	}
+	killDB := startDBs(t)
+	keep := nodeWith{keep: true}
+	a, b := startNode(t, 1, Active, keep), startNode(t, 2, Standby, keep)
+	for i := 0; i < 6; i++ {
+		a.call("c"+strconv.Itoa(i), 40000, 40002)
+	}
+	b.has(0, 6)
+	// both active for a moment
+	b.setRole(Active)
+	b.has(6, 0)
+	a.setRole(Standby)
+	a.has(0, 6)
+	time.Sleep(syncEvery + time.Second) // the new active node has looked at its sessions
+	b.end("c0")
+	a.has(0, 5)
+	b.has(5, 0)
+	// and back
+	b.setRole(Standby)
+	a.setRole(Active)
+	a.has(5, 0)
+	b.has(0, 5)
+	a.end("c1")
+	b.has(0, 4)
+	// node 1 dies with its database, and comes back empty while node 2 serves the calls
+	a.stop()
+	a.kill()
+	killDB()
+	b.setRole(Active)
+	b.has(4, 0)
+	time.Sleep(syncEvery + time.Second)
+	b.end("c2")
+	time.Sleep(syncEvery + time.Second) // and has seen that the session ended
+	startDB(t, 1)
+	a = startNode(t, 1, Standby, nodeWith{keep: true, fresh: true}) // its signalling service has lost its dialogs with the power
+	b.owner.Push()                                                  // as the probe of the database does when it finds it empty
+	b.until("the calls are in the other database", func() bool { return rigCLI(t, 1, "dbsize") == "3" })
+	// node 2 has removed the texts of the calls it ended from its own database: node 1, which loads that one too when it starts, gets no session of an ended call
+	a.has(0, 3)
+	b.has(3, 0)
+	a.setRole(Active)
+	b.setRole(Standby)
+	a.has(3, 0)
+	b.has(0, 3)
+	for _, id := range []string{"c3", "c4", "c5"} {
+		if _, err := a.ng.Query(context.Background(), id); err != nil {
+			t.Errorf("%s is lost: %v", id, err)
+		}
+	}
+	// the time of creation that a text of this relay carries is read (it is what a release without a session in the relay goes by)
+	if made := createdOf(rigCLI(t, 2, "get", "c3")); time.Since(made) < 0 || time.Since(made) > 10*time.Minute {
+		t.Errorf("made %s: %s", made, rigCLI(t, 2, "get", "c3"))
+	}
+	b.until("no text of an ended call is left in the database", func() bool { return rigCLI(t, 2, "dbsize") == "3" })
+}
+
 // A node that comes back loads the sessions from the database of the node that serves the calls, as its own, and deletes there what it cannot load. To a relay that
 // holds the calls as the peer's that is the end of a call that is up: this is one way a call that was carried over lost its audio some seconds after the takeover.
 func TestANodeThatComesBackDoesNotEndTheCallsThatAreUp(t *testing.T) {
@@ -447,6 +578,161 @@ func TestTheEndOfTheOldNodesCopyDoesNotEndTheCall(t *testing.T) {
 			sendRTP(caller, 2, p, 0, 50)
 			if n := heardPackets(callee); n != 50 {
 				t.Errorf("%d of 50 packets came through", n)
+			}
+		})
+	}
+}
+
+// A new version of a call (here with a second stream) that cannot be loaded, because something on the standby has one of its ports, leaves the version that was there,
+// and the call has the audio it had. It is counted as missing until it is loaded, and that is tried again.
+func TestAVersionThatCannotBeLoadedDoesNotCostTheOneThatIsThere(t *testing.T) {
+	if !mediaRig(t) {
+		return
+	}
+	startDBs(t)
+	w := nodeWith{keep: true, ports: [2]int{20000, 20007}}
+	a, b := startNode(t, 1, Active, w), startNode(t, 2, Standby, w)
+	caller, callee := rigUDP(t), rigUDP(t)
+	p := a.call("c", udpPort(caller), udpPort(callee))
+	b.knows("c")
+	// all ports that the standby has left are taken
+	var held []*net.UDPConn
+	for port := 20000; port <= 20007; port++ {
+		if c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 2), Port: port}); err == nil {
+			held = append(held, c)
+		}
+	}
+	if len(held) != 4 {
+		t.Fatalf("%d ports are free on the standby", len(held))
+	}
+	time.Sleep(1100 * time.Millisecond) // the versions are told apart by the second
+	video := fmt.Sprintf("m=video %d RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\n", 40010)
+	a.do(map[string]any{"command": "offer", "call-id": "c", "from-tag": "f", "to-tag": "t", "ICE": "remove", "sdp": rigSDP(udpPort(caller)) + video})
+	a.do(map[string]any{"command": "answer", "call-id": "c", "from-tag": "f", "to-tag": "t", "ICE": "remove", "sdp": rigSDP(udpPort(callee)) + video})
+	time.Sleep(time.Second)
+	b.has(0, 1)
+	b.until("the alarm is raised", func() bool { return b.missing.Load() == 1 })
+	b.has(0, 1)
+	sendRTP(caller, 2, p, 0, 50)
+	if n := heardPackets(callee); n != 50 {
+		t.Errorf("%d of 50 packets come through in the version that was there", n)
+	}
+	for _, c := range held {
+		_ = c.Close()
+	}
+	b.until("the new version is loaded and the alarm is over", func() bool { return b.missing.Load() == 0 && b.ports() == 8 })
+}
+
+// While the database of the standby does not answer, the relay writes nothing and, once it answers again, does not write what it left out. The calls that were set up in
+// that time are written then, the active node knows how many are missing until they are there, and after a takeover they have audio.
+func TestCallsMadeWhileTheOtherDatabaseWasAwayReachTheStandby(t *testing.T) {
+	if !mediaRig(t) {
+		return
+	}
+	for _, fixed := range []bool{false, true} {
+		t.Run(map[bool]string{false: "the fault", true: "fixed"}[fixed], func(t *testing.T) {
+			startDB(t, 1)
+			_, signal := startDBSignal(t, 2)
+			a, b := startNode(t, 1, Active, nodeWith{keep: fixed}), startNode(t, 2, Standby, nodeWith{keep: fixed})
+			a.call("before", 40000, 40002)
+			b.knows("before")
+			if fixed {
+				a.until("the standby reports that nothing is missing", func() bool { return a.peerKnown.Load() && a.peerMissing.Load() == 0 })
+			}
+			signal(syscall.SIGSTOP)
+			caller, callee := rigUDP(t), rigUDP(t)
+			port := 0
+			for i := range 6 {
+				port = a.call("away"+strconv.Itoa(i), udpPort(caller), udpPort(callee))
+			}
+			signal(syscall.SIGCONT)
+			if !fixed {
+				time.Sleep(25 * time.Second)
+				if ids, err := b.ng.List(context.Background()); err != nil || len(ids) > 5 {
+					t.Fatalf("the fault this test is for is not there: %v %v", ids, err)
+				}
+				return
+			}
+			start := time.Now()
+			a.until("the active node knows that calls are missing", func() bool { return a.peerMissing.Load() > 0 })
+			b.has(0, 7)
+			a.until("and that they are there now", func() bool { return a.peerKnown.Load() && a.peerMissing.Load() == 0 })
+			t.Logf("complete %s after the database answered", time.Since(start))
+			b.knows("away5")
+			a.stop()
+			a.kill()
+			b.setRole(Active)
+			b.has(7, 0)
+			sendRTP(caller, 2, port, 0, 50)
+			if n := heardPackets(callee); n != 50 {
+				t.Errorf("%d of 50 packets came through after the takeover", n)
+			}
+		})
+	}
+}
+
+// The standby loses its power, or only its database is restarted, while calls are up, more calls are made while it is away (the first of them before the relay gives the
+// database up, the rest after), and nothing is said in any of them any more. When the pair says that the standby has the media of all calls, that is so: the other node
+// can lose its power, and every call goes on in both directions. In the lab every call of the first two kinds was silent after that.
+func TestCallsThatAreUpSurviveTheLossOfOneNodeAndThenOfTheOther(t *testing.T) {
+	if !mediaRig(t) {
+		return
+	}
+	for _, all := range []bool{true, false} {
+		t.Run(map[bool]string{true: "the standby loses its power", false: "only its database is restarted"}[all], func(t *testing.T) {
+			startDB(t, 1)
+			killDB := startDB(t, 2)
+			keep := nodeWith{keep: true}
+			a, b := startNode(t, 1, Active, keep), startNode(t, 2, Standby, keep)
+			type leg struct {
+				caller, callee *net.UDPConn
+				atCaller       int
+				atCallee       int
+			}
+			var legs []leg
+			call := func() {
+				l := leg{caller: rigUDP(t), callee: rigUDP(t)}
+				id := "c" + strconv.Itoa(len(legs))
+				offer := a.do(map[string]any{"command": "offer", "call-id": id, "from-tag": "f", "ICE": "remove", "sdp": rigSDP(udpPort(l.caller))})
+				l.atCallee = portIn(t, offer)
+				l.atCaller = portIn(t, a.do(map[string]any{"command": "answer", "call-id": id, "from-tag": "f", "to-tag": "t", "ICE": "remove", "sdp": rigSDP(udpPort(l.callee))}))
+				legs = append(legs, l)
+			}
+			for range 5 {
+				call()
+			}
+			b.knows("c4")
+			a.until("the pair is complete", func() bool { return a.peerKnown.Load() && a.peerMissing.Load() == 0 })
+			if all {
+				b.stop()
+				b.kill()
+			}
+			killDB()
+			for range 10 {
+				call()
+			}
+			time.Sleep(20 * time.Second) // longer than the relay leaves the database alone, and than the probe's pause
+			n := len(legs)
+			a.until("the pair is not said to be complete", func() bool { return !a.peerKnown.Load() || a.peerMissing.Load() > 0 || !all })
+			start := time.Now()
+			startDB(t, 2)
+			if all {
+				b = startNode(t, 2, Standby, keep)
+			}
+			a.until("the texts of the calls are in the database again", func() bool { return rigCLI(t, 2, "dbsize") == strconv.Itoa(n) })
+			b.has(0, n)
+			a.until("the pair is complete again", func() bool { return a.peerKnown.Load() && a.peerMissing.Load() == 0 })
+			t.Logf("complete %s after the database was back", time.Since(start))
+			a.stop()
+			a.kill()
+			b.setRole(Active)
+			b.has(n, 0)
+			for i, l := range legs {
+				sendRTP(l.caller, 2, l.atCaller, 0, 20)
+				sendRTP(l.callee, 2, l.atCallee, 0, 20)
+				if to, from := heardPackets(l.callee), heardPackets(l.caller); to != 20 || from != 20 {
+					t.Errorf("call %d: %d and %d of 20 packets came through", i, to, from)
+				}
 			}
 		})
 	}

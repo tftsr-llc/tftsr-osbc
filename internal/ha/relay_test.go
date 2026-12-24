@@ -327,6 +327,11 @@ func TestASwitchoverRequestOfThePeerIsAnsweredByTheHASideAndNeverReachesTheManag
 	if !errors.As(err, &re) || !strings.Contains(re.Reason, "not ready") {
 		t.Fatalf("%v", err)
 	}
+	phrase := ""
+	b.relay.OnSwitchConfirmed = func(p string) error { phrase = p; return nil }
+	if err := a.relay.AskPeerSwitchConfirmed(context.Background(), SwitchoverPhrase(2)); err != nil || phrase != SwitchoverPhrase(2) || asked != 1 {
+		t.Fatalf("%v %q %d", err, phrase, asked)
+	}
 	b.relay.OnSwitchRequest = nil
 	if err := a.relay.AskPeerSwitch(context.Background()); err == nil {
 		t.Fatal("a node with no one to take the request accepted it")

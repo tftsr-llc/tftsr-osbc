@@ -33,6 +33,8 @@ type Service struct {
 	Sessions func(ctx context.Context) error
 	// Media, if set, keeps the media relay of this node in step with the role (media.go).
 	Media *MediaOwner
+	// SessionSync, if set, compares the media sessions of the two nodes (sessionsync.go).
+	SessionSync *SessionSync
 	// Settings, if set, watches the file of the settings: Run ends with ErrSettingsChanged when the service has to start again to take a change of it.
 	Settings *Settings
 }
@@ -46,6 +48,11 @@ func (s *Service) Run(ctx context.Context) error {
 	}
 	if s.Node.Logf == nil {
 		s.Node.Logf = s.Logf
+	}
+	if s.SessionSync != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = holdStop(ctx, s.Node.missingAtStop, stopMediaWait, s.Logf)
+		defer cancel()
 	}
 	var once sync.Once
 	ends := func() { once.Do(s.noteEnd) }
@@ -101,6 +108,12 @@ func (s *Service) Run(ctx context.Context) error {
 		go func() { defer close(mediaDone); s.Media.Run(pctx) }()
 	} else {
 		close(mediaDone)
+	}
+	syncDone := make(chan struct{})
+	if s.SessionSync != nil {
+		go func() { defer close(syncDone); s.SessionSync.Run(pctx) }()
+	} else {
+		close(syncDone)
 	}
 	log := &rateLog{logf: s.Logf, now: time.Now}
 	tick := time.NewTicker(s.Tick)
@@ -184,6 +197,11 @@ loop:
 	case <-sessionsDone:
 	case <-waitedFor():
 		out = errors.Join(out, errors.New("ha: the probe of the peer's database did not stop"))
+	}
+	select {
+	case <-syncDone:
+	case <-waitedFor():
+		out = errors.Join(out, errors.New("ha: the comparison of the media sessions did not stop"))
 	}
 	if !runnerDone {
 		select {

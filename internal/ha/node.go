@@ -30,7 +30,7 @@ type Alarms interface {
 	Sync(managed []string, conds []alarm.Condition) error
 }
 
-var haAlarmIDs = []string{"ha.peer.lost", "ha.path.lost", "ha.gateway.lost", "ha.failover", "ha.split.brain", "ha.fence.hold", "ha.fence.failed", "ha.release.failed", "ha.sessions.unwritable", "ha.media.owner", "ha.standby.quiesced", "ha.active.quiesced", "ha.settings.pending", "ha.pair.unformed", "ha.heartbeat.refused", "ha.service.crashed"}
+var haAlarmIDs = []string{"ha.peer.lost", "ha.path.lost", "ha.gateway.lost", "ha.failover", "ha.split.brain", "ha.fence.hold", "ha.fence.failed", "ha.release.failed", "ha.sessions.unwritable", "ha.media.owner", "ha.sessions.missing", "ha.sessions.missing.emergency", "ha.sessions.unproven", "ha.standby.quiesced", "ha.active.quiesced", "ha.settings.pending", "ha.pair.unformed", "ha.heartbeat.refused", "ha.service.crashed"}
 
 const (
 	noticeFor      = 10 * time.Minute // how long a failover or a split brain stays an alarm after it happened (in memory: a restart forgets it)
@@ -41,17 +41,22 @@ const (
 // heartbeat senders read it). Now must be the process clock with its monotonic reading (time.Now, not rounded or converted): a wall clock that jumps would make a
 // fresh process settled at once, or never. Fence runs inside Step and may take a while (it is bounded): the heartbeats go on meanwhile, because they do not wait for Step.
 type Node struct {
-	sessMu     sync.Mutex // the probe of the peer's session database runs on its own loop
-	sessBad    bool
-	sessWhy    string
-	sessAt     time.Time // when the probe found it
-	mediaWhy   string    // why the media relay does not follow the role (empty: it does)
-	heardSince time.Time // since when the peer has been heard without a gap in the steps (zero: it is not)
-	ID, PeerID int
-	Peers      Peers
-	VIP        Addresses
-	Alarms     Alarms
-	Fence      func(ctx context.Context) error // nil: no way to fence is configured
+	sessMu      sync.Mutex // the probe of the peer's session database runs on its own loop
+	sessBad     bool
+	sessWhy     string
+	sessAt      time.Time // when the probe found it
+	missing     [2]int    // the calls that are up and have no session here, and how many of them may be emergency calls
+	kept        int       // sessions that stay here because nothing proves their calls ended
+	compared    bool      // the two nodes' sessions were compared lately (on the standby)
+	peerMedia   PairMedia // what the standby reported of its sessions (on the active node)
+	peerReports bool      // it has reported since this node is active
+	mediaWhy    string    // why the media relay does not follow the role (empty: it does)
+	heardSince  time.Time // since when the peer has been heard without a gap in the steps (zero: it is not)
+	ID, PeerID  int
+	Peers       Peers
+	VIP         Addresses
+	Alarms      Alarms
+	Fence       func(ctx context.Context) error // nil: no way to fence is configured
 	// Quiesced says whether an operator has quiesced this node (nil: never). A quiesced standby does not take over.
 	Quiesced func() bool
 	// Memory remembers across restarts that the two nodes of this pair have heard each other: before that no peer is powered off (nil: it is known only while this
@@ -154,6 +159,7 @@ type Node struct {
 	setSince                 time.Time   // since when they wait
 	setBadSince              time.Time   // since when the file cannot be read
 	setAsk                   string      // the settings the request for a switchover that stands was made for (empty: an operator's)
+	setMediaAt               time.Time   // since when the switchover for new settings waits for the media of the calls
 	setLink                  bool        // the ones in the file have other addresses of the HA link ...
 	setSecond                bool        // ... or of the second path
 	setShared                bool        // the ones in the file differ in what both nodes have, so the peer starts again for them too
@@ -208,6 +214,9 @@ func (n *Node) publish(role Role, ready bool) {
 		n.changedAt = n.Now()
 	}
 	// a quiesced standby says it will not take the role (the peer then takes it: a restarted peer with the higher id would otherwise wait for it for ever)
+	if role != Active {
+		n.forgetPeerMedia()
+	}
 	n.pub = State{Role: role, Term: n.term, Gateway: n.gw, Ready: ready, HandedOver: n.handedOver || (role == Standby && (n.q || n.yields)), Quiesced: n.q,
 		Moves: n.moved || n.leaving && role != Active} // one that ends and still has its virtual addresses does not say so: its peer has to power it off
 	n.mu.Unlock()
@@ -238,17 +247,7 @@ func (n *Node) switchAsked(now time.Time) bool {
 // RequestSwitchover asks the active node to hand the role to its standby: the next steps do it if the standby is seen on both paths, ready and reaching the
 // gateway, and the request ends after switchoverWait (or when the hand-over is done). It is refused at once for a node that is not active and for a peer that is
 // not such a standby, with the reason. Any goroutine may call it.
-func (n *Node) RequestSwitchover() error {
-	now := n.Now()
-	p := n.Peers.Peer(now)
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	if err := n.askSwitchoverLocked(now, p, switchoverWait, false, false); err != nil {
-		return err
-	}
-	n.setAsk, n.setFailed = "", "" // an operator's request: what it is for is theirs to know, and settings that failed may be tried again
-	return nil
-}
+func (n *Node) RequestSwitchover() error { return n.RequestSwitchoverConfirmed("") }
 
 // askSwitchoverLocked makes a request for a switchover that stands for the time, or refuses it with the reason; a path that is
 // skipped (its addresses change) need not be alive. The caller holds n.mu.
@@ -280,7 +279,10 @@ const switchPeerEvery = 10 * time.Second
 // RequestSwitchoverFromPeer is the request of the peer's standby, which an operator asked to take the role: it comes over the authenticated link of the pair (a
 // request of the peer is the only one that is ever taken from it) and gets the same answer as RequestSwitchover gives an operator on this node, with the words
 // turned to the one who asks. The peer must be seen as a standby by this node's own heartbeats, not only say so in the request.
-func (n *Node) RequestSwitchoverFromPeer() error {
+func (n *Node) RequestSwitchoverFromPeer() error { return n.RequestSwitchoverFromPeerConfirmed("") }
+
+// RequestSwitchoverFromPeerConfirmed is RequestSwitchoverFromPeer with the phrase that a person typed on the standby.
+func (n *Node) RequestSwitchoverFromPeerConfirmed(phrase string) error {
 	now := n.Now()
 	n.mu.Lock()
 	if !n.peerAskAt.IsZero() && now.Sub(n.peerAskAt) < switchPeerEvery && !now.Before(n.peerAskAt) {
@@ -293,7 +295,7 @@ func (n *Node) RequestSwitchoverFromPeer() error {
 	if !active {
 		return errors.New("this node is not the active node of the pair: a switchover is asked of the active node")
 	}
-	return n.RequestSwitchover()
+	return n.RequestSwitchoverConfirmed(phrase)
 }
 
 func (n *Node) quiesced() bool { return n.Quiesced != nil && n.Quiesced() }
@@ -745,10 +747,17 @@ func (n *Node) SetMediaOwned(ok bool, why string) {
 	}
 }
 
-func (n *Node) mediaState() string {
+func (n *Node) mediaState() (why string, missing [2]int) {
 	n.sessMu.Lock()
 	defer n.sessMu.Unlock()
-	return n.mediaWhy
+	return n.mediaWhy, n.missing
+}
+
+// SetSessionsMissing is what the comparison of the two nodes' media sessions found (sessionsync.go).
+func (n *Node) SetSessionsMissing(compared bool, calls, emergency int) {
+	n.sessMu.Lock()
+	defer n.sessMu.Unlock()
+	n.compared, n.missing = compared, [2]int{calls, emergency}
 }
 
 // sessionsState is what the probe found, as long as it found it after the peer was last heard again: a finding made while the peer was away (the database was
@@ -784,8 +793,22 @@ func (n *Node) sync(now time.Time, p Peer, seen, settled, holding bool) error {
 			add("ha.sessions.unwritable", fmt.Sprintf("node %d cannot write to the session database of node %d, so the media of calls made from now on would be lost in a failover: %s", n.ID, n.PeerID, why))
 		}
 	}
-	if why := n.mediaState(); why != "" {
+	why, missing := n.mediaState()
+	if why != "" {
 		add("ha.media.owner", fmt.Sprintf("node %d: %s", n.ID, why))
+	}
+	lacks := n.ID
+	if m, _ := n.media(Active); n.role == Active { // both nodes say it: a person looks at the active one
+		lacks, missing = n.PeerID, [2]int{m.Missing, m.Emergency}
+	}
+	switch {
+	case missing[1] > 0:
+		add("ha.sessions.missing.emergency", fmt.Sprintf("%d calls that are up would have no audio after a takeover by node %d; %d of them are emergency calls or may be", missing[0], lacks, missing[1]))
+	case missing[0] > 0:
+		add("ha.sessions.missing", fmt.Sprintf("%d calls that are up would have no audio after a takeover by node %d", missing[0], lacks))
+	}
+	if kept := n.sessionsKept(); kept > 0 {
+		add("ha.sessions.unproven", fmt.Sprintf("node %d: %d media sessions that the active node does not have stay, because nothing proves that their calls have ended", n.ID, kept))
 	}
 	if !n.gw {
 		add("ha.gateway.lost", fmt.Sprintf("node %d cannot reach the gateway", n.ID))
