@@ -47,10 +47,9 @@ The review of the first version found more: calls to 911 refused in the first mo
 - A media relay given by a host name is still looked up by the signalling service. The check of the configuration warns of it.
 - A forwarder that answers "does not exist" when its own upstream is down counts as an answer: calls from the carrier are refused after 1 hour. Enter `sources` for each carrier.
 
-### To do when the support bundle is merged
+### In the support bundle
 
-- Its test of the state directories (`internal/support/collect/collect_test.go`) has to list `/var/lib/osbc-dns`: the addresses the host names of the configuration resolved to, no secret. The test fails until then.
-- Decide whether the bundle takes `/var/lib/osbc-dns/addresses.json` and, when it is there, `addresses.json.bad`: they show which address was used in an outage, and until when it was trusted. The bundle does not take them by itself.
+The bundle takes `/var/lib/osbc-dns/addresses.json` (`dns.json`): which address was used in an outage, and until when it was trusted. A damaged file that was put aside (`addresses.json.bad`) is not taken.
 
 ### For the release notes
 

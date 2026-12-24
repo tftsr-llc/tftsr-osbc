@@ -34,15 +34,26 @@ func (a *SystemApplier) ApplySNMP(c config.Config) error {
 		if a.SNMPPasswords == nil {
 			return errors.New("the passwords of the SNMPv3 agent cannot be read here")
 		}
-		text, err := render.SNMPAgent(c, a.SNMPPasswords(c))
-		if err != nil {
-			return err
-		}
-		if _, err := deploy.InstallOne(a.Root, render.SNMPConfigFile, text); err != nil {
+		if err := a.installSNMP(c); err != nil {
 			return err
 		}
 	}
-	return a.setUpSNMP()
+	return a.setUpSNMP() // without the lock: it takes long, and a quiesce must not wait for it
+}
+
+// installSNMP writes the agent's file, and not while an upgrade or another change writes the files.
+func (a *SystemApplier) installSNMP(c config.Config) error {
+	unlock, err := deploy.LockPair(a.Root, pairLockWait)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	text, err := render.SNMPAgent(c, a.SNMPPasswords(c))
+	if err != nil {
+		return err
+	}
+	_, err = deploy.InstallOne(a.Root, render.SNMPConfigFile, text)
+	return err
 }
 
 // setUpSNMP runs the set-up of the agent when the installed file is not the one it was last set up with.

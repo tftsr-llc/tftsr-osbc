@@ -54,6 +54,8 @@ func openAPI(routes []Route, version, sourceURL string) ([]byte, error) {
 				media = txt.ContentType
 			}
 			success["content"] = map[string]any{media: map[string]any{"schema": map[string]any{"type": "string"}}}
+		} else if st, file := rt.Response.(Stream); file {
+			success["content"] = map[string]any{st.ContentType: map[string]any{"schema": map[string]any{"type": "string", "format": "binary"}}}
 		} else if rt.Response != nil {
 			respSchema, err := schemaOf(rt.Response, comps)
 			if err != nil {

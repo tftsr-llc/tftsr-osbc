@@ -50,6 +50,11 @@ ARG OSBC_SOURCE_URL=
 ARG OSBC_VERSION=
 ARG OSBC_RELEASE_DATE=
 ARG OSBC_RELEASE=
+# 1 for a test medium: it may carry the keys of development, and says so in its name. Every program of every image, package and medium is compiled from here on.
+ARG OSBC_TEST_RELEASE=
+COPY packaging/release-keys.sh ./packaging/
+RUN if [ "$OSBC_RELEASE" = 1 ]; then sh packaging/release-keys.sh; fi
+RUN if [ "$OSBC_RELEASE" = 1 ] && [ "$OSBC_TEST_RELEASE" != 1 ]; then go test -count=1 -tags release -run TestReleaseBuilds ./internal/support ./internal/license; fi
 RUN set -eu; flags="-s -w"; \
     if [ -n "$OSBC_RELEASE" ] && [ "$OSBC_RELEASE" != 1 ]; then echo "OSBC_RELEASE is 1 for a release build, or not set" >&2; exit 1; fi; \
     if [ -n "$OSBC_VERSION" ] && [ "$OSBC_RELEASE" = 1 ] && ! printf '%s' "$OSBC_VERSION" | grep -Eqx '[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}'; then echo "OSBC_VERSION of a release is three numbers (X.Y.Z): the nodes of a pair check each other's release" >&2; exit 1; fi; \
@@ -57,11 +62,13 @@ RUN set -eu; flags="-s -w"; \
     if [ -n "$OSBC_SOURCE_URL" ]; then flags="$flags -X github.com/tftsr-llc/tftsr-osbc/internal/buildinfo.SourceURL=$OSBC_SOURCE_URL"; fi; \
     if [ -n "$OSBC_VERSION" ]; then flags="$flags -X github.com/tftsr-llc/tftsr-osbc/internal/buildinfo.Version=$OSBC_VERSION"; fi; \
     if [ -n "$OSBC_RELEASE_DATE" ]; then flags="$flags -X github.com/tftsr-llc/tftsr-osbc/internal/buildinfo.ReleaseDate=$OSBC_RELEASE_DATE"; fi; \
-    CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "$flags" -o /out/ ./cmd/osbc-render ./cmd/osbc-audit ./cmd/osbc-api ./cmd/osbc-apply ./cmd/osbc-license ./cmd/osbc-dns ./cmd/osbc-cli ./cmd/osbc-sigstatus ./cmd/osbc-reaper ./cmd/osbc-crl ./cmd/osbc-ha ./cmd/osbc-maint ./cmd/osbc-upgrade ./cmd/osbc-upgrade-web ./cmd/osbc-files ./cmd/osbc-logfwd ./cmd/osbc-lost ./cmd/osbc-i3log ./cmd/osbc-msrp ./cmd/osbc-siprec ./cmd/osbc-dialog ./cmd/osbc-cdr ./cmd/osbc-trace ./cmd/osbc-snmp; \
+    if [ "$OSBC_TEST_RELEASE" = 1 ]; then flags="$flags -X github.com/tftsr-llc/tftsr-osbc/internal/buildinfo.TestRelease=1"; fi; \
+    CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "$flags" -o /out/ ./cmd/osbc-render ./cmd/osbc-audit ./cmd/osbc-api ./cmd/osbc-apply ./cmd/osbc-license ./cmd/osbc-dns ./cmd/osbc-cli ./cmd/osbc-sigstatus ./cmd/osbc-reaper ./cmd/osbc-crl ./cmd/osbc-ha ./cmd/osbc-maint ./cmd/osbc-upgrade ./cmd/osbc-upgrade-web ./cmd/osbc-files ./cmd/osbc-logfwd ./cmd/osbc-lost ./cmd/osbc-i3log ./cmd/osbc-msrp ./cmd/osbc-siprec ./cmd/osbc-dialog ./cmd/osbc-cdr ./cmd/osbc-trace ./cmd/osbc-support ./cmd/osbc-snmp; \
     built=$(/out/osbc-api version); \
     if [ -n "$OSBC_SOURCE_URL" ]; then echo "$built" | grep -qxF "source code: $OSBC_SOURCE_URL" || { echo "the build does not offer $OSBC_SOURCE_URL as its source" >&2; exit 1; }; fi; \
     if [ -n "$OSBC_VERSION" ]; then echo "$built" | grep -qxF "osbc-api $OSBC_VERSION" || { echo "the build does not carry the version $OSBC_VERSION" >&2; exit 1; }; fi; \
-    if [ -n "$OSBC_RELEASE_DATE" ]; then echo "$built" | grep -qxF "released: $OSBC_RELEASE_DATE" || { echo "the build does not carry the release date $OSBC_RELEASE_DATE" >&2; exit 1; }; fi
+    if [ -n "$OSBC_RELEASE_DATE" ]; then echo "$built" | grep -qxF "released: $OSBC_RELEASE_DATE" || { echo "the build does not carry the release date $OSBC_RELEASE_DATE" >&2; exit 1; }; fi; \
+    if [ "$OSBC_TEST_RELEASE" = 1 ]; then echo "$built" | grep -q "^test release: " || { echo "the build does not say that it is a test release" >&2; exit 1; }; fi
 
 # The package osbc: every program, unit and setting of this repository that the SBC has (packaging/osbc). The image below installs it, and an upgrade from an ISO moves it
 # (docs/UPGRADE.md). A build without a version is 0.0.0-0.dev: older than every release, so a release can take its place.
@@ -152,6 +159,11 @@ RUN set -eu; \
     cmp /usr/share/osbc/chrony.conf /etc/chrony.conf; \
     for u in $(grep -v '^#' /usr/share/osbc/units-enabled); do systemctl is-enabled --quiet "$u" || { echo "$u is not enabled" >&2; exit 1; }; done; \
     ! systemctl is-enabled --quiet osbc-api.service
+
+# What build this is, for what is made of the image: a disk or a medium with the name of a release is made of a release alone.
+ARG OSBC_RELEASE=
+ARG OSBC_TEST_RELEASE=
+LABEL com.tftsr.osbc.release="${OSBC_RELEASE}" com.tftsr.osbc.test="${OSBC_TEST_RELEASE}"
 
 # The machine id identifies one installation (the license is bound to it): an image must not carry one, or every SBC made from it would
 # be the same host. Empty, systemd makes a new one at the first boot.

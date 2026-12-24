@@ -84,6 +84,9 @@ func releaseOf(s string) (v [3]int, err error) {
 // (internal/license), so a release build must carry it; a build from the source tree says nothing and is not judged.
 var ReleaseDate = ""
 
+// TestRelease is "1" in the programs of a test medium (-X ...buildinfo.TestRelease=1): one that can carry the keys of development, and whose host takes another one.
+var TestRelease = ""
+
 // SourceURL is where the corresponding source of this build is offered (see the package comment). The default is the public repository of
 // the module; a test keeps it equal to the module path.
 var SourceURL = "https://github.com/tftsr-llc/tftsr-osbc"

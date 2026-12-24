@@ -85,7 +85,21 @@ RTPENGINE_VERSION := 26.3.1.5
 rtpengine-rpm: $(PREREQ_IMAGES)
 	@sh packaging/rtpengine/rpm-current.sh $(RTPENGINE_VERSION) || { sh packaging/rtpengine/build.sh $(PLATFORM_ARG) $(NETWORK_ARG) --build-arg ROCKY_IMAGE=$(ROCKY_IMAGE_USED) --build-arg RPMS_IMAGE=$(RPMS_IMAGE_USED) --build-arg RTPENGINE_SRC_IMAGE=$(RTPENGINE_SRC_IMAGE_USED) $(RPMS_ARGS) && sh packaging/rtpengine/rpm-current.sh record; }
 
-RELEASE_ARGS = $(if $(OSBC_VERSION),--build-arg OSBC_RELEASE=1 --build-arg OSBC_VERSION=$(OSBC_VERSION) --build-arg OSBC_RELEASE_DATE=$(OSBC_RELEASE_DATE))
+# A medium that is signed with a key in a file is a test medium. Every other build with a version, or for the release key in Vault, is a release, and is refused here,
+# before anything is built, while it would carry a key of development (packaging/release-keys.sh; the Containerfile asks again).
+ifneq ($(SIGN_KEY),)
+ifeq ($(SIGN_VAULT_KEY),)
+OSBC_TEST_RELEASE := 1
+endif
+endif
+ifneq ($(OSBC_VERSION)$(SIGN_VAULT_KEY),)
+KEYS_REFUSED := $(shell OSBC_TEST_RELEASE="$(OSBC_TEST_RELEASE)" SIGN_VAULT_KEY="$(if $(SIGN_VAULT_KEY),1)" sh packaging/release-keys.sh 2>&1 || echo refused)
+ifneq ($(KEYS_REFUSED),)
+$(error $(KEYS_REFUSED))
+endif
+endif
+
+RELEASE_ARGS = $(if $(filter 1,$(OSBC_TEST_RELEASE)),--build-arg OSBC_TEST_RELEASE=1) $(if $(OSBC_VERSION),--build-arg OSBC_RELEASE=1 --build-arg OSBC_VERSION=$(OSBC_VERSION) --build-arg OSBC_RELEASE_DATE=$(OSBC_RELEASE_DATE))
 
 sbc-image: kamailio-image rtpengine-rpm
 	docker build -q $(PLATFORM_ARG) $(NETWORK_ARG) $(RELEASE_ARGS) -t osbc-sbc:dev --build-arg RTPENGINE_VERSION=$(RTPENGINE_VERSION) --build-arg GO_IMAGE=$(GO_IMAGE_USED) --build-arg RPMS_IMAGE=$(RPMS_IMAGE_USED) $(RPMS_ARGS) $(MODULES_ARG) -f packaging/sbc/Containerfile .
@@ -98,7 +112,7 @@ osbc-rpm: kamailio-image rtpengine-rpm
 # The installer ISO (packaging/iso, docs/INSTALL.md), always strict. OSBC_VERSION, OSBC_RELEASE_DATE, OSBC_MIN_FROM, RELEASE_PUB, and SIGN_KEY or SIGN_VAULT_KEY
 # (with VAULT_ADDR and VAULT_TOKEN in the environment).
 iso: appliance-image osbc-rpm
-	OSBC_VERSION="$(OSBC_VERSION)" OSBC_RELEASE_DATE="$(OSBC_RELEASE_DATE)" OSBC_MIN_FROM="$(OSBC_MIN_FROM)" RELEASE_PUB="$(RELEASE_PUB)" SIGN_KEY="$(SIGN_KEY)" SIGN_VAULT_KEY="$(SIGN_VAULT_KEY)" sh packaging/iso/build.sh
+	OSBC_VERSION="$(OSBC_VERSION)" OSBC_RELEASE_DATE="$(OSBC_RELEASE_DATE)" OSBC_MIN_FROM="$(OSBC_MIN_FROM)" RELEASE_PUB="$(RELEASE_PUB)" SIGN_KEY="$(SIGN_KEY)" SIGN_VAULT_KEY="$(SIGN_VAULT_KEY)" OSBC_TEST_RELEASE="$(OSBC_TEST_RELEASE)" sh packaging/iso/build.sh
 
 # The boot layer of the appliance (packaging/appliance) on the product image: builds the kernel module for the kernel the image carries and
 # checks it. The disk itself is written by packaging/appliance/build.sh (root, loop devices). x86_64, the architecture the module is for.
@@ -120,13 +134,14 @@ bom:
 
 # Everything that must be true before a release (one target: a second `release-check:` line replaces the first one's commands):
 # no draft, placeholder or internal address left in the legal documents; internal/license/vendor.pub is not the development key (run it in the
-# release pipeline, after the production key is in place); and the binary built with this version and release date says so (the linker
+# release pipeline, after the production key is in place); internal/support/support.pub is not the test key; and the binary built with this version and release date says so (the linker
 # ignores a -X it cannot place, so the built binary is asked). Usage: make release-check VERSION=1.2.3 RELEASE_DATE=2026-12-01
 BUILDINFO := github.com/tftsr-llc/tftsr-osbc/internal/buildinfo
 release-check:
 	@test -n "$(VERSION)" -a -n "$(RELEASE_DATE)" || { echo "usage: make release-check VERSION=X.Y.Z RELEASE_DATE=YYYY-MM-DD" >&2; exit 2; }
 	OSBC_RELEASE=1 go test -count=1 ./internal/hygiene
 	go test -count=1 -tags release -run TestReleaseBuildsDoNotTrustTheDevelopmentKey ./internal/license
+	go test -count=1 -tags release -run TestReleaseBuildsDoNotSealForTheTestKey ./internal/support
 	built=$$(go run -ldflags "-X $(BUILDINFO).Version=$(VERSION) -X $(BUILDINFO).ReleaseDate=$(RELEASE_DATE)" ./cmd/osbc-api version) \
 		&& echo "$$built" | grep -qxF "osbc-api $(VERSION)" && echo "$$built" | grep -qxF "released: $(RELEASE_DATE)" \
 		|| { echo "the built osbc-api does not carry version $(VERSION) released $(RELEASE_DATE)" >&2; exit 1; }
