@@ -149,7 +149,7 @@ type ImportResponse struct {
 
 // warningsOf is the warnings of a configuration as an answer gives them: a list, also when it is empty.
 func (c *Call) warningsOf(cfg config.Config) []config.Warning {
-	return append([]config.Warning{}, safeWarnings(cfg, c.srv.deps.Logf)...)
+	return append([]config.Warning{}, safeWarnings(cfg, c.srv.licensedCalls(), c.srv.deps.Logf)...)
 }
 
 // warnings is what works them out; a test replaces it.
@@ -157,21 +157,21 @@ var warnings = config.Config.Warnings
 
 // safeWarnings gives none, and says so in the log, when they cannot be worked out. They are a word to the reader: a fault in them must not lose the answer or
 // the audit record of a commit that has already happened.
-func safeWarnings(cfg config.Config, logf func(string, ...any)) (out []config.Warning) {
+func safeWarnings(cfg config.Config, licensed int, logf func(string, ...any)) (out []config.Warning) {
 	defer func() {
 		if r := recover(); r != nil {
 			logf("api: the warnings of a configuration could not be worked out: %v", r)
 			out = nil
 		}
 	}()
-	return warnings(cfg)
+	return append(warnings(cfg), cfg.KeptCallsWarning(licensed)...)
 }
 
 // RunningWarnings gives the warnings of the running configuration for the status and the overview. The pages that stay open ask for the overview every
 // 2 seconds, so they are worked out once for each version.
-func RunningWarnings(cs *cfgstore.Store, logf func(string, ...any)) func() []config.Warning {
+func RunningWarnings(cs *cfgstore.Store, lic func() LicenseStatus, logf func(string, ...any)) func() []config.Warning {
 	var mu sync.Mutex
-	var of int
+	var of, with int
 	var last []config.Warning
 	return func() []config.Warning {
 		vs := cs.Versions() // before the configuration: one that changes in between is worked out again at the next question
@@ -181,12 +181,26 @@ func RunningWarnings(cs *cfgstore.Store, logf func(string, ...any)) func() []con
 		}
 		mu.Lock()
 		defer mu.Unlock()
-		if of != vs[0].N {
-			of, last = vs[0].N, safeWarnings(c, logf)
+		if licensed := licensedCalls(lic); of != vs[0].N || with != licensed {
+			of, with, last = vs[0].N, licensed, safeWarnings(c, licensed, logf)
 		}
 		return last
 	}
 }
+
+// licensedCalls is the number of calls of the license: 0 when it is not known, below 0 when it is unlimited.
+func licensedCalls(lic func() LicenseStatus) int {
+	if lic == nil {
+		return 0
+	}
+	l := lic()
+	if l.Unlimited {
+		return -1
+	}
+	return max(l.MaxSessions, 0)
+}
+
+func (s *Server) licensedCalls() int { return licensedCalls(s.deps.License) }
 
 // importEnvelope is the room an import request has for its own fields around the document.
 const importEnvelope = 4096
