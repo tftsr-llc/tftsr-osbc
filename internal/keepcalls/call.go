@@ -41,6 +41,8 @@ type Call struct {
 	Vars    map[string]string `json:"variables"`
 	ReqURI  string            `json:"-"` // not in the listing
 	ToRoute string            `json:"-"`
+	// lost and doubt are what the media relay says at the start (state.Over, state.Doubt).
+	lost, doubt bool
 }
 
 // The states of a dialog (dlg_hash.h).
@@ -92,8 +94,11 @@ func (c *Call) check() error {
 	return nil
 }
 
-// weight is 1 for a call to 911 or with an emergency marker.
+// weight is 1 for a call to 911 or with an emergency marker, and -1 for one that comes back only to be ended.
 func (c *Call) weight() int {
+	if c.lost {
+		return -1
+	}
 	if c.Vars["emergency"] == "1" || c.Vars["urgent"] == "1" {
 		return 1
 	}

@@ -280,7 +280,7 @@ const (
 func callsMissing(now time.Time, last *cfgstore.Restart, st *sigstatus.Status) string {
 	if st != nil && st.Restored != nil && (last == nil || st.Restored.Time.After(last.At)) { // this service was started again since, or the other one was, or its start is known better by now
 		r := st.Restored
-		last = &cfgstore.Restart{At: r.Time, Report: keepcalls.Report{Kept: r.Calls, Lost: r.LeftOut, Problem: r.Problem}}
+		last = &cfgstore.Restart{At: r.Time, Report: keepcalls.Report{Kept: r.Calls, Lost: r.LeftOut, Problem: r.Problem, Unknown: r.Unknown}}
 	}
 	if last == nil || (last.Lost == 0 && last.Problem == "") || now.Sub(last.At) >= callsHoldMax {
 		return ""

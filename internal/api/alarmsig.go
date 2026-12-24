@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
+	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
 
@@ -286,7 +287,7 @@ func (t *sigTracker) conditions(now time.Time, st sigstatus.Status, err error, t
 	}
 	managed = append(managed, "signalling.calls.lost", "signalling.calls.uncopied")
 	if r := st.Restored; r != nil && r.Problem != "" && now.Sub(r.Time) < callsLostHold {
-		conds = append(conds, alarm.Condition{ID: "signalling.calls.lost", Detail: fmt.Sprintf("%d calls were left out and %d were kept at the start of %s: %s", r.LeftOut, r.Calls, r.Time.UTC().Format("15:04:05Z"), r.Problem)})
+		conds = append(conds, alarm.Condition{ID: "signalling.calls.lost", Detail: fmt.Sprintf("%s were left out and %d were kept at the start of %s: %s", keepcalls.Lost(r.LeftOut, r.Unknown), r.Calls, r.Time.UTC().Format("15:04:05Z"), r.Problem)})
 	}
 	if st.Calls != nil || !st.Kamailio.Active || t.copiedAt.IsZero() {
 		t.copiedAt = now

@@ -78,8 +78,10 @@ type Result struct {
 	LeftOut int `json:"left_out"`
 	// Ended is the number of calls that are not brought back, or were ended after it, because their media session is gone: they ended after the copy was made.
 	Ended int `json:"ended,omitempty"`
-	// Problem says why calls were lost that should not have been; empty when all went well.
+	// Problem says why calls were lost that should not have been; empty when all went well. Unknown says that there may have been more than LeftOut: what would tell
+	// is damaged.
 	Problem string `json:"problem,omitempty"`
+	Unknown bool   `json:"unknown,omitempty"`
 }
 
 // place is where the dialog module files a call: its entry and its number there.
@@ -102,9 +104,11 @@ type state struct {
 	Up    float64   `json:"up"`
 	Saved float64   `json:"saved"`
 	Ends  []float64 `json:"ends,omitempty"`
-	// Calls is where the calls are that were given to it. Look says that some of them may have ended, which the media relay knows in a few seconds.
+	// Calls is where the calls are that were given to it. Doubt is those of them that may have ended, which the media relay knows in a few seconds. Over is calls whose
+	// audio is gone with the relay: they are given to it to be ended with a BYE to both sides, and count as lost.
 	Calls []place `json:"calls,omitempty"`
-	Look  bool    `json:"look,omitempty"`
+	Doubt []place `json:"doubt,omitempty"`
+	Over  []place `json:"over,omitempty"`
 }
 
 // Store is the directory of the calls.
@@ -119,9 +123,16 @@ type Store struct {
 	Up func() time.Duration
 	// Sessions lists the Call-IDs the media relay of this host holds. True is a session that has ended and is about to go.
 	Sessions func(context.Context) (map[string]bool, error)
+	// RelayUp is how long the relay runs. One that was started after the calls were saved has lost their sessions, but for those it found in its database (on a pair).
+	RelayUp func(context.Context) (time.Duration, error)
+	// build makes the tables (Plan.build, but in a test).
+	build func(Plan, []*Call) map[string][]byte
 	// create makes a file with a content (os.WriteFile, but in a test).
 	create func(name string, b []byte, mode os.FileMode) error
 }
+
+// ErrRelayGone is the answer of Sessions when the media relay does not run: nothing has audio.
+var ErrRelayGone = errors.New("the media relay is not running")
 
 func (s *Store) up() float64 { return s.Up().Seconds() }
 
@@ -138,7 +149,7 @@ func (s *Store) Restore(ctx context.Context, p Plan, standby bool) (Result, erro
 		defer func() {
 			if x := recover(); x != nil {
 				r.LeftOut += len(calls)
-				calls, files, r.Problem = nil, p.build(nil), fmt.Sprintf("the calls could not be read (%v)", x)
+				calls, files, r.Unknown, r.Problem = nil, p.build(nil), true, fmt.Sprintf("the calls could not be read (%v)", x)
 			}
 		}()
 		if standby {
@@ -159,13 +170,29 @@ func (s *Store) Restore(ctx context.Context, p Plan, standby bool) (Result, erro
 			r.LeftOut += left
 			r.Problem = fmt.Sprintf("the shared memory of %d MB (security.limits.shared_memory_mb) has no room for all calls that were up", p.memory())
 		}
-		files = p.build(calls)
+		build := s.build
+		if build == nil {
+			build = Plan.build
+		}
+		files = build(p, calls)
 	}()
 	next.Digest = digest(files[fileDialogs], files[fileVars])
 	for _, c := range calls {
-		next.Calls = append(next.Calls, place{c.Entry, c.ID})
+		at := place{c.Entry, c.ID}
+		if c.lost {
+			next.Over = append(next.Over, at)
+			continue
+		}
+		next.Calls = append(next.Calls, at)
+		if c.doubt {
+			next.Doubt = append(next.Doubt, at)
+		}
 	}
-	r.Calls = len(calls)
+	if len(next.Over) > 0 {
+		r.LeftOut += len(next.Over)
+		r.Problem = strings.TrimPrefix(r.Problem+"; ", "; ") + LostAudio
+	}
+	r.Calls = len(next.Calls)
 	err := s.install(files, next, r.Problem != "", prev)
 	if err == nil {
 		return r, nil
@@ -181,8 +208,9 @@ func (s *Store) Restore(ctx context.Context, p Plan, standby bool) (Result, erro
 		return r, nil
 	}
 	r.LeftOut += r.Calls
+	next.Over, next.Doubt = nil, nil
 	r.Calls, r.From, r.Problem = 0, FromNothing, "the tables of the calls could not be written: "+plain(err)
-	next.Calls, next.Look, files = nil, false, p.build(nil)
+	next.Calls, files = nil, p.build(nil)
 	next.Digest = digest(files[fileDialogs], files[fileVars])
 	if s.install(files, next, false, prev) == nil {
 		return r, nil
@@ -312,6 +340,9 @@ func (s *Store) find(ctx context.Context, p Plan, prev state, r *Result, next *s
 		ours := derr == nil && verr == nil && prev.Digest == digest(dialogs, vars)
 		if prev.Script == s.Script {
 			next.Tries = prev.Tries + 1
+			if _, err := os.Lstat(filepath.Join(s.Dir, fileAsked)); err == nil { // it ran, and somebody ended it before it was confirmed: it has not failed
+				next.Tries = max(prev.Tries, 1)
+			}
 		}
 		if prev.Script == s.Script && (ours && prev.Held || next.Tries > tries && (!ours || len(prev.Calls) > 0)) {
 			next.Held = true
@@ -341,7 +372,7 @@ func (s *Store) find(ctx context.Context, p Plan, prev state, r *Result, next *s
 		calls, bad, cut, err := parseSaved(dialogs, vars)
 		switch {
 		case derr != nil || verr != nil || err != nil:
-			r.Problem = "what the signalling service wrote when it ended is damaged"
+			r.Problem, r.Unknown = "what the signalling service wrote when it ended is damaged", true
 		case age > MaxAge:
 			saved = true
 			if n := len(calls) + bad; n > 0 {
@@ -361,18 +392,16 @@ func (s *Store) find(ctx context.Context, p Plan, prev state, r *Result, next *s
 			r.LeftOut += bad
 			saved = bad == 0 && !cut
 			if !saved {
-				r.Problem = "what the signalling service wrote when it ended is not whole"
+				r.Problem, r.Unknown = "what the signalling service wrote when it ended is not whole", cut
 			}
 			if len(good) > 0 {
 				r.From = FromSave
 			}
 		}
 	}
-	if again {
-		good = s.stillHeld(ctx, p, good, r, next)
-	}
+	good = s.stillHeld(ctx, p, good, next.Saved, again, r)
 	if !saved {
-		good = s.fromCopy(ctx, p, good, r, next)
+		good = s.fromCopy(ctx, p, good, r)
 	}
 	good = unique(good)
 	for _, c := range good {
@@ -391,24 +420,58 @@ func (s *Store) state() state {
 	return m
 }
 
-// stillHeld leaves out the calls with audio whose media session is gone. It is asked when a start that nobody confirmed is made again: the service may have been
-// up for a moment, and a call may have ended in it.
-func (s *Store) stillHeld(ctx context.Context, p Plan, calls []*Call, r *Result, next *state) []*Call {
-	if p.Relay == "" || s.Sessions == nil {
+// LostAudio is the Problem of calls that are ended because the relay has lost them.
+const LostAudio = "the media relay was started again or does not run, so the audio of these calls is gone: they are ended, with a BYE to both sides"
+
+// stillHeld looks what the relay says of saved calls with audio. Those that a new relay does not hold are marked: they come back only to be ended. When the start before
+// was not confirmed, the service may have been up for a moment and a call may have ended in it: one without a session is left out. Otherwise nothing else is concluded from the
+// answer, and a relay that gives none changes nothing.
+func (s *Store) stillHeld(ctx context.Context, p Plan, calls []*Call, saved float64, again bool, r *Result) []*Call {
+	if p.Relay == "" || s.Sessions == nil || !slices.ContainsFunc(calls, (*Call).audio) {
 		return calls
 	}
-	held, err := s.Sessions(ctx)
+	held, renewed, err := s.media(ctx, saved, nil)
 	if err != nil {
 		return calls
 	}
 	return slices.DeleteFunc(calls, func(c *Call) bool {
-		gone := c.audio() && s.over(held, c)
-		if gone {
-			r.Ended++
+		_, there := held[c.CallID]
+		c.lost = renewed && c.audio() && !there
+		if !again || c.lost || !c.audio() {
+			return false
 		}
-		next.Look = next.Look || !gone
-		return gone
+		c.doubt = held[c.CallID]
+		if s.over(held, c) {
+			r.Ended++
+			return true
+		}
+		return false
 	})
+}
+
+// media is the sessions the relay holds, and whether it has forgotten those of the time at: it was started since, or does not run, or holds none of the calls with audio
+// it is asked for. A relay with a database (on a pair) has read it before it gives its first answer.
+func (s *Store) media(ctx context.Context, at float64, of []*Call) (held map[string]bool, renewed bool, err error) {
+	held, err = s.Sessions(ctx)
+	if errors.Is(err, ErrRelayGone) {
+		return nil, true, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if s.RelayUp != nil {
+		if up, err := s.RelayUp(ctx); err == nil && up.Seconds() < s.up()-at {
+			return held, true, nil
+		}
+	}
+	asked, there := false, false
+	for _, c := range of {
+		if c.audio() {
+			_, is := held[c.CallID]
+			asked, there = true, there || is
+		}
+	}
+	return held, asked && !there, nil
 }
 
 // audio says that the media relay has a session for the call.
@@ -423,11 +486,11 @@ func (s *Store) over(held map[string]bool, c *Call) bool {
 
 // fromCopy adds the calls of the copy that are not in what was saved, when the media relay still holds their session: a call that ended after the copy was
 // made has none any more.
-func (s *Store) fromCopy(ctx context.Context, p Plan, have []*Call, r *Result, next *state) []*Call {
+func (s *Store) fromCopy(ctx context.Context, p Plan, have []*Call, r *Result) []*Call {
 	b, age, err := s.read(fileCopy, s.Now())
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
-			r.Problem = "the copy of the calls cannot be read: " + plain(err)
+			r.Problem, r.Unknown = "the copy of the calls cannot be read: "+plain(err), true
 		}
 		return have
 	}
@@ -457,25 +520,27 @@ func (s *Store) fromCopy(ctx context.Context, p Plan, have []*Call, r *Result, n
 	if p.Relay == "" || s.Sessions == nil {
 		return lose("the media relay is on another host, so it is not known which calls are still up")
 	}
-	held, err := s.Sessions(ctx)
+	held, renewed, err := s.media(ctx, s.up()-age.Seconds(), listed)
 	if err != nil {
 		return lose("the media relay did not say which calls are still up")
 	}
 	r.LeftOut += bad
 	n := 0
 	for _, c := range listed {
+		_, there := held[c.CallID]
+		c.lost = renewed && c.audio() && !there
 		switch {
-		case s.over(held, c):
+		case !c.lost && s.over(held, c):
 			r.Ended++
 		case c.check() != nil:
 			r.LeftOut++
 		default:
+			c.doubt = held[c.CallID]
 			have = append(have, c)
 			n++
 		}
 	}
 	if n > 0 {
-		next.Look = true
 		if r.From == FromSave {
 			r.From = FromBoth
 		} else {
@@ -577,12 +642,12 @@ func (s *Store) Missing(start string, dump func(path string) error) (int, error)
 	return n, nil
 }
 
-// Look ends the calls of that start whose media session is gone by now. After a kill a call may come back that ended in the last seconds before it: the relay goes on
-// listing its session for some seconds. It waits until those are over.
-func (s *Store) Look(ctx context.Context, start string, dump func(path string) error, end func(entry int, id int64) error, sleep func(time.Duration)) (ended int, err error) {
+// Look ends the calls in doubt of that start whose media session is gone by now. After a kill a call may come back that ended in the last seconds before it: the relay goes on
+// listing its session for some seconds. It waits until those are over. Those that are gone because the relay was started again are counted as lost.
+func (s *Store) Look(ctx context.Context, start string, dump func(path string) error, end func(entry int, id int64) error, sleep func(time.Duration)) (ended, lost int, err error) {
 	m := s.state()
-	if m.Start != start || !m.Look || s.Sessions == nil {
-		return 0, nil
+	if m.Start != start || len(m.Doubt) == 0 || s.Sessions == nil {
+		return 0, 0, nil
 	}
 	if d := deletedFor - since(s.up(), m.Up); d > 0 {
 		sleep(d)
@@ -590,22 +655,46 @@ func (s *Store) Look(ctx context.Context, start string, dump func(path string) e
 	calls, err := s.list(dump, "drain")
 	_ = os.Remove(filepath.Join(s.Dir, "drain"))
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	held, err := s.Sessions(ctx) // after the listing: a call that is not in it is not looked for
+	held, renewed, err := s.media(ctx, m.Up, nil) // after the listing: a call that is not in it is not looked for
 	if err != nil {
-		return 0, err
-	}
-	given := map[place]bool{}
-	for _, at := range m.Calls {
-		given[at] = true
+		return 0, 0, err
 	}
 	for _, c := range calls {
-		if given[place{c.Entry, c.ID}] && c.up() && c.audio() && s.over(held, c) && end(c.Entry, c.ID) == nil {
-			ended++
+		if slices.Contains(m.Doubt, place{c.Entry, c.ID}) && c.up() && c.audio() && s.over(held, c) && end(c.Entry, c.ID) == nil {
+			if _, there := held[c.CallID]; renewed && !there {
+				lost++
+			} else {
+				ended++
+			}
 		}
 	}
-	return ended, nil
+	return ended, lost, nil
+}
+
+// EndLost ends the calls of that start whose audio is gone, with a BYE to both sides, once the start is confirmed. It is done once.
+func (s *Store) EndLost(start string, end func(entry int, id int64) error) error {
+	m := s.state()
+	if m.Start != start || !m.Confirmed || len(m.Over) == 0 {
+		return nil
+	}
+	var errs []error
+	for _, at := range m.Over {
+		if err := end(at.Entry, at.ID); err != nil && len(errs) < 3 {
+			errs = append(errs, err)
+		}
+	}
+	defer s.lock()()
+	if m = s.state(); m.Start != start { // there has been another start meanwhile
+		return errors.Join(errs...)
+	}
+	m.Over = nil
+	b, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	return errors.Join(append(errs, s.put(fileState, b))...)
 }
 
 // Asked notes that the end that follows was asked for.

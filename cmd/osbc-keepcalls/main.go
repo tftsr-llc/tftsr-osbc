@@ -43,6 +43,11 @@ const (
 	copyShare = 20
 	// confirmWait is how long confirm waits for the service: loading 6000 calls takes some seconds.
 	confirmWait = 30 * time.Second
+	// relayWait is how long a start waits for the media relay, retryWait for one that has just ended by itself (systemd starts it again after 3 s), and relayAnswer how long for
+	// each of its two answers at most: in all less than 20 s.
+	relayWait   = 14 * time.Second
+	retryWait   = 6 * time.Second
+	relayAnswer = 2 * time.Second
 	// roleAge is how old the published role of the node may be.
 	roleAge = 30 * time.Second
 )
@@ -113,7 +118,7 @@ func (o options) restore(ctx context.Context, st *keepcalls.Store) error {
 	if err != nil {
 		return err // a script of another release, which reads none of the tables
 	}
-	defer sessions(st, plan)()
+	defer sessions(st, plan, waitForRelay(ctx, plan))()
 	r, err := st.Restore(ctx, plan, plan.Pair && o.role() == "standby")
 	if err != nil {
 		_, _ = fmt.Fprintln(o.stderr, "osbc-keepcalls: the tables could not be written, not even empty ones:", err)
@@ -122,18 +127,79 @@ func (o options) restore(ctx context.Context, st *keepcalls.Store) error {
 		_, _ = fmt.Fprintf(o.stdout, "%d calls brought back (from: %s), %d left out, %d ended meanwhile\n", r.Calls, r.From, r.LeftOut, r.Ended)
 	}
 	if r.Problem != "" {
-		_, _ = fmt.Fprintln(o.stderr, "calls were lost:", r.Problem)
+		_, _ = fmt.Fprintf(o.stderr, "%s were lost: %s\n", keepcalls.Lost(r.LeftOut, r.Unknown), r.Problem)
 	}
 	return keepcalls.WriteJSON(o.result, r)
 }
 
+// relayUnit runs systemctl for what it says of the unit of the media relay (another program in a test).
+var relayUnit = func(ctx context.Context) (string, error) {
+	out, err := exec.CommandContext(ctx, "/usr/bin/systemctl", "show", "rtpengine.service", "-p", "LoadState,ActiveState,SubState,Job").Output() //nolint:gosec // a fixed program and arguments
+	return string(out), err
+}
+
+// What systemd says of the media relay of this host.
+type relayIs int
+
+const (
+	relayRuns   relayIs = iota // or systemd does not say
+	relayComes                 // it is starting, or stopping for another start
+	relayFailed                // systemd tries again in some seconds
+	relayGone
+)
+
+func relayState(ctx context.Context) relayIs {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	out, err := relayUnit(ctx)
+	if err != nil {
+		return relayRuns
+	}
+	v := map[string]string{}
+	for l := range strings.Lines(out) {
+		k, x, _ := strings.Cut(strings.TrimSpace(l), "=")
+		v[k] = x
+	}
+	switch s := v["ActiveState"]; {
+	case v["LoadState"] != "loaded":
+		return relayRuns
+	case s == "activating" && strings.HasPrefix(v["SubState"], "auto-restart"):
+		return relayFailed
+	case v["Job"] != "" && v["Job"] != "0", s == "deactivating", s == "activating":
+		return relayComes
+	case s == "active", s == "reloading":
+		return relayRuns
+	}
+	return relayGone
+}
+
+// waitForRelay waits until the media relay of this host has started, when it is about to (a boot, a new configuration of the relay), and says whether it does not run after all.
+// The signalling service starts in any case: without it nobody reaches 911. That is why its unit is not ordered after the one of the relay, whose start can wait for others.
+func waitForRelay(ctx context.Context, p keepcalls.Plan) (gone bool) {
+	if p.Relay == "" {
+		return false
+	}
+	for start := time.Now(); ; time.Sleep(200 * time.Millisecond) {
+		is, waited := relayState(ctx), time.Since(start)
+		switch {
+		case is == relayRuns:
+			return false
+		case is == relayGone, waited > relayWait, is == relayFailed && waited > retryWait, ctx.Err() != nil:
+			return true
+		}
+	}
+}
+
 // sessions gives the store the media relay of this host to ask, if there is one.
-func sessions(st *keepcalls.Store, p keepcalls.Plan) (done func()) {
+func sessions(st *keepcalls.Store, p keepcalls.Plan, gone bool) (done func()) {
 	if p.Relay == "" {
 		return func() {}
 	}
-	c := &relay.Client{Addr: p.Relay, TCP: true}
-	st.Sessions = c.Sessions
+	c := &relay.Client{Addr: p.Relay, TCP: true, Timeout: relayAnswer}
+	st.Sessions, st.RelayUp = c.Sessions, c.Uptime
+	if gone {
+		st.Sessions = func(context.Context) (map[string]bool, error) { return nil, keepcalls.ErrRelayGone }
+	}
 	return func() { _ = c.Close() }
 }
 
@@ -180,12 +246,18 @@ func (o options) confirm(ctx context.Context, st *keepcalls.Store, rpc binrpc.RP
 			r.Problem = fmt.Sprintf("the signalling service came up without all it needs for %d calls: its shared memory is too small (security.limits.shared_memory_mb)", missing)
 		})
 	}
+	err = errors.Join(err, st.EndLost(start, keepcalls.End(rpc)))
 	if b, rerr := os.ReadFile(o.script); rerr == nil {
 		if plan, perr := keepcalls.ReadPlan(string(b)); perr == nil {
-			defer sessions(st, plan)()
-			ended, lerr := st.Look(ctx, start, keepcalls.Dump(rpc), keepcalls.End(rpc), time.Sleep)
-			if ended > 0 {
-				o.correct(func(r *keepcalls.Result) { r.Calls, r.Ended = max(r.Calls-ended, 0), r.Ended+ended })
+			defer sessions(st, plan, plan.Relay != "" && relayState(ctx) == relayGone)()
+			ended, lost, lerr := st.Look(ctx, start, keepcalls.Dump(rpc), keepcalls.End(rpc), time.Sleep)
+			if ended+lost > 0 {
+				o.correct(func(r *keepcalls.Result) {
+					r.Calls, r.Ended, r.LeftOut = max(r.Calls-ended-lost, 0), r.Ended+ended, r.LeftOut+lost
+					if lost > 0 {
+						r.Problem = keepcalls.LostAudio
+					}
+				})
 			}
 			merr = errors.Join(merr, lerr)
 		}
@@ -244,7 +316,7 @@ func (o options) watch(ctx context.Context, st *keepcalls.Store, rpc binrpc.RPC)
 		}
 		if err == nil {
 			// it answers, so it is up: for a start whose own confirmation gave up too early
-			err = st.Confirm(up)
+			err = errors.Join(st.Confirm(up), st.EndLost(up, keepcalls.End(rpc)))
 		}
 		// the service may be down or starting: said once
 		now := ""
@@ -272,8 +344,8 @@ func (o options) watch(ctx context.Context, st *keepcalls.Store, rpc binrpc.RPC)
 }
 
 func (o options) drain(ctx context.Context, st *keepcalls.Store, rpc binrpc.RPC) error {
-	// Whatever ends a service that answers at this point is a request; one that has ended by itself does not answer any more.
-	if _, err := rpc("dlg.stats_active"); err == nil {
+	// Whatever ends a service that answers at this point is a request; one that has ended by itself does not answer any more. When only its main process was killed, the others may.
+	if _, err := rpc("dlg.stats_active"); err == nil && !mainEnded() {
 		if err := st.Asked(); err != nil {
 			_, _ = fmt.Fprintln(o.stderr, "osbc-keepcalls:", err)
 		}

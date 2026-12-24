@@ -79,6 +79,24 @@ func (c *Client) Sessions(ctx context.Context) (map[string]bool, error) {
 	return out, nil
 }
 
+// Uptime is how long the relay has been running, in whole seconds.
+func (c *Client) Uptime(ctx context.Context) (time.Duration, error) {
+	ans, err := c.Do(ctx, map[string]any{"command": "statistics"})
+	if err != nil {
+		return 0, err
+	}
+	stats, _ := ans["statistics"].(map[string]any)
+	total, _ := stats["totalstatistics"].(map[string]any)
+	if s, ok := total["uptime"].(string); ok {
+		if n, err := strconv.ParseInt(s, 10, 64); err == nil && n >= 0 {
+			return time.Duration(n) * time.Second, nil
+		}
+	} else if n, ok := number(total["uptime"]); ok && n >= 0 {
+		return time.Duration(n) * time.Second, nil
+	}
+	return 0, errors.New("relay: the relay does not say how long it runs")
+}
+
 // parseSessions reads lines of "ID: <call id> | del:n | ...". False is a table of another form.
 func parseSessions(text string, out map[string]bool) bool {
 	lines := 0

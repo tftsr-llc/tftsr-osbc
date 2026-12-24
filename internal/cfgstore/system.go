@@ -57,10 +57,13 @@ var reloadCommand = []string{"/usr/bin/systemctl", "reload", "kamailio"}
 // are lost: calls in progress lose their audio (a Kamailio restart alone leaves the audio running).
 var restartMediaCommand = []string{"/usr/bin/systemctl", "restart", "rtpengine"}
 
-// restartBothCommand restarts the two together. The unit of the signalling service is ordered after the relay's (osbc-hardening.conf), so systemd stops the signalling
-// service first, which waits for the calls that are being set up while the relay still works, then restarts the relay, and starts the signalling service whatever
-// became of the relay, also when the helper has ended by then. The signalling service must be the first one named: systemctl asks for one after the other.
-var restartBothCommand = []string{"/usr/bin/systemctl", "restart", "kamailio", "rtpengine"}
+// restartBothCommand restarts the two together (packaging/sbc/osbc-relay-restart.service): the signalling service stops first, waiting for the calls that are being set up
+// while the relay still works, then the relay restarts, and the signalling service starts whatever becomes of the relay, also when the helper has ended by then.
+// startedBothCommand waits for the two starts and fails when one of them does.
+var (
+	restartBothCommand = []string{"/usr/bin/systemctl", "start", "osbc-relay-restart.service"}
+	startedBothCommand = []string{"/usr/bin/systemctl", "start", "kamailio", "rtpengine"}
+)
 
 // enableCommand makes a unit start at boot (the applier does it for the signalling service and, with a local relay, the media relay: the image enables neither,
 // so a node that restarted would have no signalling and no media until some later apply restarted them).
@@ -207,10 +210,12 @@ func NewSystemApplier(root string) *SystemApplier {
 		Restart:      func(ctx context.Context) error { return run(ctx, restartCommand) },
 		Reload:       func(ctx context.Context) error { return run(ctx, reloadCommand) },
 		RestartMedia: func(ctx context.Context) error { return run(ctx, restartMediaCommand) },
-		RestartBoth:  func(ctx context.Context) error { return run(ctx, restartBothCommand) },
-		Enable:       func(ctx context.Context, unit string) error { return run(ctx, enableCommand(unit)) },
-		Disable:      func(ctx context.Context, unit string) error { return run(ctx, disableCommand(unit)) },
-		MediaDown:    func(ctx context.Context) bool { return run(ctx, mediaActiveCommand) != nil },
+		RestartBoth: func(ctx context.Context) error {
+			return errors.Join(run(ctx, restartBothCommand), run(ctx, startedBothCommand))
+		},
+		Enable:    func(ctx context.Context, unit string) error { return run(ctx, enableCommand(unit)) },
+		Disable:   func(ctx context.Context, unit string) error { return run(ctx, disableCommand(unit)) },
+		MediaDown: func(ctx context.Context) bool { return run(ctx, mediaActiveCommand) != nil },
 
 		FirewallHostCheck: hostHasLinks,
 		FirewallLoad:      func(ctx context.Context) error { return run(ctx, firewallLoadCommand) },

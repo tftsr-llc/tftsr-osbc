@@ -354,6 +354,54 @@ func TestAYoungCallThatHasEndedDoesNotStay(t *testing.T) {
 	wait(t, 45*time.Second, "the call ends", func() bool { return s.upCalls() == 0 && s.callSlots() == 0 })
 }
 
+// The relay was started again while the service was down: nobody hears anything any more, and both sides are told. A relay that only does not answer is no reason to end a call.
+func TestCallsWhoseAudioIsGoneAreEnded(t *testing.T) {
+	for _, how := range []string{"TERM", "KILL"} {
+		for _, relay := range []string{"restarted", "silent"} {
+			t.Run(how+"/"+relay, func(t *testing.T) {
+				if how == "KILL" && relay == "silent" {
+					t.Skip("without an answer the copy is not used, and nobody can be told")
+				}
+				s := startShippedSBC(t, nil)
+				result := s.probeAsyncFor(3*time.Minute, "keep-lost")
+				s.waitFor("established", 30*time.Second)
+				s.keepcalls("confirm")
+				s.watchCalls()
+				_, _ = s.exec("touch", "/run/osbc-calls/asked")
+				if down := s.probe("end-kamailio:" + how); strings.HasPrefix(down, "FAIL") {
+					t.Fatal(down)
+				}
+				ctlPipes.Delete(s.name)
+				s.keepcalls("ended")
+				if relay == "restarted" {
+					s.stopRTPEngine()
+					s.startRTPEngine()
+				} else {
+					s.signalRTPEngine("STOP")
+				}
+				s.launchKamailio()
+				if up := s.probe("await-sbc"); strings.HasPrefix(up, "FAIL") {
+					t.Fatal(up)
+				}
+				s.keepcalls("confirm")
+				if relay == "silent" {
+					s.signalRTPEngine("CONT")
+				}
+				s.signal("continue")
+				got, r := result(), s.restored()
+				want, up, lost := "told+told told+told", 0, 2
+				if relay == "silent" {
+					want, up, lost = "not+not not+not", 2, 0
+				}
+				if got != want || r.Calls != up || r.LeftOut != lost || (r.Problem != "") != (lost > 0) {
+					t.Errorf("%s; %+v", got, r)
+				}
+				wait(t, 10*time.Second, "the calls end, or stay", func() bool { return s.upCalls() == up && s.callSlots() == up })
+			})
+		}
+	}
+}
+
 // The service crashes again and again, each time after it was up: the calls are given to it three times, then it starts without them, and says so.
 func TestACrashLoopEndsTheCallsAndNotTheService(t *testing.T) {
 	s := startShippedSBC(t, nil)

@@ -124,6 +124,30 @@ func (e *env) keepScenario(name string) (string, bool) {
 			return "FAIL no-continue-signal", true
 		}
 		return e.callerAsks(keepCall{c, rr}, "BYE", 20, ""), true
+	case "keep-lost": // two calls; what each side is told after the restart
+		for _, id := range []string{"klosta", "klostb"} {
+			if _, _, ok := e.establish(id); !ok {
+				return "FAIL " + e.estFail, true
+			}
+		}
+		signal("established")
+		if !waitFor("continue", 90*time.Second) {
+			return "FAIL no-continue-signal", true
+		}
+		told := map[bool]string{true: "told", false: "not"}
+		var out []string
+		for _, id := range []string{"klosta", "klostb"} {
+			var sides []string
+			for _, side := range []*peer{e.caller, e.trunk} {
+				bye := side.recvMatching(2*time.Second, forCall(id, isRequest("BYE")))
+				if bye != "" {
+					side.send(sbcPort, fixLength(strings.ReplaceAll(reply(bye, "200 OK", "", false), "TRUNKIP", e.ip)))
+				}
+				sides = append(sides, told[bye != ""])
+			}
+			out = append(out, strings.Join(sides, "+"))
+		}
+		return strings.Join(out, " "), true
 	case "keep-cap":
 		return e.keepCap(), true
 	}

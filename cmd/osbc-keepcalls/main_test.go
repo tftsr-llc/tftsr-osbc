@@ -6,12 +6,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/imagesteps"
@@ -140,6 +142,78 @@ func TestTheUnitsKeepTheCalls(t *testing.T) {
 	for _, want := range []string{"./cmd/osbc-keepcalls", "/usr/sbin/osbc-keepcalls", "osbc-keepcalls.service"} {
 		if !strings.Contains(image, want) {
 			t.Errorf("the image lacks %s", want)
+		}
+	}
+}
+
+// The signalling service waits for a relay that is on its way, and never long: nobody reaches 911 meanwhile.
+func TestTheWaitForTheRelayHasAnEnd(t *testing.T) {
+	was := relayUnit
+	t.Cleanup(func() { relayUnit = was })
+	const loaded = "LoadState=loaded\n"
+	up, starting := loaded+"ActiveState=active\nSubState=running\n", loaded+"ActiveState=activating\nSubState=start\nJob=7\n"
+	again := loaded + "ActiveState=activating\nSubState=auto-restart\n"
+	for name, c := range map[string]struct {
+		says []string // one a second; the last one stays
+		fail bool
+		wait time.Duration // at most
+		gone bool
+	}{
+		"it runs":                       {[]string{up}, false, 0, false},
+		"its restart has not begun yet": {[]string{up + "Job=7\n", starting, up}, false, 2 * time.Second, false},
+		"it starts":                     {[]string{starting, starting, starting, up}, false, 3 * time.Second, false},
+		"it hangs at its start":         {[]string{starting}, false, 15 * time.Second, true},
+		"it hangs at its stop":          {[]string{loaded + "ActiveState=deactivating\nSubState=stop-sigterm\nJob=7\n"}, false, 15 * time.Second, true},
+		"it has failed":                 {[]string{loaded + "ActiveState=failed\nSubState=failed\n"}, false, 0, true},
+		"nobody starts it":              {[]string{loaded + "ActiveState=inactive\nSubState=dead\n"}, false, 0, true},
+		"it fails again and again":      {[]string{again, again, again, starting, again}, false, 7 * time.Second, true},
+		"it crashed and is back":        {[]string{again, again, again, starting, up}, false, 4 * time.Second, false},
+		"systemd does not know it":      {[]string{"LoadState=not-found\nActiveState=inactive\n"}, false, 0, false},
+		"systemd does not answer":       {[]string{""}, true, 0, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				relayUnit = func(context.Context) (string, error) {
+					if c.fail {
+						return "", os.ErrPermission
+					}
+					return c.says[min(int(time.Since(start)/time.Second), len(c.says)-1)], nil
+				}
+				gone := waitForRelay(t.Context(), keepcalls.Plan{Relay: "127.0.0.1:2223"})
+				if took := time.Since(start); gone != c.gone || took > c.wait+400*time.Millisecond || c.wait > 0 && took < c.wait-time.Second {
+					t.Errorf("gone %v after %v", gone, took)
+				}
+				// a relay on another host is not this one's
+				if start := time.Now(); waitForRelay(t.Context(), keepcalls.Plan{}) || time.Since(start) != 0 {
+					t.Error("it waited for a relay that is not here")
+				}
+			})
+		})
+	}
+	if all := relayWait + 3*relayAnswer; all > 20*time.Second {
+		t.Errorf("a start may wait %v for the relay", all)
+	}
+}
+
+// Processes of the service may still answer when its main one was killed: that is no end somebody asked for.
+func TestAKilledServiceWasNotAskedToEnd(t *testing.T) {
+	gone := exec.CommandContext(context.Background(), "true")
+	if err := gone.Run(); err != nil {
+		t.Fatal(err)
+	}
+	for pid, want := range map[int]bool{gone.Process.Pid: false, os.Getpid(): true} {
+		t.Setenv("MAINPID", strconv.Itoa(pid))
+		st := &keepcalls.Store{Dir: t.TempDir(), Now: time.Now, Up: uptime}
+		o := options{stdout: io.Discard, stderr: io.Discard, haStatus: filepath.Join(t.TempDir(), "none")}
+		_ = o.drain(t.Context(), st, func(method string, _ ...any) ([]any, error) {
+			if method == "dlg.stats_active" {
+				return nil, nil
+			}
+			return nil, os.ErrInvalid
+		})
+		if _, err := os.Stat(filepath.Join(st.Dir, "asked")); (err == nil) != want {
+			t.Errorf("asked: %v, want %v", err == nil, want)
 		}
 	}
 }

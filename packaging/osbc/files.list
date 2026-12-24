@@ -83,6 +83,7 @@
 0644 packaging/sbc/osbc-dialog.service /usr/lib/systemd/system/osbc-dialog.service
 0644 packaging/sbc/osbc-cdr.service /usr/lib/systemd/system/osbc-cdr.service
 0644 packaging/sbc/osbc-trace.service /usr/lib/systemd/system/osbc-trace.service
+0644 packaging/sbc/osbc-relay-restart.service /usr/lib/systemd/system/osbc-relay-restart.service
 0644 packaging/sbc/osbc-siprec-setup.service /usr/lib/systemd/system/osbc-siprec-setup.service
 0644 packaging/sbc/osbc-snmp.service /usr/lib/systemd/system/osbc-snmp.service
 0644 packaging/sbc/osbc-snmp-setup.service /usr/lib/systemd/system/osbc-snmp-setup.service

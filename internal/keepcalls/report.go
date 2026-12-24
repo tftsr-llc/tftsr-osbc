@@ -20,15 +20,16 @@ type Report struct {
 	CutUrgent int `json:"cut_urgent"`
 	// WaitedSeconds is how long the restart waited for the calls that were being set up.
 	WaitedSeconds float64 `json:"waited_seconds"`
-	// Problem says why calls were lost.
+	// Problem says why calls were lost. Unknown says that there may have been more of them than Lost.
 	Problem string `json:"problem,omitempty"`
+	Unknown bool   `json:"unknown,omitempty"`
 }
 
 // Lines says it for a person.
 func (r Report) Lines() []string {
 	out := []string{fmt.Sprintf("the signalling service was restarted: %d calls that were up go on", r.Kept)}
 	if r.Lost > 0 || r.Problem != "" {
-		l := fmt.Sprintf("%d calls that were up could not be kept", r.Lost)
+		l := Lost(r.Lost, r.Unknown) + " could not be kept"
 		if r.Problem != "" {
 			l += ": " + r.Problem
 		}
@@ -38,6 +39,17 @@ func (r Report) Lines() []string {
 		out = append(out, fmt.Sprintf("%d calls that were being set up were cut, %d of them emergency calls (after a wait of %.0f s)", r.Cut, r.CutUrgent, r.WaitedSeconds))
 	}
 	return out
+}
+
+// Lost is the number of calls that were lost, for a person.
+func Lost(n int, unknown bool) string {
+	switch {
+	case unknown && n == 0:
+		return "an unknown number of calls that were up"
+	case unknown:
+		return fmt.Sprintf("at least %d calls that were up (how many there were is not known)", n)
+	}
+	return fmt.Sprintf("%d calls that were up", n)
 }
 
 // ReadReport reads what the unit's own commands wrote about the restart that began at since: the wait before the stop, and what was brought back before the start. It is nil when
@@ -59,7 +71,7 @@ func report(d Drained, drained bool, res Result, restored bool) *Report {
 		r.Cut, r.CutUrgent, r.WaitedSeconds = d.Cut, d.CutUrgent, d.WaitedSeconds
 	}
 	if restored {
-		r.Kept, r.Lost, r.Problem = res.Calls, res.LeftOut, Clean(res.Problem)
+		r.Kept, r.Lost, r.Problem, r.Unknown = res.Calls, res.LeftOut, Clean(res.Problem), res.Unknown
 	}
 	return &r
 }

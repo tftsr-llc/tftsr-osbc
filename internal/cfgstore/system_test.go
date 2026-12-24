@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -270,15 +271,31 @@ func TestAChangeOfTheRelayRestartsTheTwoTogether(t *testing.T) {
 
 // systemd stops in the reverse of the order in which it starts, and systemctl asks for the units one after the other.
 func TestTheSignallingServiceStopsBeforeTheRelay(t *testing.T) {
-	if got := strings.Join(restartBothCommand, " "); got != "/usr/bin/systemctl restart kamailio rtpengine" {
+	if got := strings.Join(restartBothCommand, " "); got != "/usr/bin/systemctl start osbc-relay-restart.service" {
 		t.Errorf("%s", got)
 	}
-	b, err := os.ReadFile("../../packaging/sbc/osbc-hardening.conf")
-	if err != nil {
-		t.Fatal(err)
+	unit := func(name string) string {
+		b, err := os.ReadFile("../../packaging/sbc/" + name) //nolint:gosec // a path of this repository
+		if err != nil {
+			t.Fatal(err)
+		}
+		return regexp.MustCompile(`(?m)^#.*\n`).ReplaceAllString(string(b), "")
 	}
-	if unit, _, _ := strings.Cut(string(b), "\n[Service]\n"); !strings.Contains(unit, "\n[Unit]\n") || !strings.Contains(unit, "\nAfter=rtpengine.service\n") {
-		t.Error("kamailio.service is not ordered after the relay's unit")
+	if !strings.Contains(unit("osbc-relay-restart.service"), `
+ExecStart=-/usr/bin/systemctl stop kamailio.service
+ExecStart=-/usr/bin/systemctl restart --no-block rtpengine.service
+ExecStopPost=/usr/bin/systemctl start --no-block kamailio.service
+`) {
+		t.Error("the unit does not stop the signalling service first, or does not start it in any case")
+	}
+	// the time of a relay that hangs is not time without signalling: 911 needs no relay to be answered
+	for _, f := range []string{"osbc-hardening.conf", "osbc-boot-kamailio.conf"} {
+		if strings.Contains(unit(f), "rtpengine") {
+			t.Errorf("%s ties the signalling service to the unit of the relay", f)
+		}
+	}
+	if stop, own := unitSeconds(t, "../../packaging/sbc/osbc-relay-restart.service", "TimeoutStartSec"), unitSeconds(t, "../../packaging/sbc/osbc-hardening.conf", "TimeoutStopSec"); stop <= own {
+		t.Errorf("the unit gives the signalling service %s to stop, which may need %s", stop, own)
 	}
 }
 
