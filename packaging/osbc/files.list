@@ -25,12 +25,14 @@
 0755 bin/osbc-cdr /usr/sbin/osbc-cdr
 0755 bin/osbc-trace /usr/sbin/osbc-trace
 0755 bin/osbc-support /usr/sbin/osbc-support
+0755 bin/osbc-snmp /usr/sbin/osbc-snmp
 
 # the scripts the setup units run, and the one the package itself runs at the end of every installation, upgrade and downgrade
 0755 packaging/sbc/osbc-lost-setup /usr/sbin/osbc-lost-setup
 0755 packaging/sbc/osbc-i3log-setup /usr/sbin/osbc-i3log-setup
 0755 packaging/sbc/osbc-msrp-setup /usr/sbin/osbc-msrp-setup
 0755 packaging/sbc/osbc-siprec-setup /usr/sbin/osbc-siprec-setup
+0755 packaging/sbc/osbc-snmp-setup /usr/sbin/osbc-snmp-setup
 0755 packaging/osbc/osbc-settle /usr/libexec/osbc-settle
 0644 packaging/osbc/units-enabled /usr/share/osbc/units-enabled
 
@@ -85,6 +87,8 @@
 0644 packaging/sbc/osbc-support-clean.service /usr/lib/systemd/system/osbc-support-clean.service
 0644 packaging/sbc/osbc-support-clean.timer /usr/lib/systemd/system/osbc-support-clean.timer
 0644 packaging/sbc/osbc-siprec-setup.service /usr/lib/systemd/system/osbc-siprec-setup.service
+0644 packaging/sbc/osbc-snmp.service /usr/lib/systemd/system/osbc-snmp.service
+0644 packaging/sbc/osbc-snmp-setup.service /usr/lib/systemd/system/osbc-snmp-setup.service
 
 # the drop-ins of the units of other packages: what confines them, and their boot order
 0644 packaging/sbc/osbc-hardening.conf /usr/lib/systemd/system/kamailio.service.d/osbc-hardening.conf
@@ -107,6 +111,10 @@
 0644 packaging/sbc/osbc-msrp-guard.nft /usr/share/osbc/osbc-msrp-guard.nft
 0644 packaging/sbc/osbc-siprec-guard.nft /usr/share/osbc/osbc-siprec-guard.nft
 0644 packaging/sbc/chrony.conf /usr/share/osbc/chrony.conf
+
+# the MIB modules, for the monitoring system of the customer (a test keeps them the same as what the SBC sends)
+0644 docs/OSBC-ALARM-MIB.txt /usr/share/osbc/mibs/OSBC-ALARM-MIB.txt
+0644 docs/OSBC-STATUS-MIB.txt /usr/share/osbc/mibs/OSBC-STATUS-MIB.txt
 
 # the license texts of what the SBC ships (the package kamailio installs none, and the Duktape engine in its JavaScript module needs its notice to accompany copies)
 0644 packaging/licenses/README.md /usr/share/licenses/osbc/README.md

@@ -32,7 +32,7 @@ func routeOf(script, name string) string {
 
 func TestAnEmergencyNumberNoRuleOrRouteTakesGoesToEveryTrunk(t *testing.T) {
 	d := dispatchOf(t, base()) // no route starts 911
-	i := strings.Index(d, "# routing rule emergency-net-911")
+	i := strings.Index(d, "# routing rule emergency-net-911\n")
 	if i < 0 {
 		t.Fatalf("no catch-all rule for 911:\n%s", d)
 	}

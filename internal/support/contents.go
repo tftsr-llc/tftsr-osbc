@@ -26,7 +26,7 @@ func Contents() []Part {
 		{"alarms", "Alarms", "The active alarms and those that are over", true, 8 * mb},
 		{"status", "State", "Maintenance, high availability with what this node knows of the other one, trunks and calls in progress, revocation lists, call record writer", true, 8 * mb},
 		{"license", "License", "Its state, limits and dates (not the license file)", false, 1 * mb},
-		{"features", "Recording, i3 logging, text", "The state of the call recording, the i3 logging and the text relay (no recording and no text)", false, 4 * mb},
+		{"features", "Recording, i3 logging, text, SNMP", "The state of the call recording, the i3 logging, the text relay and the SNMP agent (no recording and no text)", false, 4 * mb},
 		{"config", "Configuration", "The configuration in use, the candidate, the list of versions and the last 20 of them (a configuration holds no passwords)", false, 48 * mb},
 		{"network", "Network", "Addresses, routes, neighbours, open ports, connections, and the rules of the firewall with their counters", false, 16 * mb},
 		{"certificates", "Certificates", "The public part of the certificates: names, issuer, dates, fingerprint (no private key)", false, 4 * mb},

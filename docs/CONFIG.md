@@ -52,7 +52,7 @@ A `pattern` matches the whole number: `0`-`9` that digit, `x` any digit, `[...]`
 
 A rule needs a `prefix`, a `pattern`, `from_trunks` or `from_rules`. With both lists, a call from any entry of either matches. A rule that can never be reached, because earlier rules take every call it could, is refused.
 
-**Emergency calls.** A rule takes an emergency call only if its `prefix` or `pattern` is written for an emergency number, digit for digit: it starts with 911, or with one of `emergency.numbers` (`911` and `911*` do, `91x` and `[2-9]11` do not). A call for one of those numbers, or one marked as an emergency by an eligible source (`emergency`), is otherwise routed by `routes[]`, so a rule for everything from a PBX does not take its 911 calls. To send them elsewhere, write a rule with that prefix. Whatever the rules say, a call to 911 (or one of `emergency.numbers`) from a trusted source is always routed: a rule limited to some trunks, or no rule at all, cannot make it fail (it goes on to every trunk; see [EMERGENCY.md](EMERGENCY.md), "A call to 911 is always routed"). The configuration warns when no route or rule is written for the number.
+**Emergency calls.** A rule takes an emergency call only if its `prefix` or `pattern` is written for an emergency number, digit for digit: it starts with 911, or with one of `emergency.numbers` (`911` and `911*` do, `91x` and `[2-9]11` do not). A call for one of those numbers, or one marked as an emergency by an eligible source (`emergency`), is otherwise routed by `routes[]`, so a rule for everything from a PBX does not take its 911 calls. To send them elsewhere, write a rule with that prefix. A marked call to an ordinary number that no route has then follows the other rules as an ordinary call does, and stays an emergency call ([EMERGENCY.md](EMERGENCY.md#where-a-marked-call-goes)); a `parallel` rule is tried in order for it. An emergency number with parameters (`911;phone-context=+1`) counts as the number. Whatever the rules say, a call to 911 (or one of `emergency.numbers`) from a trusted source is always routed: a rule limited to some trunks, or no rule at all, cannot make it fail (it goes on to every trunk, and where no rule takes it to the trunk it came from last; see [EMERGENCY.md](EMERGENCY.md), "A call to 911 is always routed"). The configuration warns when no route or rule is written for the number, and when a call to it that comes in from a trunk would be offered back to that trunk first (see [Warnings](#warnings)).
 
 The source of a call is known by its address (not its transport), so:
 
@@ -104,7 +104,7 @@ A number rule changes the user part of the Request-URI: it removes digits from t
 
 Within a stage the first rule whose conditions hold is the only one applied. A rule that earlier rules of its stage make unreachable is refused. A `+` before the number is not part of it and stays where it is (`+15551234567` with `remove_left: 1` becomes `+5551234567`). A number that is not digits is left as it is, and so is one whose edited form would be longer than 32 digits.
 
-**Emergency calls are never edited.** A rule may not be written for an emergency number (a pattern that starts with 911 or with one of `emergency.numbers` is refused). In the script, the number of a call marked as an emergency, a call for an emergency number, a call routed by location, and a number that an edit would turn into an emergency number (`1911` with `remove_left: 1`) are left as they were.
+**The number of an emergency call is not edited.** A rule may not be written for an emergency number (a pattern that starts with 911 or with one of `emergency.numbers` is refused). In the script, the number of a call marked as an emergency, a call for an emergency number, a call routed by location, and a number that an edit would turn into an emergency number (`1911` with `remove_left: 1`) are left as they were. One exception: a call that is only *marked* as an emergency and asks for an ordinary number is edited as a last try, when no rule and no route takes the number as it was dialled ([EMERGENCY.md](EMERGENCY.md#where-a-marked-call-goes)).
 
 A rule that could turn some number it takes into an emergency number is refused (`9xx*` with `remove_left: 1`: dialling 9911 would give 911), because the script never makes one and the call would go on, unflagged, as the number dialled. Narrow the pattern (`9[0-8]x*`; an outside-line `9` in front of any number is `[2-9]xxxxxxxxx` with `add_prefix: "9"`, not `*`) or add the number with the outside-line digit to `emergency.numbers`. A result that only begins with an emergency number (`9115551234`) is not checked: routing treats it as it does a number dialled so.
 
@@ -161,6 +161,27 @@ An optional section for the management interface only: it changes nothing about 
 ```json
 "monitoring": { "grafana_url": "https://grafana.example.com:3000", "demo_history": false }
 ```
+## `snmp` (the SNMPv3 agent)
+
+An optional section: a monitoring system may read the state of the SBC over SNMPv3. **Absent (the default), there is no agent and no open port.** What it answers, what to poll in a pair, and the thresholds are in [MONITORING.md](MONITORING.md#snmpv3-polling). A change restarts the agent only; no call notices.
+
+| Field | Default | Bounds | Effect |
+|---|---|---|---|
+| `allowed_sources` | required | 1 to 64 addresses or CIDRs, not wider than /8 (IPv4) or /32 (IPv6) | Who may ask. The firewall opens the port to these only, and the agent checks again. Entries may overlap. The management link must have an address of the same family. |
+| `users[]` | required | 1 to 8 | `name` (letters, digits and `. _ @ -`, at most 32 characters), `auth` (`sha256`, the default, `sha384` or `sha512`), `auth_password_file` and `priv_password_file`. Always encrypted with AES-128. Every user may read everything the agent has. |
+| `port` | 161 | 161, or 1024 to 65535 without 7911 | The UDP port. |
+| `shared_address` | `false` | needs `ha.management_vip` | The active node of a pair answers on the shared management address too, with its own engine ID ([why this is off](MONITORING.md#a-pair)). |
+| `contact`, `location` | none | plain ASCII, at most 128 characters | `sysContact` and `sysLocation`. `sysName` is the host name. |
+
+It listens on the `management` link of `interfaces`, which it needs. The password files are uploaded (area `snmp`, names ending in `.secret`) to `/etc/osbc-snmp-keys`, which only root reads; the configuration has their paths, and an export has no password. A password has 12 to 256 characters, no space at the start or the end, and the two of a user must differ.
+
+**The section is the pair's, the password files are each node's.** A node that lacks a file, or has one that cannot be used, still takes the configuration (a missing password for monitoring must not hold up a change of the call routing): that user is left out there, and the alarm `snmp.users.missing` names them. An agent that does not start never undoes a commit either: `snmp.status.unknown` and `snmp.setup.failed` say so, and the SBC goes on trying.
+
+```json
+"snmp": {"allowed_sources": ["198.51.100.20"], "location": "Data center 1",
+  "users": [{"name": "nms", "auth_password_file": "/etc/osbc-snmp-keys/nms-auth.secret", "priv_password_file": "/etc/osbc-snmp-keys/nms-priv.secret"}]}
+```
+
 ## `cdr` (call detail records, [CDR.md](CDR.md))
 
 An optional section: without it records are made with the defaults.
@@ -193,7 +214,7 @@ An optional section: without it records are made with the defaults.
   - A trusted source is **never banned**. Only its INVITEs are counted (OPTIONS and CANCEL cost it nothing). Past `trusted_invite_per_sec` its INVITEs get `503` with `Retry-After: 1`, and so do INVITEs of all sources together past `global_invite_per_sec`; the global budget is spent only by INVITEs the per-source limit let through, so a source that floods cannot use up the others' share. A retransmission of an INVITE that was already admitted is not counted again, also while the media relay is still working on the first copy. Every 503 to a trusted source is logged (within the log limit below).
   - Memory bound: all unknown sources together may send 2000 initial requests a second and all trusted INVITEs together 20000 a second before the excess from unknown sources is dropped and no NEW per-source counter is created for trusted ones (a trusted source that already has one keeps its limit); counters live a few seconds. A packet never causes a name lookup, so a slow or dead resolver cannot delay calls; it only keeps new addresses from being learned.
   - `tcp_per_source` is Kamailio's `tcp_accept_iplimit`. It applies to every address, **trunks included**: the core has no exemption list. Keep it above the number of connections one gateway opens.
-  - `shared_memory_mb` is written to `kamailio.sysconfig` (`SHM_MEMORY=`), with the private memory of each process (`PKG_MEMORY=32`, fixed); install that file as `/etc/sysconfig/kamailio` so the service starts Kamailio with `-m` and `-M`.
+  - `shared_memory_mb` is written to `kamailio.sysconfig` (`SHM_MEMORY=`), with the private memory of each process (`PKG_MEMORY=192`, fixed; [how large a configuration may be](#how-large-a-configuration-may-be)); install that file as `/etc/sysconfig/kamailio` so the service starts Kamailio with `-m` and `-M`.
 - **Log lines** an outsider can trigger on every request (a refused INVITE, a refused SDP, a ban, a 503) share a budget of 20 a second, and the refusals of trusted sources (a 503 to a PSAP) have a budget of their own; when a second left lines out, the first line of the next second says how many. Kamailio's own parser still logs one error per packet that lacks required headers; that is outside the script's control.
 - **Limits of the design.** The source address of a UDP packet can be forged, also by an attacker who is not on the path: someone who spoofs a trunk's address can send INVITEs "from" it and use up its per-second limit and the global one (TLS, planned, addresses that). A ban is per address: many sources behind one NAT share it. A flood of unknown sources above the aggregate cap also silences legitimate unknown senders (for example a carrier's monitoring OPTIONS from an address not on any list).
 
@@ -227,12 +248,44 @@ addresses and, with `trusted_from`, the allowed list. A peer known only by its c
 certificate either: the trunk's addresses are still trusted on any transport; add a `reject` rule with `transport` to narrow that. Requests inside an established call are matched to
 the call's peers and are not classified again.
 
+## Warnings
+
+Some configurations are legal and still not what anybody wants. The SBC says so, in plain words with what to change, and never refuses a commit for it. Where: `warnings` in the answers of the API about a configuration (also of a save and a commit), the CLI at `save`, `diff`, `commit`, `rollback`, `config import` and `show config`, the web interface at **Review and commit** before the button, and `osbc-render`. A `warning` of the running configuration also stays on the overview page and in `show status` until it is put right; a `note` does not. All of them are about emergency calls today: the list is in [EMERGENCY.md](EMERGENCY.md#the-warnings-of-a-configuration). A warning holds the names of trunks and rules and the emergency numbers, never an address, a path or the text of a file.
+
+## How large a configuration may be
+
+Every process of the signalling service holds the whole configuration in its private memory, of which it has 192 MB. The check before a commit and in an upgrade gets 144 MB, because it ends before everything is loaded: what passes has room to start. What does not fit is refused as too large, before anything restarts. Measured with Kamailio 6.1.5 ("both limits" are `max_calls` and `max_cps`, "longest lists" are 256 routing rules with 4 destinations and 128 number rules):
+
+| Configuration | Private memory of a process | Resident memory of the service |
+|---|---|---|
+| 1 trunk | 9 MB | 183 MB |
+| Longest lists | 30 MB | 227 MB |
+| 1,000 trunks | 54 MB | 236 MB |
+| 1,000 trunks with both limits, longest lists | 117 MB | 327 MB |
+| The same with location routing, a pair, recording, capture, MSRP, i3 logging, topology hiding and 8 listen addresses (176 processes) | 133 MB | 888 MB |
+
+The resident memory is what the machine needs, with the shared memory in use counted once. It was measured on an emulated processor, which adds to it. The processes share the configuration, so it grows with the number of processes (16 for each listen address), and little with the size of the configuration. Memory that is reserved and not used costs nothing.
+
+**1,000 trunks fit when they are plain, or have limits.** Some options of a trunk write much more of the script. When every trunk has the option, with both limits, the longest lists and everything of the last row, so many trunks pass the check:
+
+| Option of every trunk | Trunks that fit |
+|---|---|
+| `emergency_by_rules` | 953 |
+| 1 address in `alternates` | 431 |
+| 8 `sources` | 241 |
+| 1 address in `lost_uris` | 193 |
+| `emergency_reserved` and `preemption` | 159 |
+| 7 addresses in `alternates` | 124 |
+| All of these but the `sources`, and `msrp` | 50 |
+
+The host must allow memory to be reserved that is not there: `vm.overcommit_memory` 0 (the default) or 1. With 2 the kernel counts the 192 MB of every process as used (34 GB for 176 processes), and refuses to start them on a machine that has less.
+
 ## Installing the generated files (`osbc-render`)
 
 ```sh
 osbc-render -config /etc/osbc/osbc.json -root /          # install
 osbc-render -config osbc.json -root / -dry-run            # validate and list, write nothing
-kamailio -M 32 -c -f /etc/kamailio/kamailio.cfg && systemctl restart kamailio   # calls up lose their signalling
+kamailio -M 144 -c -f /etc/kamailio/kamailio.cfg && systemctl restart kamailio   # calls up lose their signalling
 ```
 
 - `-config` is a file or `-` (standard input), at most 1 MiB, one JSON object nested at most 16 deep. A field the model does not know (a typo such as `allowd_sources`), a key given twice (also in another case or spelling that `encoding/json` treats as the same name, such as `Allowed_Sources` or `allowed_ſources` with a long s: it would keep the last and silently drop the first) and a `null` document are errors, never ignored. `-root` is required, also with `-dry-run`: there is no default, so a mistyped call cannot write into `/etc` by accident.
@@ -271,12 +324,13 @@ signalling service, except when only the sidecar's settings change.
 | `max_cache_seconds` | The longest an answer is kept: 1 to 86400, default 3600. |
 | `workers` | How many processes ask the sidecar: 1 to 64, default 16. At most this many calls wait for an answer at once; a further one goes to `default_trunk` without a query. See [LOST.md](LOST.md). |
 
-Two fields of `trunks[]` belong to it, and are refused without a `lost` section:
+Three fields of `trunks[]` belong to it, and are refused without a `lost` section:
 
 | Field | Meaning |
 |---|---|
 | `lost_uris` | Up to 16 `sip:` or `sips:` URIs by which a LoST answer names this trunk: an optional user, a host, an optional port and parameters; no password, headers or escapes; at most 255 characters. No URI may appear twice, on one trunk or on two (the host and parameters compare without regard to case, the parameters in any order, the user part as written). |
 | `emergency_request_uri` | What a call routed by LoST carries to this trunk: `keep` (default) leaves the service URN and adds a `Route` to the trunk; `rewrite` sends `sip:911@trunk` for `urn:service:sos` and its sub-services. With either, a dialled number stays that number and `urn:service:test.sos` stays the URN. |
+| `emergency_by_rules` | `true`: a call from this trunk to a number of `emergency.numbers` follows `routing[]` and `routes[]` instead of a location lookup. Off by default. The trunk needs addresses that no other trunk sends from. See [LOST.md](LOST.md#a-trunk-whose-calls-follow-the-rules). |
 
 ## `msrp` (the MSRP relay, a paid feature)
 

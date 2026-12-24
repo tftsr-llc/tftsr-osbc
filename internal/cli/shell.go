@@ -16,6 +16,8 @@ import (
 	"text/tabwriter"
 	"time"
 	"unicode"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 )
 
 // ErrExit is what Exec returns for exit and quit at the top level: the caller ends.
@@ -54,6 +56,8 @@ type editor struct {
 	rev     int
 	present bool // a candidate is stored on the server
 	dirty   bool // the document differs from the stored candidate
+
+	warnings []config.Warning // of the stored candidate
 }
 
 type command struct {
@@ -148,6 +152,7 @@ func (s *Shell) commands() []command {
 		{[]string{"show", "users"}, "", "the users", (*Shell).showUsers, false},
 		{[]string{"show", "tokens"}, "", "the API tokens", (*Shell).showTokens, false},
 		{[]string{"show", "alarms"}, "[HISTORY]", "the active alarms, and the newest HISTORY (default 5) that were cleared", (*Shell).showAlarms, false},
+		{[]string{"show", "mib"}, "[NAME [CHANNEL]]", "the SNMP MIB modules, or one as text to save and load into a monitoring system; with CHANNEL as that SNMPv3 channel sends it", (*Shell).showMIB, false},
 		{[]string{"show", "audit", "verify"}, "", "check the whole audit log", (*Shell).showAuditVerify, false},
 		{[]string{"show", "audit"}, "[COUNT]", "the newest audit records", (*Shell).showAudit, false},
 		{[]string{"user", "create"}, "NAME ROLE", "make a user (viewer, operator, auditor, admin); asks for the first password", (*Shell).userCreate, false},

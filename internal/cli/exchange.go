@@ -216,6 +216,7 @@ func (s *Shell) showImport(res api.ImportResponse) {
 	if len(res.Cleared) > 0 {
 		s.outf("empties: %s (they have content now and the document leaves them empty)\n", safe(strings.Join(res.Cleared, ", ")))
 	}
+	s.outWarnings("", res.Warnings)
 }
 
 func equalLists(a, b []string) bool {

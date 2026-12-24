@@ -24,7 +24,8 @@
     "ha",
     "logging",
     "monitoring",
-    "cdr"
+    "cdr",
+    "snmp"
   ],
   "host_bound": [
     "listen",
@@ -375,6 +376,24 @@
       "tls_context": "recorders",
       "timeout_seconds": 5
     },
+    "snmp": {
+      "port": 1161,
+      "allowed_sources": [
+        "10.0.0.9",
+        "10.0.0.128/25"
+      ],
+      "users": [
+        {
+          "name": "nms",
+          "auth": "sha512",
+          "auth_password_file": "/etc/osbc-snmp-keys/nms-auth.secret",
+          "priv_password_file": "/etc/osbc-snmp-keys/nms-priv.secret"
+        }
+      ],
+      "shared_address": true,
+      "contact": "NOC",
+      "location": "Rack 4"
+    },
     "timers": {
       "ring_seconds": 120,
       "max_call_seconds": 7200,
@@ -449,7 +468,8 @@
         ],
         "msrp": true,
         "msrp_tls_context": "carrier-msrp",
-        "emergency_request_uri": "rewrite"
+        "emergency_request_uri": "rewrite",
+        "emergency_by_rules": true
       },
       {
         "name": "psap-1",

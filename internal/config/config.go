@@ -81,6 +81,8 @@ type Config struct {
 	Monitoring *Monitoring `json:"monitoring,omitempty"`
 	// CDR is the call detail record store of this node (cdr.go, docs/CDR.md). Nil means the defaults.
 	CDR *CDR `json:"cdr,omitempty"`
+	// SNMP lets a monitoring system read the state of the SBC over SNMPv3 (snmp.go). Nil means off.
+	SNMP *SNMP `json:"snmp,omitempty"`
 }
 
 // Timers are the call-handling limits. The zero value means "use the default".
@@ -355,6 +357,9 @@ type Trunk struct {
 	// EmergencyRequestURI is what a call routed by LoST carries to this trunk: "keep" (the default) leaves the service URN and adds a Route to the
 	// trunk, "rewrite" sends sip:911@trunk.
 	EmergencyRequestURI string `json:"emergency_request_uri,omitempty"`
+	// EmergencyByRules has the calls from this trunk to a number of emergency.numbers follow the routing rules and routes[] instead of a location lookup (the
+	// lost section must be present). A call for a service URN has no number and is still routed by location.
+	EmergencyByRules bool `json:"emergency_by_rules,omitempty"`
 }
 
 // Redirect policies.
@@ -423,6 +428,22 @@ func (t Trunk) DistributionMode() string {
 
 // MaxSources bounds Trunk.Sources.
 const MaxSources = 8
+
+// CheckedAddresses are the addresses of a trunk that has more than one, as the signalling service lists and checks them: the primary first. A trunk with one address
+// has none here: it is not checked.
+func (t Trunk) CheckedAddresses() []string {
+	if len(t.Alternates) == 0 {
+		return nil
+	}
+	uri := func(host string, port int) string {
+		return "sip:" + net.JoinHostPort(CanonicalHost(host), strconv.Itoa(port)) + ";transport=" + t.Transport
+	}
+	out := []string{uri(t.Host, t.Port)}
+	for _, a := range t.Alternates {
+		out = append(out, uri(a.Host, a.Port))
+	}
+	return out
+}
 
 // MaxAlternates bounds Trunk.Alternates.
 const MaxAlternates = 7
@@ -679,6 +700,9 @@ func (c Config) Validate() error {
 		return err
 	}
 	if err := c.validateTopologyHiding(); err != nil {
+		return err
+	}
+	if err := c.validateSNMP(); err != nil {
 		return err
 	}
 	names, prefixes := map[string]bool{}, map[string]bool{}
@@ -974,10 +998,6 @@ func (l Limits) Ban() int { return orDefault(l.BanSeconds, DefaultBanSeconds) }
 
 // TCPLimit returns the TCP connection limit per address, applying the default.
 func (l Limits) TCPLimit() int { return orDefault(l.TCPPerSource, DefaultTCPPerSource) }
-
-// PrivateMemoryMB is the private memory of each Kamailio process (-M), which holds the loaded configuration. The default of 8 MB is just
-// too little for the largest allow list; the service, the check of a configuration and the tests all use this.
-const PrivateMemoryMB = 32
 
 // SharedMemory returns the shared memory size in megabytes, applying the default.
 func (l Limits) SharedMemory() int { return orDefault(l.SharedMemoryMB, DefaultSharedMemory) }

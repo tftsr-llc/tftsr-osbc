@@ -31,4 +31,5 @@ osbc-cdr.service
 osbc-trace.service
 osbc-support.path
 osbc-support-clean.timer
+osbc-snmp.service
 chronyd.service

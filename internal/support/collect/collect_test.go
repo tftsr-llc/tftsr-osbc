@@ -318,7 +318,7 @@ func TestNoSecretIsInABundle(t *testing.T) {
 	all := planted.String()
 	h.says = func(string, []string) string { return all }
 	js, _ := json.Marshal(map[string]any{"time": "2026-12-23T11:00:00Z", "text": all, "password": forms[0], "nested": `{"token":"` + forms[1] + `"}`})
-	for _, p := range []string{"/var/lib/osbc/alarms.json", "/run/osbc-license/status.json", "/run/osbc-ha/status.json", "/run/osbc-siprec/status.json", "/run/osbc-i3log/status.json", "/run/osbc-msrp/status.json", "/run/osbc-sigstatus/status.json",
+	for _, p := range []string{"/var/lib/osbc/alarms.json", "/run/osbc-license/status.json", "/run/osbc-ha/status.json", "/run/osbc-siprec/status.json", "/run/osbc-i3log/status.json", "/run/osbc-msrp/status.json", "/run/osbc-snmp-agent/status.json", "/run/osbc-sigstatus/status.json",
 		"/run/osbc-sigstatus/dialogs.json", "/var/lib/osbc-maint/state.json", "/var/lib/osbc/peer-release.json", "/run/osbc-crl/fetch.json", "/var/lib/osbc/audit/audit.log"} {
 		h.put(p, string(js)+"\n")
 	}
@@ -344,7 +344,7 @@ func TestNoSecretIsInABundle(t *testing.T) {
 			t.Errorf("%s is no JSON any more:\n%s", name, text)
 		}
 	}
-	for _, name := range []string{"journal/osbc.txt", "journal/kernel.txt", "upgrades/upgrade.txt", "alarms/alarms.json", "trace/call-0001.json", "audit/audit.jsonl"} {
+	for _, name := range []string{"journal/osbc.txt", "journal/kernel.txt", "upgrades/upgrade.txt", "alarms/alarms.json", "trace/call-0001.json", "audit/audit.jsonl", "features/snmp-agent.json"} {
 		if !strings.Contains(got[name], callerNumber) || !strings.Contains(got[name], "38.6270,-90.1994") { // and what support needs is there
 			t.Errorf("%s has lost the caller", name)
 		}
@@ -365,7 +365,7 @@ var noSecrets = map[string]string{
 	"/run/osbc-dialog": "a socket", "/run/osbc-ha": "the published state", "/run/osbc-ha-sync": "sockets", "/run/osbc-i3log": "the published state", "/run/osbc-license": "the published state, without the key",
 	"/run/osbc-msrp": "the published state", "/run/osbc-replica": "a socket", "/run/osbc-sigstatus": "the published state", "/run/osbc-siprec": "the published state", "/run/osbc-trace": "a socket",
 	"/run/osbc-upgrade": "the mounted medium of a release", "/run/osbc-snmp": "the state the agent answers with", "/run/osbc-snmp-agent": "the published state",
-	"/var/lib/osbc-apply": "the time of the last apply", "/var/lib/osbc-cdr": "call records", "/var/lib/osbc-crl": "public lists", "/var/lib/osbc-crl-sources": "addresses and public certificates",
+	"/var/lib/osbc-apply": "the times of the last apply and load, and the hash of the file of the SNMP agent; not in a bundle", "/var/lib/osbc-cdr": "call records", "/var/lib/osbc-crl": "public lists", "/var/lib/osbc-crl-sources": "addresses and public certificates",
 	"/var/lib/osbc-crl-staging": "public lists", "/var/lib/osbc-firstboot": "the first configuration, which holds no secret", "/var/lib/osbc-ha": "a number", "/var/lib/osbc-hostnet": "links and addresses",
 	"/var/lib/osbc-i3log": "events that wait: calls, no keys", "/var/lib/osbc-logfwd": "a position in the journal", "/var/lib/osbc-maint": "what was asked", "/var/lib/osbc-ocsp-sources": "addresses and public certificates",
 	"/var/lib/osbc-ocsp-staging": "public answers", "/var/lib/osbc-support": "the sealed bundle", "/var/lib/osbc-upgrade": "packages, the journal, and copies of the configuration, which holds no secret",

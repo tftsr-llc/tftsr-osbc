@@ -49,6 +49,7 @@ func main() {
 		ap.Network = hostnet.NewManager(root, hostnet.DefaultStateDir)
 		ap.Entitlements = entitlements(licenseFile, vendor, license.HostID, time.Now, log, (&license.ClockGuard{Dir: license.DefaultClockDir, Synced: license.DefaultSynced}).Check)
 		ap.Runtime = runtimeFor(root, log)
+		ap.SNMPPasswords = func(c config.Config) map[string]string { return snmpPasswords(root, c, log) }
 		ap.AfterApply = func(c config.Config, rt render.Runtime) {
 			srcs := crlSources(c)
 			rendered := renderedLists(srcs, rt.CRLKept)
@@ -97,6 +98,7 @@ func runtimeFor(root string, log io.Writer) func(config.Config) render.Runtime {
 			rt.SessionPassword = sessionPassword(log)
 		}
 		rt.CaptureKeys = captureKeys(root, c, log)
+		rt.SNMPPasswords = snmpPasswords(root, c, log)
 		return rt
 	}
 }
@@ -118,9 +120,20 @@ type limiter struct {
 	now   func() time.Time
 }
 
-func (l *limiter) Apply(c config.Config) error {
+func (l *limiter) Apply(c config.Config) error { return l.limited(l.file, c, l.inner.Apply) }
+
+// Reapply has a limit of its own: a load must not keep a person's commit waiting, nor a commit the load that drops an ended list.
+func (l *limiter) Reapply(c config.Config) error {
+	r, ok := l.inner.(applyspool.Reapplier)
+	if !ok {
+		return errors.New("this helper cannot load the TLS profile without a restart")
+	}
+	return l.limited(l.file+"-load", c, r.Reapply)
+}
+
+func (l *limiter) limited(file string, c config.Config, apply func(config.Config) error) error {
 	if l.min > 0 {
-		if b, err := os.ReadFile(l.file); err == nil { //nolint:gosec // the helper's own state directory
+		if b, err := os.ReadFile(file); err == nil { //nolint:gosec // the helper's own state directory
 			if last, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(string(b))); err == nil {
 				if wait := l.min - l.now().Sub(last); wait > 0 {
 					return fmt.Errorf("configurations are applied at most one every %s (the last was %s ago): try again in %s",
@@ -129,11 +142,19 @@ func (l *limiter) Apply(c config.Config) error {
 			}
 		}
 	}
-	err := l.inner.Apply(c)
+	err := apply(c)
 	if l.min > 0 {
-		_ = os.WriteFile(l.file, []byte(l.now().UTC().Format(time.RFC3339Nano)+"\n"), 0o600)
+		_ = os.WriteFile(file, []byte(l.now().UTC().Format(time.RFC3339Nano)+"\n"), 0o600)
 	}
 	return err
+}
+
+// ApplySNMP is not limited: it restarts the agent and no service of the calls.
+func (l *limiter) ApplySNMP(c config.Config) error {
+	if a, ok := l.inner.(applyspool.SNMPApplier); ok {
+		return a.ApplySNMP(c)
+	}
+	return errors.New("this host cannot set up the SNMPv3 agent alone")
 }
 
 // TakeJournalRestartFailed passes on what the applier says of journald.

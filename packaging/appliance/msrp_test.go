@@ -108,7 +108,7 @@ func TestOnlyTheSignallingServiceMayConnectToTheMSRPControlPort(t *testing.T) {
 // The apply helper writes the relay's file; osbc-msrp-setup.service, which it starts, makes the units what it says.
 func TestTheMSRPRelayIsSetUpByAUnitOfItsOwn(t *testing.T) {
 	apply := unitLines(readFile(t, "../sbc/osbc-apply.service"))
-	if !apply["SupplementaryGroups=osbc osbc-ha ngcp-rtpengine osbc-lost osbc-i3log osbc-msrp osbc-siprec osbc-cdr"] {
+	if !apply["SupplementaryGroups=osbc osbc-ha ngcp-rtpengine osbc-lost osbc-i3log osbc-msrp osbc-siprec osbc-cdr osbc-snmp"] {
 		t.Error("the helper cannot give a file to the relay's group")
 	}
 	for line := range apply {

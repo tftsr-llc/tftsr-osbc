@@ -7,8 +7,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/deploy"
@@ -129,14 +131,14 @@ func TestTheDefaultCommandsAreFixedArgumentListsNotShellStrings(t *testing.T) {
 	if a.Check == nil || a.Restart == nil || a.Root != "/" {
 		t.Fatalf("%+v", a)
 	}
-	if got := strings.Join(checkCommand("/"), " "); got != "/usr/sbin/kamailio -M 32 -c -f /etc/kamailio/kamailio.cfg" {
+	if got := strings.Join(checkCommand("/", config.CheckMemoryMB), " "); got != "/usr/sbin/kamailio -M 144 -c -f /etc/kamailio/kamailio.cfg" {
 		t.Errorf("%q", got)
 	}
 	if got := strings.Join(restartCommand, " "); got != "/usr/bin/systemctl restart kamailio" {
 		t.Errorf("%q", got)
 	}
 	// a root with shell syntax in it stays one argument
-	if got := checkCommand("/tmp/x; rm -rf /"); len(got) != 6 || !strings.HasPrefix(got[5], "/tmp/x; rm -rf /") {
+	if got := checkCommand("/tmp/x; rm -rf /", 144); len(got) != 6 || !strings.HasPrefix(got[5], "/tmp/x; rm -rf /") {
 		t.Errorf("%v", got)
 	}
 }
@@ -530,10 +532,53 @@ func TestAChangeOfTheTLSProfileAloneIsALoadAndNotARestart(t *testing.T) {
 		t.Errorf("%v %d restarts %d reloads", err, st.restarts-restarts, reloads)
 	}
 	restarts++
-	// a change of anything else is a restart, whoever asks
+	// the file is right, but nothing proves that the service read it (the helper may have ended between the two): it is loaded again
+	reloads = 0
+	if err := a.Reapply(c); err != nil || reloads != 1 {
+		t.Errorf("a profile that is in place: %v, %d loads", err, reloads)
+	}
+	// whatever else would be rendered differently waits for a commit: nobody asked for a restart
+	routes := installedRoutes(t, root)
+	kept, reloads = true, 0
 	c.Trunks[0].Port = 5099
-	if err := a.Reapply(c); err != nil || st.restarts != restarts+1 {
-		t.Errorf("%v %d", err, st.restarts-restarts)
+	a.RestartMedia = func(context.Context) error { t.Error("the relay was restarted"); return nil }
+	a.MediaDown = func(context.Context) bool { return true }
+	if err := a.Reapply(c); err != nil || st.restarts != restarts || reloads != 1 || installedRoutes(t, root) != routes {
+		t.Errorf("%v %d restarts %d loads", err, st.restarts-restarts, reloads)
+	}
+	// a profile that differs by more than its lists is a change, and a change is a commit
+	other := c
+	other.TLSContexts = slices.Clone(c.TLSContexts)
+	for i := range other.TLSContexts {
+		other.TLSContexts[i].CAFile = "/etc/osbc/tls/another-ca.pem"
+	}
+	if err := a.Reapply(other); err == nil || reloads != 1 {
+		t.Errorf("another CA: %v, %d loads", err, reloads)
+	}
+	// a profile that the check refuses never reaches the service, and the one before is back
+	b, _ = os.ReadFile(filepath.Join(root, "etc/kamailio/tls.cfg")) //nolint:gosec // test path
+	kept = false
+	a.Check = func(context.Context) error { return errors.New("bad profile") }
+	if err := a.Reapply(c); err == nil || reloads != 1 {
+		t.Errorf("%v %d loads", err, reloads)
+	}
+	if after, _ = os.ReadFile(filepath.Join(root, "etc/kamailio/tls.cfg")); string(after) != string(b) { //nolint:gosec // test path
+		t.Error("the refused profile stayed")
+	}
+}
+
+func TestWithNoProfileOrNoWayToLoadItNothingIsRestartedInstead(t *testing.T) {
+	a, st, _ := newApplier(t)
+	c := cfg(5060)
+	if err := a.Apply(c); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Reapply(c); err == nil {
+		t.Error("an applier that cannot load the profile said it did")
+	}
+	a.Reload = func(context.Context) error { t.Error("a load without a profile"); return nil }
+	if err := a.Reapply(c); err == nil || st.restarts != 1 {
+		t.Errorf("%v, %d restarts", err, st.restarts)
 	}
 }
 
@@ -551,9 +596,9 @@ func TestTheHostIsToldWhatWasRenderedOnlyWhenTheConfigurationWentLive(t *testing
 	}
 }
 
-// A service that is not running cannot be told to reload: the command starts it, so that a change of the profile can bring a stopped service back.
-func TestTheDefaultReloadStartsAServiceThatIsNotRunning(t *testing.T) {
-	if got := strings.Join(reloadCommand, " "); got != "/usr/bin/systemctl reload-or-restart kamailio" {
+// `reload` fails where the unit cannot reload or does not run; `reload-or-restart` would restart the first and start the second.
+func TestTheDefaultReloadNeverRestartsOrStartsTheService(t *testing.T) {
+	if got := strings.Join(reloadCommand, " "); got != "/usr/bin/systemctl reload kamailio" {
 		t.Errorf("%s", got)
 	}
 	if NewSystemApplier("/").Reload == nil {
@@ -668,5 +713,37 @@ func TestARelayThatMovedToAnotherHostIsDisabledHere(t *testing.T) {
 func TestTheDisableOfTheRelayIsAFixedArgumentList(t *testing.T) {
 	if got := strings.Join(disableCommand("rtpengine"), " "); got != "/usr/bin/systemctl disable rtpengine" {
 		t.Errorf("%s", got)
+	}
+}
+
+// A load of the TLS profile and the files of an upgrade wait for each other, on an SBC that is no node of a pair too.
+func TestALoadAndTheFilesOfAnUpgradeWaitForTheLock(t *testing.T) {
+	a, _, root := newApplier(t)
+	writeTLSPair(t, root, "server.crt", "server.key")
+	a.Reload = func(context.Context) error { return nil }
+	c := cfg(5060)
+	c.Listen.TLSPort, c.Listen.TLSContext = 5061, "server"
+	c.TLSContexts = []config.TLSContext{{Name: "server", CertificateFile: "/etc/osbc/tls/server.crt", PrivateKeyFile: "/etc/osbc/tls/server.key"}}
+	if err := a.Apply(c); err != nil {
+		t.Fatal(err)
+	}
+	for name, f := range map[string]func(config.Config) error{"load": a.Reapply, "install": a.InstallFiles} {
+		unlock, err := deploy.LockPair(root, time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- f(c) }()
+		select {
+		case err := <-done:
+			t.Errorf("%s did not wait for the lock: %v", name, err)
+			unlock()
+			continue
+		case <-time.After(300 * time.Millisecond):
+		}
+		unlock()
+		if err := <-done; err != nil {
+			t.Errorf("%s after the lock was free: %v", name, err)
+		}
 	}
 }

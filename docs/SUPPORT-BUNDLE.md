@@ -41,7 +41,7 @@ Sizes are before compression. A part that reaches its limit says so in the bundl
 | `alarms` | active and cleared | 8 MB |
 | `status` | maintenance, high availability with what is known of the peer, trunks and calls in progress | 8 MB |
 | `license` | state, limits, dates; not the license file | 1 MB |
-| `features` | state of the recording, the i3 logging and the text relay | 4 MB |
+| `features` | state of the recording, the i3 logging, the text relay and the SNMP agent | 4 MB |
 | `config` | the configuration in use, the candidate, the list of versions and the last 20 | 48 MB |
 | `network` | addresses, routes, neighbours, sockets, firewall rules with counters | 16 MB |
 | `certificates` | the public part, at most 500 | 4 MB |

@@ -45,6 +45,8 @@ type Shared struct {
 	Monitoring *Monitoring `json:"monitoring,omitempty"`
 	// CDR is the pair's: both nodes keep their records alike.
 	CDR *CDR `json:"cdr,omitempty"`
+	// SNMP is the pair's: both nodes answer the same monitoring systems, each on its own address. The password files are put on each node.
+	SNMP *SNMP `json:"snmp,omitempty"`
 }
 
 // SharedHA is the part of the ha section that both nodes have in common.

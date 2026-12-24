@@ -73,6 +73,8 @@ func full() config.Config {
 	c.Monitoring = &config.Monitoring{GrafanaURL: "https://grafana.example.com:3000/grafana", DemoHistory: true}
 	cdrOn := true
 	c.CDR = &config.CDR{Enabled: &cdrOn, RetentionDays: 60, MaxTotalMB: 128, FileMB: 8, Fsync: "always"}
+	c.SNMP = &config.SNMP{Port: 1161, AllowedSources: []string{"10.0.0.9", "10.0.0.128/25"}, SharedAddress: true, Contact: "NOC", Location: "Rack 4",
+		Users: []config.SNMPUser{{Name: "nms", Auth: "sha512", AuthPasswordFile: "/etc/osbc-snmp-keys/nms-auth.secret", PrivPasswordFile: "/etc/osbc-snmp-keys/nms-priv.secret"}}} //nolint:gosec // paths, not passwords
 	c.Classification = []config.ClassificationRule{{Name: "block-lab", Action: config.ClassReject, Sources: []string{"198.51.100.66"}},
 		{Name: "esinet", Action: config.ClassAllow, Sources: []string{"198.51.100.0/24"}, Transport: "tls", LocalAddress: "192.0.2.20", TLSPeerName: "esrp.example.gov"}}
 	c.Routing = []config.RoutingRule{{Name: "esinet-911", FromRules: []string{"esinet"}, Prefix: "911", To: []string{"psap-1"}},
@@ -88,6 +90,7 @@ func full() config.Config {
 	c.Trunks[0].MSRP, c.Trunks[0].MSRPTLSContext = true, "carrier-msrp"
 	c.SIPREC = &config.SIPREC{Servers: []string{"rec1.example.com:5060", "192.0.2.50:5060"}, Mode: "parallel", Parallel: 2, Transport: "tls", TLSContext: "recorders", TimeoutSeconds: 5}
 	c.Trunks[0].EmergencyRequestURI = config.EmergencyURIRewrite
+	c.Trunks[0].EmergencyByRules = true
 	c.I3Logging = &config.I3Logging{ElementID: "sbc1.example.com", AgencyID: "county.example.org", TLSContext: "main", InsecureHTTP: true, SingleServerOK: true, SpoolMaxMB: 4096, MaxAgeHours: 48,
 		Servers: []config.I3LogServer{{URL: "https://log1.example.com/i3", Name: "primary"}, {URL: "http://198.51.100.61/i3"}},
 		Signing: config.I3Signing{Mode: config.I3SignRequire, Key: "/etc/osbc/tls/i3.key", Cert: "/etc/osbc/tls/i3.pem"}}
@@ -104,7 +107,7 @@ func renderable(c config.Config) config.Config {
 	c.LoST, c.I3Logging = nil, nil
 	c.Trunks = append([]config.Trunk(nil), c.Trunks...)
 	for i := range c.Trunks {
-		c.Trunks[i].LoSTURIs, c.Trunks[i].EmergencyRequestURI = nil, ""
+		c.Trunks[i].LoSTURIs, c.Trunks[i].EmergencyRequestURI, c.Trunks[i].EmergencyByRules = nil, "", false
 	}
 	return c
 }
@@ -494,6 +497,11 @@ var reviewedFileFields = map[string]bool{
 	"Config.I3Logging.Signing.Cert": true,
 	// the place of the file that holds the receiver's password: a .secret file directly in /etc/osbc-capture, never the password (there is no field for one)
 	"Config.Capture.Feeds.AuthKeyFile": true,
+	// the section of the SNMPv3 agent, its authentication protocol (a word) and the places of the password files: .secret files directly in /etc/osbc-snmp-keys, never the passwords
+	"Config.SNMP":                        true,
+	"Config.SNMP.Users.Auth":             true,
+	"Config.SNMP.Users.AuthPasswordFile": true,
+	"Config.SNMP.Users.PrivPasswordFile": true,
 }
 
 // A plain export never carries a secret. The configuration holds paths to key files and no key material, and this fails when a field that
@@ -747,7 +755,7 @@ func TestADocumentMadeBeforeInterfacesStillImportsAndLeavesThemAlone(t *testing.
 		base.NumberRules = nil
 		base.TopologyHiding = nil // and the topology section, which names a listen address
 		// and older than the pair: its trunks name the node's own addresses, which a pair does not have in its shared configuration
-		base.HA = nil
+		base.HA, base.SNMP = nil, nil
 		base.MSRP, base.Trunks[0].MSRP, base.Trunks[0].MSRPTLSContext = nil, false, "" // the old document has no trunk with msrp, and keeps the section otherwise
 		base.SIPREC.Transport, base.SIPREC.TLSContext = "", ""                         // and older than the tls transport of the recording client, whose context the old document lacks
 		base.Listen.Address = "192.0.2.10"
@@ -1125,5 +1133,29 @@ func TestTheMonitoringSectionTravelsAndIsEmptiedWhenAbsent(t *testing.T) {
 	res, err = Import(mustExport(t, src, []string{"monitoring"}), full(), ImportOptions{})
 	if err != nil || res.Config.Monitoring != nil || !reflect.DeepEqual(res.Cleared, []string{"monitoring"}) {
 		t.Fatalf("%v %v %+v", err, res.Cleared, res.Config.Monitoring)
+	}
+}
+
+func TestAnExportMadeBeforeSNMPStillImports(t *testing.T) {
+	raw, err := os.ReadFile("testdata/v1_full_before_snmp.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := Import(raw, config.Config{}, ImportOptions{IncludeHostBound: true})
+	if err != nil || res.Config.SNMP != nil {
+		t.Fatalf("%v %+v", err, res.Config.SNMP)
+	}
+}
+
+func TestTheSNMPSectionTravelsAndIsEmptiedWhenAbsent(t *testing.T) {
+	src := full()
+	res, err := Import(mustExport(t, src, []string{"snmp"}), full(), ImportOptions{})
+	if err != nil || !reflect.DeepEqual(res.Config.SNMP, src.SNMP) {
+		t.Fatalf("%v %+v", err, res.Config.SNMP)
+	}
+	src.SNMP = nil
+	res, err = Import(mustExport(t, src, []string{"snmp"}), full(), ImportOptions{})
+	if err != nil || res.Config.SNMP != nil || !reflect.DeepEqual(res.Cleared, []string{"snmp"}) {
+		t.Fatalf("%v %v %+v", err, res.Cleared, res.Config.SNMP)
 	}
 }

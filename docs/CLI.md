@@ -39,7 +39,7 @@ osbc# login alice                (asks for the password without showing it)
 
 | Command | What it does | Needs |
 |---|---|---|
-| `show whoami` / `show status` | who you are and your permissions / version, time, license, audit forwarding and rotation | any / `status.read` |
+| `show whoami` / `show status` | who you are and your permissions / version, time, license, audit forwarding and rotation, and the warnings of the running configuration | any / `status.read` |
 | `show config running [PATH]` | the configuration that runs, or a part of it | `config.read` |
 | `show config candidate [PATH]` | the stored candidate | `config.read` |
 | `show config diff` / `show config versions` | what a commit would change / the history, with a commit that waits for confirmation | `config.read` |
@@ -47,6 +47,7 @@ osbc# login alice                (asks for the password without showing it)
 | `config import FILE [dry-run] [host-bound]` | load a document into the candidate and show the change against the running configuration; `dry-run` stores nothing; the host-bound sections `listen`, `rtpengine` and `interfaces` are left alone unless `host-bound` is given; sections the document leaves empty that have content now are named (`empties:`). The file must be a regular file (not a link) of at most 2 MiB. At a terminal it shows the change and asks for `yes` first, and says so if what is stored differs from what was shown. It never commits: `configure`, `diff`, `commit` follow. Must be typed in full; not available in the configuration mode | `config.edit` |
 | `show version` | this client's version, license and source URL (printed first), then the server's, from a route that needs no login (AGPL-3.0-only, section 13); a source URL from the server is shown only when it is a valid offer (`(the server sent no valid source URL)` otherwise); `-json` gives `{"client":...,"server":...}`, with only `client` when the server cannot be reached; fails when the server cannot be reached | nothing |
 | `show users` / `show tokens` | the users and the API tokens | `users.manage` |
+| `show mib [NAME [CHANNEL]]` | the SNMP MIB modules of the SBC / one as text, with the enterprise number this SBC uses, to save and load into a monitoring system (`osbc-cli ... show mib OSBC-ALARM-MIB > OSBC-ALARM-MIB.txt`); with CHANNEL for an SNMPv3 channel that has an `enterprise` of its own | `status.read` |
 | `show alarms [HISTORY]` / `alarm ack NUMBER` | the active alarms and the newest cleared ones / say you have seen an alarm (it stays active until its condition goes); `show status` counts them by severity | `status.read` / `alarms.ack` |
 | `show audit [COUNT]` / `show audit verify` | the newest audit records / check the whole log | `audit.read` |
 | `user create NAME ROLE`, `user role NAME ROLE`, `user reset NAME`, `user delete NAME` | manage users (the first password is asked twice) | `users.manage` |
@@ -95,9 +96,9 @@ reason), so the CLI needs no copy of the schema.
 | `set PATH VALUE` | set a value; `5`, `true`, `null`, `"text"`, `[..]`, `{..}` are JSON, anything else is text (so is a number with a leading zero) |
 | `unset PATH` | remove a key or a list element |
 | `append PATH VALUE` | add to a list (made if absent) |
-| `save` | store the edits as the candidate (needs `config.edit`) |
+| `save` | store the edits as the candidate (needs `config.edit`), and show its warnings |
 | `diff` | what a commit would change (stores first) |
-| `commit [confirm SECONDS]` | make it live (stores first; needs `config.commit`). It restarts the signalling service and drops the calls in progress. With `confirm` (10 to 3600 s) it reverts by itself unless confirmed |
+| `commit [confirm SECONDS]` | make it live (stores first; needs `config.commit`). It restarts the signalling service and drops the calls in progress. With `confirm` (10 to 3600 s) it reverts by itself unless confirmed. The warnings of the candidate are shown before the question (without a terminal, after the commit); they never refuse it |
 | `confirm` | keep a commit that waits |
 | `rollback VERSION` | make an earlier version the running configuration again |
 | `license ack-clock` | say that the clock is right after a rollback was found (administrator; asks for `yes` at a terminal; typed in full) |

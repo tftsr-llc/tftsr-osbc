@@ -38,6 +38,7 @@ func keyTree(t *testing.T, vendor, support string) (dir string, run func(env []s
 	put(vendorPub, vendor, 0o600)
 	put(supportPub, support, 0o600)
 	put("release.pub", "x", 0o600)
+	put("bin/go", "#!/bin/sh\nexit 0\n", 0o700) // the tools of the build: what they refuse is tested where they are
 	put("bin/docker", "#!/bin/sh\necho \"$*\" >> \"$DOCKER_LOG\"\ncase \"$*\" in *Labels*) echo \"$LABELS\"; exit 0;; esac\ncase \"$1\" in image) echo sha256:0123456789abcdef0123;; *) exit 9;; esac\n", 0o700)
 	return dir, func(env []string, name string, args ...string) (string, error) {
 		c := exec.CommandContext(t.Context(), name, args...) //nolint:gosec // programs of the test
@@ -156,6 +157,8 @@ func TestTheStageThatCompilesChecksTheKeysFirst(t *testing.T) {
 	}
 	if b := read(t, "packaging/appliance/build.sh"); !strings.Contains(b, "com.tftsr.osbc.test") || !strings.Contains(b, `name="$name-test"`) {
 		t.Error("the disk of a test build has a name without -test")
+	} else if i := strings.Index(b, `*"|1") OSBC_DOCUMENTATION_NUMBER=allowed ;;`); i < 0 || i > strings.Index(b, "check-appliance.sh\" \"$mnt\"") || !strings.Contains(b, "export OSBC_DOCUMENTATION_NUMBER") {
+		t.Error("the disk of a test build with a version is refused for its enterprise number")
 	}
 	if b := read(t, "packaging/iso/build.sh"); strings.Count(b, `--build-arg "OSBC_TEST_RELEASE=$OSBC_TEST_RELEASE"`) != 1 {
 		t.Error("the installer of a test medium is not built as one")

@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -43,10 +44,10 @@ const (
 var restartCommand = []string{"/usr/bin/systemctl", "restart", "kamailio"}
 
 // reloadCommand makes Kamailio read its TLS profile again (the unit's ExecReload runs `kamcmd tls.reload`, with the rights the helper has not): calls in
-// progress go on (and a service that is not running is started). Used when the profile is the only file that changed and the apply is a Reapply (a
-// revocation list that arrives or ends): a reload leaves the connections that are up on the context they were made with, which is no way to take trust away
+// progress go on. It is `reload` and not `reload-or-restart`: a unit that cannot reload would be restarted, and one that a person stopped would be started.
+// Only Reapply uses it (a revocation list that arrives or ends): a reload leaves the connections that are up on the context they were made with, which is no way to take trust away
 // from a peer the operator has just changed.
-var reloadCommand = []string{"/usr/bin/systemctl", "reload-or-restart", "kamailio"}
+var reloadCommand = []string{"/usr/bin/systemctl", "reload", "kamailio"}
 
 // restartMediaCommand makes the media relay read a new configuration (its interfaces are read only when it starts). The sessions it holds
 // are lost: calls in progress lose their audio (a Kamailio restart alone leaves the audio running, and loses only the signalling).
@@ -74,15 +75,21 @@ var msrpSetupCommand = []string{"/usr/bin/systemctl", "restart", "osbc-msrp-setu
 // siprecSetupCommand does the same for the recording service (packaging/sbc/osbc-siprec-setup).
 var siprecSetupCommand = []string{"/usr/bin/systemctl", "restart", "osbc-siprec-setup.service"}
 
+// snmpSetupTimeout is short: the agent is the last of an apply, and the time of the helper's unit has room for this much more.
+const snmpSetupTimeout = 35 * time.Second
+
+// snmpSetupCommand does the same for the SNMPv3 agent (packaging/sbc/osbc-snmp-setup).
+var snmpSetupCommand = []string{"/usr/bin/systemctl", "restart", "osbc-snmp-setup.service"}
+
 // i3SetupCommand does the same for the logging service (packaging/sbc/osbc-i3log-setup).
 var i3SetupCommand = []string{"/usr/bin/systemctl", "restart", "osbc-i3log-setup.service"}
 
 // mediaActiveCommand succeeds when the media relay is running.
 var mediaActiveCommand = []string{"/usr/bin/systemctl", "is-active", "--quiet", "rtpengine"}
 
-// checkCommand is Kamailio's own syntax check of the installed configuration.
-func checkCommand(root string) []string {
-	return []string{"/usr/sbin/kamailio", "-M", strconv.Itoa(config.PrivateMemoryMB), "-c", "-f", filepath.Join(root, "etc/kamailio/kamailio.cfg")}
+// checkCommand is Kamailio's own syntax check of the installed configuration, with so much private memory.
+func checkCommand(root string, mb int) []string {
+	return []string{"/usr/sbin/kamailio", "-M", strconv.Itoa(mb), "-c", "-f", filepath.Join(root, "etc/kamailio/kamailio.cfg")}
 }
 
 // The firewall of the network interface roles (docs/NETWORK.md). The rules belong to the unit osbc-firewall.service, which checks them (nft -c) and
@@ -115,8 +122,7 @@ type SystemApplier struct {
 	AfterApply func(config.Config, render.Runtime)
 	Check      func(context.Context) error
 	Restart    func(context.Context) error
-	// Reload makes the running service read its TLS profile again; it is used instead of Restart when that is the only file of the service that changed.
-	// Nil means a restart.
+	// Reload makes the running service read its TLS profile again (Reapply). Nil: Reapply is refused.
 	Reload func(context.Context) error
 	// RestartMedia restarts the media relay; it runs, before Restart, when the relay's configuration changed or the relay is not running
 	// (MediaDown). Nil does nothing.
@@ -159,6 +165,11 @@ type SystemApplier struct {
 	// SIPRECSetup does the same for the recording service (osbc-siprec-setup.service). Nothing in the signalling service's script calls it: it is set up on its
 	// own and a change of it drops no call.
 	SIPRECSetup func(context.Context) error
+	// SNMPSetup does the same for the SNMPv3 agent (osbc-snmp-setup.service). No call depends on it, so an agent that cannot be set up does not undo the
+	// configuration: it is logged, and the alarm snmp.status.unknown says it.
+	SNMPSetup func(context.Context) error
+	// SNMPPasswords reads the passwords of the agent's users, for ApplySNMP (nil: it is refused).
+	SNMPPasswords func(config.Config) map[string]string
 
 	journalFailed atomic.Bool
 }
@@ -170,8 +181,10 @@ func (a *SystemApplier) TakeJournalRestartFailed() bool { return a.journalFailed
 // NewSystemApplier is a SystemApplier with the real commands.
 func NewSystemApplier(root string) *SystemApplier {
 	return &SystemApplier{
-		Root:         root,
-		Check:        func(ctx context.Context) error { return run(ctx, checkCommand(root)) },
+		Root: root,
+		Check: func(ctx context.Context) error {
+			return config.CheckWithMemory(func(mb int) error { return run(ctx, checkCommand(root, mb)) })
+		},
 		Restart:      func(ctx context.Context) error { return run(ctx, restartCommand) },
 		Reload:       func(ctx context.Context) error { return run(ctx, reloadCommand) },
 		RestartMedia: func(ctx context.Context) error { return run(ctx, restartMediaCommand) },
@@ -188,6 +201,7 @@ func NewSystemApplier(root string) *SystemApplier {
 		MSRPSetup:         func(ctx context.Context) error { return run(ctx, msrpSetupCommand) },
 		I3Setup:           func(ctx context.Context) error { return run(ctx, i3SetupCommand) },
 		SIPRECSetup:       func(ctx context.Context) error { return run(ctx, siprecSetupCommand) },
+		SNMPSetup:         func(ctx context.Context) error { return run(ctx, snmpSetupCommand) },
 	}
 }
 
@@ -228,15 +242,9 @@ func (l *limitedWriter) Write(p []byte) (int, error) {
 }
 
 // Apply makes c the configuration the SBC runs, or leaves it running what it ran. The host's network comes first; whatever fails after it puts it back.
-func (a *SystemApplier) Apply(c config.Config) error { return a.applyOnce(c, false) }
-
-// Reapply makes the configuration live again as it is, because what it renders to changed (the revocation lists): a change of the TLS profile alone is then a
-// reload of the signalling service and not a restart.
-func (a *SystemApplier) Reapply(c config.Config) error { return a.applyOnce(c, true) }
-
-func (a *SystemApplier) applyOnce(c config.Config, reloadOK bool) error {
+func (a *SystemApplier) Apply(c config.Config) error {
 	netPending := false
-	err := a.apply(c, &netPending, reloadOK)
+	err := a.apply(c, &netPending)
 	if err != nil && netPending {
 		ctx, cancel := context.WithTimeout(context.Background(), restartTimeout)
 		defer cancel()
@@ -247,8 +255,96 @@ func (a *SystemApplier) applyOnce(c config.Config, reloadOK bool) error {
 	return err
 }
 
+// tlsProfile is the generated file that names the revocation lists.
+const tlsProfile = "tls.cfg"
+
+// Reapply gives the signalling service the TLS profile that the running configuration renders to now, because the revocation lists that are good changed. Nobody
+// asked for it, so it never restarts anything (a restart ends every call) and takes nothing else with it: whatever else the host would render differently
+// today waits for a commit. The profile is loaded also when the file says the same already: that does not prove that the service ever read it.
+func (a *SystemApplier) Reapply(c config.Config) error {
+	if a.Reload == nil {
+		return errors.New("this host cannot load the TLS profile without a restart")
+	}
+	unlock, err := deploy.LockPair(a.Root, pairLockWait)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	var rt render.Runtime
+	if a.Runtime != nil {
+		rt = a.Runtime(c)
+	}
+	now, err := render.TLSProfile(c, rt)
+	if err != nil {
+		return err
+	}
+	installed, err := deploy.Snapshot(a.Root)
+	if err != nil {
+		return err
+	}
+	was, there := installed[tlsProfile]
+	if now == "" || !there {
+		return errors.New("the running configuration has no TLS profile to load again: it takes a commit")
+	}
+	if withoutLists(now) != withoutLists(was) {
+		return errors.New("the TLS profile would change by more than its revocation lists: it takes a commit")
+	}
+	if err := a.loadProfile(now, was); err != nil {
+		return err
+	}
+	if a.AfterApply != nil {
+		a.AfterApply(c, rt)
+	}
+	return nil
+}
+
+// withoutLists is a TLS profile with the lines left out that name a revocation list.
+func withoutLists(profile string) string {
+	lines := strings.Split(profile, "\n")
+	return strings.Join(slices.DeleteFunc(lines, func(l string) bool { return strings.HasPrefix(l, "crl = ") }), "\n")
+}
+
+// loadProfile puts a TLS profile in place, has it checked and loads it. When it is refused, the one before is put back, and loaded again if the service was asked
+// to read the new one.
+func (a *SystemApplier) loadProfile(now, was string) error {
+	step := func(limit time.Duration, f func(context.Context) error) error {
+		ctx, cancel := context.WithTimeout(context.Background(), limit)
+		defer cancel()
+		return f(ctx)
+	}
+	// a load with a pair that does not match is refused as a whole, and the service keeps what it has: say which files, and leave the profile alone
+	if err := tlspair.CheckProfile(a.Root, now, func(e error) { log.Printf("cfgstore: warning: %v", e) }); err != nil {
+		return fmt.Errorf("the signalling service would not load the TLS profile: %w", err)
+	}
+	if err := deploy.Replace(a.Root, tlsProfile, now); err != nil {
+		return err
+	}
+	if err := step(checkTimeout, a.Check); err != nil {
+		err = fmt.Errorf("the kamailio check refused the TLS profile: %w", err)
+		if rerr := deploy.Replace(a.Root, tlsProfile, was); rerr != nil {
+			return fmt.Errorf("%w; and the previous one could not be put back: %w", err, rerr)
+		}
+		return err
+	}
+	if err := step(restartTimeout, a.Reload); err != nil {
+		err = fmt.Errorf("the signalling service did not load the TLS profile: %w", err)
+		if rerr := deploy.Replace(a.Root, tlsProfile, was); rerr != nil {
+			return fmt.Errorf("%w; and the previous one could not be put back: %w", err, rerr)
+		}
+		if rerr := step(restartTimeout, a.Reload); rerr != nil {
+			return fmt.Errorf("%w; and it did not load the previous one either: %w", err, rerr)
+		}
+		return err
+	}
+	return nil
+}
+
 // pairLockWait is how long an apply of a pair waits for a quiesce command that is running.
 const pairLockWait = 30 * time.Second
+
+// installLockWait is the same for the files of an upgrade: longer than a load of the TLS profile that goes wrong can take (its check and two loads, each with
+// its limit), because giving up fails the upgrade or its way back, and shorter than the 5 minutes osbc-upgrade gives osbc-apply.
+const installLockWait = 4 * time.Minute
 
 // ConfirmNetwork confirms the change of the host's network that belongs to the configuration with this digest. An applier with no host network
 // has nothing to confirm.
@@ -261,7 +357,7 @@ func (a *SystemApplier) ConfirmNetwork(tag string) error {
 	return a.Network.Confirm(ctx, tag)
 }
 
-func (a *SystemApplier) apply(c config.Config, netPending *bool, reloadOK bool) error {
+func (a *SystemApplier) apply(c config.Config, netPending *bool) error {
 	if c.HA != nil {
 		// Until a quiesced standby is kept from taking over, a node of a pair is never quiesced (docs/MAINTENANCE.md). The lock keeps a
 		// quiesce from starting while this host becomes one.
@@ -278,7 +374,7 @@ func (a *SystemApplier) apply(c config.Config, netPending *bool, reloadOK bool) 
 	if a.Runtime != nil {
 		rt = a.Runtime(c)
 	}
-	err := a.applyWith(c, rt, netPending, reloadOK)
+	err := a.applyWith(c, rt, netPending)
 	if err == nil && a.AfterApply != nil {
 		a.AfterApply(c, rt) // what the host keeps beside the files (where the revocation lists come from, and which contexts the profile names a list for)
 	}
@@ -293,12 +389,15 @@ const journalFile = "journal-retention-days"
 
 // applyWith makes the files live (applyFiles). The drop-in of journald is not read by a service the applier restarts, so a change of it alone restarts
 // nothing of the signalling, and journald is restarted only once everything else has succeeded.
-func (a *SystemApplier) applyWith(c config.Config, rt render.Runtime, netPending *bool, reloadOK bool) error {
+func (a *SystemApplier) applyWith(c config.Config, rt render.Runtime, netPending *bool) error {
 	var journal bool
 	a.journalFailed.Store(false)
-	err := a.applyFiles(c, rt, netPending, reloadOK, &journal)
+	err := a.applyFiles(c, rt, netPending, &journal)
 	if err == nil {
 		a.enableForBoot(c)
+		if serr := a.setUpSNMP(); serr != nil {
+			log.Printf("cfgstore: %v", serr) // the management service asks for it again (ApplySNMP)
+		}
 	}
 	if err != nil || a.RestartJournal == nil {
 		return err
@@ -373,6 +472,11 @@ func (a *SystemApplier) files(c config.Config, rt render.Runtime) (render.Files,
 // quiesced, and checks and restarts everything itself. The host's network is not touched. The file of the HA service, and its database, are made what the
 // configuration says as in an apply (nothing happens where they are). There is no way back here: that is the upgrade's.
 func (a *SystemApplier) InstallFiles(c config.Config) error {
+	unlock, err := deploy.LockPair(a.Root, installLockWait) // a load of the TLS profile that is still running must not put its file over the new one
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	var rt render.Runtime
 	if a.Runtime != nil {
 		rt = a.Runtime(c)
@@ -392,7 +496,7 @@ func (a *SystemApplier) InstallFiles(c config.Config) error {
 }
 
 // applyFiles is the rest of applyWith; journal is set when the drop-in of journald was installed, changed or removed.
-func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPending *bool, reloadOK bool, journal *bool) error {
+func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPending *bool, journal *bool) error {
 	files, err := a.files(c, rt)
 	if err != nil {
 		return err
@@ -435,6 +539,10 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPendin
 	// with the others (journald is told only when everything succeeded, so it never saw the new value)
 	if i := slices.Index(changed, journalFile); i >= 0 {
 		*journal = true
+		changed = slices.Delete(slices.Clone(changed), i, i+1)
+	}
+	// neither is the file of the SNMPv3 agent: no call depends on it, and its service is set up when everything else succeeded (setUpSNMP)
+	if i := slices.Index(changed, render.SNMPConfigFile); i >= 0 {
 		changed = slices.Delete(slices.Clone(changed), i, i+1)
 	}
 	// The sidecars' files are not the signalling service's or the relay's: a change of them alone drops no call.
@@ -607,19 +715,9 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPendin
 		}
 		return nil
 	}
-	// the TLS profile alone changed (and the rules, which the service does not read): a load of the profile, not a restart that drops every call
-	onlyTLS := reloadOK && a.Reload != nil && !media && slices.Contains(changed, "tls.cfg")
-	for _, f := range changed {
-		if f != "tls.cfg" && f != "osbc.nft" {
-			onlyTLS = false
-		}
-	}
 	restartKamailio := func() error {
 		ctx, cancel := context.WithTimeout(context.Background(), restartTimeout)
 		defer cancel()
-		if onlyTLS {
-			return a.Reload(ctx)
-		}
 		return a.Restart(ctx)
 	}
 	// Forward: the relay first, and Kamailio (which probes the relay as it starts) only if the relay came up.

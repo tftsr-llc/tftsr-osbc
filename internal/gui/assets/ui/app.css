@@ -178,7 +178,8 @@ header.top .pairstrip.bad { background: #B3261E; color: #fff; border-color: #FF6
 .pairfoot { margin-top: 10px; } .pairfoot p { margin: 4px 0; }
 .notice.bad { border-color: var(--critical); border-left-width: 6px; }
 .notice.warn.quiesce, .notice.switchover { border-left-width: 6px; }
-.quiesce p { margin: 2px 0; }
+.quiesce p, .confwarn p { margin: 2px 0; }
+.notice.warn.confwarn { border-left-width: 6px; } .confwarn .glyph { color: var(--major); margin-right: 6px; }
 #toasts { position: fixed; right: 16px; bottom: 16px; display: grid; gap: 8px; z-index: 20; max-width: min(420px, 90vw); pointer-events: none; }
 .toast { margin: 0; padding: 10px 14px; border-radius: 8px; background: var(--surface); color: var(--text); border: 1px solid var(--line); border-left: 6px solid var(--accent); box-shadow: 0 4px 14px rgba(0,0,0,.25); font-weight: 600; }
 .toast.ok { border-left-color: var(--ok); } .toast.warn { border-left-color: var(--major); } .toast.bad { border-left-color: var(--critical); }

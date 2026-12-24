@@ -73,6 +73,12 @@ case "$labels/$name" in
     "1|/"* | *-test) ;;
     *) name="$name-test" ;;
 esac
+# Only a test build may have the enterprise number that is reserved for documentation (check-appliance.sh), whatever the environment says.
+case "$labels" in
+    *"|1") OSBC_DOCUMENTATION_NUMBER=allowed ;;
+    *) OSBC_DOCUMENTATION_NUMBER= ;;
+esac
+export OSBC_DOCUMENTATION_NUMBER
 
 # Root writes the outputs: none of them may be a symbolic link, and the directory must be the one it names (no link in its path).
 case "$name" in

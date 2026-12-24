@@ -182,8 +182,12 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `"keep"`,
 		Choices: []string{"keep", "rewrite"},
 	},
+	"trunks[].emergency_by_rules": {
+		Help:    "When on, a call that comes in from this trunk and asks for a number of emergency.numbers follows the routing rules and routes, as if there were no location lookup (LoST). For a trunk whose emergency calls are to be sent out, such as the call handling system when a call taker dials 911: write a routing rule for the number with this trunk under from_trunks. Such a call is not routed by its location, and the network it is sent to may send it back. A call for a service URN (urn:service:sos) has no number and is still routed by location. Off by default. Needs the lost section, and the trunk needs addresses (an IP host or sources) that no other trunk sends from.",
+		Example: `true`,
+	},
 	"routes": {
-		Help:    "The simple number routing table: calls whose number starts with a prefix go to a trunk, and the longest matching prefix wins. Up to 7000. Routing rules, when present, are read first. A call to an emergency number (911 or one of emergency.numbers) from a trusted source is always routed: the trunk a route names for it is tried first, then every other trunk. Write a route for 911 so that the choice is yours; the configuration warns when there is none.",
+		Help:    "The simple number routing table: calls whose number starts with a prefix go to a trunk, and the longest matching prefix wins. Up to 7000. Routing rules, when present, are read first. A call to an emergency number (911 or one of emergency.numbers) from a trusted source is always routed: the trunk a route names for it is tried first, then every other trunk, the one the call came from last. Write a route for 911 so that the choice is yours; the configuration warns when there is none.",
 		Example: `[{"name": "local-911", "prefix": "911", "trunk": "carrier-a"}]`,
 	},
 	"routes[].name": {
@@ -285,7 +289,7 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `"gateway1.example.net"`,
 	},
 	"routing": {
-		Help:    "Ordered rules that choose the trunk (or trunks) for a call before the simple routes table is read. The first rule that takes the call decides; a rule may list several destinations to move on to when one cannot take the call. A rule cannot make a call to an emergency number from a trusted source fail by leaving it out or limiting it to some trunks: such a call that no rule takes goes to every trunk, and one a rule takes moves on, after the rule's destinations, to the other trunks.",
+		Help:    "Ordered rules that choose the trunk (or trunks) for a call before the simple routes table is read. The first rule that takes the call decides; a rule may list several destinations to move on to when one cannot take the call. A rule cannot make a call to an emergency number from a trusted source fail by leaving it out or limiting it to some trunks: such a call that no rule takes goes to every trunk, to the one it came from last, and one a rule takes moves on, after the rule's destinations, to the other trunks. A call marked as an emergency that asks for an ordinary number goes by the routes first and by these rules when no route fits.",
 		Example: `[{"name": "emergency-out", "prefix": "911", "to": ["carrier-a", "carrier-b"]}]`,
 	},
 	"routing[].name": {
@@ -317,7 +321,7 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `[408, 503]`,
 	},
 	"routing[].mode": {
-		Help:    "serial (the default) tries the destinations one after the other; parallel rings them all at once and the first to answer takes the call. A parallel rule needs 2 to 4 destinations and never takes an emergency number.",
+		Help:    "serial (the default) tries the destinations one after the other; parallel rings them all at once and the first to answer takes the call. A parallel rule needs 2 to 4 destinations and never takes an emergency number; for a call marked as an emergency its destinations are tried one after the other.",
 		Example: `"serial"`,
 		Choices: []string{"serial", "parallel"},
 	},
@@ -326,7 +330,7 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `true`,
 	},
 	"number_rules": {
-		Help:    "Rules that edit the number asked for. Inbound rules run before routing reads the number; outbound rules run just before the call is sent to the trunk. Within a stage the first rule whose pattern takes the number is the only one applied. The number of an emergency call is never edited. Up to 128.",
+		Help:    "Rules that edit the number asked for. Inbound rules run before routing reads the number; outbound rules run just before the call is sent to the trunk. Within a stage the first rule whose pattern takes the number is the only one applied. A call to an emergency number is never edited, and one that is only marked as an emergency is edited as a last try, when nothing takes its number as dialled. Up to 128.",
 		Example: `[{"name": "strip-ten-digit", "stage": "inbound", "pattern": "1xxxxxxxxxx", "remove_left": 1}]`,
 	},
 	"number_rules[].name": {
@@ -880,6 +884,51 @@ var fieldDocs = map[string]fieldDoc{
 	"logging": {
 		Help:    "How long the host keeps its journal. Absent means the default of 30 days.",
 		Example: `{"retention_days": 30}`,
+	},
+	"snmp": {
+		Help:    "Lets a monitoring system read the state of the SBC over SNMPv3: its presence switches the agent on. It is read-only, answers on the management link only, needs authentication and encryption, and has no community strings. The module files (MIBs) for the monitoring system can be downloaded on this page. In a pair, each node answers for itself on its own management address: enter both nodes in the monitoring system. Absent means off.",
+		Example: `{"allowed_sources": ["198.51.100.20"], "users": [{"name": "nms", "auth_password_file": "/etc/osbc-snmp-keys/nms-auth.secret", "priv_password_file": "/etc/osbc-snmp-keys/nms-priv.secret"}]}`,
+	},
+	"snmp.port": {
+		Help:    "The UDP port of the agent on the management link: 161 (the default), or 1024 to 65535. The firewall opens it for the allowed sources only.",
+		Example: `161`,
+	},
+	"snmp.allowed_sources": {
+		Help:    "The monitoring systems that may ask: addresses or networks (CIDR), 1 to 64. Required. Anybody else is dropped by the firewall and gets no answer. A network wider than /8 (IPv4) or /32 (IPv6) is refused.",
+		Example: `["198.51.100.20", "10.0.0.0/24"]`,
+	},
+	"snmp.users": {
+		Help:    "The SNMPv3 users of the agent, 1 to 8. Each may read all values and change none.",
+		Example: `[{"name": "nms", "auth_password_file": "/etc/osbc-snmp-keys/nms-auth.secret", "priv_password_file": "/etc/osbc-snmp-keys/nms-priv.secret"}]`,
+	},
+	"snmp.users[].name": {
+		Help:    "The user name (security name) as it is entered in the monitoring system: letters, digits and . _ @ -, at most 32 characters.",
+		Example: `"nms"`,
+	},
+	"snmp.users[].auth": {
+		Help:    "The authentication protocol: sha256 (the default), sha384 or sha512. The encryption is always AES-128. MD5, SHA-1 and DES are not offered.",
+		Example: `"sha256"`,
+		Choices: []string{"sha256", "sha384", "sha512"},
+	},
+	"snmp.users[].auth_password_file": {
+		Help:    "The file with the authentication password (12 characters or more): upload it with the button, on each node of a pair. The configuration holds only its path.",
+		Example: `"/etc/osbc-snmp-keys/nms-auth.secret"`,
+	},
+	"snmp.users[].priv_password_file": {
+		Help:    "The file with the encryption (privacy) password (12 characters or more, not the authentication password): upload it with the button, on each node of a pair.",
+		Example: `"/etc/osbc-snmp-keys/nms-priv.secret"`,
+	},
+	"snmp.shared_address": {
+		Help:    "When on, the active node of a pair answers on the shared management address (ha.management_vip) too. It answers with its own engine ID, so after a takeover the monitoring system meets another engine there and may report an error until it finds the new engine. Off (the default) is right for monitoring both nodes by their own addresses.",
+		Example: `false`,
+	},
+	"snmp.contact": {
+		Help:    "Who looks after this SBC, shown to the monitoring system as sysContact. Plain text, at most 128 characters.",
+		Example: `"NOC, +1 555 0100"`,
+	},
+	"snmp.location": {
+		Help:    "Where this SBC is, shown to the monitoring system as sysLocation. Plain text, at most 128 characters. Both nodes of a pair show the same text.",
+		Example: `"Data center 1, rack 4"`,
 	},
 	"monitoring": {
 		Help:    "Where the operator's monitoring is, for the management interface only: it changes nothing about calls. Absent means none.",

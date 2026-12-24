@@ -17,6 +17,11 @@ OSBC_TEST_RELEASE="$OSBC_TEST_RELEASE" SIGN_VAULT_KEY="${SIGN_VAULT_KEY:-}" sh p
 out=packaging/iso/out
 rm -rf "$out"
 mkdir -p "$out/medium/repo"
+# The MIB modules, for the monitoring system of the customer. A release, which is what the key in the Vault signs, is refused with the enterprise number that is
+# reserved for documentation; a test medium is not.
+documentation_number=
+[ -n "${SIGN_VAULT_KEY:-}" ] || documentation_number=allowed
+go run ./cmd/osbc-snmp mibs -dir "$out/medium/mibs" ${SIGN_VAULT_KEY:+-release}
 cp "$RELEASE_PUB" "$out/release.pub"
 build() { docker build -q --platform linux/amd64 --network=none "$@"; }
 # One image is checked, compared with the packages and put on the ISO: a tag can move between the three.
@@ -29,7 +34,7 @@ pinned=osbc-appliance:iso-$(printf '%s' "${image#sha256:}" | cut -c1-16)
 docker tag "$image" "$pinned"
 
 # The checks of the appliance on the very system that goes on the ISO (/.dockerenv is the running container's and is looked for in the image by the Containerfile; /proc is for an emulated x86-64; as a child of the container's first process: the script wants a mount namespace of its own): the container's own root, without what the engine mounts over it.
-tar -cf - packaging scripts internal/hygiene go.mod 2>/dev/null | docker run --rm -i --cap-add SYS_ADMIN --security-opt apparmor=unconfined --security-opt seccomp=unconfined --platform linux/amd64 --network none --entrypoint /bin/sh "$pinned" -c \
+tar -cf - packaging scripts internal/hygiene go.mod 2>/dev/null | docker run --rm -i --cap-add SYS_ADMIN --security-opt apparmor=unconfined --security-opt seccomp=unconfined --platform linux/amd64 --network none -e "OSBC_DOCUMENTATION_NUMBER=$documentation_number" --entrypoint /bin/sh "$pinned" -c \
     'mkdir -p /run/chk/src /run/chk/root && tar -xf - -C /run/chk/src && rm -f /.dockerenv && mount --bind / /run/chk/root && mount --bind /proc /run/chk/root/proc && { sh /run/chk/src/packaging/appliance/check-appliance.sh /run/chk/root; rc=$?; exit $rc; }' > "$out/check.log" 2>&1 ||
     { grep -v '^ok' "$out/check.log" | tail -n 20 >&2; die "the image does not pass the checks of the appliance ($out/check.log)"; }
 

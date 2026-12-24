@@ -603,3 +603,33 @@ func TestInstallFilesReadsTheConfigurationFromTheStandardInput(t *testing.T) {
 		t.Errorf("bad usage: %d", code)
 	}
 }
+
+type loader struct {
+	fake
+	loads int
+}
+
+func (l *loader) Reapply(config.Config) error { l.loads++; return nil }
+
+// A load of the TLS profile and a commit do not keep each other waiting; each has the limit for itself.
+func TestALoadAndAnApplyHaveLimitsOfTheirOwn(t *testing.T) {
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	inner := &loader{}
+	l := &limiter{inner: inner, file: filepath.Join(t.TempDir(), "last"), min: 10 * time.Second, now: func() time.Time { return now }}
+	if err := l.Apply(cfg()); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Reapply(cfg()); err != nil || inner.loads != 1 {
+		t.Errorf("a load just after a commit: %v", err)
+	}
+	if err := l.Reapply(cfg()); err == nil || inner.loads != 1 {
+		t.Error("two loads at once")
+	}
+	now = now.Add(11 * time.Second)
+	if err := l.Reapply(cfg()); err != nil {
+		t.Error(err)
+	}
+	if err := l.Apply(cfg()); err != nil {
+		t.Errorf("a commit just after a load: %v", err)
+	}
+}

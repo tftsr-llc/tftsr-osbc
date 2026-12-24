@@ -23,7 +23,7 @@ permissions:
 jobs:
   go:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     container:
       # Digest-pinned, from Harbor's project osbc-build (a copy of the Docker Hub image, same digest): this image runs our code and holds the job token.
       # Bump the tag and digest together (docker buildx imagetools inspect golang:<tag>-bookworm).

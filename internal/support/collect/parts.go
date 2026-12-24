@@ -128,6 +128,7 @@ func (r *run) features() {
 	r.copied("recording.json", "/run/osbc-siprec/status.json", smallFile)
 	r.copied("i3-logging.json", "/run/osbc-i3log/status.json", smallFile)
 	r.copied("text.json", "/run/osbc-msrp/status.json", smallFile)
+	r.copied("snmp-agent.json", "/run/osbc-snmp-agent/status.json", smallFile)
 }
 
 // exported is a stored document the way the export of the web interface gives it: read as a configuration and written again, so that only what the product knows as

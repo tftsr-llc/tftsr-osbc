@@ -405,6 +405,7 @@ func (s *Server) collectMetrics(now time.Time) *prom {
 	s.haMetrics(&p)
 	s.i3Metrics(&p)
 	s.msrpMetrics(&p)
+	s.snmpMetrics(&p)
 	return &p
 }
 

@@ -28,6 +28,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
@@ -43,6 +44,8 @@ const (
 	AreaCapture = "capture"
 	// AreaSSO is /etc/osbc-api/sso: the client secret, the service account password and the CA certificates the single sign-on settings name (root:osbc, mode 0640).
 	AreaSSO = "sso"
+	// AreaSNMP is /etc/osbc-snmp-keys: the passwords of the users of the SNMPv3 agent (the .secret files the snmp section names), root's, read by the apply program.
+	AreaSNMP = "snmp"
 )
 
 // The operations of a request.
@@ -74,11 +77,13 @@ const (
 	// MaxContent is the most a file may hold: a long certificate chain is a few tens of kilobytes.
 	MaxContent = 64 << 10
 	// maxRequest is the request document: the content in base64, and the words around it.
-	maxRequest = MaxContent*4/3 + 4096
-	maxResult  = 1 << 20
-	maxList    = 500
-	maxCerts   = 20
-	maxCred    = 4096
+	maxRequest      = MaxContent*4/3 + 4096
+	maxResult       = 1 << 20
+	maxList         = 500
+	maxCerts        = 20
+	maxCred         = 4096
+	minSNMPPassword = 12
+	maxSNMPPassword = 256
 	// MaxFilesPerArea is how many files a folder may hold through this helper: a new name over it is refused.
 	MaxFilesPerArea = 200
 	staleTemp       = 5 * time.Minute
@@ -476,7 +481,7 @@ func nameOK(area, name string) bool {
 		return tlsName.MatchString(name)
 	case AreaHA:
 		return haName.MatchString(name)
-	case AreaCapture:
+	case AreaCapture, AreaSNMP:
 		return capName.MatchString(name)
 	case AreaSSO:
 		return chName.MatchString(name) && !strings.HasPrefix(name, ".tmp-")
@@ -490,7 +495,7 @@ func kindOf(area, name string) string {
 	switch {
 	case area == AreaHA && strings.HasSuffix(name, ".pem"):
 		return KindCertificate
-	case area == AreaHA, area == AreaCapture:
+	case area == AreaHA, area == AreaCapture, area == AreaSNMP:
 		return KindSecret
 	case area == AreaChannels, area == AreaSSO:
 		switch {
@@ -524,6 +529,23 @@ func check(kind string, content []byte) error {
 	default:
 		_, err := parseCerts(content)
 		return err
+	}
+	return nil
+}
+
+// checkSNMPPassword says whether content is a password the SNMPv3 agent takes. What it refuses cannot be seen in most editors, and would only show as a monitoring system
+// that gets no answer. The agent itself takes 8 characters, for the files that are there already.
+func checkSNMPPassword(content []byte) error {
+	p := strings.TrimSuffix(strings.TrimSuffix(string(content), "\n"), "\r")
+	switch {
+	case utf8.RuneCountInString(p) < minSNMPPassword || len(p) > maxSNMPPassword:
+		return fmt.Errorf("a password for SNMPv3 has %d to %d characters", minSNMPPassword, maxSNMPPassword)
+	case strings.HasPrefix(p, "\ufeff"):
+		return errors.New("the file begins with a byte order mark, which would be a part of the password: save it as UTF-8 without one")
+	case strings.ContainsFunc(p, unicode.IsControl):
+		return errors.New("a password for SNMPv3 is one line without tabs, and nothing after it")
+	case strings.TrimSpace(p) != p:
+		return errors.New("the password has a space at the start or the end")
 	}
 	return nil
 }
@@ -606,7 +628,11 @@ func put(env Env, req Request) (waits []string, err error) {
 		return nil, errors.New("the file name is not one this area takes")
 	}
 	kind := kindOf(req.Area, req.Name)
-	if err := check(kind, req.Content); err != nil {
+	err = check(kind, req.Content)
+	if err == nil && req.Area == AreaSNMP {
+		err = checkSNMPPassword(req.Content)
+	}
+	if err != nil {
 		return nil, err
 	}
 	dir, uid, gid, err := areaDir(env, req.Area)
@@ -756,7 +782,7 @@ func remove(env Env, req Request) error {
 
 func list(env Env) ([]FileInfo, error) {
 	var out []FileInfo
-	for _, area := range []string{AreaTLS, AreaHA, AreaChannels, AreaCapture, AreaSSO} {
+	for _, area := range []string{AreaTLS, AreaHA, AreaChannels, AreaCapture, AreaSSO, AreaSNMP} {
 		dir, _, _, err := areaDir(env, area)
 		if err != nil {
 			continue // an area that this host does not have is empty
