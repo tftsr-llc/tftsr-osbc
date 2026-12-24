@@ -3653,8 +3653,14 @@ failure_route[MEDIA_FAIL] {
 {{- end}}
 {{- if .NamedTrunks}}
 	# The name of the trunk moved shortly before DNS fell silent, and the new address did not answer, or answered 408 or 503 (or a reply that moves the calls of the
-	# rule on): the same call goes to the one before, ahead of every other destination. A call that rang, or was cancelled, goes nowhere.
-	if (is_method("INVITE") && !t_is_canceled() && $dlg_var(progress) == $null && ($dlg_var(dnsu) != $null{{if .Fork}} || $dlg_var(fkold) == "1"{{end}}) && ((t_branch_timeout(){{if not .NoProgMS}} && !t_branch_replied(){{end}}) || t_check_status("408|503"){{if .LoST}} || ($dlg_var(lostc) != $null && t_check_status("500|504")){{end}}{{if .RouteFailover}} || {{.RouteReplies}}{{end}})) {
+	# rule on): the same call goes to the one before, ahead of every other destination. An emergency call goes there after every refusal but "busy" and "cancelled":
+	# the new address may be a forged one, and its "403" or "603" is then nobody's decision about the call. A call that rang, or was cancelled, goes nowhere.
+	if (is_method("INVITE") && !t_is_canceled() && $dlg_var(progress) == $null && ($dlg_var(dnsu) != $null{{if .Fork}} || $dlg_var(fkold) == "1"{{end}}) && ((t_branch_timeout(){{if not .NoProgMS}} && !t_branch_replied(){{end}}) || t_check_status("408|503"){{if .LoST}} || ($dlg_var(lostc) != $null && t_check_status("500|504")){{end}}{{if .RouteFailover}} || {{.RouteReplies}}{{end}} || ((isflagset(2) || isflagset(5)) && t_check_status("^[456]") && !t_check_status("486|487|600")))) {
+		# A demand for a password is kept (tm drops the replies of the addresses that were left): when the old address does not take the call, it goes to the next
+		# destination whatever that one said, and with none left the caller gets the demand and calls again with a password.
+		if ((isflagset(2) || isflagset(5)) && t_check_status("401|407")) {
+			$dlg_var(dnsauth) = "1";
+		}
 		$var(sockok) = 1;
 {{- if .Multi}}
 		if ($dlg_var(tsock) != $null && $dlg_var(tsock) != "") {
@@ -3694,6 +3700,9 @@ failure_route[MEDIA_FAIL] {
 		}
 {{- end}}
 		if ($var(sockok) == 1 && t_relay()) {
+			if ($dlg_var(dnsauth) == "1") {
+				t_drop_replies("n");
+			}
 			exit;
 		}
 	}
@@ -3752,7 +3761,10 @@ failure_route[MEDIA_FAIL] {
 {{- if .LoSTOverflow}}
 	# A call routed by location whose chosen trunk (and its alternate addresses) answered 408, 500, 503 or 504 (a proxy in front of the PSAP says 500 and 504
 	# for what a PSAP says 503 and 408), or not at all, and has not rung goes to the default trunk, once (route[LOST_MOVE]). A cancelled call is sent nowhere.
-	if ($dlg_var(lovf) == "1" && is_method("INVITE"){{if .MSRP}} && $dlg_var(msrp) != "1"{{end}} && !t_is_canceled() && $dlg_var(progress) == $null && ((t_branch_timeout(){{if not .NoProgMS}} && !t_branch_replied(){{end}}) || t_check_status("408|500|503|504"))) {
+	if ($dlg_var(lovf) == "1" && is_method("INVITE"){{if .MSRP}} && $dlg_var(msrp) != "1"{{end}} && !t_is_canceled() && $dlg_var(progress) == $null && ((t_branch_timeout(){{if not .NoProgMS}} && !t_branch_replied(){{end}}) || t_check_status("408|500|503|504"){{if .NamedTrunks}} || $dlg_var(dnsauth) == "1"{{end}})) {
+{{- if .NamedTrunks}}
+		$dlg_var(dnsauth) = $null;
+{{- end}}
 		route(LOST_MOVE);
 		if ($var(ovok) == 1) {
 			t_on_failure("MEDIA_FAIL");
@@ -3774,7 +3786,10 @@ failure_route[MEDIA_FAIL] {
 {{- if .RouteFailover}}
 	# A call with destinations left in its routing rule's list goes to the next one that can take it (route[ROUTE_MOVE]) when this one did not answer,
 	# or answered one of the rule's replies, and has not rung. A cancelled call is sent nowhere.
-	if ($dlg_var(rn1) != $null && is_method("INVITE"){{if .MSRP}} && $dlg_var(msrp) != "1"{{end}} && !t_is_canceled() && $dlg_var(progress) == $null && ((t_branch_timeout(){{if not .NoProgMS}} && !t_branch_replied(){{end}}) || {{.RouteReplies}})) {
+	if ($dlg_var(rn1) != $null && is_method("INVITE"){{if .MSRP}} && $dlg_var(msrp) != "1"{{end}} && !t_is_canceled() && $dlg_var(progress) == $null && ((t_branch_timeout(){{if not .NoProgMS}} && !t_branch_replied(){{end}}) || {{.RouteReplies}}{{if .NamedTrunks}} || $dlg_var(dnsauth) == "1"{{end}})) {
+{{- if .NamedTrunks}}
+		$dlg_var(dnsauth) = $null;
+{{- end}}
 		route(ROUTE_MOVE);
 		while ($var(ovok) == 1) {
 			t_on_failure("MEDIA_FAIL");

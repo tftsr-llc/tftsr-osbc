@@ -3,6 +3,7 @@
 package hostdns
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -91,6 +92,8 @@ type Name struct {
 	Old  *Past         `json:"old,omitempty"`
 	// OldEnd is until when a call that the address in use does not answer goes to the old one (time of day), 0 when it does not.
 	OldEnd int64 `json:"old_end,omitempty"`
+
+	Full string `json:"full,omitempty"` // while the name is Gone: the name of the search list that has an address (Resolver.InFull)
 
 	doubt bool // a server says that the name has no address, and it does not count yet
 }
@@ -389,18 +392,24 @@ func (n *Name) choose(now int64, families []int) {
 // Read reads the state. A file that is not there, or cannot be read as one, is an empty state and an error that says why. An entry that cannot be read is left out,
 // with an error that names it: the other names keep what is known of them.
 func Read(path string) (*File, error) {
+	f, _, err := read(path)
+	return f, err
+}
+
+// read is Read, with the names that were left out.
+func read(path string) (*File, []string, error) {
 	empty := &File{Version: 1, Names: map[string]*Name{}}
 	f, err := os.Open(path) //nolint:gosec // the program's own file
 	if err != nil {
-		return empty, err
+		return empty, nil, err
 	}
 	defer func() { _ = f.Close() }()
 	b, err := io.ReadAll(io.LimitReader(f, maxStateFile+1))
 	if err != nil {
-		return empty, err
+		return empty, nil, err
 	}
 	if len(b) > maxStateFile {
-		return empty, errors.New("hostdns: the state is too large")
+		return empty, nil, errors.New("hostdns: the state is too large")
 	}
 	type head File
 	raw := struct {
@@ -408,11 +417,11 @@ func Read(path string) (*File, error) {
 		Names map[string]json.RawMessage `json:"names"`
 	}{head: (*head)(&File{})}
 	if err := json.Unmarshal(b, &raw); err != nil {
-		return empty, err
+		return empty, nil, err
 	}
 	s := (*File)(raw.head)
 	if s.Version != 1 || raw.Names == nil {
-		return empty, errors.New("hostdns: the state is of another version")
+		return empty, nil, errors.New("hostdns: the state is of another version")
 	}
 	s.Names = map[string]*Name{}
 	var bad []string
@@ -426,9 +435,9 @@ func Read(path string) (*File, error) {
 	}
 	if len(bad) > 0 {
 		slices.Sort(bad)
-		return s, fmt.Errorf("hostdns: %d of the %d names of the state cannot be read, the first is %.100q", len(bad), len(raw.Names), bad[0])
+		return s, bad, fmt.Errorf("hostdns: %d of the %d names of the state cannot be read, the first is %.100q", len(bad), len(raw.Names), bad[0])
 	}
-	return s, nil
+	return s, nil, nil
 }
 
 // whole says whether an entry can be used.
@@ -438,20 +447,37 @@ func (n *Name) whole() bool {
 		(n.Old == nil || !bad(n.Old.IP)) && !slices.Contains(slices.Collect(maps.Values(n.None)), nil)
 }
 
-// Newest reads the copies of the state and gives the newest one, with the errors of the others: a disk that cannot be written still has an old one.
+// Newest reads the copies of the state and gives the newest one, with the errors of all: a disk that cannot be written still has an old one. An entry of the newest
+// that cannot be read is taken from the next one that has it.
 func Newest(paths ...string) (*File, error) {
-	var best *File
+	type copied struct {
+		*File
+		bad []string
+	}
+	var all []copied
 	var errs []error
 	for _, p := range paths {
-		f, err := Read(p)
+		f, bad, err := read(p)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			errs = append(errs, fmt.Errorf("%s: %w", p, err))
 		}
-		if best == nil || f.Seq > best.Seq || f.Seq == best.Seq && len(f.Names) > len(best.Names) {
-			best = f
+		all = append(all, copied{f, bad})
+	}
+	slices.SortStableFunc(all, func(a, b copied) int {
+		return cmp.Or(cmp.Compare(b.Seq, a.Seq), cmp.Compare(len(b.Names), len(a.Names)))
+	})
+	best := all[0]
+	for _, o := range all[1:] {
+		if len(best.bad) > 0 && o.Boot == best.Boot && o.Base == best.Base { // (the gap before this boot may have been measured again between the two)
+			o.shift(o.Base+o.Gap, best.Gap-o.Gap)
+		}
+		for _, name := range best.bad {
+			if n := o.Names[name]; n != nil && best.Names[name] == nil {
+				best.Names[name] = n
+			}
 		}
 	}
-	return best, errors.Join(errs...)
+	return best.File, errors.Join(errs...)
 }
 
 // syncFile puts a file on the disk; the tests, which let months go by, leave it out.

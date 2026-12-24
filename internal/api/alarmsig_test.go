@@ -229,7 +229,7 @@ func TestTheAlarmsOfAHostNameThatDoesNotResolve(t *testing.T) {
 	outage := sigstatus.DNSName{State: sigstatus.DNSLastKnown, SendEnd: now.Add(7 * 24 * time.Hour), FromEnd: now.Add(24 * time.Hour)}
 	fixed := outage
 	fixed.Addrs, outage.Addrs = []string{"192.0.2.1", "198.51.100.7"}, []string{"192.0.2.1", "203.0.113.7"} // the list has one of the two
-	st.DNS = map[string]sigstatus.DNSName{"one.example.com": outage, "fixed.example.com": fixed, "never.example.com": {State: sigstatus.DNSNone, Gone: true}, "psap.example.com": outage}
+	st.DNS = map[string]sigstatus.DNSName{"one.example.com": outage, "fixed.example.com": fixed, "never.example.com": {State: sigstatus.DNSNone, Gone: true, Full: "never.example.com.corp.example"}, "psap.example.com": outage}
 	look := func(after time.Duration, want string) []alarm.Condition {
 		t.Helper()
 		now = begin.Add(after)
@@ -253,7 +253,7 @@ func TestTheAlarmsOfAHostNameThatDoesNotResolve(t *testing.T) {
 		}
 	}
 	look(0, "")
-	says(look(time.Minute, "trunk.dns/never"), "trunk.dns/never", "the name server says that never.example.com has no address", "calls are not sent to the trunk", "calls from it, 911 included, are refused")
+	says(look(time.Minute, "trunk.dns/never"), "trunk.dns/never", "the name server says that never.example.com has no address, and never.example.com.corp.example has one: write the name in full; no address is known", "calls are not sent to the trunk", "calls from it, 911 included, are refused")
 	const standing = "source.dns/psap.example.com,trunk.dns/fixed,trunk.dns/never,trunk.dns/one"
 	c := look(5*time.Minute, standing)
 	says(c, "trunk.dns/one", "no name server answers for one.example.com", "calls go to its last known address until 2026-12-08 12:00 UTC", "refused from 2026-12-02 12:00 UTC on", "sources of the trunk")

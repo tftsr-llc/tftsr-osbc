@@ -163,6 +163,23 @@ func (r *Resolver) Lookup(ctx context.Context, name string, family int) Result {
 	return Result{Verdict: Gone}
 }
 
+// InFull is the name of the search list that a name with a dot in it stands for, "" when there is none. It is for a message only: a resolver that uses the list for
+// such names has found it so far, and this one does not (Lookup).
+func (r *Resolver) InFull(ctx context.Context, name string, families []int) string {
+	name = strings.ToLower(name)
+	if _, ok := r.hosts[name]; ok || !strings.Contains(name, ".") || strings.HasSuffix(name, ".") {
+		return ""
+	}
+	for _, d := range r.search {
+		for _, f := range families {
+			if r.ask(ctx, name+"."+d, f).Verdict == Answered {
+				return name + "." + d
+			}
+		}
+	}
+	return ""
+}
+
 func familyOf(ip netip.Addr) int {
 	if ip.Is4() {
 		return 4

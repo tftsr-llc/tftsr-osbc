@@ -94,6 +94,8 @@ func TestTheServiceMayKeepTheAddresses(t *testing.T) {
 		"osbc-tmpfiles.conf":           "\nd " + dir + " 0750 kamailio kamailio -\n",
 		"osbc-hardening.conf":          "\nReadWritePaths=/run/kamailio -" + dir + "\n",
 		"osbc-hardening-instance.conf": "\nReadWritePaths=/run/kamailio-%i -" + dir + "\n# each instance keeps the addresses of its own host names in a file of its own, and gives them to the control socket kamailio_ctl in its own run directory\n# (/run/kamailio-NAME): the configuration of an instance has to name that one, it cannot write to /run/kamailio\nEnvironment=OSBC_DNS_INSTANCE=%i\n",
+		// (the copy in memory outlives a stop)
+		"./osbc-hardening-instance.conf": "\nRuntimeDirectoryPreserve=yes\n",
 	} {
 		b, err := os.ReadFile("../../packaging/sbc/" + file) //nolint:gosec // a file of this repository
 		if err != nil || !strings.Contains(string(b), line) {
@@ -147,5 +149,38 @@ func TestTheOldAddressComesBeforeTheNextDestination(t *testing.T) {
 		if strings.Contains(text, "DNS_MOVE") || strings.Contains(text, "dnsu") {
 			t.Errorf("%s", name)
 		}
+	}
+}
+
+// An emergency call leaves the new address after every refusal but "busy" and "cancelled" (owner's decision: the new address first, then the old one); any other
+// call only after the replies that say nothing about the call. A demand for a password is kept for the caller,
+// and does not keep the call from the next destination.
+func TestAnEmergencyCallLeavesTheNewAddressAfterAnyRefusal(t *testing.T) {
+	c := failingOver()
+	c.Trunks[0].Host, c.Trunks[0].Sources = "trunk.example.com", []string{"203.0.113.9"}
+	fail := block(t, mustRender(t, c)["kamailio.cfg"], "failure_route[MEDIA_FAIL] {")
+	inOrder(t, fail, "if (is_method(\"INVITE\") && !t_is_canceled() && $dlg_var(progress) == $null && ($dlg_var(dnsu) != $null)",
+		`|| ((isflagset(2) || isflagset(5)) && t_check_status("^[456]") && !t_check_status("486|487|600")))`,
+		`if ((isflagset(2) || isflagset(5)) && t_check_status("401|407")) {`, `$dlg_var(dnsauth) = "1";`, "route(DNS_MOVE);", "t_relay()", `if ($dlg_var(dnsauth) == "1") {`, `t_drop_replies("n");`, "exit;",
+		"if ($dlg_var(rn1) != $null", ` || $dlg_var(dnsauth) == "1")) {`, "$dlg_var(dnsauth) = $null;", "route(ROUTE_MOVE);")
+}
+
+// $var() is kept from one packet to the next of the same process: a trunk with an IP address must not get the second address of the trunk of the call before.
+func TestATrunkWithoutANameHasNoSecondAddress(t *testing.T) {
+	c := namedTrunk("192.0.2.1")
+	c.Trunks = append(c.Trunks, config.Trunk{Name: "ip", Host: "192.0.2.77", Port: 5060, Transport: "udp"})
+	routes := mustRender(t, c)["routes.cfg"]
+	begins := 0
+	for _, r := range []string{"route[DISPATCH] {", "route[DISPATCH_OVF] {"} {
+		if !strings.Contains(routes, r) {
+			continue
+		}
+		begins++
+		if before, _, _ := strings.Cut(block(t, routes, r), "if ("); !strings.Contains(before, "\t$var(dnsk) = \"\";\n") {
+			t.Errorf("%s does not begin without a second address:\n%s", r, before)
+		}
+	}
+	if begins == 0 {
+		t.Error("no route sets a trunk")
 	}
 }

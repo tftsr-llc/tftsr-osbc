@@ -560,14 +560,35 @@ func TestACallGoesToTheOldAddressWhenTheNewOneDoesNotTakeIt(t *testing.T) {
 		{"503,503,911", "went=new,old,next uris=2 final=486"},
 		{"silent,silent", "went=new,old,next uris=2 final=486"},
 		{"404,ok", "went=new uris=1 final=404"},
-		{"603,ok,911", "went=new uris=1 final=603"},
+		// an emergency call goes to the old address after every refusal but "busy" and "cancelled"
+		{"403,ok,911", "went=new,old uris=1 final=200 bye=old"},
+		{"404,ok,911", "went=new,old uris=1 final=200 bye=old"},
+		{"500,ok,911", "went=new,old uris=1 final=200 bye=old"},
+		{"603,ok,911", "went=new,old uris=1 final=200 bye=old"},
+		{"486,ok,911", "went=new uris=1 final=486"},
+		{"600,ok,911", "went=new uris=1 final=600"},
+		{"487,ok,911", "went=new uris=1 final=487"},
+		// the refusal of the new address does not hide what the old one says
+		{"603,503,911", "went=new,old,next uris=2 final=486"},
+		{"404,silent,911", "went=new,old,next uris=2 final=486"},
+		{"603,404,911", "went=new,old uris=1 final=404"},
+		// a challenge: another address may take the call without a password, and when none does the caller is asked for it
+		{"407,ok,911", "went=new,old uris=1 final=200 bye=old"},
+		{"407,404,911", "went=new,old,next uris=2 final=486"},
+		{"404,407,911", "went=new,old uris=1 final=407 realm=old"},
+		{"407,ok", "went=new uris=1 final=407 realm=new"},
+		// who hung up is not called for again
+		{"cancel487,ok,911", "went=new uris=1 final=487"},
+		{"cancel403,ok,911", "went=new uris=1 final=403"},
+		{"cancel603,ok,911", "went=new uris=1 final=603"},
+		{"603,ok", "went=new uris=1 final=603"},
 	} {
 		if got := s.probe("old-address:" + c.how); got != c.want {
 			t.Errorf("%s: got %q, want %q", c.how, got, c.want)
 		}
 	}
-	if n := s.stat("dns_old_address"); n != 7 {
-		t.Errorf("dns_old_address = %d, want 7", n)
+	if n := s.stat("dns_old_address"); n != 17 {
+		t.Errorf("dns_old_address = %d, want 17", n)
 	}
 	// the record of each call has the address that took it, or refused it last
 	log, err := os.ReadFile(filepath.Join(s.dir, "kamailio.log"))
@@ -578,7 +599,7 @@ func TestACallGoesToTheOldAddressWhenTheNewOneDoesNotTakeIt(t *testing.T) {
 	for _, m := range regexp.MustCompile(`RECORD (\S+) sip:([^:]+)`).FindAllStringSubmatch(string(log), -1) {
 		records[m[1]+" "+m[2]]++
 	}
-	if want := map[string]int{"one 127.0.0.1": 3, "one " + s.ip: 5, "carrier-a " + s.ip: 2}; !maps.Equal(records, want) {
+	if want := map[string]int{"one 127.0.0.1": 10, "one " + s.ip: 12, "carrier-a " + s.ip: 5}; !maps.Equal(records, want) {
 		t.Errorf("the records: %v, want %v", records, want)
 	}
 	// the same after a restart in the outage, before any lookup has ended
@@ -599,10 +620,31 @@ func TestACallGoesToTheOldAddressWhenTheNewOneDoesNotTakeIt(t *testing.T) {
 func TestACallThatRangDoesNotGoToTheOldAddress(t *testing.T) {
 	s := newSBCWith(t, "--dns", silentNameServer)
 	s.noLabCapture = true
-	s.boot(namedOne(), nil, nil)
+	s.boot(namedOne(func(c *config.Config) {
+		c.Routing = append(c.Routing, config.RoutingRule{Name: "sos", Prefix: "911", To: []string{"one"}})
+	}), nil, nil)
 	s.movedShortlyBefore("trunk.example.com")
+	if got := s.probe("old-address:ring,ok,911"); !strings.HasPrefix(got, "went=new uris=1 final=") || strings.Contains(got, "final=4") || strings.Contains(got, "final=5") {
+		t.Errorf("911: %q", got)
+	}
 	if got := s.probe("old-address:ring,ok"); !strings.HasPrefix(got, "went=new uris=1 final=") || strings.Contains(got, "final=4") || strings.Contains(got, "final=5") {
 		t.Errorf("%q", got)
+	}
+}
+
+// A demand for a password from the new address does not end an emergency call, and with no other destination the caller gets it when the old one fails.
+func TestTheCallerIsAskedForThePasswordOfTheNewAddress(t *testing.T) {
+	s := newSBCWith(t, "--dns", silentNameServer)
+	s.noLabCapture = true
+	s.boot(namedOne(func(c *config.Config) {
+		c.Trunks, c.Routes = c.Trunks[1:], nil
+		c.Routing = append(c.Routing, config.RoutingRule{Name: "sos", Prefix: "911", To: []string{"one"}})
+	}), nil, nil)
+	s.movedShortlyBefore("trunk.example.com")
+	for how, want := range map[string]string{"407,ok,911": "went=new,old uris=1 final=200 bye=old", "407,404,911": "went=new,old uris=1 final=407 realm=new", "407,503,911": "went=new,old uris=1 final=407 realm=new", "404,407,911": "went=new,old uris=1 final=407 realm=old"} {
+		if got := s.probe("old-address:" + how); got != want {
+			t.Errorf("%s: %q, want %q", how, got, want)
+		}
 	}
 }
 

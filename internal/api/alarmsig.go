@@ -624,6 +624,9 @@ func dnsConditions(now time.Time, age time.Duration, h NamedHost, d sigstatus.DN
 	why := "no name server answers for " + h.Host
 	if d.Gone {
 		why = "the name server says that " + h.Host + " has no address"
+		if d.Full != "" { // it relied on the search list, which is not used for a name with a dot
+			why += ", and " + d.Full + " has one: write the name in full"
+		}
 	}
 	id, remedy := "source.dns", "enter its addresses under security.allowed_sources"
 	if h.Trunk {

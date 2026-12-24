@@ -106,12 +106,12 @@ func TestTheHostNamesAreRead(t *testing.T) {
 	if st := Collect(fakeRun(collectCmds(), nil), time.Now()); st.DNSKnown || st.DNS != nil {
 		t.Errorf("%+v", st)
 	}
-	const file = `{"version":1,"done":1800000000,"names":{"ok.example":{"verdict":"answered","use":"192.0.2.1"},"silent.example":{"verdict":"silent","use":"192.0.2.1","send_end":1800600000,"from_end":1800080000},"gone.example":{"verdict":"gone","use":""}}}`
+	const file = `{"version":1,"done":1800000000,"names":{"ok.example":{"verdict":"answered","use":"192.0.2.1"},"silent.example":{"verdict":"silent","use":"192.0.2.1","send_end":1800600000,"from_end":1800080000},"gone.example":{"verdict":"gone","use":"","full":"gone.example.corp.example"},"odd.example":{"verdict":"gone","use":"","full":"odd.example.<b>"},"else.example":{"verdict":"gone","use":"","full":"other.example"}}}`
 	if err := os.WriteFile(DNSFile, []byte(file), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	st := Collect(fakeRun(collectCmds(), nil), time.Now())
-	want := map[string]DNSName{"ok.example": {State: DNSResolved}, "gone.example": {State: DNSNone, Gone: true},
+	want := map[string]DNSName{"ok.example": {State: DNSResolved}, "gone.example": {State: DNSNone, Gone: true, Full: "gone.example.corp.example"}, "odd.example": {State: DNSNone, Gone: true}, "else.example": {State: DNSNone, Gone: true},
 		"silent.example": {State: DNSLastKnown, SendEnd: time.Unix(1800600000, 0).UTC(), FromEnd: time.Unix(1800080000, 0).UTC()}}
 	if !st.DNSKnown || !reflect.DeepEqual(st.DNS, want) || st.DNSRun.Unix() != 1800000000 {
 		t.Errorf("%+v", st)

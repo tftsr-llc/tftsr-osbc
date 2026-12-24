@@ -302,3 +302,18 @@ func TestTheNumberOfAQuestionIsRandom(t *testing.T) {
 		t.Errorf("%d different steps between the numbers of %d questions", len(steps), asked)
 	}
 }
+
+// A name with a dot that relied on the search list has no address any more. The list is asked once more, only to say how the name is written in full.
+func TestTheNameInFullIsFoundForTheMessage(t *testing.T) {
+	ns, _ := server(t, map[string]reply{"trunk.site.lan a": {rcode: 3}, "trunk.site.corp.example a": {rcode: 0}, "trunk.site.corp.example aaaa": {answers: []rec{{typ: typeAAAA, data: netip.MustParseAddr("2001:db8::9").AsSlice()}}},
+		"known.site.lan a": {answers: []rec{ip4("198.51.100.9")}}, "plain.lan a": {answers: []rec{ip4("198.51.100.9")}}})
+	r := resolver("198.51.100.1 known.site\n", "search lan corp.example\n", t, ns)
+	for name, want := range map[string]string{"trunk.site": "trunk.site.corp.example", "Trunk.Site": "trunk.site.corp.example", "trunk.site.": "", "other.site": "", "known.site": "", "plain": ""} {
+		if got := r.InFull(context.Background(), name, []int{4, 6}); got != want {
+			t.Errorf("%s: %q, want %q", name, got, want)
+		}
+	}
+	if got := show(r.Lookup(context.Background(), "trunk.site", 6)); got != "gone" {
+		t.Errorf("the search list gave an address: %s", got)
+	}
+}

@@ -67,6 +67,7 @@ const (
 	trustCap   = 4096
 	parallel   = 256
 	nameLimit  = 12 * time.Second // of one name, all its families, servers and tries
+	fullLimit  = 5 * time.Second  // of all looks for names in full
 	maxRefused = 3                // commands that found nobody, after which a run gives up
 )
 
@@ -76,6 +77,7 @@ type Runner struct {
 	State  string // the path of the file
 	Copy   string // and of the one in memory, "" for none
 	Lookup func(ctx context.Context, name string, family int) Result
+	InFull func(ctx context.Context, name string, families []int) string // for the message about a name that needs the search list, nil for none
 	RPC    binrpc.RPC
 	Now    func() Clock
 	Say    func(string)
@@ -383,6 +385,7 @@ func (r *Runner) Run(ctx context.Context) string {
 		}
 	}()
 	complete := true
+	var gone []string // since this run
 	each := maxAddrs
 	if len(r.Config.Trust) > 0 {
 		each = max(1, min(maxAddrs, trustCap/len(r.Config.Trust)))
@@ -399,6 +402,11 @@ func (r *Runner) Run(ctx context.Context) string {
 		}
 		before, was, old := n.Verdict, n.Use, n.Old
 		n.update(s.now, s.f.wall, r.Config.Families, d.got)
+		if n.Verdict != Gone {
+			n.Full = ""
+		} else if before != Gone {
+			gone = append(gone, d.name)
+		}
 		if n.Verdict != before {
 			r.report(d.name, s.now, before, n, s.sends[d.name])
 		}
@@ -422,6 +430,7 @@ func (r *Runner) Run(ctx context.Context) string {
 	} else {
 		s.f.Done = s.f.wall
 	}
+	s.inFull(ctx, gone)
 	if err := s.keep(bad); err != nil {
 		r.Say("the last known addresses cannot be kept: " + err.Error())
 		return "failed"
@@ -433,6 +442,31 @@ func (r *Runner) Run(ctx context.Context) string {
 		return "ok"
 	}
 	return "incomplete"
+}
+
+// inFull says of the names that have no address since this run how they are written in full, when the search list has them. It is looked for once, after everything
+// else was done.
+func (s *session) inFull(ctx context.Context, names []string) {
+	if s.InFull == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, fullLimit)
+	defer cancel()
+	free := make(chan struct{}, parallel)
+	var wg sync.WaitGroup
+	for _, name := range names {
+		free <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-free }()
+			s.f.Names[name].Full = s.InFull(ctx, name, s.Config.Families) // (each its own entry)
+		})
+	}
+	wg.Wait()
+	for _, name := range names {
+		if full := s.f.Names[name].Full; full != "" {
+			s.Say(name + " is not completed with the search list any more, write it in full: " + full)
+		}
+	}
 }
 
 func (r *Runner) report(name string, now int64, before Verdict, n *Name, sends bool) {

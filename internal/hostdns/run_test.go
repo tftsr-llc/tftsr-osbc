@@ -1004,3 +1004,142 @@ func TestATimeThatWasSaidStands(t *testing.T) {
 		}
 	}
 }
+
+// The hint of a name that needs the search list is looked for once, when the name is said to have no address, after the addresses of every name were given.
+func TestANameThatNeedsTheSearchListIsSaidInFull(t *testing.T) {
+	w := newWorld(t)
+	w.c.Trust, w.c.Send = append(w.c.Trust, "trunk.site"), append(w.c.Send, "trunk.site")
+	w.dns["c.example 4"] = "answered " + ip1
+	asked := 0
+	full := "trunk.site.corp.example"
+	run := func() {
+		w.calls = nil
+		r := w.runner()
+		r.InFull = func(_ context.Context, name string, families []int) string {
+			if asked++; name != "trunk.site" || len(families) != 1 || w.send["c.example"] != ip1 || !w.trusted(ip1) {
+				t.Errorf("%s %v, before the addresses were given: %v", name, families, w.send)
+			}
+			return full
+		}
+		r.Run(context.Background())
+		w.clock.Uptime, w.clock.Wall = w.clock.Uptime+30, w.clock.Wall+30
+	}
+	hint := func() string {
+		f, err := Read(w.runner().State)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f.Names["trunk.site"].Full
+	}
+	run()
+	run()
+	if asked != 1 || w.send["trunk.site"] != NoAddress || hint() != full || !strings.Contains(strings.Join(w.said, "\n"), "trunk.site is not completed with the search list any more, write it in full: "+full) {
+		t.Errorf("asked %d times, calls go to %q, said %q", asked, w.send["trunk.site"], w.said)
+	}
+	w.dns["trunk.site 4"] = "silent" // nobody says that it has no address
+	run()
+	if asked != 1 || hint() != "" {
+		t.Errorf("silent: asked %d times, %q", asked, hint())
+	}
+	delete(w.dns, "trunk.site 4")
+	full = ""
+	w.said = nil
+	run()
+	if asked != 2 || hint() != "" || strings.Contains(strings.Join(w.said, "\n"), "in full") {
+		t.Errorf("no such name: asked %d times, said %q", asked, w.said)
+	}
+}
+
+// An entry that cannot be read in the newer copy is taken from the other one, and is not known for longer by that.
+func TestADamagedEntryIsTakenFromTheOtherCopy(t *testing.T) {
+	for _, damaged := range []string{"disk", "memory"} {
+		w := newWorld(t)
+		w.copy = filepath.Join(w.dir, "run", "osbc-dns.json")
+		w.dns["c.example 4"] = "answered " + ip1
+		w.pass(2 * hour)
+		w.dns["c.example 4"] = "silent"
+		w.pass(hour)
+		disk := w.runner().State
+		newer, older := disk, w.copy
+		if damaged == "memory" {
+			newer, older = older, newer
+		}
+		f, err := Read(newer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.Seq++
+		f.Names["gone.example"] = &Name{Verdict: Gone}
+		if err := f.write(newer); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(newer) //nolint:gosec // a file of the test
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(newer, []byte(strings.Replace(string(b), `"c.example":{"verdict"`, `"c.example":{"verdict":7,"was"`, 1)), 0o600); err != nil { //nolint:gosec // as above
+			t.Fatal(err)
+		}
+		if f, err := Newest(older, newer); err == nil || f.Seq == 0 || f.Names["c.example"] == nil || f.Names["gone.example"] == nil {
+			t.Errorf("%s: %v %+v", damaged, err, f.Names)
+		}
+		w.restart()
+		w.want(damaged+": loaded", true, ip1, ip1)
+		w.pass(22 * hour)
+		w.want(damaged+": within the day", true, ip1, ip1)
+		w.pass(hour + 300)
+		w.want(damaged+": after the day", false, ip1, ip1)
+		w.pass(6 * 24 * hour)
+		w.want(damaged+": after the week", false, ip1, NoAddress)
+	}
+}
+
+// Of two copies of one boot the times of each follow the gap that copy knew: an entry taken over keeps its age.
+func TestAnEntryOfTheOtherCopyKeepsItsAge(t *testing.T) {
+	entry := func(at int64) map[string]*Name {
+		return map[string]*Name{"c.example": {Verdict: Silent, Use: netip.MustParseAddr(ip1), Addrs: []Addr{{IP: netip.MustParseAddr(ip1), State: In, Good: at, Seen: 2 * hour, Until: at + hour}}}}
+	}
+	dir := t.TempDir()
+	a, b := filepath.Join(dir, "a"), filepath.Join(dir, "b")
+	// the clock was a day ahead when the first copy was written, and right for the second
+	if err := (&File{Version: 1, Boot: "x", Base: 1000, Gap: 24 * hour, Clock: 1000 + 24*hour + 60, Seq: 1, Names: entry(1000 + 24*hour + 60)}).write(a); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&File{Version: 1, Boot: "x", Base: 1000, Gap: 100, Clock: 1000 + 100 + 90, Seq: 2, Names: map[string]*Name{}}).write(b); err != nil {
+		t.Fatal(err)
+	}
+	text, err := os.ReadFile(b) //nolint:gosec // a file of the test
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(b, []byte(strings.Replace(string(text), `"names":{`, `"names":{"c.example":null`, 1)), 0o600); err != nil { //nolint:gosec // a file of the test
+		t.Fatal(err)
+	}
+	f, err := Newest(a, b)
+	if err == nil || f.Seq != 2 || f.Names["c.example"] == nil {
+		t.Fatalf("%v %+v", err, f)
+	}
+	if got := f.Names["c.example"].Addrs[0]; got.Good != 1000+100+60 || got.Until != 1000+100+60+hour {
+		t.Errorf("%+v", got)
+	}
+}
+
+// A call must not find the new address of a name that moved without the second one: at a run and at the start the second address is given first, or at once.
+func TestTheSecondAddressIsGivenBeforeTheNewOne(t *testing.T) {
+	w := aged(t)
+	w.dns["c.example 4"] = "answered " + ip2
+	w.pass(30)
+	w.dns["c.example 4"] = "silent"
+	w.pass(30)
+	at := func(prefix string) int {
+		return slices.IndexFunc(w.calls, func(c string) bool { return strings.HasPrefix(c, prefix) })
+	}
+	if old, name := at("htable.sets "+TableOld+" c.example "+ip1), at("htable.sets "+TableSend+" c.example "+ip2); old < 0 || name < 0 || old > name {
+		t.Errorf("%q", w.calls)
+	}
+	w.dns["c.example 4"] = "answered " + ip2
+	w.pass(30)
+	if old, name := at("htable.delete "+TableOld+" c.example"), at("htable.sets "+TableSend+" c.example "+ip2); old < 0 || name < 0 || old > name {
+		t.Errorf("%q", w.calls)
+	}
+}

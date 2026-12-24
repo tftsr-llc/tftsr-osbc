@@ -54,7 +54,8 @@ func run(args []string) int {
 		}
 		return 0
 	}
-	r.Lookup = hostdns.NewResolver("/etc/hosts", "/etc/resolv.conf").Lookup
+	dns := hostdns.NewResolver("/etc/hosts", "/etc/resolv.conf")
+	r.Lookup, r.InFull = dns.Lookup, dns.InFull
 	fmt.Println(r.Run(context.Background()))
 	return 0
 }

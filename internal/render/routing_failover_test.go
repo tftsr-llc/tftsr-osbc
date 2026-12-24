@@ -89,9 +89,9 @@ func TestTheFailureRouteTriesTheDestinationsThatFollow(t *testing.T) {
 		"$var(sk) = \"route_failover\";",
 		"$dlg_var(trunk_id) = $var(trunkid);",
 		"$dlg_var(to_trunk) = $du;")
-	// no reply moves a call of any rule; a reply moves it when its rule lists it
+	// no reply moves a call of any rule; a reply moves it when its rule lists it (dnsauth: see TestAnEmergencyCallLeavesTheNewAddressAfterAnyRefusal)
 	inOrder(t, block(t, cfg, "failure_route[MEDIA_FAIL] {"),
-		"if ($dlg_var(rn1) != $null && is_method(\"INVITE\") && !t_is_canceled() && $dlg_var(progress) == $null && ((t_branch_timeout() && !t_branch_replied()) || ($dlg_var(rset) == \"1\" && t_check_status(\"408|500|502|503|504\")) || ($dlg_var(rset) == \"2\" && t_check_status(\"408|503\")) || ($dlg_var(rset) == \"3\" && t_check_status(\"404|503\")))) {",
+		"if ($dlg_var(rn1) != $null && is_method(\"INVITE\") && !t_is_canceled() && $dlg_var(progress) == $null && ((t_branch_timeout() && !t_branch_replied()) || ($dlg_var(rset) == \"1\" && t_check_status(\"408|500|502|503|504\")) || ($dlg_var(rset) == \"2\" && t_check_status(\"408|503\")) || ($dlg_var(rset) == \"3\" && t_check_status(\"404|503\")) || $dlg_var(dnsauth) == \"1\")) {",
 		"route(ROUTE_MOVE);", "t_on_failure(\"MEDIA_FAIL\");", "t_relay()")
 	// what the failure route needs is kept with the call, and a destination with others after it gets 3 s to answer
 	inOrder(t, cfg, "if ($var(rn1) =~ \".\") {\n\t\t$dlg_var(rn1) = $var(rn1);", "$dlg_var(rset) = $var(rset);", "$dlg_var(oru) = $var(oru);", "t_set_fr(0, 3000);")

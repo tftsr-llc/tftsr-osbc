@@ -289,7 +289,12 @@ type DNSName struct {
 	Addrs []string `json:"addrs,omitempty"`
 	Use   string   `json:"use,omitempty"`
 	Old   string   `json:"old,omitempty"`
+	// Full is the name of the search list that has an address, while the name itself has none.
+	Full string `json:"full,omitempty"`
 }
+
+// nameChars are those of a host name (the file is the signalling service's, and its text gets into an alarm).
+const nameChars = "abcdefghijklmnopqrstuvwxyz0123456789.-_"
 
 func dnsNames(f *hostdns.File) map[string]DNSName {
 	out := map[string]DNSName{}
@@ -310,6 +315,9 @@ func dnsNames(f *hostdns.File) map[string]DNSName {
 		}
 		if d.State == DNSLastKnown && n.Old != nil && n.OldEnd != 0 {
 			d.Use, d.Old = n.Use.String(), n.Old.IP.String()
+		}
+		if d.Gone && len(n.Full) <= 253 && strings.HasPrefix(n.Full, name+".") && strings.Trim(n.Full, nameChars) == "" {
+			d.Full = n.Full
 		}
 		out[name] = d
 	}
