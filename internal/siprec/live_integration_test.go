@@ -114,6 +114,11 @@ func recorderAnswering(t *testing.T, media1, media2 *net.UDPConn, formats string
 				return ""
 			}
 			to, body := hdr("To"), ""
+			if method == "BYE" {
+				mu.Lock()
+				got = append(got, msg)
+				mu.Unlock()
+			}
 			if method == "INVITE" {
 				mu.Lock()
 				got = append(got, msg)

@@ -58,10 +58,15 @@ type Subscriber struct {
 	Codecs func(ctx context.Context, callID string) (CallCodecs, error)
 	// Ports bounds what recording holds. Nil is no bound.
 	Ports *PortBudget
+	// Left says that this node of a pair is not the active one (any more). The calls are then the other node's, and nothing is asked of the relay here: what it wrote of
+	// such a call to the session database would have the other node's relay read the call again, without the recording made there. The copies stay in the relay of
+	// this node, which gets no audio, until it forgets the call; if the node takes the call back first, the next recording takes them away. Nil is never.
+	Left func() bool
 
-	mu   sync.Mutex
-	inst string // names this run of the service in its tags
-	open map[string]*copyState
+	mu    sync.Mutex
+	looks int    // counts the looks for broken copies
+	inst  string // names this run of the service in its tags
+	open  map[string]*copyState
 	// owed are the legs that could not be taken away yet, or that the relay may still make (it did not answer in time), with the sides of the call.
 	owed map[owedLeg][]string
 }
@@ -78,7 +83,15 @@ type copyState struct {
 	offer  string     // what the recording server is offered
 	stands bool       // the server answered and the relay took it
 	missed [][]string // the codecs of each audio stream that the server did not take
+
+	looked int           // when it was last looked at (Subscriber.Broken)
+	counts []streamCount // what is compared with
 }
+
+var errLeft = fmt.Errorf("%w: this node is not the active one any more", ErrMedia)
+
+// HasLeft is Left, or false.
+func (s *Subscriber) HasLeft() bool { return s.Left != nil && s.Left() }
 
 // Subscription is the relay's offer for a recording: the SDP to send the recording server, and the tag that names the subscription.
 type Subscription struct {
@@ -220,6 +233,9 @@ func (s *Subscriber) Subscribe(ctx context.Context, callID string, fromTags []st
 	if callID == "" || len(fromTags) == 0 {
 		return Subscription{}, errors.New("siprec: a subscription needs the call id and the tags to copy")
 	}
+	if s.HasLeft() {
+		return Subscription{}, errLeft
+	}
 	st := &copyState{from: fromTags}
 	if !s.Pair {
 		return s.subscribePlain(ctx, callID, st)
@@ -228,12 +244,7 @@ func (s *Subscriber) Subscribe(ctx context.Context, callID string, fromTags []st
 	if err != nil {
 		return Subscription{}, err
 	}
-	mine := "-" + s.instance() + "-"
-	for _, name := range ses.copies {
-		if !strings.Contains(name, mine) {
-			st.old = append(st.old, name)
-		}
-	}
+	st.old = s.unknown(ses.copies)
 	fresh := s.Fresh != nil && s.Fresh(callID)
 	if fresh && ses.written {
 		return s.subscribePlain(ctx, callID, st)
@@ -244,6 +255,20 @@ func (s *Subscriber) Subscribe(ctx context.Context, callID string, fromTags []st
 		return Subscription{}, err
 	}
 	return s.subscribeLegs(ctx, callID, st)
+}
+
+// unknown gives the copies of a call that are none of ours that stand or are being made: those of an earlier run of the service, of the node that was active before, and
+// of the time before this node gave the call up.
+func (s *Subscriber) unknown(copies []string) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ours := map[string]bool{}
+	for tag := range s.open {
+		for _, leg := range legTags(tag) {
+			ours[leg] = true
+		}
+	}
+	return slices.DeleteFunc(slices.Clone(copies), func(name string) bool { return ours[name] })
 }
 
 // codecsOf finds what describes the audio of each side. A side that has sent nothing is described by the other: the two agreed on the codec. The packets of a side
@@ -407,6 +432,9 @@ func (s *Subscriber) Answer(ctx context.Context, callID, tag, sdp string) error 
 	if callID == "" || tag == "" || sdp == "" {
 		return errors.New("siprec: an answer needs the call id, the tag and the SDP")
 	}
+	if s.HasLeft() {
+		return errLeft
+	}
 	s.mu.Lock()
 	st := s.open[tag]
 	s.mu.Unlock()
@@ -532,6 +560,13 @@ var errNoAnswer = errors.New("the media relay did not answer")
 
 // drop takes one leg away by its tag, and remembers one it could not take away, or that the relay may still make (late).
 func (s *Subscriber) drop(ctx context.Context, callID, leg string, sides []string, late bool) error {
+	if s.HasLeft() {
+		s.mu.Lock()
+		delete(s.owed, owedLeg{callID, leg})
+		s.mu.Unlock()
+		s.Ports.free(leg)
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()
 	cmd := map[string]any{"command": "unsubscribe", "call-id": callID, "to-tag": leg}
@@ -588,6 +623,9 @@ func (s *Subscriber) Flush(ctx context.Context) {
 // EndCopies takes away every copy a recording made of the call's media, also those of an earlier run of the service and of the node that was active before, and
 // says how many there were.
 func (s *Subscriber) EndCopies(ctx context.Context, callID string, tags []string) (int, error) {
+	if s.HasLeft() {
+		return 0, nil
+	}
 	ses, err := s.look(ctx, callID, tags)
 	if errors.Is(err, ErrNoSession) {
 		return 0, nil

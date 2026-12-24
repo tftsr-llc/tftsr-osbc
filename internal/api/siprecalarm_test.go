@@ -55,11 +55,11 @@ func TestTheCallsThatAreNotRecordedAreCountedInTheAlarm(t *testing.T) {
 		want string
 	}{
 		{siprec.Stats{PortsFull: true}, ""},
-		{siprec.Stats{NotRecorded: 1}, "1 call that is to be recorded is up and is not recorded: every try so far failed"},
+		{siprec.Stats{NotRecorded: 1}, "1 call that is to be recorded is up and is not recorded: every try so far failed, or the recording lost its audio"},
 		{siprec.Stats{Unheard: 1, UnheardEmergency: 1}, "1 call that is recorded (an emergency call) uses a codec that the recording server did not take: its recording may have no sound"},
 		{siprec.Stats{Unheard: 25, UnheardEmergency: 2}, "more than 20 calls that are recorded (2 are emergency calls) use a codec that the recording server did not take: their recordings may have no sound"},
-		{siprec.Stats{NotRecorded: 1, Unheard: 3}, "1 call that is to be recorded is up and is not recorded: every try so far failed; 3 calls that are recorded use a codec that the recording server did not take: their recordings may have no sound"},
-		{siprec.Stats{NotRecorded: 15, NotRecordedEmergency: 1}, "15 calls that are to be recorded are up and are not recorded (1 is an emergency call): every try so far failed"},
+		{siprec.Stats{NotRecorded: 1, Unheard: 3}, "1 call that is to be recorded is up and is not recorded: every try so far failed, or the recording lost its audio; 3 calls that are recorded use a codec that the recording server did not take: their recordings may have no sound"},
+		{siprec.Stats{NotRecorded: 15, NotRecordedEmergency: 1}, "15 calls that are to be recorded are up and are not recorded (1 is an emergency call): every try so far failed, or the recording lost its audio"},
 		{siprec.Stats{NotRecorded: 137, NotRecordedEmergency: 20, PortsFull: true}, "more than 130 calls that are to be recorded are up and are not recorded (20 are emergency calls): recording holds as many media ports as it may, " +
 			"or too few are free (they are kept for calls)"},
 	} {

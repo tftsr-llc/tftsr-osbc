@@ -28,7 +28,8 @@ type rigCall struct {
 	forCaller        int // where the caller sends
 	forCallee        int // where the callee sends
 	callerIsSecure   bool
-	pt               byte // the payload type of the packets
+	at               net.IP // the address of the relay (nil: 127.0.0.1)
+	pt               byte   // the payload type of the packets
 	sentA, sentB     int
 	lastAtA, lastAtB int
 }
@@ -58,8 +59,13 @@ func (c *rigCall) request() Request {
 	return Request{CallID: c.id, FromTag: "ft", ToTag: "tt", Caller: "sip:+15551230001@carrier.example", Callee: "sip:911@psap.example", Emergency: true, DialogEmergency: true}
 }
 
-func send(c *net.UDPConn, p []byte, to int) {
-	_, _ = c.WriteToUDP(p, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: to})
+func send(c *net.UDPConn, p []byte, to int) { sendTo(c, p, nil, to) }
+
+func sendTo(c *net.UDPConn, p []byte, at net.IP, to int) {
+	if at == nil {
+		at = net.IPv4(127, 0, 0, 1)
+	}
+	_, _ = c.WriteToUDP(p, &net.UDPAddr{IP: at, Port: to})
 }
 
 func (c *rigCall) packet(seq int, payload byte) []byte {
@@ -72,10 +78,10 @@ func (c *rigCall) packet(seq int, payload byte) []byte {
 func (c *rigCall) talk(n int) {
 	for i := 0; i < n; i++ {
 		if !c.callerIsSecure {
-			send(c.caller, c.packet(c.sentA, 0xA1), c.forCaller)
+			sendTo(c.caller, c.packet(c.sentA, 0xA1), c.at, c.forCaller)
 			c.sentA++
 		}
-		send(c.callee, c.packet(c.sentB, 0xB2), c.forCallee)
+		sendTo(c.callee, c.packet(c.sentB, 0xB2), c.at, c.forCallee)
 		c.sentB++
 		time.Sleep(5 * time.Millisecond)
 	}

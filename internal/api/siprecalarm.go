@@ -50,10 +50,10 @@ func (r *siprecRun) conditions(now time.Time, st siprec.ServiceStatus, err error
 	}
 	var out []alarm.Condition
 	if r.unrecorded.note(now, nonNeg(st.Stats.Unrecorded)) || r.unrecordedBefore.held(now) {
-		out = append(out, alarm.Condition{ID: "siprec.unrecorded", Detail: "an emergency call went on with no recording because no recording server answered, the media relay gave no copy, or there were no media ports for one (fail open): that call has no recording"})
+		out = append(out, alarm.Condition{ID: "siprec.unrecorded", Detail: "an emergency call went on with no recording because no recording server answered, the media relay gave no copy, there were no media ports for one, or its recording lost its audio (fail open): that call has no recording, or one with a gap"})
 	}
 	if r.refused.note(now, nonNeg(st.Stats.Refused)) || r.refusedBefore.held(now) {
-		out = append(out, alarm.Condition{ID: "siprec.no_server", Detail: "a recording was asked for and no recording server answered, the media relay gave no copy, or the limit of recordings was reached: the call is not recorded"})
+		out = append(out, alarm.Condition{ID: "siprec.no_server", Detail: "a recording was asked for and no recording server answered, the media relay gave no copy, the limit of recordings was reached, or a recording lost its audio: the call is not recorded, or with a gap"})
 	}
 	if st.Stats.NotRecorded > 0 || st.Stats.Unheard > 0 {
 		out = append(out, alarm.Condition{ID: "siprec.calls.not_recorded", Detail: notRecordedDetail(st.Stats)})
@@ -114,7 +114,7 @@ func missingDetail(st siprec.Stats) string {
 	if st.PortsFull {
 		return s + ": recording holds as many media ports as it may, or too few are free (they are kept for calls)"
 	}
-	return s + ": every try so far failed"
+	return s + ": every try so far failed, or the recording lost its audio"
 }
 
 // siprecConditions are the alarms of the recording client for this look: none, and all of them ended, when the configuration has no siprec section.

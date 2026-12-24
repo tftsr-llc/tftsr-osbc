@@ -429,14 +429,43 @@ func (r *udpRecording) End() error {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
 		_ = r.media.Unsubscribe(ctx, r.callID, r.tag)
+		pc := r.pc
+		if hasLeft(r.media) {
+			// the address the session was made from is the other node's now: nothing can be sent from it, and no answer comes to it
+			if pc, r.dlg.Via, r.err = ownSocket(r.dst); r.err != nil {
+				return
+			}
+			defer func() { _ = pc.Close() }()
+		}
 		bye, err := r.dlg.Bye(2)
 		if err != nil {
 			r.err = err
 			return
 		}
-		if _, err := exchange(ctx, r.pc, r.dst, bye, r.dlg.CallID, "BYE"); err != nil {
+		if _, err := exchange(ctx, pc, r.dst, bye, r.dlg.CallID, "BYE"); err != nil {
 			r.err = err
 		}
 	})
 	return r.err
+}
+
+// hasLeft says whether the node has given its role up (Subscriber.Left).
+func hasLeft(m Media) bool {
+	l, ok := m.(interface{ HasLeft() bool })
+	return ok && l.HasLeft()
+}
+
+// ownSocket opens a socket at the address the host itself has towards dst.
+func ownSocket(dst *net.UDPAddr) (net.PacketConn, string, error) {
+	c, err := net.DialUDP("udp", nil, dst)
+	if err != nil {
+		return nil, "", err
+	}
+	la, _ := c.LocalAddr().(*net.UDPAddr)
+	_ = c.Close()
+	pc, err := net.ListenUDP("udp", &net.UDPAddr{IP: la.IP, Zone: la.Zone})
+	if err != nil {
+		return nil, "", err
+	}
+	return pc, pc.LocalAddr().String(), nil
 }

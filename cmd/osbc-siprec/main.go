@@ -35,6 +35,8 @@ var (
 	sweepEvery = 10 * time.Second
 	// watchEvery is how often the list of calls marked for recording is read: a marked call is recorded within this time of its answer.
 	watchEvery = 2 * time.Second
+	// copiesEvery is how often the recordings are looked at for ones that get no audio (at most 500 each time, those of the last look last).
+	copiesEvery = 5 * time.Second
 	// newDialer makes the dialer to the recording servers (none may be at a loopback address, where the ones of the tests are).
 	newDialer = siprec.NewDialer
 )
@@ -89,7 +91,10 @@ func realMain(ctx context.Context, args []string, _, stderr io.Writer) int {
 		u, err := relay.PortsInUse(portTables, config.MediaPortMin, config.MediaPortMax)
 		return u.Used, err
 	}}
-	media := &siprec.Subscriber{Client: &relay.Client{Addr: cfg.NG}, Pair: cfg.Pair, Ports: ports}
+	role := &siprec.Role{}
+	// the word about the role comes every few seconds; the address of the SBC is gone at once
+	standby := func() bool { return cfg.Pair && (role.Standby() || !siprec.HoldsAddress(cfg.Local)) }
+	media := &siprec.Subscriber{Left: standby, Client: &relay.Client{Addr: cfg.NG}, Pair: cfg.Pair, Ports: ports}
 	dialer, err := newDialer(cfg, media, logger.Printf)
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "osbc-siprec:", err)
@@ -106,9 +111,8 @@ func realMain(ctx context.Context, args []string, _, stderr io.Writer) int {
 		Logf:  logger.Printf,
 	}
 	lookup := siprec.LookupClient{Path: cfg.Lookup}
-	role := &siprec.Role{}
 	ctl := &siprec.Control{Svc: svc, Find: lookup.Find, EndCopies: media.EndCopies, Role: role}
-	sweeps, rounds := time.NewTicker(sweepEvery), time.NewTicker(watchEvery)
+	sweeps, rounds, looks := time.NewTicker(sweepEvery), time.NewTicker(watchEvery), time.NewTicker(copiesEvery)
 	go func() {
 		defer sweeps.Stop()
 		for {
@@ -123,7 +127,7 @@ func realMain(ctx context.Context, args []string, _, stderr io.Writer) int {
 		}
 	}()
 	// the calls the configuration marks for recording (record on a routing rule or a trunk) are started from the signalling service's list of them
-	watcher := &siprec.Watcher{Svc: svc, Pending: lookup.Pending, Find: lookup.FindContext, Logf: logger.Printf, Standby: role.Standby}
+	watcher := &siprec.Watcher{Svc: svc, Pending: lookup.Pending, Find: lookup.FindContext, Logf: logger.Printf, Standby: standby}
 	media.Fresh, media.Codecs = watcher.Fresh, lookup.Codecs
 	go func() {
 		defer rounds.Stop()
@@ -133,6 +137,17 @@ func realMain(ctx context.Context, args []string, _, stderr io.Writer) int {
 				return
 			case <-rounds.C:
 				watcher.Round(ctx)
+			}
+		}
+	}()
+	go func() {
+		defer looks.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-looks.C:
+				watcher.CheckCopies(ctx, media.Broken)
 			}
 		}
 	}()

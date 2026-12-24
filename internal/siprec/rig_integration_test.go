@@ -99,13 +99,28 @@ func sessionDB(t *testing.T) {
 // node starts the relay of a node (1 or 2) of the pair, or of a single SBC (0), which has no session database.
 func node(t *testing.T, n int) (*relay.Client, func(), func() string) {
 	t.Helper()
-	args := []string{"--foreground", "--log-stderr", "--log-level=6", "--table=-1", "--interface=127.0.0.1", "--listen-ng=127.0.0.1:22222",
+	return nodeAt(t, n, "127.0.0.1", "127.0.0.1:22222")
+}
+
+// bothNodes starts the relays of a pair side by side, as they are when neither has failed: each has an address of its own for the media (127.0.0.1 and 127.0.0.2),
+// which stand for the virtual address before and after a switchover.
+func bothNodes(t *testing.T) (one, two *relay.Client) {
+	t.Helper()
+	sessionDB(t)
+	one, _, _ = nodeAt(t, 1, "127.0.0.1", "127.0.0.1:22222")
+	two, _, _ = nodeAt(t, 2, "127.0.0.2", "127.0.0.1:22223")
+	return one, two
+}
+
+func nodeAt(t *testing.T, n int, media, ng string) (*relay.Client, func(), func() string) {
+	t.Helper()
+	args := []string{"--foreground", "--log-stderr", "--log-level=6", "--table=-1", "--interface=" + media, "--listen-ng=" + ng, "--listen-tcp-ng=" + ng,
 		"--port-min=" + strconv.Itoa(rigPortMin), "--port-max=" + strconv.Itoa(rigPortMax), "--timeout=3600", "--silent-timeout=3600", "--delete-delay=0"}
 	if n != 0 {
 		args = append(args, "--redis=127.0.0.1:6379/"+strconv.Itoa(n), "--redis-write=127.0.0.1:6379/"+strconv.Itoa(3-n), "--subscribe-keyspace="+strconv.Itoa(n), "--no-redis-required")
 	}
 	kill, log := child(t, "rtpengine", args...)
-	c := &relay.Client{Addr: "127.0.0.1:22222"}
+	c := &relay.Client{Addr: ng}
 	for i := 0; i < 200; i++ {
 		if _, err := c.Do(context.Background(), map[string]any{"command": "list", "limit": int64(1)}); err == nil {
 			return c, kill, log

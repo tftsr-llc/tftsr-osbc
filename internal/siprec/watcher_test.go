@@ -484,7 +484,7 @@ func TestANewEmergencyCallWaitsForNoOtherDials(t *testing.T) {
 		seen[id] = true
 	}
 
-	l := &lane{wait: []candidate{{p: Pending{CallID: "again"}}, {p: Pending{CallID: "new"}, first: true}}}
+	l := &lane{wait: []candidate{{p: Pending{CallID: "again"}}, {p: Pending{CallID: "new"}, first: true, fresh: true}}}
 	for _, want := range []string{"new", "again"} {
 		if c, ok := l.next(); !ok || c.p.CallID != want {
 			t.Fatalf("%q is dialled before %q", c.p.CallID, want)

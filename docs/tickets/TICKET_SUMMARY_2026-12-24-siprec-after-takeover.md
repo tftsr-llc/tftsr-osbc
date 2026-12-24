@@ -13,6 +13,7 @@ Cause: RTPEngine mr26.3.1.5 does not write the SDP parameters of a call (`media-
 - A call that is up after a takeover is recorded again, with no change to its audio, also when a side has SRTP.
 - Nobody but the recording server gets the audio, whoever sends to the media ports.
 - A recording server that takes only some of the codecs of a call, or not its digits, records it, and a call in a codec it did not take is alarmed.
+- After a switchover with both nodes up the recordings of the new node go on, whatever the old node does. A recording that gets nothing of its call's audio is not listed as one: it is alarmed and made again.
 - No caller avoids the recording without an alarm, and no emergency call waits for the recordings of other calls.
 
 ## Work Implemented
@@ -26,6 +27,7 @@ Cause: RTPEngine mr26.3.1.5 does not write the SDP parameters of a call (`media-
 - After the closing review: the relay refused every answer of a recording server that lacked a codec of the offer, the digits too ("Failed to process subscription answer"), for calls that were never taken over; this was so before this work. `internal/siprec/heard.go` gives the relay the server's answer with the codecs of the offer; the relay forwards the packets as they are. The flag `allow transcoding` was tried and not taken: the same today (the relay is built without transcoding, processor time the same within the noise), and silent transcoding in a relay built with it.
 - `siprec.calls.not_recorded` also counts the calls that use a codec no recording server took (`unheard`, `unheard_emergency` in the status), for both ways of copying.
 - An answer of a recording server with SRTP or DTLS for audio offered as plain RTP, or with a direction that does not receive, is a failed try: the relay said ok to it and sent nothing that can be used, and the call was listed as recorded. A stream that is declined is refused with a plain reason (the relay takes no such answer).
+- After the lab run (the recordings of the new node went silent about 3 s after `ha switchover`, listed as recorded). Cause: the old node's client ended its recordings at its relay (`unsubscribe`), which wrote the calls to the session database; the new relay, for which they were still the other node's, read them again without its own copies. Now a node that is not the active one says nothing to its relay (`Subscriber.Left`: the word about the role, or the address of the SBC is not at the host) and ends its sessions from its own address; `internal/siprec/copies.go` looks every 5 s for copies that are gone or silent, counts them as not recorded and has them made again. `internal/siprec/switchover_integration_test.go` runs two relays on one session database in the order of the lab.
 - `GET /v1/recordings` has `unheard_codec` for a call in a codec that no recording server took.
 - A request of a recording server that is refused with 488 (a re-INVITE) is in the journal, once for a recording.
 - `test/siprobe/record.go`, `internal/render/siprec_codecs_integration_test.go`: a call with audio through the real script, relay and recording client, to a recording server that takes one codec of two.
@@ -38,7 +40,7 @@ Cause: RTPEngine mr26.3.1.5 does not write the SDP parameters of a call (`media-
 - Docs: SIPREC, ALARMS, HA-REPLICATION, API.
 
 ## Testing Needed
-- Unit and integration tests are in the repository (`go test -tags integration -run 'Takeover|TakenOver|OldNode|RestoredSession|CopyOfEach|Stranger|WhileItsRecording|WrongWord|OfTheCodecs|DidNotTake' ./internal/siprec`, `-run ACallIsRecordedAtAServer ./internal/render`).
+- Unit and integration tests are in the repository (`go test -tags integration -run 'Takeover|TakenOver|OldNode|RestoredSession|CopyOfEach|Stranger|WhileItsRecording|WrongWord|OfTheCodecs|DidNotTake|GetsNoAudio|RecordingOfAnSRTP|OldNodeDoesNot|OldNodesWrite|TellsABroken' ./internal/siprec`, `-run ACallIsRecordedAtAServer ./internal/render`).
 - Image: `/proc/self/net/udp` can be read under the unit's sandbox (status: `ports_max` 24576, no `ports_full` and no `ports_unknown` on an idle node).
 - Lab pair, with the relay's kernel forwarding, which the containers do not have: a marked plain call and a marked TLS/SRTP call, power off the active node; both are recorded within about 10 s, audio in both directions without a gap, listen to the recording. Then the same with the BYE lost: no growth of the ports in an hour.
 - A wireless call (AMR-WB, EVS) through a takeover, listened to at the recording server.
@@ -46,4 +48,6 @@ Cause: RTPEngine mr26.3.1.5 does not write the SDP parameters of a call (`media-
 - A real recording server: it takes the offer of a call that was taken over, with all its codecs, and sends its media from and to the address and port of its answer (a server behind NAT gets nothing).
 - With the relay's kernel forwarding: UDP sent to the media ports of a recording from another machine changes nothing (no packet to the sender, the server goes on getting the audio).
 - A real recording server set to take PCMU only, a call that offers PCMU, PCMA and digits: recorded, both streams of the call and of the copy still marked `kernelized` in the relay's `query`, no `transcoding` flag. Then a call in PCMA: `siprec.calls.not_recorded` within half a minute.
+- `ha switchover` with marked calls up, plain and TLS/SRTP: the recordings of the new node go on for minutes, no `siprec.calls.not_recorded` after the first seconds; the recording server gets the BYEs of the old node. Then a planned stop of the active node, and a switch back.
+- With the relay's kernel forwarding: recorded calls that talk, are on hold and are silent for some minutes: no recording is made anew (journal of `osbc-siprec`: no line "is no longer recorded").
 - Switch back (a second takeover), and a restart of `osbc-siprec` with calls up.

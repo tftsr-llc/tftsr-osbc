@@ -280,6 +280,7 @@ func TestOnlyTheCopiesOfAnotherRunAreTakenAway(t *testing.T) {
 		"create": benc(m{"result": "ok", "sdp": "v=0\r\nc=IN IP4 192.0.2.1\r\nm=audio 20000 RTP/AVP 0\r\na=rtcp:20001\r\n"})})
 	s := &Subscriber{Client: &relay.Client{Addr: n.addr}, Pair: true}
 	mine := s.newTag(legPlain)
+	s.keep(mine, &copyState{callID: "c"})
 	set := func(more ...string) {
 		side := sideOf("PCMU/8000", append(more, old, mine, party, "someone-else")...)
 		side["subscribers"] = append(side["subscribers"].([]any), m{"tag": "osbcrec-s-11111111-0011223344556677", "type": "offer/answer"})

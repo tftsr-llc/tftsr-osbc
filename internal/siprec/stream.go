@@ -285,13 +285,16 @@ func (d *StreamDialer) Start(ctx context.Context, server string, s Session) (Rec
 	}
 	ok = true
 	_ = sc.conn.SetReadDeadline(time.Time{})
-	r := &streamRecording{server: server, sc: sc, dlg: dlg, media: d.Media, logf: d.Logf, callID: s.CallID, tag: sub.Tag, lost: make(chan struct{}), watching: make(chan struct{}), byeDone: make(chan struct{})}
+	own := *d
+	own.Local = ""
+	r := &streamRecording{server: server, own: own, sc: sc, dlg: dlg, media: d.Media, logf: d.Logf, callID: s.CallID, tag: sub.Tag, lost: make(chan struct{}), watching: make(chan struct{}), byeDone: make(chan struct{})}
 	go r.watch() //nolint:gosec,contextcheck // the reader outlives the context of Start: it ends with the recording
 	return r, nil
 }
 
 type streamRecording struct {
 	server   string
+	own      StreamDialer // connects from the host's own address
 	sc       *streamConn
 	dlg      Dialog
 	media    Media
@@ -384,6 +387,10 @@ func (r *streamRecording) End() error {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
 		_ = r.media.Unsubscribe(ctx, r.callID, r.tag)
+		if hasLeft(r.media) {
+			r.err = r.byeFromOwn(ctx)
+			return
+		}
 		bye, err := r.dlg.Bye(2)
 		if err != nil {
 			r.err = err
@@ -401,6 +408,26 @@ func (r *streamRecording) End() error {
 		}
 	})
 	return r.err
+}
+
+// byeFromOwn ends the session over a new connection: the address of the old one is the other node's now.
+func (r *streamRecording) byeFromOwn(ctx context.Context) error {
+	sc, _, err := r.own.connect(ctx, r.server)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = sc.conn.Close() }()
+	dlg := r.dlg
+	dlg.Via = sc.conn.LocalAddr().String()
+	bye, err := dlg.Bye(2)
+	if err != nil {
+		return err
+	}
+	if err := sc.write(bye); err != nil {
+		return err
+	}
+	_, err = sc.await(ctx, dlg.CallID, "BYE")
+	return err
 }
 
 // maxTLSFile bounds a file of the TLS context read at start.

@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -207,12 +208,47 @@ func (d dialAt) Start(ctx context.Context, _ string, s siprec.Session) (siprec.R
 	return d.Dialer.Start(ctx, d.server, s)
 }
 
-// The service asks the relay whether the calls use a codec that the recording server took, and lists one that does not.
-func TestACallInACodecThatWasNotTakenIsListed(t *testing.T) {
+// A node of a pair that does not hold the address of the SBC is not the active one, whether it was told so or not: it asks the relay for nothing.
+func TestANodeWithoutTheAddressRecordsNothing(t *testing.T) {
 	defer func(a, b time.Duration) { sweepEvery, watchEvery = a, b }(sweepEvery, watchEvery)
-	sweepEvery, watchEvery = 100*time.Millisecond, 50*time.Millisecond
+	sweepEvery, watchEvery = 50*time.Millisecond, 50*time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	relay, err := (&net.ListenConfig{}).ListenPacket(ctx, "udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = relay.Close() }()
+	sock, dir := lookups(ctx, t, func() []string { return []string{"ft old"} })
+	c := siprec.ServiceConfig{Servers: []string{"192.0.2.20:5060"}, Control: "127.0.0.1:" + strconv.Itoa(freePort(t)), NG: relay.LocalAddr().String(), Lookup: sock, Local: "192.0.2.77:0", FromURI: "sip:siprec@192.0.2.77", Pair: true}
+	doc, err := c.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := filepath.Join(dir, "c.json")
+	if err := os.WriteFile(cfg, []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan int, 1)
+	var out, errb journal
+	go func() { done <- realMain(ctx, []string{"-config", cfg}, &out, &errb) }()
+	buf := make([]byte, 65536)
+	_ = relay.SetReadDeadline(time.Now().Add(time.Second))
+	if n, _, err := relay.ReadFrom(buf); err == nil {
+		t.Errorf("the relay was sent %s", buf[:n])
+	}
+	cancel()
+	<-done
+}
+
+// The service asks the relay whether the calls use a codec that the recording server took, and lists one that does not.
+func TestACallInACodecThatWasNotTakenIsListed(t *testing.T) {
+	defer func(a, b, c time.Duration) { sweepEvery, watchEvery, copiesEvery = a, b, c }(sweepEvery, watchEvery, copiesEvery)
+	sweepEvery, watchEvery, copiesEvery = 100*time.Millisecond, 50*time.Millisecond, 50*time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var taken, byes, lists atomic.Int32
+	var gone, again atomic.Bool // the relay has lost the copy; the call was recorded once more
 	answering := func(answer func(msg string) string) string {
 		pc, err := (&net.ListenConfig{}).ListenPacket(ctx, "udp", "127.0.0.1:0")
 		if err != nil {
@@ -242,10 +278,19 @@ func TestACallInACodecThatWasNotTakenIsListed(t *testing.T) {
 			return ""
 		case cmd[1] == "query":
 			side := "d6:mediasld5:codec9:PCMA/80004:type5:audioeee"
-			return cookie + " d6:result2:ok4:tagsd2:ft" + side + "2:tt" + side + "ee"
+			leg := ""
+			if m := regexp.MustCompile(`8:from-tag\d+:(osbcrec-s-[0-9a-f-]{25})`).FindStringSubmatch(q); m != nil && !gone.Load() {
+				leg = bstr(m[1]) + side
+			}
+			return cookie + " d17:last redis updatei5e6:result2:ok4:tagsd2:ft" + side + leg + "2:tt" + side + "ee"
 		case cmd[1] == "subscribe request":
+			again.Store(again.Load() || gone.Load())
+			gone.Store(false)
 			offer := head + "m=audio 20000 RTP/AVP 0 8\r\na=sendonly\r\nm=audio 20002 RTP/AVP 0 8\r\na=sendonly\r\n"
 			return cookie + " d6:result2:ok3:sdp" + bstr(offer) + "6:to-tag" + bstr(legTag.FindStringSubmatch(q)[1]) + "e"
+		}
+		if cmd[1] == "unsubscribe" {
+			taken.Add(1)
 		}
 		return cookie + " d6:result2:oke"
 	})
@@ -261,6 +306,9 @@ func TestACallInACodecThatWasNotTakenIsListed(t *testing.T) {
 				}
 			}
 		}
+		if strings.HasPrefix(msg, "BYE") {
+			byes.Add(1)
+		}
 		if strings.HasPrefix(msg, "INVITE") {
 			body = head + "m=audio 30000 RTP/AVP 0\r\na=recvonly\r\nm=audio 30002 RTP/AVP 0\r\na=recvonly\r\n"
 			out += "Content-Type: application/sdp\r\n"
@@ -272,9 +320,14 @@ func TestACallInACodecThatWasNotTakenIsListed(t *testing.T) {
 		return dialAt{d, recorder}, err
 	}
 	defer func() { newDialer = siprec.NewDialer }()
-	sock, dir := lookups(ctx, t, func() []string { return []string{"ft old"} })
+	sock, dir := lookups(ctx, t, func() []string {
+		if lists.Add(1) == 1 {
+			return nil
+		}
+		return []string{"ft own"} // set up while the node is active
+	})
 	port := freePort(t)
-	c := siprec.ServiceConfig{Servers: []string{"192.0.2.20:5060"}, Control: "127.0.0.1:" + strconv.Itoa(port), NG: relay, Lookup: sock, Local: "127.0.0.1:0", FromURI: "sip:siprec@127.0.0.1"}
+	c := siprec.ServiceConfig{Servers: []string{"192.0.2.20:5060"}, Control: "127.0.0.1:" + strconv.Itoa(port), NG: relay, Lookup: sock, Local: "127.0.0.1:0", FromURI: "sip:siprec@127.0.0.1", Pair: true}
 	doc, err := c.Marshal()
 	if err != nil {
 		t.Fatal(err)
@@ -293,8 +346,29 @@ func TestACallInACodecThatWasNotTakenIsListed(t *testing.T) {
 			break
 		}
 	}
+	gone.Store(true)
+	for end := time.Now().Add(8 * time.Second); !again.Load() && time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+	}
+	if !again.Load() {
+		t.Error("a recording that the relay has no copy for any more is not made again (CheckCopies)")
+	}
 	if err != nil || len(list) != 1 || !list[0].Recording || list[0].UnheardCodec != "PCMA/8000" {
 		t.Errorf("%+v %v", list, err)
+	}
+	// the node becomes the standby: the session at the recording server ends, and the relay is not told
+	time.Sleep(300 * time.Millisecond)
+	unsubscribed, ended := taken.Load(), byes.Load()
+	if unsubscribed == 0 {
+		t.Error("the broken copy was not taken away")
+	}
+	if err := client.SetRole(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(8 * time.Second); byes.Load() == ended && time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+	}
+	time.Sleep(200 * time.Millisecond)
+	if byes.Load() == ended || taken.Load() != unsubscribed {
+		t.Errorf("as a standby: %d BYEs, %d copies taken away at the relay", byes.Load()-ended, taken.Load()-unsubscribed)
 	}
 	cancel()
 	select {

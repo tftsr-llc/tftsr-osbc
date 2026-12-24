@@ -44,7 +44,8 @@ type Watcher struct {
 	// inherited (with the time) also when a list that is short for a moment does not have them.
 	listed    bool
 	inherited map[string]time.Time
-	repeats   []time.Time // the repeated tries of the last minute that failed or are under way
+	asked     map[string]Request // calls that nothing marks, whose recording (asked for by hand) was broken off
+	repeats   []time.Time        // the repeated tries of the last minute that failed or are under way
 	// awaySince is when the first try failed for want of a recording server with none recorded since (zero: none), and started the recordings there were at the
 	// last round.
 	awaySince time.Time
@@ -66,7 +67,7 @@ func (l *lane) next() (candidate, bool) {
 	if len(l.wait) == 0 {
 		return candidate{}, false
 	}
-	i := max(slices.IndexFunc(l.wait, func(c candidate) bool { return c.first }), 0)
+	i := max(slices.IndexFunc(l.wait, func(c candidate) bool { return c.fresh }), 0)
 	c := l.wait[i]
 	l.wait = slices.Delete(l.wait, i, i+1)
 	return c, true
@@ -86,6 +87,9 @@ type watched struct {
 	busy bool
 	// unfound is how many rounds in a row the call could not be looked up, or was not the one the list names.
 	unfound int
+	// broken is how many recordings of the call in a row were broken off (CheckCopies), and recordedAt when it was last recorded.
+	broken     int
+	recordedAt time.Time
 	// told is whether it was counted as an emergency call with no recording because there were no media ports.
 	told bool
 }
@@ -125,7 +129,7 @@ func (w *Watcher) Fresh(callID string) bool {
 	return w.listed && !old && w.state[callID] != nil
 }
 
-// NotRecorded is how many calls are up and to be recorded, and are not since every try so far failed, and how many of them are emergency calls.
+// NotRecorded is how many calls are up and to be recorded, and are not since every try so far failed or the recording lost its audio, and how many of them are emergency calls.
 func (w *Watcher) NotRecorded() (calls, emergency int) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -219,7 +223,8 @@ type candidate struct {
 	p     Pending
 	req   Request
 	st    *watched
-	first bool // it was never dialled
+	first bool // it was never dialled, or its recording was broken off for the first time: such a try is not one of the repeated ones, which are limited
+	fresh bool // it was never dialled: it comes before the others
 	// next is when the call was to be tried (st.next is written by the workers)
 	next time.Time
 }
@@ -235,13 +240,11 @@ func (w *Watcher) Tick(ctx context.Context) {
 func (w *Watcher) Round(ctx context.Context) {
 	if w.Standby != nil && w.Standby() {
 		w.mu.Lock()
-		w.state = nil // what the node takes over is recorded afresh
+		w.state, w.asked = nil, nil // what the node takes over is recorded afresh
 		w.listed = false
 		w.ordinary.wait, w.emergency.wait = nil, nil
 		w.mu.Unlock()
-		for _, st := range w.Svc.Active() {
-			_ = w.Svc.Stop(ctx, st.CallID)
-		}
+		w.endLater(w.Svc.takeAll()) // their sessions at the recording servers end; the relay is not told (Subscriber.Left)
 		return
 	}
 	ids, err := w.Pending(ctx)
@@ -253,7 +256,11 @@ func (w *Watcher) Round(ctx context.Context) {
 		w.mu.Lock()
 		w.inherit(nil, true) // no call is marked
 		w.mu.Unlock()
-		return // nothing is started, and nothing is forgotten
+		if ids = w.byHand(ctx, nil); len(ids) == 0 {
+			return // nothing is started, and nothing is forgotten
+		}
+		w.start(ctx, ids)
+		return
 	}
 	truncated := len(ids) >= maxPending
 	if len(ids) > maxPending {
@@ -268,6 +275,12 @@ func (w *Watcher) Round(ctx context.Context) {
 	for _, p := range ids {
 		listed[p.CallID] = true
 	}
+	w.mu.Unlock()
+	for _, p := range w.byHand(ctx, listed) {
+		ids = append(ids, p)
+		listed[p.CallID] = true
+	}
+	w.mu.Lock()
 	if !truncated {
 		for id := range w.state {
 			if !listed[id] {
@@ -277,6 +290,11 @@ func (w *Watcher) Round(ctx context.Context) {
 		w.Svc.ReleaseUnlisted(listed)
 	}
 	w.mu.Unlock()
+	w.start(ctx, ids)
+}
+
+// start has the calls dialled that are due.
+func (w *Watcher) start(ctx context.Context, ids []Pending) {
 	now := w.now()
 	started := w.Svc.Stats().Started
 	w.mu.Lock()
@@ -292,7 +310,7 @@ func (w *Watcher) Round(ctx context.Context) {
 		if !due {
 			continue
 		}
-		if c.first && c.req.Emergency {
+		if c.fresh && c.req.Emergency {
 			w.enqueue(ctx, c) // it does not wait until the rest of a long list is looked up
 			continue
 		}
@@ -348,7 +366,7 @@ func (w *Watcher) due(ctx context.Context, p Pending, now time.Time) (candidate,
 		st = &watched{fromTag: p.FromTag}
 		w.state[p.CallID] = st
 	}
-	c := candidate{p: p, st: st, first: st.tries == 0, next: st.next}
+	c := candidate{p: p, st: st, first: st.tries == 0 && st.broken <= 1, fresh: st.tries == 0 && st.broken == 0, next: st.next}
 	skip := st.busy || st.done || now.Before(st.next)
 	w.mu.Unlock()
 	if skip {
@@ -369,9 +387,10 @@ func (w *Watcher) due(ctx context.Context, p Pending, now time.Time) (candidate,
 	default:
 		w.mu.Lock()
 		st.unfound = 0
+		asked, byHand := w.asked[p.CallID]
 		w.mu.Unlock()
-		// a call the dialog does not mark as an emergency call is an ordinary one here, whatever its To header says
-		c.req.Emergency = c.req.DialogEmergency
+		// a call the dialog does not mark as an emergency call is an ordinary one here, whatever its To header says. One that was recorded by hand stays what it was.
+		c.req.Emergency = c.req.DialogEmergency || byHand && asked.Emergency
 		return c, true
 	}
 	return candidate{}, false
@@ -457,13 +476,7 @@ func (w *Watcher) work(ctx context.Context, l *lane) {
 }
 
 func (w *Watcher) dial(ctx context.Context, c candidate) {
-	every, maxTries := w.RetryEvery, w.MaxTries
-	if every <= 0 {
-		every = 10 * time.Second
-	}
-	if maxTries <= 0 {
-		maxTries = 6
-	}
+	every, maxTries := w.retryEvery(), w.maxTries()
 	status, err := w.Svc.Start(ctx, c.req)
 	if err == nil {
 		err = status.why
@@ -474,7 +487,7 @@ func (w *Watcher) dial(ctx context.Context, c candidate) {
 	st.emergency = c.req.Emergency
 	switch {
 	case err == nil && status.Recording:
-		st.done, st.missing = true, false
+		st.done, st.missing, st.recordedAt = true, false, now
 		if n := len(w.repeats); !c.first && n > 0 {
 			w.repeats = w.repeats[:n-1] // it does not count: with the servers back the calls that wait are soon recorded
 		}

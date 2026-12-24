@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -74,7 +75,7 @@ type Stats struct {
 	Unrecorded int64 `json:"unrecorded"`
 	Ended      int64 `json:"ended"`
 	Active     int   `json:"active"`
-	// NotRecorded is the calls that are up and to be recorded, and are not: every try so far failed (Watcher.NotRecorded); NotRecordedEmergency is how many of them
+	// NotRecorded is the calls that are up and to be recorded, and are not: every try so far failed, or the recording lost its audio (Watcher.NotRecorded); NotRecordedEmergency is how many of them
 	// are emergency calls.
 	NotRecorded          int `json:"not_recorded"`
 	NotRecordedEmergency int `json:"not_recorded_emergency"`
@@ -109,6 +110,7 @@ func (s *Service) Stats() Stats {
 }
 
 type entry struct {
+	req    Request
 	status Status
 	recs   []Recording
 	ready  chan struct{} // closed when the dial has finished
@@ -199,7 +201,7 @@ func (s *Service) Start(ctx context.Context, r Request) (Status, error) {
 			return Status{}, fmt.Errorf("%w: %d recordings stand", ErrLimit, s.Max)
 		}
 	}
-	e := &entry{ready: make(chan struct{}), gone: make(chan struct{}), status: Status{CallID: r.CallID, Since: time.Now().UTC(), Emergency: r.Emergency}}
+	e := &entry{req: r, ready: make(chan struct{}), gone: make(chan struct{}), status: Status{CallID: r.CallID, Since: time.Now().UTC(), Emergency: r.Emergency}}
 	s.recs[r.CallID] = e
 	s.mu.Unlock()
 
@@ -274,31 +276,35 @@ func (s *Service) watch(e *entry, rc Recording, lost <-chan struct{}) {
 		s.mu.Unlock()
 		return
 	}
-	for i, x := range e.recs {
-		if x == rc {
-			e.recs = append(e.recs[:i:i], e.recs[i+1:]...)
-			break
-		}
+	if !slices.Contains(e.recs, rc) {
+		s.mu.Unlock()
+		return // its copy was broken, and it was taken away for that
 	}
-	servers := e.status.Servers[:0:0]
-	for _, x := range e.recs {
-		servers = append(servers, x.Server())
-	}
-	e.status.Servers = servers
-	none := len(e.recs) == 0
-	if none {
-		e.status.Recording = false
-		if e.status.Emergency {
-			s.stats.Unrecorded++
-		} else {
-			s.stats.Refused++
-		}
-	}
+	none := s.without(e, rc)
 	callID, emergency := e.status.CallID, e.status.Emergency
 	s.mu.Unlock()
 	if none && s.Group.Alarm != nil && emergency {
 		s.Group.Alarm(fmt.Sprintf("emergency call %s is no longer recorded: the recording server %s ended the session", callID, rc.Server()))
 	}
+}
+
+// without takes one recording off an entry, and says whether none is left: the call is then counted as one that is not recorded. The caller holds s.mu.
+func (s *Service) without(e *entry, rc Recording) bool {
+	e.recs = slices.DeleteFunc(slices.Clone(e.recs), func(x Recording) bool { return x == rc })
+	e.status.Servers = []string{}
+	for _, x := range e.recs {
+		e.status.Servers = append(e.status.Servers, x.Server())
+	}
+	if len(e.recs) > 0 {
+		return false
+	}
+	e.status.Recording, e.status.UnheardCodec = false, ""
+	if e.status.Emergency {
+		s.stats.Unrecorded++
+	} else {
+		s.stats.Refused++
+	}
+	return true
 }
 
 // Stop ends the recording of a call.
