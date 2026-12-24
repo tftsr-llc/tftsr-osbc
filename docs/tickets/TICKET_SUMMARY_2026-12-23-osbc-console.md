@@ -131,6 +131,19 @@ Commands of branches that merge later have their place in the table: `ha takeove
   - The support bundle in the console, since the merge with main: `support contents`, `make`, `status`, `export` (USB) and `delete`. Left for branches that merge later: the action behind `ha takeover`.
   - With `fix/ha-first-fence` (contact of the pair is proven again after a change of its addresses): `peer.paths[].unproven` belongs into the HA status of the console, in the words that the dashboard has for it.
 
+**Files for a USB medium, test packages and the login screen (follow-up).**
+
+- `config export usb`, `backup create`, `net capture-export` and `support export` use one function. It writes `NAME.part`, unmounts the medium, mounts it again for reading only, compares the SHA-256 with the source, and renames the file only then. The time goes with the size. What was cut off is removed at once, or by the next copy. `osbc-support copy` is gone: the console was its only user.
+- When the `.part` cannot be removed (the medium was pulled out, or takes no more), the person and the audit record (`left`) are told that it can still be on the medium, and that it is not encrypted when it is a capture or a configuration. A removal counts only when the medium has confirmed it.
+- The records at the end of `support make` and `support export` have the id and the SHA-256 of the bundle; every export has the SHA-256 of its file, from the moment the check on the medium has passed. When only the last write or the unmounting fails, the message says that the file is on the medium.
+- `support export` says when a bundle is still being made, waits, or is being deleted.
+- The package of a test build is `osbc-X.Y.Z-0.test`, older for rpm than the release X.Y.Z. The build of the package and of the ISO check it, and an upgrade refuses a medium whose mark (`test`) and package do not agree. The kept copy of the release that runs is not checked for it, so that hosts with older test releases can still be upgraded.
+- The screen above the login shows OSBC and its version, before the set-up too. The greeting of SSH shows OSBC without the version, which would help an attacker. `check-appliance.sh` refuses an image that names the operating system or its kernel there, or the version over SSH.
+- The kernel writes only its errors over the login. The rest is in the journal, as before.
+- `last-use.json` of a support bundle is a list. Before, the use of a key was removed when letters of its fingerprint looked like the name of a secret.
+- When the waiting for `support make` is ended (Ctrl-C, a lost login), the record at the end names the bundle and says that it is still being made, or was asked for and had not begun. One that is done by then is named as after a success. Requests of others and older ones are not named.
+- Tests that were missing: a file of the console is not sent when its record cannot be written; the names of waiting records; no part `console` in a bundle when a file with secrets cannot be read.
+
 ## Testing Needed
 
 Done here: unit tests of every part, among them attempts to break out (metacharacters, options, control characters, NUL, very long lines, command strings of ssh, environment, links, hostile media, answers with terminal codes, forged records, keys with options), formatting, vet, lint, shellcheck. **Nothing was run on a real system yet.** To do:
@@ -162,6 +175,23 @@ Done on 2026-12-24 on two virtual machines (emulated x86, one UEFI, one BIOS), i
 - BIOS: a damaged `waits.json`: the alarm is up after about a minute, an upgrade goes through, `network revert` clears it.
 - The web interface in a browser: a key added, used and removed; a private key and a wrong password refused; a capture downloaded. **Found and fixed**: the keys of osbcadmin, the files of the console and the own keys were never shown on their pages, and Esc did not close the dialog of the keys after a change. The fixes were tested in the browser in place of the shipped files, not from an image.
 - No denial of SELinux on either machine.
+
+The same day, for the files on a USB medium and the login screen, on two virtual machines (emulated x86, one UEFI, one BIOS, SELinux enforcing) with a test release of main and the follow-up up to its commit 57f65e19:
+
+- Export to FAT32 and to exFAT: the SHA-256 of the file, read on another computer, is the one that the console showed.
+- No medium, a full medium, and a stick pulled out twice during the copy: a clear message, and no file with the right name. A file of the same name is not written over.
+- Ctrl-C and a lost login during `support make`: the bundle is made to its end.
+- `support make`, `status` and `export` with the management service off, as osbcadmin and with the key of a user; the waiting records reached the audit log afterwards.
+- A change that was given up after five tries: `show status` and the alarm `config.takeback.failed` say it, `support make` and `support export` work, and the bundle has the state of the change. `network revert` took the change back once the cause was gone.
+- The upgrade from 1.0.0 to the test release 1.0.1 on UEFI. No denial of SELinux in the bundles that were opened.
+
+What came after that commit was tested by unit tests only. **The next round on virtual machines must check:**
+
+1. `kernel.printk` is `4 4 1 4` after an upgrade and after a restart, and a warning of the kernel is in the journal only, not over the login.
+2. Ctrl-C and a closed SSH login during `support make`, also right after Enter: the record at the end names the bundle and says `left`.
+3. A stick pulled out while the copy is checked: the person and the record are told of the `.part`, and it is as they say.
+4. An upgrade on BIOS (only a new installation was done there with the follow-up).
+5. The greeting of SSH has no version, the screen and the serial line have it.
 
 Not done: a pair, a real machine, a forced way back from 1.0.1 or later to 1.0.0, and the closing itself cut off by a loss of power.
 

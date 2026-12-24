@@ -284,6 +284,21 @@ func waiting(spool string) (time.Time, bool) {
 	return fi.ModTime(), true
 }
 
+// Pending is the request that waits, if there is one that can be read.
+func (c Client) Pending() (Request, bool) {
+	root, err := os.OpenRoot(c.Spool)
+	if err != nil {
+		return Request{}, false
+	}
+	defer func() { _ = root.Close() }()
+	b, err := ReadFile(root, RequestFile, MaxRequest)
+	if err != nil {
+		return Request{}, false
+	}
+	r, err := ParseRequest(b, c.now())
+	return r, err == nil
+}
+
 // Ask leaves a request; metrics may be nil. The request gets its id here, when it has none.
 func (c Client) Ask(r Request, metrics []byte) (string, error) {
 	if r.ID == "" {

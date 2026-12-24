@@ -178,7 +178,7 @@ A change that takes effect whole or not at all: a configuration, a backup, a cer
 
 ## Media
 
-A USB medium has a FAT file system, and its files are in the top folder. The console finds it, mounts it without the right to run anything on it, follows no link, and unmounts it after the command. With two media in the machine it asks you to take one out. An upgrade can also come from a DVD or from the virtual drive of the machine.
+A USB medium has a FAT file system, and its files are in the top folder. The console finds it, mounts it without the right to run anything on it, follows no link, and unmounts it after the command. A file that the console writes has `.part` at the end of its name until it was read again from the medium itself and compared; then it gets its name, and the console shows its SHA-256. So a file without `.part` is whole. If the copy is cut off, no file with the right name is there, and the next copy removes what was left. When the medium was pulled out, or does not take the removal, the console says that a file with `.part` can still be on it, and whether that file is encrypted: captures and exports of the configuration are not. The audit record says it too (`left`). Delete that file on another computer. "The file is on the medium, but it could not be unmounted" means that the content was checked, and only the end went wrong. Wait for "The medium can be removed." With two media in the machine it asks you to take one out. An upgrade can also come from a DVD or from the virtual drive of the machine.
 
 **A backup** has the running configuration, the certificates and keys of the trunks, the passwords the SBC uses (BMC, directory, collectors, SNMP), the key of the pair and the license, encrypted with your passphrase (AES-256-GCM, key by PBKDF2). Without the passphrase nobody can open it, and neither can we. `backup create save` keeps the encrypted file on the SBC for a day instead of writing it to a medium: an administrator downloads it on the page Maintenance of the web interface, which is the way for a virtual machine. It does not have the users of the web interface, the certificate of the web interface, the collector of the audit log, the call history and the audit log.
 
@@ -220,6 +220,8 @@ The image has no address and no configuration. At its first start it takes the h
 What would close this, and is **not built**: a disk encrypted with a key in the TPM of the machine (LUKS2, bound to the measured start), and Secure Boot with a kernel module of the media relay that is signed. Both need a decision about machines without a TPM, about recovery when the board is changed, and about who keeps the signing key.
 
 ### Test images
+
+The screen above the login (also on a serial line) shows OSBC and its version, also before the set-up, and not the operating system or its kernel. The greeting of SSH shows OSBC without the version: everybody who reaches the port can read it, and the version would tell an attacker what to try. After the login `show version` has it. Both come from files of the package `osbc`, so they are right after an upgrade.
 
 The tests of this product need root. An image that was built with `OSBC_TEST_ACCESS=1` has `-test` in its name, says at every login and in `show status` that root can log in, cannot be signed as a release, and must never carry real calls.
 

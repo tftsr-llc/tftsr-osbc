@@ -619,7 +619,7 @@ func TestAHostileFileOnAMedium(t *testing.T) {
 	m.say = nil
 	j := &job{Env: m.Env, out: io.Discard}
 	m.plug(stick)
-	if err := j.toUSB(t.Context(), "link.lic", func(w io.Writer) error { _, err := w.Write([]byte("x")); return err }); err == nil {
+	if err := j.toUSB(t.Context(), "link.lic", strings.NewReader("x"), 1, ""); err == nil {
 		t.Error("a link was written through")
 	}
 	if m.get(t, "/root/secret") != "the password of somebody" {
@@ -1304,11 +1304,8 @@ func TestTheSupportBundle(t *testing.T) {
 	line, fp := sshKeyOf(t)
 	m.users = []auth.ConsoleUser{person("alice", auth.RoleAdmin, line, fp)}
 	m.say = func(p Proc) (string, error) {
-		switch {
-		case p.Prog == "lsblk":
+		if p.Prog == "lsblk" {
 			return lsblkOf(stick), nil
-		case p.Prog == "osbc-support" && p.Args[0] == "copy":
-			return "osbc-support-20261223T120000Z-abcd2345.osbcsup: SHA-256 0123\n", os.WriteFile(filepath.Join(p.Args[2], "osbc-support-20261223T120000Z-abcd2345.osbcsup"), []byte("sealed"), 0o600)
 		}
 		return "", nil
 	}
@@ -1325,14 +1322,10 @@ func TestTheSupportBundle(t *testing.T) {
 	}
 	for words, want := range map[string]string{
 		"support contents": "list", "support status": "status", "support delete": "delete -by alice", "support make": "make -by alice", "support make hours 6 call-id 3c26701a@203.0.113.7": "make -by alice -hours 6 -call-id 3c26701a@203.0.113.7",
-		"support export": "copy -to " + m.path(mediumDir),
 	} {
 		out, code, args := asked(words, fp)
 		if code != 0 || strings.Join(args, " ") != want {
 			t.Errorf("%s: %d %q, want %q\n%s", words, code, args, want, out)
-		}
-		if words == "support export" && !strings.Contains(out, "can be removed") {
-			t.Error("nobody is told when the medium can be removed:", out)
 		}
 	}
 	if out, _, args := asked("support make", ""); !slices.Contains(args, AdminUser) || !strings.Contains(out, "support export") || !strings.Contains(out, "Support bundle") {
@@ -1356,6 +1349,7 @@ func TestTheSupportBundle(t *testing.T) {
 	}
 	m.users[0].Role = auth.RoleAdmin
 	m.say = func(p Proc) (string, error) { return lsblkOf(), nil }
+	m.bundle(t, support.Status{ID: "0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d"}, "sealed")
 	if out, code, args := asked("support export", fp); code != exitFailed || args != nil || !strings.Contains(out, "USB") {
 		t.Errorf("%d %q %s", code, args, out)
 	}

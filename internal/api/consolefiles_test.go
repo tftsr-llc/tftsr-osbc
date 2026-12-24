@@ -61,6 +61,35 @@ func TestTheFilesOfTheConsoleAreForAnAdministrator(t *testing.T) {
 	}
 }
 
+// A capture holds what callers said: nobody takes one away without a record of it.
+func TestNoFileOfTheConsoleLeavesTheSBCOffTheRecord(t *testing.T) {
+	d := spool.Files{Captures: t.TempDir(), Backups: t.TempDir(), Owner: os.Getuid()}
+	h := newHarnessWith(t, func(x *Deps) { x.ConsoleFiles = d })
+	const capture, backup = "osbc-capture-sbc-20261129-120000.pcap", "osbc-backup-sbc-20261129-120000.osbc"
+	for _, p := range []string{filepath.Join(d.Captures, capture), filepath.Join(d.Backups, backup)} {
+		if err := os.WriteFile(p, []byte("packets"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, h.clk.now(), h.clk.now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	admin := h.login("alice")
+	for _, n := range []string{capture, backup} {
+		if r := h.do("GET", "/v1/console/files/"+n, admin, nil); r.status != 200 {
+			t.Fatalf("%s: %d %s", n, r.status, r.body)
+		}
+	}
+	if err := h.log.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{capture, backup} {
+		if r := h.do("GET", "/v1/console/files/"+n, admin, nil); r.status != 503 && r.status != 500 || bytes.Contains(r.body, []byte("packets")) {
+			t.Errorf("%s: a download that cannot be recorded: %d %s", n, r.status, r.body)
+		}
+	}
+}
+
 func TestADownloadLeavesRoomForTheCalls(t *testing.T) {
 	const size = 3 << 20
 	start := time.Now()

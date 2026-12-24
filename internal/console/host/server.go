@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
@@ -87,7 +88,16 @@ type job struct {
 	who    who
 	source string // where the login comes from: an address, or the screen
 	out    io.Writer
-	left   *journal // an earlier change that could not be taken back, and that this command may repair
+	left   *journal          // an earlier change that could not be taken back, and that this command may repair
+	more   map[string]string // what the record at the end says besides
+}
+
+// found puts what the command found into its record at the end.
+func (j *job) found(what, is string) {
+	if j.more == nil {
+		j.more = map[string]string{}
+	}
+	j.more[what] = is
 }
 
 func (j *job) say(format string, a ...any) { _, _ = fmt.Fprintf(j.out, format+"\n", a...) }
@@ -429,6 +439,7 @@ func (e *Env) answer(ctx context.Context, gone <-chan struct{}, q console.Reques
 	if j.left, err = j.ready(ctx, act); err == nil {
 		err = act.do(ctx, j)
 	}
+	maps.Copy(ev.Detail, j.more)
 	code := exitOK
 	if ended := c.WithLogin && errors.Is(err, context.Canceled); err != nil && !ended {
 		ev.Result, code = audit.ResultError, exitFailed
