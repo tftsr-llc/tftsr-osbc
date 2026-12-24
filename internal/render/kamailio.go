@@ -323,7 +323,7 @@ modparam("htable", "htable", "rate=>size=16;autoexpire=3;")
 modparam("htable", "htable", "ban=>size=16;autoexpire={{.Ban}};")
 modparam("htable", "db_url", "text://{{.RoutesDir}}")
 # The service is about to restart: set by osbc-keepcalls when calls that are being set up keep it from a quiet moment (route[FLOOD]).
-modparam("htable", "htable", "restart=>size=1;autoexpire=120;")
+modparam("htable", "htable", "restart=>size=1;autoexpire={{.RefuseFor}};")
 # Whether the SBC is quiesced, and the answer it then gives: no entry is not quiesced (route[MAINT]). Never replicated to a peer.
 modparam("htable", "htable", "maint=>size=2;dbmode=0;dbtable={{.MaintTable}};")
 # The number of calls the license in force allows, as the license publisher last said it. This node's own: a license is bound to a host.
@@ -605,8 +605,9 @@ route[FLOOD] {
 		return;
 	}
 	# The service restarts in a few seconds, which ends the calls that are being set up: a new one goes elsewhere or tries again. Never a call to 911 or one with an
-	# emergency marker (those have left this route above, but for a marker from a source that may not mark: flag 4).
-	if ($sht(restart=>soon) != $null && !isflagset(4)) {
+	# emergency marker (those have left this route above, but for a marker from a source that may not mark: flag 4), and not the call back of a PSAP to somebody who
+	# called 911 (RFC 7090): its source is trusted, or it would not be here.
+	if ($sht(restart=>soon) != $null && !isflagset(4) && !($hdrc(Priority) > 0 && $(hdr(Priority)[0]{s.tolower}{s.trim}) == "psap-callback")) {
 		$var(sk) = "restart_refused";
 		route(STAT_INC);
 		append_to_reply("Retry-After: 1\r\n");
@@ -1532,8 +1533,8 @@ request_route {
 	set_dlg_profile("licensed");
 	$dlg_var(ckey) = $var(ckey);
 	$dlg_var(init_cseq) = $cs;
-	# A call to 911, or with an emergency marker: a restart of the service waits longer for it to be answered (osbc-keepcalls).
-	if (isflagset(2) || isflagset(4) || isflagset(5)) {
+	# A call to 911, or with an emergency marker, or a PSAP's call back: a restart of the service waits longer for it to be answered (osbc-keepcalls).
+	if (isflagset(2) || isflagset(4) || isflagset(5) || ($hdrc(Priority) > 0 && $(hdr(Priority)[0]{s.tolower}{s.trim}) == "psap-callback")) {
 		$dlg_var(urgent) = "1";
 	}
 	# Remember both peers, and where the caller is, for the life of the dialog.
@@ -3934,6 +3935,7 @@ type mainData struct {
 	I3ElementRe                                                           string   // the same, as a regular expression
 	I3ElementID                                                           string   // i3 logging: the FQDN of this element in the identifiers it makes
 	KeepPlan, KeepDir                                                     string   // what osbc-keepcalls makes before a start, and where (docs/KEEP-CALLS.md)
+	RefuseFor                                                             int      // how long new calls are refused before a restart that does not come (seconds)
 	CapProfiles                                                           string   // the dialog profiles: every call's (licenseProfile) and those of the capped trunks
 	LicenseCap                                                            int      // the calls the license allows at once; 0 is no bound
 	CapSet                                                                string   // the statements that put a call in its trunk's profile
@@ -4132,6 +4134,7 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	d.DispatcherList = DispatcherListPath
 	d.Routes, d.RoutesDir, d.RoutesTable = len(c.Routes) > 0, RoutesDBDir, RoutesDBTable
 	d.KeepPlan, d.KeepDir = keepPlan(c, d.Topology, d.Record, d.I3ElementID != "", d.DMQ).Line(), keepcalls.StateDir
+	d.RefuseFor = int(keepcalls.RefuseFor.Seconds())
 	d.MaintTable, d.DrainAnswers = MaintenanceDBTable, drainAnswers()
 	if c.CDR.On() {
 		plan := cdrPlanFor(lim.SharedMemory(), d.EarlySec)

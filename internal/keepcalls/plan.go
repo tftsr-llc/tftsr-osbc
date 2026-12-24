@@ -55,6 +55,8 @@ type Plan struct {
 	Pair     bool    `json:"pair,omitempty"`
 	// TLSCallers are the addresses of the trunks the SBC can open a TLS connection to: a call from one of them is reached at its Contact when its own connection is gone.
 	TLSCallers []string `json:"tls_callers,omitempty"`
+	// Memory is the size of the shared memory the service starts with, in megabytes.
+	Memory int `json:"memory,omitempty"`
 	// Relay is the control address of the media relay on this host; empty when the relay is on another one.
 	Relay string `json:"relay,omitempty"`
 }
@@ -104,6 +106,65 @@ func ReadPlan(script string) (Plan, error) {
 		}
 	}
 	return p, errors.New("the script has no plan for the calls")
+}
+
+// unreadKey is a variable of no call. The module writes its tables when it ends only if it has changed them, and it changes an empty one never: a start on
+// empty tables that ends without a call would look like one that was killed. With this row it empties the table when it starts, and so writes it when it ends: a
+// table that still has the row was not written.
+const unreadKey = "osbc_unread"
+
+// unusedEntry is an entry of the table of dialogs with no call in it, where the module drops a variable without a word (with calls in all of them it logs a warning).
+func unusedEntry(calls []*Call) int {
+	used := make([]bool, hashSize)
+	for _, c := range calls {
+		if c.Entry >= 0 && c.Entry < hashSize {
+			used[c.Entry] = true
+		}
+	}
+	return max(slices.Index(used, false), 0)
+}
+
+// unread says that the table of the variables is one this package wrote and the service has not written since.
+func unread(vars []byte) bool {
+	t, err := parseTable(vars)
+	return err == nil && len(t.rows) > 0 && slices.Contains(t.rows[len(t.rows)-1], unreadKey)
+}
+
+const (
+	// What a call takes of the shared memory while the service starts, when its rows are in it three times (the table, the answer to the query, the dialog):
+	// measured with 3400 to 6000 calls, 30 KB for the plainest and 73 KB for one with everything (docs/KEEP-CALLS.md).
+	dialogMemory   = 8000
+	variableMemory = 1400
+	textMemory     = 5 // for a byte of the names and values
+	// maxRows is the number of variables the private memory of the main process (192 MB) was seen to take.
+	maxRows = 370000
+	// defaultMemory is that of the configuration (security.limits.shared_memory_mb).
+	defaultMemory = 256
+)
+
+func (p Plan) memory() int {
+	if p.Memory > 0 {
+		return p.Memory
+	}
+	return defaultMemory
+}
+
+// fit leaves out the calls there is no memory for, and counts them. Without it the service comes up with all of them, but the last have no variables: every
+// request of such a call is refused, and it counts for the limits until its longest time is over. A fifth of the memory is left to everything else. Emergency calls go first.
+func (p Plan) fit(calls []*Call) (kept []*Call, left int) {
+	slices.SortStableFunc(calls, func(a, b *Call) int { return b.weight() - a.weight() })
+	free, rows := p.memory()<<20/5*4, maxRows
+	for i, c := range calls {
+		need := dialogMemory + textMemory*(len(c.Caller.RouteSet)+len(c.Callee.RouteSet))
+		for k, v := range c.Vars {
+			need += variableMemory + textMemory*(len(k)+len(v))
+		}
+		free, rows = free-need, rows-len(c.Vars)
+		if free < 0 || rows < 0 {
+			return calls[:i], len(calls) - i
+		}
+	}
+	return calls, 0
 }
 
 // slotRestored is the value of a slot of a call that was brought back. The slot of a new call holds the branch of its INVITE, so that a repetition of it is absorbed; the
@@ -214,6 +275,7 @@ func (p Plan) build(calls []*Call) map[string][]byte {
 			set(I3Table, vars["i3key"], strings.Join([]string{c.Caller.Tag, vars["i3c"], vars["i3i"], vars["i3from"], vars["i3to"], vars["i3tok"], ips}, " "))
 		}
 	}
+	v.row(unusedEntry(calls), 0, unreadKey, "1")
 	out := map[string][]byte{fileVersion: []byte(versionTable), fileDialogs: d.b.Bytes(), fileVars: v.b.Bytes()}
 	for n, w := range hts {
 		out[n] = w.b.Bytes()

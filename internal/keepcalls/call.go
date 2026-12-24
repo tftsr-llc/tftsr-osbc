@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Leg is one side of a call as the dialog module knows it.
@@ -91,6 +92,35 @@ func (c *Call) check() error {
 	return nil
 }
 
+// weight is 1 for a call to 911 or with an emergency marker.
+func (c *Call) weight() int {
+	if c.Vars["emergency"] == "1" || c.Vars["urgent"] == "1" {
+		return 1
+	}
+	return 0
+}
+
+// Variables that the script reads only while a call is being set up, and those it reads when the answer is repeated.
+var (
+	setUpOnly  = []string{"failover", "progress", "lostc", "lovf", "oru", "rn1", "rn2", "rn3", "rn4", "rn5", "rn6", "rn7", "rset", "t_early", unreadKey}
+	repeatOnly = []string{"a_sdp", "a_ct", "a_tt", "a_cseq", "a_via", "t_cseq", "t_ct", "t_rr", "t_via"}
+)
+
+// repeats is how long the far side may repeat its answer (RFC 3261, 13.3.1.4: 32 seconds), and some more.
+const repeats = time.Minute
+
+// trim leaves out the variables that nothing asks for any more: every one is a row, and takes memory at the start.
+func (c *Call) trim(now time.Time) {
+	for _, k := range setUpOnly {
+		delete(c.Vars, k)
+	}
+	if c.State == stateConfirmed && now.Sub(time.Unix(c.Start, 0)) > repeats {
+		for _, k := range repeatOnly {
+			delete(c.Vars, k)
+		}
+	}
+}
+
 // coreHash is Kamailio's core_hash() of one string: the entry of the table a dialog is filed under.
 func coreHash(s string, size uint32) int {
 	var h, v uint32
@@ -163,12 +193,15 @@ func parseSaved(dialogs, vars []byte) (calls []*Call, bad int, cut bool, err err
 	if err != nil {
 		return nil, 0, false, fmt.Errorf("the variables of the calls: %w", err)
 	}
+	cut = d.cut || v.cut
 	for _, r := range v.rows {
 		if c := byID[key{r[vx[0]], r[vx[1]]}]; c != nil {
 			c.Vars[r[vx[2]]] = strings.TrimSuffix(r[vx[3]], "\x00") // see null: how this package writes the empty string
+		} else if r[vx[2]] != unreadKey {
+			cut = true // of a call that is not there: only one of the two tables was written
 		}
 	}
-	return calls, bad + v.bad, d.cut || v.cut, nil
+	return calls, bad + v.bad, cut, nil
 }
 
 // parseCopy reads the listing of dlg.dump_file: a line of JSON a call. A line that is not whole is left out and counted.

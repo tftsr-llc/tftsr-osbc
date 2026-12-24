@@ -5,6 +5,7 @@
 package render
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
 	"github.com/tftsr-llc/tftsr-osbc/internal/license"
 	"github.com/tftsr-llc/tftsr-osbc/internal/siprec"
 )
@@ -43,11 +45,15 @@ func (s *sbc) watchCalls() {
 // restartKamailio ends the signalling service (how: see endKamailio of the probe) and starts it again, on the files that are in /work by then, as its unit does.
 func (s *sbc) restartKamailio(how string) {
 	s.t.Helper()
+	if how == "TERM" { // somebody asked for it: what "drain" notes (its wait is not of interest here)
+		_, _ = s.exec("touch", "/run/osbc-calls/asked")
+	}
 	down := s.probe("end-kamailio:" + how)
 	if strings.HasPrefix(down, "FAIL") {
 		s.t.Fatalf("ending kamailio (%s): %s", how, down)
 	}
 	ctlPipes.Delete(s.name) // the one there is ends with the service it talked to
+	s.keepcalls("ended")
 	s.launchKamailio()
 	up := s.probe("await-sbc")
 	if strings.HasPrefix(up, "FAIL") {
@@ -55,6 +61,29 @@ func (s *sbc) restartKamailio(how string) {
 	}
 	s.keepcalls("confirm")
 	s.t.Logf("%s: %s, %s", how, down, up)
+}
+
+// startShippedSBC is startSBCConfig with a relay that keeps an ended session as long as the shipped one does.
+func startShippedSBC(t *testing.T, cfg func(*config.Config), dockerArgs ...string) *sbc {
+	t.Helper()
+	s := newSBCWith(t, dockerArgs...)
+	s.deleteDelay = 5
+	s.boot(cfg, nil, nil)
+	return s
+}
+
+// noCores keeps a crash from leaving a core of a gigabyte.
+func (s *sbc) noCores() {
+	_, _ = s.exec("sh", "-c", `for d in /proc/[0-9]*; do [ "$(cat $d/comm)" = kamailio ] && prlimit --pid ${d#/proc/} --core=0; done; true`)
+}
+
+func (s *sbc) restored() (r keepcalls.Result) {
+	s.t.Helper()
+	js, _ := s.exec("cat", "/run/kamailio/osbc-calls.json")
+	if err := json.Unmarshal([]byte(js), &r); err != nil {
+		s.t.Fatalf("%v: %s", err, js)
+	}
+	return r
 }
 
 // upCalls is the dialogs that have not ended (the module keeps an ended one, state 5, for some minutes).
@@ -80,19 +109,19 @@ func TestCallsSurviveARestart(t *testing.T) {
 	for _, how := range []string{"TERM", "WORKER", "KILL"} {
 		for name, cfg := range map[string]func(*config.Config){"plain": nil, "topology": topologyOn} {
 			t.Run(how+"/"+name, func(t *testing.T) {
-				s := startSBCConfig(t, func(c *config.Config) {
+				s := startShippedSBC(t, func(c *config.Config) {
 					c.CDR = &config.CDR{}
 					if cfg != nil {
 						cfg(c)
 					}
-				}, nil)
+				})
 				result := s.probeAsyncFor(3*time.Minute, "keep")
 				s.waitFor("established", 30*time.Second)
 				if how == "KILL" {
 					s.watchCalls()
 				}
-				if how == "WORKER" { // no core of a gigabyte
-					_, _ = s.exec("sh", "-c", `for d in /proc/[0-9]*; do [ "$(cat $d/comm)" = kamailio ] && prlimit --pid ${d#/proc/} --core=0; done; true`)
+				if how == "WORKER" {
+					s.noCores()
 				}
 				time.Sleep(2 * time.Second) // the records tell the time of the answer from that of the restart
 				restarted := time.Now().Unix()
@@ -105,9 +134,7 @@ func TestCallsSurviveARestart(t *testing.T) {
 					t.Errorf("after the restart:\n%s\nwant\n%s", got, everythingWorks)
 				}
 				// the ringing call's session is left to osbc-reaper; the other is the call that is still up
-				if got := s.probe("ng-count"); got != "calls=2" {
-					t.Errorf("the relay holds %s, want the call that is up and the one that rang", got)
-				}
+				wait(t, 10*time.Second, "the relay holds only the call that is up and the one that rang", func() bool { return s.probe("ng-count") == "calls=2" })
 				if d, n, l := s.upCalls(), s.callSlots(), s.licensedCalls(); d != 1 || n != 1 || l != "1" {
 					t.Errorf("after the calls ended: %d dialogs, %d slots, %s counted; want 1 of each", d, n, l)
 				}
@@ -140,7 +167,7 @@ func TestCallsSurviveARestart(t *testing.T) {
 
 // Two restarts one after the other: the calls are saved from what was brought back.
 func TestCallsSurviveSeveralRestarts(t *testing.T) {
-	s := startSBCConfig(t, nil, nil)
+	s := startShippedSBC(t, nil)
 	result := s.probeAsyncFor(3*time.Minute, "keep")
 	s.waitFor("established", 30*time.Second)
 	s.watchCalls()
@@ -258,17 +285,142 @@ func TestARestartWaitsForCallsThatAreBeingSetUp(t *testing.T) {
 	}
 }
 
+// Who is let in while the service is about to restart: whoever marks a call as an emergency strongly, also from an address that may not, and a PSAP that calls back.
+func TestWhoIsNotRefusedBeforeARestart(t *testing.T) {
+	s := startSBCConfig(t, emergencyCfg(500, 500, "", "127.0.0.1"), nil)
+	for v, refused := range map[string]bool{"none": true, "priority-urgent": true, "psap-callback": false, "urn": false, "number": false, "allowed-rph": false, "allowed-number": false, "allowed-priority": true} {
+		s.kamcmd("htable.seti", "restart", "soon", "1")
+		if got := s.probe("emerg-" + v); (busyOf(got) != "0") != refused || busyOf(got) == "?" {
+			t.Errorf("%s: %s; refused should be %v", v, got, refused)
+		}
+	}
+	if s.stat("restart_refused") == 0 {
+		t.Error("the refusals are not counted")
+	}
+}
+
 // A call that goes on ringing does not hold a restart up for ever, and the number of those that are cut is said.
 func TestARestartDoesNotWaitForEver(t *testing.T) {
 	s := startSBCConfig(t, nil, nil)
-	_ = s.probeAsyncFor(3*time.Minute, "keep")
+	result := s.probeAsyncFor(3*time.Minute, "keep")
 	s.waitFor("established", 30*time.Second)
 	start := time.Now()
 	out := s.keepcalls("drain")
-	if took := time.Since(start); took < 20*time.Second || took > 30*time.Second || !strings.Contains(out, "1 calls that are being set up are cut, 0 of them emergency calls; 9 calls are up") {
+	if took := time.Since(start); took < 20*time.Second || took > 30*time.Second || !strings.Contains(out, "1 calls that are being set up are cut (503), 0 of them emergency calls; 9 calls are up") {
 		t.Errorf("after %v: %s", took, out)
 	}
 	s.signal("continue")
+	if got := result(); !strings.Contains(got, "ringing=told-503+cancelled") {
+		t.Errorf("the call that is cut: %s", got)
+	}
+}
+
+// A call that ended right before the service did is still in the copy, and the relay still lists its session. It does not come back, whatever ended the service.
+func TestACallThatHasJustEndedDoesNotComeBack(t *testing.T) {
+	for _, how := range []string{"TERM", "KILL"} {
+		t.Run(how, func(t *testing.T) {
+			s := startShippedSBC(t, nil)
+			result := s.probeAsyncFor(time.Minute, "keep-ghost")
+			s.waitFor("established", 30*time.Second)
+			s.watchCalls()
+			time.Sleep(11 * time.Second) // the call is older than the time in which the relay's word is not taken, and a copy has it
+			s.signal("continue")
+			if got := result(); got != "ok" {
+				t.Fatal(got)
+			}
+			s.restartKamailio(how)
+			if d, n, l := s.upCalls(), s.callSlots(), s.licensedCalls(); d != 0 || n != 0 || l != "0" {
+				t.Errorf("%d dialogs, %d slots, %s counted; want none (%+v)", d, n, l, s.restored())
+			}
+		})
+	}
+}
+
+// The same with a call that was answered seconds ago: the relay's word is in doubt then, so the call comes back, and is ended when its session has gone.
+func TestAYoungCallThatHasEndedDoesNotStay(t *testing.T) {
+	s := startShippedSBC(t, nil)
+	result := s.probeAsyncFor(time.Minute, "keep-ghost")
+	s.waitFor("established", 30*time.Second)
+	s.watchCalls()
+	s.signal("continue")
+	if got := result(); got != "ok" {
+		t.Fatal(got)
+	}
+	s.restartKamailio("KILL")
+	if r := s.restored(); r.Calls != 0 || r.Ended != 1 {
+		t.Errorf("%+v", r)
+	}
+	// the probe is gone and answers no BYE: the call ends when the BYEs are given up
+	wait(t, 45*time.Second, "the call ends", func() bool { return s.upCalls() == 0 && s.callSlots() == 0 })
+}
+
+// The service crashes again and again, each time after it was up: the calls are given to it three times, then it starts without them, and says so.
+func TestACrashLoopEndsTheCallsAndNotTheService(t *testing.T) {
+	s := startShippedSBC(t, nil)
+	_ = s.probeAsyncFor(3*time.Minute, "keep-ghost")
+	s.waitFor("established", 30*time.Second)
+	var got []int
+	s.keepcalls("confirm") // the first start, which the tests do not confirm
+	for range 4 {
+		s.noCores()
+		s.restartKamailio("WORKER")
+		got = append(got, s.upCalls())
+	}
+	if r := s.restored(); fmt.Sprint(got) != "[1 1 0 0]" || s.licensedCalls() != "0" {
+		t.Errorf("calls after each crash: %v; %+v", got, r)
+	}
+	if log, _ := s.exec("cat", "/work/keepcalls.log"); !strings.Contains(log, "has ended 3 times within 2 minutes: it starts without the calls") {
+		t.Errorf("nothing was said:\n%s", log)
+	}
+}
+
+// With no room left in memory for a file the service starts all the same, with its calls as long as they are there.
+func TestTheServiceStartsWhenTheFolderIsFull(t *testing.T) {
+	for _, how := range []string{"TERM", "KILL", "first"} {
+		t.Run(how, func(t *testing.T) {
+			s := startShippedSBC(t, topologyOn, "--tmpfs", "/run:size=3m")
+			_ = s.probeAsyncFor(3*time.Minute, "keep-ghost")
+			s.waitFor("established", 30*time.Second)
+			if how == "KILL" {
+				s.watchCalls()
+			}
+			end := how
+			if how == "first" { // there is not even an empty table
+				end = "KILL"
+			}
+			if out := s.probe("end-kamailio:" + end); strings.HasPrefix(out, "FAIL") {
+				t.Fatal(out)
+			}
+			ctlPipes.Delete(s.name)
+			if how == "first" {
+				_, _ = s.exec("sh", "-c", "rm -rf /run/osbc-calls/*")
+			}
+			if out, _ := s.exec("sh", "-c", "dd if=/dev/zero of=/run/fill bs=4k 2>&1; df /run | tail -1"); !strings.Contains(out, "100%") {
+				t.Fatalf("it is not full: %s", out)
+			}
+			for i := range 2 {
+				s.launchKamailio()
+				if up := s.probe("await-sbc"); strings.HasPrefix(up, "FAIL") {
+					t.Fatalf("start %d: %s", i, up)
+				}
+				_, _ = s.exec("sh", "-c", keepcallsCommand("confirm"))
+				ls, _ := s.exec("sh", "-c", "ls -la /run/osbc-calls; cat /work/keepcalls.log")
+				t.Logf("start %d: %d calls\n%s", i, s.upCalls(), ls)
+				if i == 0 {
+					if out := s.probe("end-kamailio:TERM"); strings.HasPrefix(out, "FAIL") {
+						t.Fatal(out)
+					}
+					ctlPipes.Delete(s.name)
+				}
+			}
+			// there is room again: the next end is saved
+			_, _ = s.exec("rm", "/run/fill")
+			s.watchCalls()
+			if ls, _ := s.exec("sh", "-c", "find /run/osbc-calls -type l"); strings.TrimSpace(ls) != "" {
+				t.Errorf("still links into the image: %s", ls)
+			}
+		})
+	}
 }
 
 // Whatever is in the folder of the calls, the service starts.

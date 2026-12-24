@@ -3,7 +3,9 @@
 package render
 
 import (
+	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -46,6 +48,17 @@ func TestTheScriptReadsTheCallsThatWereKept(t *testing.T) {
 	}
 }
 
+// db_text gives no more than so many rows of a table, and says nothing of the rest: the rows of the largest set there can be (keepcalls.maxRows, 370,000) fit.
+func TestNoRowOfTheTablesOfTheCallsIsLeftOut(t *testing.T) {
+	m := regexp.MustCompile(`modparam\("db_text", "max_result_rows", (\d+)\)`).FindStringSubmatch(mustRender(t, base())["kamailio.cfg"])
+	if m == nil {
+		t.Fatal("no limit, so the module's own of 100,000")
+	}
+	if n, _ := strconv.Atoi(m[1]); n < 1_000_000 {
+		t.Errorf("%d rows", n)
+	}
+}
+
 // Before a restart new calls are refused, a call to 911 never: the statement stands after those that let an emergency call leave the route.
 func TestACallTo911IsNeverRefusedBeforeARestart(t *testing.T) {
 	f, err := KamailioFor(emergencyConfig(), nenaLicense())
@@ -60,6 +73,10 @@ func TestACallTo911IsNeverRefusedBeforeARestart(t *testing.T) {
 	}
 	if last := strings.LastIndex(flood[:gate], "setflag(5)"); last < 0 || strings.Index(flood, "setflag(2)") > gate {
 		t.Error("the gate stands before the emergency class")
+	}
+	// it is forgotten when the service does not restart after all, and not before the wait is over
+	if want := fmt.Sprintf(`"restart=>size=1;autoexpire=%d;"`, int(keepcalls.RefuseFor.Seconds())); !strings.Contains(f["kamailio.cfg"], want) || keepcalls.RefuseFor <= keepcalls.LongestWait {
+		t.Errorf("no %s", want)
 	}
 }
 

@@ -114,6 +114,16 @@ func (e *env) keepScenario(name string) (string, bool) {
 		return e.keepTCP(&cert, true), true
 	case "keep-wait":
 		return e.keepWait(), true
+	case "keep-ghost": // one call; the caller hangs up right before the service ends
+		c, rr, ok := e.establish("kghost")
+		if !ok {
+			return "FAIL " + e.estFail, true
+		}
+		signal("established")
+		if !waitFor("continue", 60*time.Second) {
+			return "FAIL no-continue-signal", true
+		}
+		return e.callerAsks(keepCall{c, rr}, "BYE", 20, ""), true
 	case "keep-cap":
 		return e.keepCap(), true
 	}
@@ -150,7 +160,11 @@ func (e *env) keep() string {
 	var out []string
 	add := func(k, v string) { out = append(out, k+"="+v) }
 	if m := e.caller.recvMatching(200*time.Millisecond, forCall(ring.id, func(m string) bool { return strings.HasPrefix(m, "SIP/2.0 ") && !strings.HasPrefix(m, "SIP/2.0 1") })); m != "" {
-		add("ringing", "told-"+statusCode(m))
+		told := "told-" + statusCode(m)
+		if e.trunk.recvMatching(3*time.Second, forCall(ring.id, isRequest("CANCEL"))) != "" {
+			told += "+cancelled"
+		}
+		add("ringing", told)
 	} else {
 		e.trunkReply(ringing, "200 OK", "tt"+ring.id, true)
 		if e.caller.recvMatching(3*time.Second, forCall(ring.id, isStatus("200"))) != "" {

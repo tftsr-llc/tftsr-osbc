@@ -41,13 +41,27 @@ type fixture struct {
 	t *testing.T
 	Store
 	now      time.Time
+	clock    time.Duration // how far the clock of the day was set since
 	sessions []string
+	deleted  []string // of the sessions: those that have ended
 	relayErr error
 }
 
 func newFixture(t *testing.T) *fixture {
 	f := &fixture{t: t, now: t0}
-	f.Store = Store{Dir: t.TempDir(), Script: "a", Now: func() time.Time { return f.now }, Sessions: func(context.Context) ([]string, error) { return f.sessions, f.relayErr }}
+	f.Store = Store{Dir: t.TempDir(), Empty: t.TempDir(), Script: "a", Now: func() time.Time { return f.now.Add(f.clock) }, Up: func() time.Duration { return f.now.Sub(t0) + time.Hour }}
+	f.Sessions = func(context.Context) (map[string]bool, error) {
+		out := map[string]bool{}
+		for _, id := range f.sessions {
+			out[id] = slices.Contains(f.deleted, id)
+		}
+		return out, f.relayErr
+	}
+	for n, b := range EmptyTables() {
+		if err := os.WriteFile(filepath.Join(f.Empty, n), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	return f
 }
 
@@ -65,6 +79,12 @@ func (f *fixture) put(name, content string, age time.Duration) {
 func (f *fixture) save(age time.Duration) {
 	f.put("dialog", savedDialogs, age)
 	f.put("dialog_vars", savedVars("carrier-a"), age)
+}
+
+// saveNothing is what the service writes when it ends without a call that is up.
+func (f *fixture) saveNothing() {
+	f.put("dialog", strings.SplitAfter(savedDialogs, "\n")[0], 0)
+	f.put("dialog_vars", strings.SplitAfter(savedVars("a"), "\n")[0], 0)
 }
 
 func (f *fixture) get(name string) string {
@@ -86,7 +106,7 @@ func (f *fixture) restore(p Plan, standby bool, calls int, from string, problem 
 	}
 	// what this writes is as new as the clock of the test
 	for _, n := range f.names() {
-		if n != fileCopy {
+		if n != fileCopy && n != fileLock {
 			_ = os.Chtimes(filepath.Join(f.Dir, n), f.now, f.now)
 		}
 	}
@@ -130,7 +150,7 @@ func TestASaveComesBack(t *testing.T) {
 		}
 	}
 	// an empty variable is written as one that is empty, not as one that has no value: Kamailio does not start on that, or drops it
-	for _, want := range []string{`:3472:7379:smode:\0` + "\n", `:3472:7379:a_sdp:v=0\r\no=- 1\r\n` + "\n"} {
+	for _, want := range []string{`:3472:7379:smode:\0` + "\n", `:3472:7379:to_trunk:sip\:172.17.0.5\:5080;transport=udp` + "\n"} {
 		if !strings.Contains(v, want) {
 			t.Errorf("the variables lack %q:\n%s", want, v)
 		}
@@ -141,7 +161,7 @@ func TestTheSameStateIsNotReadTwice(t *testing.T) {
 	f := newFixture(t)
 	f.save(time.Second)
 	f.restore(plan, false, 2, FromSave, false)
-	if err := f.Confirm(); err != nil {
+	if err := f.Confirm(f.Started()); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(f.get("dialog")+f.get("dialog_vars")+f.get("calls"), "probe") || strings.Contains(f.get("calls"), "restored") {
@@ -157,8 +177,104 @@ func TestAnOldSaveIsNotUsed(t *testing.T) {
 	f.save(MaxAge + time.Second)
 	f.put("copy", copied, MaxAge+3*time.Second)
 	f.sessions = []string{"kstay@probe"}
-	if r := f.restore(plan, false, 0, FromNothing, false); r.LeftOut != 2 {
+	if r := f.restore(plan, false, 0, FromNothing, true); r.LeftOut != 2 {
 		t.Fatalf("%+v", r)
+	}
+	// a clock that is set does not make it old, and the time the service was down is the one its unit noted
+	f = newFixture(t)
+	f.save(0)
+	if err := f.Ended(); err != nil {
+		t.Fatal(err)
+	}
+	f.clock = -9 * time.Hour
+	f.now = f.now.Add(MaxAge - time.Second)
+	f.restore(plan, false, 2, FromSave, false)
+	f = newFixture(t)
+	f.save(0)
+	if err := f.Ended(); err != nil {
+		t.Fatal(err)
+	}
+	f.now, f.clock = f.now.Add(MaxAge+time.Second), -MaxAge
+	f.restore(plan, false, 0, FromNothing, true)
+}
+
+// The relay still lists the session of a call for some seconds after its end.
+func TestACallThatHasEndedIsNoGhost(t *testing.T) {
+	for name, stop := range map[string]func(*fixture){"clean": (*fixture).saveNothing, "killed": func(*fixture) {}} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.saveNothing()
+			f.restore(plan, false, 0, FromNothing, false)
+			if err := f.Confirm(f.Started()); err != nil {
+				t.Fatal(err)
+			}
+			f.now = f.now.Add(time.Hour)
+			f.put("copy", copied, 2*time.Second)
+			f.sessions, f.deleted = []string{"kstay@probe"}, []string{"kstay@probe"}
+			stop(f)
+			r := f.restore(plan, false, 0, FromNothing, false)
+			if want := map[string]int{"clean": 0, "killed": 1}[name]; r.Ended != want {
+				t.Fatalf("%+v", r)
+			}
+		})
+	}
+	// after a clean end nothing else is asked: the relay may have been restarted by the same commit
+	f := newFixture(t)
+	f.save(0)
+	f.put("copy", strings.ReplaceAll(copied, "kstay", "kother"), time.Second)
+	f.sessions = []string{"kother@probe"}
+	f.restore(plan, false, 2, FromSave, false)
+}
+
+// A call that was answered in the last seconds may be marked as well: the relay does so when one of the trunks that rang is taken away. It comes back, and is ended when
+// its session has gone.
+func TestACallInDoubtIsLookedAtAgain(t *testing.T) {
+	f := newFixture(t)
+	young := strings.ReplaceAll(copied, "1798084336", fmt.Sprint(t0.Unix()-3))
+	f.put("copy", young, 2*time.Second)
+	f.sessions, f.deleted = []string{"kstay@probe"}, []string{"kstay@probe"}
+	f.restore(plan, false, 1, FromCopy, false)
+	id := f.Started()
+	if err := f.Confirm(id); err != nil {
+		t.Fatal(err)
+	}
+	var ended []int64
+	look := func(waits time.Duration) int {
+		t.Helper()
+		ended = nil
+		var slept time.Duration
+		n, err := f.Look(t.Context(), id, appendTo(young), func(_ int, id int64) error { ended = append(ended, id); return nil }, func(d time.Duration) { slept += d; f.now = f.now.Add(d) })
+		if err != nil || slept != waits {
+			t.Fatalf("%v, slept %v", err, slept)
+		}
+		return n
+	}
+	f.deleted = nil // the call goes on
+	if n := look(deletedFor); n != 0 || len(ended) != 0 {
+		t.Errorf("ended %v", ended)
+	}
+	f.sessions = nil
+	if n := look(0); n != 1 || !slices.Equal(ended, []int64{6037}) {
+		t.Errorf("%d ended: %v", n, ended)
+	}
+	f.relayErr = errors.New("no")
+	if n, err := f.Look(t.Context(), id, appendTo(young), nil, nil); n != 0 || err == nil {
+		t.Error("a relay that does not answer ended a call")
+	}
+	if n, err := f.Look(t.Context(), "another", nil, nil, nil); n != 0 || err != nil {
+		t.Error("the calls of another start were looked at")
+	}
+}
+
+// appendTo writes a listing as the service does: behind what is in the file.
+func appendTo(listing string) func(string) error {
+	return func(p string) error {
+		f, err := os.OpenFile(p, os.O_WRONLY|os.O_APPEND, 0) //nolint:gosec // the test's own file
+		if err != nil {
+			return err
+		}
+		_, err = f.WriteString(listing)
+		return errors.Join(err, f.Close())
 	}
 }
 
@@ -190,7 +306,9 @@ func TestACopyBringsBackOnlyWhatTheRelayStillHolds(t *testing.T) {
 		f := newFixture(t)
 		f.put("copy", copied, MaxAge+time.Second)
 		f.sessions = []string{"kstay@probe"}
-		f.restore(plan, false, 0, FromNothing, false)
+		if r := f.restore(plan, false, 0, FromNothing, true); r.LeftOut != 1 {
+			t.Errorf("%+v", r)
+		}
 	})
 }
 
@@ -243,7 +361,7 @@ func TestDamagedStateIsSetAside(t *testing.T) {
 			if err != nil || r.Calls != 0 {
 				t.Fatalf("%+v %v", r, err)
 			}
-			if (r.Problem == "") != (name == "empty") {
+			if r.Problem == "" {
 				t.Fatalf("%+v", r)
 			}
 			f.restore(plan, false, 0, FromNothing, false)
@@ -261,7 +379,7 @@ func TestDamagedStateIsSetAside(t *testing.T) {
 		if err := os.Mkdir(filepath.Join(f.Dir, "dialog_vars"), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		f.restore(plan, false, 0, FromNothing, false)
+		f.restore(plan, false, 0, FromNothing, true)
 		if b, err := os.ReadFile(secret); err != nil || string(b) != savedDialogs { //nolint:gosec // the test's own file
 			t.Fatal("the file behind the link was changed")
 		}
@@ -280,7 +398,7 @@ func TestAStartThatFailsIsTriedAgainAndThenWithoutTheCalls(t *testing.T) {
 	f.Script = "b"
 	f.now = f.now.Add(20 * time.Second)
 	f.restore(plan, false, 2, FromSave, false)
-	if err := f.Confirm(); err != nil {
+	if err := f.Confirm(f.Started()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -291,7 +409,7 @@ func TestAStartThatFailsIsTriedAgainAndThenWithoutTheCalls(t *testing.T) {
 	for range 3 {
 		_, _ = f.Restore(t.Context(), plan, false)
 	}
-	if err := f.Confirm(); err != nil {
+	if err := f.Confirm(f.Started()); err != nil {
 		t.Fatal(err)
 	}
 	f.Script = "b"
@@ -314,7 +432,9 @@ func TestTheServiceMayEndBeforeItsStartIsConfirmed(t *testing.T) {
 	f.restore(plan, false, 2, FromSave, false)
 	one := savedDialogs[:strings.Index(savedDialogs, "8:3177")]
 	f.put("dialog", one, 0) // it has written its calls again: one has ended
-	if err := f.Confirm(); err != nil {
+	v := savedVars("carrier-a")
+	f.put("dialog_vars", v[:strings.Index(v, "11:3177")], 0)
+	if err := f.Confirm(f.Started()); err != nil {
 		t.Fatal(err)
 	}
 	f.restore(plan, false, 1, FromSave, false)
@@ -430,19 +550,276 @@ func TestACopyIsPutInPlaceWhole(t *testing.T) {
 	listed := copied + strings.NewReplacer(`"to_caller":"sip:172.17.0.4:5070"`, `"to_caller":"sip:172.17.0.4:40000;transport=tls"`).Replace(copied) +
 		strings.NewReplacer(`"state":4`, `"state":2`, `"media":"1"`, `"urgent":"1"`).Replace(copied)
 	f.put("copy.new", "left by one that was stopped\n", 0)
+	made := "#up 3600.00\n"
 	if n, err := f.Copy(plan, func(p string) error {
-		if fi, err := os.Lstat(p); err != nil || fi.Size() != 0 || fi.Mode().Perm() != 0o600 {
+		if fi, err := os.Lstat(p); err != nil || fi.Size() != int64(len(made)) || fi.Mode().Perm() != 0o600 {
 			t.Errorf("the service would append to the old file, or make one that others can read: %v", err)
 		}
-		return os.WriteFile(p, []byte(listed), 0o600)
-	}); err != nil || f.get("copy") != listed || n != (Now{Time: f.now, Up: 2, OneWay: 1, SetUp: 1, Urgent: 1}) {
+		return appendTo(listed)(p)
+	}); err != nil || f.get("copy") != made+listed || n != (Now{Time: f.now, Up: 2, OneWay: 1, SetUp: 1, Urgent: 1}) {
 		t.Fatal(n, err)
 	}
-	if _, err := f.Copy(plan, func(string) error { return errors.New("no") }); err == nil || f.get("copy") != listed {
+	_ = os.Chtimes(filepath.Join(f.Dir, "copy"), f.now, f.now)
+	if _, err := f.Copy(plan, func(string) error { return errors.New("no") }); err == nil || f.get("copy") != made+listed {
 		t.Fatal("a copy that failed took the place of the last one")
 	}
 	// the service writes no file when it has no call: the copy says so, and does not keep the last one
-	if n, err := f.Copy(plan, func(string) error { return nil }); err != nil || n.Up != 0 || f.get("copy") != "" {
+	if n, err := f.Copy(plan, func(string) error { return nil }); err != nil || n.Up != 0 || f.get("copy") != made {
 		t.Fatal(n, err)
+	}
+}
+
+// A copy that is cut (there is no more room) does not take the place of the last whole one, and one that has grown old does not hold the room.
+func TestACopyThatIsNotWholeIsNotTaken(t *testing.T) {
+	f := newFixture(t)
+	if _, err := f.Copy(plan, appendTo(copied)); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chtimes(filepath.Join(f.Dir, "copy"), f.now, f.now)
+	whole := f.get("copy")
+	if _, err := f.Copy(plan, appendTo(copied+copied[:100])); err == nil || f.get("copy") != whole {
+		t.Error("a cut copy was taken")
+	}
+	f.put("aside.dialog", "x", asideFor+time.Minute)
+	f.now = f.now.Add(MaxAge + time.Second)
+	if _, err := f.Copy(plan, func(string) error { return errors.New("no") }); err == nil || len(f.names()) != 0 {
+		t.Errorf("left: %v", f.names())
+	}
+}
+
+func TestCopiesOfOneCallComeBackOnce(t *testing.T) {
+	f := newFixture(t)
+	other := strings.Replace(copied, `"h_id":6037`, `"h_id":6038`, 1)
+	// another Call-ID at the same place of the table: the service would hold two calls it cannot tell apart
+	same := ""
+	for i := range 100000 {
+		if id := fmt.Sprintf("k%d@probe", i); coreHash(id, hashSize) == 3472 {
+			same = strings.Replace(copied, "kstay@probe", id, 1)
+			f.sessions = append(f.sessions, id)
+			break
+		}
+	}
+	f.put("copy", copied+other+same, time.Second)
+	f.sessions = append(f.sessions, "kstay@probe")
+	if same == "" {
+		t.Fatal("no Call-ID found")
+	}
+	f.restore(plan, false, 1, FromCopy, false)
+}
+
+// Whatever fails in the work on the calls, the tables are there.
+func TestAFaultOfThisProgramDoesNotKeepTheServiceDown(t *testing.T) {
+	f := newFixture(t)
+	f.put("copy", copied, time.Second)
+	f.Sessions = func(context.Context) (map[string]bool, error) { panic("a fault") }
+	f.restore(plan, false, 0, FromNothing, true)
+}
+
+func TestAFileThatIsFarTooLargeIsNotRead(t *testing.T) {
+	f := newFixture(t)
+	f.save(0)
+	if err := os.Truncate(filepath.Join(f.Dir, "dialog"), maxFile+1); err != nil { // a hole: it takes no room
+		t.Fatal(err)
+	}
+	f.restore(plan, false, 0, FromNothing, true)
+	if slices.Contains(f.names(), "aside.dialog") {
+		t.Error("it was kept")
+	}
+}
+
+func TestACallWithoutTheNumberOfItsInviteIsLeftOut(t *testing.T) {
+	for _, v := range []string{"init_cseq", "ckey", "caller_ip", "to_trunk", "to_caller"} {
+		f := newFixture(t)
+		f.put("dialog", savedDialogs, 0)
+		f.put("dialog_vars", strings.Replace(savedVars("a"), ":"+v+":", ":x_"+v+":", 1), 0)
+		if r := f.restore(plan, false, 1, FromSave, true); r.LeftOut != 1 {
+			t.Errorf("without %s: %+v", v, r)
+		}
+	}
+}
+
+// Every write fails from the n-th on: whatever it was in the middle of, all tables are there afterwards and whole, and no call is lost without a word.
+func TestTheTablesAreThereWhenNothingCanBeWritten(t *testing.T) {
+	p := Plan{Licensed: "licensed", Topology: true}
+	for _, first := range []bool{false, true} {
+		for n := range 12 {
+			f := newFixture(t)
+			if !first {
+				f.restore(p, false, 0, FromNothing, false)
+				if err := f.Confirm(f.Started()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.save(0)
+			f.put("copy", copied, time.Second)
+			writes := 0
+			f.create = func(name string, b []byte, mode os.FileMode) error {
+				if writes++; writes > n {
+					return errors.New("no space left on device")
+				}
+				return os.WriteFile(name, b, mode)
+			}
+			r, err := f.Restore(t.Context(), p, false)
+			if err != nil {
+				t.Fatalf("%d: %v", n, err)
+			}
+			for _, name := range append(p.Tables(), "version", "dialog", "dialog_vars") {
+				if x, err := parseTable([]byte(f.get(name))); err != nil || x.bad > 0 || x.cut {
+					t.Fatalf("%d: %s is no whole table: %v", n, name, err)
+				}
+			}
+			if got := strings.Count(f.get("dialog"), "\n") - 1; got != r.Calls || r.Calls+r.LeftOut != 2 || (r.LeftOut > 0) != (r.Problem != "") {
+				t.Fatalf("%d: %d calls in the table; %+v", n, got, r)
+			}
+			// there is room again: the service can write its calls when it ends
+			f.create = nil
+			if err := f.Confirm(f.Started()); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range f.names() {
+				if fi, err := os.Lstat(filepath.Join(f.Dir, name)); err != nil || !fi.Mode().IsRegular() {
+					t.Fatalf("%d: %s is no file: %v", n, name, err)
+				}
+			}
+			for name, b := range EmptyTables() {
+				if got, err := os.ReadFile(filepath.Join(f.Empty, name)); err != nil || string(got) != string(b) { //nolint:gosec // the test's own files
+					t.Fatalf("%d: the set of the image was changed", n)
+				}
+			}
+		}
+	}
+}
+
+func TestTheSetOfTheImageIsTheOneOfThisProgram(t *testing.T) {
+	for n, b := range EmptyTables() {
+		if got, err := os.ReadFile(filepath.Join("..", "..", "packaging", "sbc", "no-calls-"+n)); err != nil || string(got) != string(b) { //nolint:gosec // fixed names
+			t.Errorf("packaging/sbc/no-calls-%s: %v\n%s", n, err, b)
+		}
+	}
+}
+
+// A call may be what ends the service, each time after it has come up and saved its calls: those of the third end are not given to it again.
+func TestACallThatEndsTheServiceAgainAndAgainIsNotBroughtBackForEver(t *testing.T) {
+	run := func(f *fixture, asked bool, pause time.Duration, calls int, from string, problem bool) Result {
+		t.Helper()
+		r := f.restore(plan, false, calls, from, problem)
+		if err := f.Confirm(f.Started()); err != nil {
+			t.Fatal(err)
+		}
+		f.now = f.now.Add(pause)
+		if asked {
+			if err := f.Asked(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		f.save(0)
+		return r
+	}
+	f := newFixture(t)
+	run(f, false, time.Hour, 0, FromNothing, false)
+	run(f, false, time.Second, 2, FromSave, false)
+	run(f, false, time.Second, 2, FromSave, false)
+	if r := run(f, false, time.Second, 0, FromNothing, true); r.LeftOut != 2 || !strings.Contains(r.Problem, "3 times") {
+		t.Errorf("%+v", r)
+	}
+	for name, c := range map[string]struct {
+		asked bool
+		pause time.Duration
+	}{"commits": {true, time.Second}, "now and then": {false, 70 * time.Second}} {
+		f := newFixture(t)
+		run(f, c.asked, c.pause, 0, FromNothing, false)
+		for range 6 {
+			if r := run(f, c.asked, c.pause, 2, FromSave, false); r.LeftOut != 0 {
+				t.Errorf("%s: %+v", name, r)
+			}
+		}
+	}
+	// it ends before anybody could confirm the start, and writes its calls each time
+	f = newFixture(t)
+	f.sessions = []string{"kstay@probe", "ktbye@probe"}
+	f.save(0)
+	f.restore(plan, false, 2, FromSave, false)
+	f.save(0)
+	f.restore(plan, false, 2, FromSave, false)
+	f.save(0)
+	f.restore(plan, false, 0, FromNothing, true)
+	// and the way back to the script of before still has them
+	f.Script = "b"
+	f.restore(plan, false, 2, FromSave, false)
+}
+
+// Whoever confirms a start says which one: the copy that runs all the time may have asked the service before it ended.
+func TestTheTablesOfTheNextStartAreNotEmptied(t *testing.T) {
+	f := newFixture(t)
+	f.restore(plan, false, 0, FromNothing, false)
+	before := f.Started()
+	f.save(0)
+	f.restore(plan, false, 2, FromSave, false)
+	if err := f.Confirm(before); err != nil || strings.Count(f.get("dialog"), "probe") == 0 {
+		t.Fatal("the tables the service is about to read were emptied", err)
+	}
+	f.put("dialog", savedDialogs, 0) // it has ended meanwhile, and written its calls
+	f.put("dialog_vars", savedVars("a"), 0)
+	if err := f.Confirm(f.Started()); err != nil || f.get("dialog") != savedDialogs {
+		t.Fatal("what the service saved was emptied", err)
+	}
+}
+
+func TestCallsThatDoNotFitAreLeftOutAndEmergencyCallsAreNot(t *testing.T) {
+	f := newFixture(t)
+	d, v := strings.SplitAfter(savedDialogs, "\n")[0], strings.SplitAfter(savedVars("a"), "\n")[0]
+	const n = 3000
+	for i := range n {
+		id := fmt.Sprintf("k%d@probe", i)
+		e := coreHash(id, hashSize)
+		d += fmt.Sprintf("%d:%d:%d:%s:a:f%d:b:t%d:1:0:::c:d:e:f:4:1798084406:1798127605:0:0::r:\n", i+1, e, i+1, id, i, i)
+		for _, kv := range []string{fmt.Sprintf("ckey:%d", i), "init_cseq:1", "to_trunk:t", "to_caller:c", "caller_ip:192.0.2.1"} {
+			v += fmt.Sprintf("%d:%d:%d:%s\n", len(v), e, i+1, kv)
+		}
+		if i >= n-100 {
+			v += fmt.Sprintf("%d:%d:%d:emergency:1\n", len(v), e, i+1)
+		}
+	}
+	f.put("dialog", d, 0)
+	f.put("dialog_vars", v, 0)
+	small := plan
+	small.Memory = 32
+	r, err := f.Restore(t.Context(), small, false)
+	// 32 MB, four fifths of it, by 12 KB a call
+	if err != nil || r.Calls < 1500 || r.Calls > 2600 || r.LeftOut != n-r.Calls || !strings.Contains(r.Problem, "32 MB") {
+		t.Fatalf("%+v %v", r, err)
+	}
+	if got := strings.Count(f.get("dialog_vars"), ":emergency:1\n"); got != 100 {
+		t.Errorf("%d emergency calls, want all 100", got)
+	}
+	// what came up without its variables is counted
+	id := f.Started()
+	calls := map[int]string{}
+	for i := range 3 {
+		cid := fmt.Sprintf("k%d@probe", n-1-i)
+		calls[i] = strings.NewReplacer("kstay@probe", cid, `"h_entry":3472`, fmt.Sprintf(`"h_entry":%d`, coreHash(cid, hashSize)), `"h_id":6037`, fmt.Sprintf(`"h_id":%d`, n-i)).Replace(copied)
+	}
+	calls[1] = strings.Replace(calls[1], `"to_caller"`, `"x"`, 1)
+	calls[2] = strings.NewReplacer(`"to_caller"`, `"x"`, `"state":4`, `"state":5`).Replace(calls[2]) // has ended: it has nothing any more
+	if got, err := f.Missing(id, appendTo(calls[0]+calls[1]+calls[2])); err != nil || got != r.Calls-2 {
+		t.Errorf("%d calls are missing (%v), want %d", got, err, r.Calls-2)
+	}
+	if got, err := f.Missing("another", nil); got != 0 || err != nil {
+		t.Error(got, err)
+	}
+}
+
+func TestOnlyWhatACallStillNeedsIsWritten(t *testing.T) {
+	f := newFixture(t)
+	f.put("dialog", strings.Replace(savedDialogs, ":1798084405:", fmt.Sprintf(":%d:", t0.Unix()-5), 1), 0)
+	f.put("dialog_vars", savedVars("a")+"300:3472:7379:rn1:x\n301:3472:7379:t_rrt:y\n302:3472:7379:failover:1\n", 0)
+	f.restore(plan, false, 2, FromSave, false)
+	v := f.get("dialog_vars")
+	if strings.Contains(v, ":rn1:") || strings.Contains(v, ":failover:") || !strings.Contains(v, ":t_rrt:y\n") {
+		t.Error("a variable of the setting up is there, or one that a request needs is not")
+	}
+	// the answer may be repeated for half a minute
+	if strings.Contains(v, ":3472:7379:a_sdp:") || !strings.Contains(v, ":3177:12080:a_sdp:") {
+		t.Error(v)
 	}
 }

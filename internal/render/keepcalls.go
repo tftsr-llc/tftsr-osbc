@@ -14,7 +14,7 @@ import (
 
 // keepPlan is what osbc-keepcalls has to make for this script before it starts (docs/KEEP-CALLS.md).
 func keepPlan(c config.Config, topology, record, i3, pair bool) keepcalls.Plan {
-	p := keepcalls.Plan{Licensed: licenseProfile, Topology: topology, Record: record, I3: i3, Pair: pair}
+	p := keepcalls.Plan{Licensed: licenseProfile, Topology: topology, Record: record, I3: i3, Pair: pair, Memory: c.Security.Limits.SharedMemory()}
 	pre := preemptNumbers(c)
 	for i, t := range cappedTrunks(c) {
 		p.Trunks = append(p.Trunks, keepcalls.Trunk{Name: t.Name, Number: i + 1, Profile: capProfile(c, t), Preempt: slices.Contains(pre, i+1)})

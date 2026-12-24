@@ -7,6 +7,7 @@
 //	confirm   when it has started: says that it is up, and empties those tables
 //	watch     while it runs: makes a copy of the calls every few seconds, for a kill
 //	drain     before it is stopped: waits for a moment without a call that is being set up
+//	ended     when it has ended: notes the time
 //
 // None of them keeps the service from starting or stopping.
 package main
@@ -47,8 +48,8 @@ const (
 )
 
 type options struct {
-	dir, script, result, drained, now, socket, haStatus string
-	stdout, stderr                                      io.Writer
+	dir, empty, script, result, drained, now, socket, haStatus string
+	stdout, stderr                                             io.Writer
 }
 
 func main() {
@@ -62,6 +63,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("osbc-keepcalls", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.StringVar(&o.dir, "dir", keepcalls.StateDir, "the folder of the calls")
+	fs.StringVar(&o.empty, "empty", keepcalls.EmptyDir, "a set of tables without a call")
 	fs.StringVar(&o.script, "script", "/etc/kamailio/kamailio.cfg", "the script the service starts with")
 	fs.StringVar(&o.result, "result", keepcalls.ResultFile, "where restore says what it brought back")
 	fs.StringVar(&o.drained, "drained", keepcalls.DrainFile, "where drain says what it came to")
@@ -69,26 +71,28 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&o.socket, "socket", strings.TrimPrefix(sigstatus.ControlSocket, "unix:"), "the control socket of the service")
 	fs.StringVar(&o.haStatus, "ha-status", "/run/osbc-ha/status.json", "the published role of this node of a pair")
 	if len(args) == 0 {
-		_, _ = fmt.Fprintln(stderr, "usage: osbc-keepcalls restore|confirm|watch|drain [flags]")
+		_, _ = fmt.Fprintln(stderr, "usage: osbc-keepcalls restore|confirm|watch|drain|ended [flags]")
 		return 2
 	}
 	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 {
 		return 2
 	}
 	rpc := binrpc.Socket(o.socket, 10*time.Second) //nolint:contextcheck // it has a time limit of its own
-	st := &keepcalls.Store{Dir: o.dir, Now: time.Now}
+	st := &keepcalls.Store{Dir: o.dir, Empty: o.empty, Now: time.Now, Up: uptime}
 	var err error
 	switch args[0] {
 	case "restore":
 		err = o.restore(ctx, st)
 	case "confirm":
-		err = confirm(ctx, st, rpc)
+		err = o.confirm(ctx, st, rpc)
 	case "watch":
 		o.watch(ctx, st, rpc)
 	case "drain":
 		err = o.drain(ctx, st, rpc)
+	case "ended":
+		err = st.Ended()
 	default:
-		_, _ = fmt.Fprintln(stderr, "osbc-keepcalls: restore, confirm, watch or drain")
+		_, _ = fmt.Fprintln(stderr, "osbc-keepcalls: restore, confirm, watch, drain or ended")
 		return 2
 	}
 	if err != nil {
@@ -109,14 +113,10 @@ func (o options) restore(ctx context.Context, st *keepcalls.Store) error {
 	if err != nil {
 		return err // a script of another release, which reads none of the tables
 	}
-	if plan.Relay != "" {
-		c := &relay.Client{Addr: plan.Relay, TCP: true}
-		defer func() { _ = c.Close() }()
-		st.Sessions = c.List
-	}
+	defer sessions(st, plan)()
 	r, err := st.Restore(ctx, plan, plan.Pair && o.role() == "standby")
 	if err != nil {
-		return err
+		_, _ = fmt.Fprintln(o.stderr, "osbc-keepcalls: the tables could not be written, not even empty ones:", err)
 	}
 	if r.Calls+r.LeftOut+r.Ended > 0 || r.Problem != "" {
 		_, _ = fmt.Fprintf(o.stdout, "%d calls brought back (from: %s), %d left out, %d ended meanwhile\n", r.Calls, r.From, r.LeftOut, r.Ended)
@@ -125,6 +125,28 @@ func (o options) restore(ctx context.Context, st *keepcalls.Store) error {
 		_, _ = fmt.Fprintln(o.stderr, "calls were lost:", r.Problem)
 	}
 	return keepcalls.WriteJSON(o.result, r)
+}
+
+// sessions gives the store the media relay of this host to ask, if there is one.
+func sessions(st *keepcalls.Store, p keepcalls.Plan) (done func()) {
+	if p.Relay == "" {
+		return func() {}
+	}
+	c := &relay.Client{Addr: p.Relay, TCP: true}
+	st.Sessions = c.Sessions
+	return func() { _ = c.Close() }
+}
+
+// uptime is the time since the host started, also of the time it slept: a clock nobody sets.
+func uptime() time.Duration {
+	b, err := os.ReadFile("/proc/uptime")
+	if err == nil {
+		up, _, _ := strings.Cut(string(b), " ")
+		if s, err := strconv.ParseFloat(up, 64); err == nil {
+			return time.Duration(s * float64(time.Second))
+		}
+	}
+	return time.Duration(time.Now().UnixNano())
 }
 
 // role is the role of this node as its HA service published it; empty when it is not known.
@@ -144,12 +166,55 @@ func (o options) role() string {
 	return n.Role
 }
 
-// confirm waits until the service answers.
-func confirm(ctx context.Context, st *keepcalls.Store, rpc binrpc.RPC) error {
+// confirm waits until the service answers, and looks whether it has the calls it was given.
+func (o options) confirm(ctx context.Context, st *keepcalls.Store, rpc binrpc.RPC) error {
+	start := st.Started()
+	if err := answers(ctx, rpc); err != nil {
+		return err
+	}
+	missing, merr := st.Missing(start, keepcalls.Dump(rpc))
+	err := st.Confirm(start)
+	if missing > 0 {
+		o.correct(func(r *keepcalls.Result) {
+			r.Calls, r.LeftOut = max(r.Calls-missing, 0), r.LeftOut+missing
+			r.Problem = fmt.Sprintf("the signalling service came up without all it needs for %d calls: its shared memory is too small (security.limits.shared_memory_mb)", missing)
+		})
+	}
+	if b, rerr := os.ReadFile(o.script); rerr == nil {
+		if plan, perr := keepcalls.ReadPlan(string(b)); perr == nil {
+			defer sessions(st, plan)()
+			ended, lerr := st.Look(ctx, start, keepcalls.Dump(rpc), keepcalls.End(rpc), time.Sleep)
+			if ended > 0 {
+				o.correct(func(r *keepcalls.Result) { r.Calls, r.Ended = max(r.Calls-ended, 0), r.Ended+ended })
+			}
+			merr = errors.Join(merr, lerr)
+		}
+	}
+	return errors.Join(err, merr)
+}
+
+// correct changes what restore said, when more is known, and says it.
+func (o options) correct(f func(*keepcalls.Result)) {
+	var r keepcalls.Result
+	if keepcalls.ReadJSON(o.result, &r) != nil {
+		return
+	}
+	f(&r)
+	_, _ = fmt.Fprintf(o.stdout, "now %d calls are kept, %d left out, %d ended meanwhile\n", r.Calls, r.LeftOut, r.Ended)
+	if r.Problem != "" {
+		_, _ = fmt.Fprintln(o.stderr, "calls were lost:", r.Problem)
+	}
+	if err := keepcalls.WriteJSON(o.result, r); err != nil {
+		_, _ = fmt.Fprintln(o.stderr, "osbc-keepcalls:", err)
+	}
+}
+
+// answers waits until the service answers.
+func answers(ctx context.Context, rpc binrpc.RPC) error {
 	for end := time.Now().Add(confirmWait); ; {
 		_, err := rpc("dlg.stats_active")
 		if err == nil {
-			return st.Confirm()
+			return nil
 		}
 		if ctx.Err() != nil || time.Now().After(end) || mainEnded() {
 			return fmt.Errorf("the signalling service does not answer: %w", err)
@@ -172,13 +237,14 @@ func (o options) watch(ctx context.Context, st *keepcalls.Store, rpc binrpc.RPC)
 		if b, err := os.ReadFile(o.script); err == nil {
 			plan, _ = keepcalls.ReadPlan(string(b)) // without one a caller on TLS counts as one that cannot be called back
 		}
+		up := st.Started() // before it is asked: what answers now is that start, or one before it whose confirmation is long over
 		n, err := st.Copy(plan, keepcalls.Dump(rpc))
 		if err == nil {
 			err = keepcalls.WriteJSON(o.now, n)
 		}
 		if err == nil {
 			// it answers, so it is up: for a start whose own confirmation gave up too early
-			err = st.Confirm()
+			err = st.Confirm(up)
 		}
 		// the service may be down or starting: said once
 		now := ""
@@ -206,16 +272,22 @@ func (o options) watch(ctx context.Context, st *keepcalls.Store, rpc binrpc.RPC)
 }
 
 func (o options) drain(ctx context.Context, st *keepcalls.Store, rpc binrpc.RPC) error {
+	// Whatever ends a service that answers at this point is a request; one that has ended by itself does not answer any more.
+	if _, err := rpc("dlg.stats_active"); err == nil {
+		if err := st.Asked(); err != nil {
+			_, _ = fmt.Fprintln(o.stderr, "osbc-keepcalls:", err)
+		}
+	}
 	// a host that goes down ends every call, and a standby only holds copies of the calls of the other node
 	if o.role() == "standby" || hostStops(ctx) {
 		return nil
 	}
-	d, err := st.Drain(ctx, keepcalls.Dump(rpc), keepcalls.Refuse(rpc), time.Sleep)
+	d, err := st.Drain(ctx, keepcalls.Talk(rpc), time.Sleep)
 	if err != nil {
 		return fmt.Errorf("the signalling service does not answer, so there is nothing to wait for: %w", err)
 	}
 	if d.Cut > 0 {
-		_, _ = fmt.Fprintf(o.stdout, "the service stops after a wait of %.0f s: %d calls that are being set up are cut, %d of them emergency calls; %d calls are up and are kept\n", d.WaitedSeconds, d.Cut, d.CutUrgent, d.Up)
+		_, _ = fmt.Fprintf(o.stdout, "the service stops after a wait of %.0f s: %d calls that are being set up are cut (503), %d of them emergency calls; %d calls are up and are kept\n", d.WaitedSeconds, d.Cut, d.CutUrgent, d.Up)
 	} else {
 		_, _ = fmt.Fprintf(o.stdout, "the service stops after a wait of %.0f s: no call is being set up; %d calls are up and are kept\n", d.WaitedSeconds, d.Up)
 	}

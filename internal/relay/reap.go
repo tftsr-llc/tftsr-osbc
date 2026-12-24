@@ -57,6 +57,46 @@ func (c *Client) List(ctx context.Context) ([]string, error) {
 	return out, nil
 }
 
+// Sessions returns the call IDs of the sessions the relay holds, as List does, and says of each whether it has ended: the relay keeps an ended session, and lists it,
+// for some seconds (delete-delay). Only its own table of sessions tells the two apart (a query answers the same for both); when it cannot be read, none is said
+// to have ended.
+func (c *Client) Sessions(ctx context.Context) (map[string]bool, error) {
+	out := map[string]bool{}
+	if ans, err := c.Do(ctx, map[string]any{"command": "cli", "body": "list sessions all"}); err == nil {
+		text, _ := ans["response"].(string)
+		if parseSessions(text, out) {
+			return out, nil
+		}
+	}
+	ids, err := c.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	clear(out)
+	for _, id := range ids {
+		out[id] = false
+	}
+	return out, nil
+}
+
+// parseSessions reads lines of "ID: <call id> | del:n | ...". False is a table of another form.
+func parseSessions(text string, out map[string]bool) bool {
+	lines := 0
+	for l := range strings.Lines(text) {
+		if strings.TrimSpace(l) == "" {
+			continue
+		}
+		lines++
+		l, ok := strings.CutPrefix(l, "ID:")
+		at := strings.LastIndex(l, " | del:") // the call id is what the far side chose
+		if !ok || at < 0 || len(l) <= at+7 || l[at+7] != 'y' && l[at+7] != 'n' {
+			return false
+		}
+		out[strings.TrimSpace(l[:at])] = l[at+7] == 'y'
+	}
+	return lines > 0
+}
+
 // Query returns the times of one session.
 func (c *Client) Query(ctx context.Context, callID string) (Session, error) {
 	ans, err := c.Do(ctx, map[string]any{"command": "query", "call-id": callID})

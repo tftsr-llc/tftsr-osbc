@@ -3,16 +3,20 @@
 package keepcalls
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -24,20 +28,36 @@ const (
 	// endSoon is the least time a call brought back has left: one whose longest time ran out while the service was down is then ended as such a call is, with a
 	// BYE to both sides, and not dropped without a word.
 	endSoon = 5 * time.Second
-	// fileCopy is the copy made while the service runs, and its next version while it is written.
+	// fileCopy is the copy made while the service runs, and its next version while it is written. Its first line is copyHead and the time of the boot clock.
 	fileCopy, fileCopyNew = "copy", "copy.new"
-	// fileLoading marks tables that were given to a start nobody has confirmed yet (see mark).
-	fileLoading = "loading"
+	copyHead              = "#up "
+	// fileState is what is remembered of the last start (see state).
+	fileState = "state"
+	// fileAsked says that the last end was asked for, fileEnded when it was.
+	fileAsked, fileEnded = "asked", "ended"
+	// fileLock keeps a start and the confirmation of the one before apart.
+	fileLock = "lock"
+	lockWait = 5 * time.Second
 	// fileHeld begins the names of the tables a script did not start with. They are kept while it is not known whether the script or the calls are to blame.
 	fileHeld = "held."
-	// tries is how often one script may fail to start with the same calls before it is started without them.
+	// tries is how often one script may fail to start with calls before it is started without them.
 	tries = 2
-	// fileAside holds what could not be used, for whoever looks into it (root only, in memory; the next restore that works removes it).
+	// A call may also be what ends the service again and again, each time after a start that was confirmed. After endsLimit ends within endsWindow that nobody asked for it
+	// is started without the calls. systemd gives up at the fifth start in ten seconds.
+	endsLimit  = 3
+	endsWindow = 2 * time.Minute
+	// fileAside holds what could not be used, for whoever looks into it (root only, in memory, for asideFor at most and never more than asideMax a file).
 	fileAside = "aside"
-	// maxFile is far above what the largest SBC writes (6000 calls are 12 MB).
-	maxFile = 512 << 20
+	asideFor  = time.Hour
+	asideMax  = 64 << 20
+	// maxFile is above what the largest SBC writes (6000 calls with everything are 24 MB). No copy is made that is larger, or that leaves less than half of what is free.
+	maxFile = 256 << 20
 	// ResultFile is what the last start brought back, for the alarm. The directory is the signalling service's; its group may read it. It names no call.
 	ResultFile = "/run/kamailio/osbc-calls.json"
+	// EmptyDir is a set of tables without a call, in the image: what the service starts on when not even an empty table can be written.
+	EmptyDir = "/usr/share/osbc/no-calls"
+	// deletedFor is above the time the media relay still lists a session after its end (delete-delay in rtpengine.conf).
+	deletedFor = 7 * time.Second
 )
 
 // Where the calls of a start came from.
@@ -56,116 +76,278 @@ type Result struct {
 	// Calls is the number brought back, LeftOut the number of those that were there and could not be.
 	Calls   int `json:"calls"`
 	LeftOut int `json:"left_out"`
-	// Ended is the number of calls in the copy whose media session is gone: they ended after the copy was made.
+	// Ended is the number of calls that are not brought back, or were ended after it, because their media session is gone: they ended after the copy was made.
 	Ended int `json:"ended,omitempty"`
 	// Problem says why calls were lost that should not have been; empty when all went well.
 	Problem string `json:"problem,omitempty"`
 }
 
-// mark is what is remembered of a start until it is confirmed.
-type mark struct {
-	Digest string    `json:"digest"` // of the tables of the calls that were given to it
-	Script string    `json:"script"` // the digest of the script that was started
-	Tries  int       `json:"tries"`
-	Held   bool      `json:"held,omitempty"` // it was started without the calls, which are held
-	Saved  time.Time `json:"saved"`          // when the calls were saved
+// place is where the dialog module files a call: its entry and its number there.
+type place struct {
+	Entry int   `json:"e"`
+	ID    int64 `json:"i"`
+}
+
+// state is what is remembered of a start.
+type state struct {
+	// Start names it: whoever confirms it says which one he means.
+	Start     string `json:"start"`
+	Confirmed bool   `json:"confirmed,omitempty"`
+	Digest    string `json:"digest"` // of the tables of the calls that were given to it
+	Script    string `json:"script"` // the digest of the script that was started
+	Tries     int    `json:"tries"`  // the starts of this script in a row that nobody confirmed, with this one
+	Held      bool   `json:"held,omitempty"`
+	// Up is when it was, Saved when its calls were saved, Ends when the service has ended lately without being asked to; all by the boot clock, in seconds, which
+	// nobody sets.
+	Up    float64   `json:"up"`
+	Saved float64   `json:"saved"`
+	Ends  []float64 `json:"ends,omitempty"`
+	// Calls is where the calls are that were given to it. Look says that some of them may have ended, which the media relay knows in a few seconds.
+	Calls []place `json:"calls,omitempty"`
+	Look  bool    `json:"look,omitempty"`
 }
 
 // Store is the directory of the calls.
 type Store struct {
 	Dir string
+	// Empty is a directory with a set of empty tables (EmptyDir).
+	Empty string
 	// Script is a digest of the script that is started: calls that one script does not start with may do no harm to another (a commit that fails is rolled back).
 	Script string
 	Now    func() time.Time
-	// Sessions lists the Call-IDs the media relay of this host holds.
-	Sessions func(context.Context) ([]string, error)
+	// Up is the time since the host started: ages are told by it, since the clock of the day may be set at any time.
+	Up func() time.Duration
+	// Sessions lists the Call-IDs the media relay of this host holds. True is a session that has ended and is about to go.
+	Sessions func(context.Context) (map[string]bool, error)
+	// create makes a file with a content (os.WriteFile, but in a test).
+	create func(name string, b []byte, mode os.FileMode) error
 }
 
-// Restore writes what Kamailio reads when it starts. It always writes every table of the plan, whatever it finds, and an error is only that this was not possible.
+func (s *Store) up() float64 { return s.Up().Seconds() }
+
+// Restore writes what Kamailio reads when it starts. Whatever it finds, every table of the plan is there afterwards. An error is only that this was not possible.
 func (s *Store) Restore(ctx context.Context, p Plan, standby bool) (Result, error) {
+	defer s.lock()()
 	r := Result{Time: s.Now(), From: FromNothing}
-	next := mark{Script: s.Script, Tries: 1, Saved: s.Now()}
+	prev := s.state()
+	next := state{Start: rand.Text(), Script: s.Script, Tries: 1, Up: s.up(), Saved: s.up(), Ends: s.ends(prev)}
 	var calls []*Call
+	files := p.build(nil)
 	func() {
 		// whatever is wrong with the state, the SBC starts
 		defer func() {
 			if x := recover(); x != nil {
-				calls, r.Problem = nil, fmt.Sprintf("the calls could not be read (%v)", x)
+				r.LeftOut += len(calls)
+				calls, files, r.Problem = nil, p.build(nil), fmt.Sprintf("the calls could not be read (%v)", x)
 			}
 		}()
 		if standby {
 			r.From = FromPeer
 			return
 		}
-		calls = s.find(ctx, p, &r, &next)
+		calls = s.find(ctx, p, prev, &r, &next)
+		if len(calls) > 0 && len(next.Ends) >= endsLimit {
+			r.LeftOut += len(calls)
+			calls, r.From = nil, FromNothing
+			r.Problem = fmt.Sprintf("the signalling service has ended %d times within %.0f minutes: it starts without the calls that were up", len(next.Ends), endsWindow.Minutes())
+		}
+		for _, c := range calls {
+			c.trim(r.Time)
+		}
+		var left int
+		if calls, left = p.fit(calls); left > 0 {
+			r.LeftOut += left
+			r.Problem = fmt.Sprintf("the shared memory of %d MB (security.limits.shared_memory_mb) has no room for all calls that were up", p.memory())
+		}
+		files = p.build(calls)
 	}()
-	files := p.build(calls)
+	next.Digest = digest(files[fileDialogs], files[fileVars])
+	for _, c := range calls {
+		next.Calls = append(next.Calls, place{c.Entry, c.ID})
+	}
 	r.Calls = len(calls)
-	if next.Held {
-		for _, n := range []string{fileDialogs, fileVars} {
-			if _, err := os.Lstat(filepath.Join(s.Dir, fileHeld+n)); err != nil {
-				_ = os.Rename(filepath.Join(s.Dir, n), filepath.Join(s.Dir, fileHeld+n))
-			}
+	err := s.install(files, next, r.Problem != "", prev)
+	if err == nil {
+		return r, nil
+	}
+	// No room, most likely. What is only of use to somebody who looks into it goes first, then the copy, whose calls are in the tables by now.
+	for _, n := range s.names() {
+		if n == fileCopy || n == fileCopyNew || n == "drain" || strings.HasSuffix(n, ".new") || strings.HasPrefix(n, fileAside) || strings.HasPrefix(n, fileHeld) {
+			_ = os.RemoveAll(filepath.Join(s.Dir, n))
 		}
 	}
-	if err := s.clear(r.Problem != "", next.Held); err != nil && r.Problem == "" {
-		r.Problem = "the state before could not be removed: " + plain(err)
+	next.Held = false
+	if s.install(files, next, false, prev) == nil {
+		return r, nil
 	}
-	// the mark first: a start on half of the tables is one that nobody confirms
-	if len(calls) > 0 || next.Held {
-		next.Digest = digest(files[fileDialogs], files[fileVars])
-		b, err := json.Marshal(next)
-		if err != nil {
-			return r, err
-		}
-		if err := s.write(fileLoading, b); err != nil {
-			return r, err
-		}
+	r.LeftOut += r.Calls
+	r.Calls, r.From, r.Problem = 0, FromNothing, "the tables of the calls could not be written: "+plain(err)
+	next.Calls, next.Look, files = nil, false, p.build(nil)
+	next.Digest = digest(files[fileDialogs], files[fileVars])
+	if s.install(files, next, false, prev) == nil {
+		return r, nil
 	}
-	for _, n := range sorted(files) {
-		if err := s.write(n, files[n]); err != nil {
-			return r, err
-		}
-	}
-	return r, nil
+	return r, s.lastResort(files)
 }
 
-func (s *Store) find(ctx context.Context, p Plan, r *Result, next *mark) []*Call {
-	now := s.Now()
-	again := false
-	dialogs, age, derr := s.read(fileDialogs, now)
-	vars, _, verr := s.read(fileVars, now)
-	saved := now.Add(-age)
-	// The tables are read once: what this program wrote last time is still there when nobody confirmed that start, and is no save. It is given to the service
-	// again, unless this very script has failed with it before.
-	if m, err := s.mark(); err == nil && derr == nil && verr == nil && m.Digest == digest(dialogs, vars) {
-		again = true
-		next.Saved, saved, age = m.Saved, m.Saved, now.Sub(m.Saved).Abs()
-		if m.Script == s.Script {
-			next.Tries = m.Tries + 1
+// install puts a set of tables in place: all of it is written before anything that is there goes.
+func (s *Store) install(files map[string][]byte, next state, aside bool, prev state) error {
+	b, err := json.Marshal(next)
+	if err != nil {
+		return err
+	}
+	all := maps.Clone(files)
+	all[fileState] = b
+	defer func() {
+		for n := range all {
+			_ = os.Remove(filepath.Join(s.Dir, n+".new"))
 		}
-		if m.Held || next.Tries > tries {
-			if m.Script == s.Script {
-				next.Held = true
-				r.Problem = "the signalling service did not start with the calls that were kept: it starts without them"
-				return nil
-			}
-			dialogs, _, derr = s.read(fileHeld+fileDialogs, now)
-			vars, _, verr = s.read(fileHeld+fileVars, now)
+	}()
+	for _, n := range sorted(all) {
+		if err := s.fresh(n+".new", all[n]); err != nil {
+			return err
 		}
 	}
-	next.Saved = saved
+	keep := func(prefix string, names ...string) {
+		for _, n := range names {
+			at := filepath.Join(s.Dir, prefix+n)
+			_ = os.RemoveAll(at)
+			if fi, err := os.Lstat(filepath.Join(s.Dir, n)); err == nil && (!fi.Mode().IsRegular() || fi.Size() <= asideMax) {
+				_ = os.Link(filepath.Join(s.Dir, n), at) // a link: there is no moment without the table
+			}
+		}
+	}
+	for _, n := range s.names() {
+		if strings.HasPrefix(n, fileAside) {
+			_ = os.RemoveAll(filepath.Join(s.Dir, n))
+		}
+	}
+	if next.Held && !prev.Held {
+		keep(fileHeld, fileDialogs, fileVars)
+	}
+	if aside {
+		keep(fileAside+".", fileDialogs, fileVars, fileCopy)
+	}
+	for _, n := range append([]string{fileState}, sorted(files)...) {
+		if err := s.replace(n+".new", n); err != nil {
+			return err
+		}
+	}
+	// what is left is of the start before
+	for _, n := range s.names() {
+		if _, is := all[n]; is || n == fileLock || strings.HasPrefix(n, fileAside) || next.Held && strings.HasPrefix(n, fileHeld) {
+			continue
+		}
+		_ = os.RemoveAll(filepath.Join(s.Dir, n))
+	}
+	return nil
+}
+
+// lastResort lets every table be the empty one of the image: a link takes no room. If even that fails, the file that is there is written over in place.
+func (s *Store) lastResort(files map[string][]byte) error {
+	for _, n := range []string{fileState, fileAsked, fileEnded} { // they would say something about these tables that is not so
+		_ = os.Remove(filepath.Join(s.Dir, n))
+	}
+	var errs []error
+	for _, n := range sorted(files) {
+		from := n
+		if n != fileVersion && n != fileDialogs && n != fileVars {
+			from = emptyTable
+		}
+		_ = os.RemoveAll(filepath.Join(s.Dir, n+".new"))
+		err := os.Symlink(filepath.Join(s.Empty, from), filepath.Join(s.Dir, n+".new"))
+		if err == nil {
+			err = s.replace(n+".new", n)
+		}
+		if err != nil {
+			err = overwrite(filepath.Join(s.Dir, n), files[n])
+		}
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// emptyTable is the file of EmptyDir for every table of the script (they have the same columns).
+const emptyTable = "table"
+
+// EmptyTables is what EmptyDir holds.
+func EmptyTables() map[string][]byte {
+	f := Plan{}.build(nil)
+	return map[string][]byte{fileVersion: f[fileVersion], fileDialogs: f[fileDialogs], fileVars: f[fileVars], emptyTable: f[SlotTable]}
+}
+
+// ends is when the service has ended lately without being asked to, with the end before this start when it was up (a start that failed is counted by tries).
+func (s *Store) ends(prev state) []float64 {
+	now := s.up()
+	out := slices.DeleteFunc(slices.Clone(prev.Ends), func(at float64) bool { return at > now || now-at > endsWindow.Seconds() })
+	if _, err := os.Lstat(filepath.Join(s.Dir, fileAsked)); !prev.Confirmed || err == nil {
+		return out
+	}
+	return append(out, now)
+}
+
+// saveAge is how long ago the service ended.
+func (s *Store) saveAge(byClock time.Duration) time.Duration {
+	if b, _, err := s.read(fileEnded, s.Now()); err == nil {
+		if at, err := strconv.ParseFloat(strings.TrimSpace(string(b)), 64); err == nil && at <= s.up() {
+			return since(s.up(), at)
+		}
+	}
+	return byClock
+}
+
+func since(now, at float64) time.Duration { return time.Duration((now - at) * float64(time.Second)) }
+
+func (s *Store) find(ctx context.Context, p Plan, prev state, r *Result, next *state) []*Call {
+	now := s.Now()
+	dialogs, age, derr := s.read(fileDialogs, now)
+	vars, _, verr := s.read(fileVars, now)
+	age = s.saveAge(age)
+	// The tables are read once: what this program wrote last time is still there when nobody confirmed that start, and is no save. It is given to the service
+	// again, unless this very script has failed with it before.
+	again := false
+	if prev.Start != "" && !prev.Confirmed {
+		ours := derr == nil && verr == nil && prev.Digest == digest(dialogs, vars)
+		if prev.Script == s.Script {
+			next.Tries = prev.Tries + 1
+		}
+		if prev.Script == s.Script && (ours && prev.Held || next.Tries > tries && (!ours || len(prev.Calls) > 0)) {
+			next.Held = true
+			r.Problem = "the signalling service did not start with the calls that were kept: it starts without them"
+			return nil
+		}
+		if ours {
+			again = true
+			age = since(s.up(), prev.Saved)
+			if prev.Held {
+				dialogs, _, derr = s.read(fileHeld+fileDialogs, now)
+				vars, _, verr = s.read(fileHeld+fileVars, now)
+			}
+		}
+	}
+	next.Saved = s.up() - age.Seconds()
 	var good []*Call
-	complete := false
-	if derr == nil && len(dialogs) > 0 {
+	// saved says that the service has said itself which calls were up when it ended: nothing else is asked then
+	saved := false
+	switch {
+	case errors.Is(derr, os.ErrNotExist) && errors.Is(verr, os.ErrNotExist):
+		// the first start
+	case derr == nil && verr == nil && !again && unread(vars):
+		// it was killed: the tables are those it was started with
+	default:
+		var bad int
 		calls, bad, cut, err := parseSaved(dialogs, vars)
 		switch {
-		case err != nil || verr != nil && len(calls) > 0:
+		case derr != nil || verr != nil || err != nil:
 			r.Problem = "what the signalling service wrote when it ended is damaged"
-		case len(calls)+bad == 0 && !cut:
-			// no save, or no call was up: the copy tells
 		case age > MaxAge:
-			r.LeftOut, complete = len(calls)+bad, true // the service was down for longer: those calls are over
+			saved = true
+			if n := len(calls) + bad; n > 0 {
+				r.LeftOut = n
+				r.Problem = fmt.Sprintf("the signalling service was down for %.0f minutes, so the calls that were up are taken for ended", age.Minutes())
+			}
 		default:
 			for _, c := range calls {
 				if c.check() != nil {
@@ -177,8 +359,8 @@ func (s *Store) find(ctx context.Context, p Plan, r *Result, next *mark) []*Call
 				good = append(good, c)
 			}
 			r.LeftOut += bad
-			complete = bad == 0 && !cut
-			if !complete {
+			saved = bad == 0 && !cut
+			if !saved {
 				r.Problem = "what the signalling service wrote when it ended is not whole"
 			}
 			if len(good) > 0 {
@@ -187,10 +369,10 @@ func (s *Store) find(ctx context.Context, p Plan, r *Result, next *mark) []*Call
 		}
 	}
 	if again {
-		good = s.stillHeld(ctx, p, good, r)
+		good = s.stillHeld(ctx, p, good, r, next)
 	}
-	if !complete {
-		good = s.fromCopy(ctx, p, now, good, r)
+	if !saved {
+		good = s.fromCopy(ctx, p, good, r, next)
 	}
 	good = unique(good)
 	for _, c := range good {
@@ -200,73 +382,90 @@ func (s *Store) find(ctx context.Context, p Plan, r *Result, next *mark) []*Call
 	return good
 }
 
-func (s *Store) mark() (mark, error) {
-	var m mark
-	b, _, err := s.read(fileLoading, s.Now())
-	if err != nil {
-		return m, err
+func (s *Store) state() state {
+	var m state
+	b, _, err := s.read(fileState, s.Now())
+	if err != nil || json.Unmarshal(b, &m) != nil {
+		return state{}
 	}
-	return m, json.Unmarshal(b, &m)
+	return m
 }
 
 // stillHeld leaves out the calls with audio whose media session is gone. It is asked when a start that nobody confirmed is made again: the service may have been
 // up for a moment, and a call may have ended in it.
-func (s *Store) stillHeld(ctx context.Context, p Plan, calls []*Call, r *Result) []*Call {
+func (s *Store) stillHeld(ctx context.Context, p Plan, calls []*Call, r *Result, next *state) []*Call {
 	if p.Relay == "" || s.Sessions == nil {
 		return calls
 	}
-	ids, err := s.Sessions(ctx)
+	held, err := s.Sessions(ctx)
 	if err != nil {
 		return calls
 	}
 	return slices.DeleteFunc(calls, func(c *Call) bool {
-		gone := (c.Vars["media"] == "1" || c.Vars["media"] == "2") && !slices.Contains(ids, c.CallID)
+		gone := c.audio() && s.over(held, c)
 		if gone {
 			r.Ended++
 		}
+		next.Look = next.Look || !gone
 		return gone
 	})
 }
 
+// audio says that the media relay has a session for the call.
+func (c *Call) audio() bool { return c.Vars["media"] == "1" || c.Vars["media"] == "2" }
+
+// over says that the media session of a call is gone, or has ended and is still listed for some seconds. That one is not yet the end of the call when the call was
+// answered in the same seconds: the relay says the same when only the side of a trunk that lost against another (parallel_forking) was taken away.
+func (s *Store) over(held map[string]bool, c *Call) bool {
+	ended, there := held[c.CallID]
+	return !there || ended && s.Now().Sub(time.Unix(c.Start, 0)) > deletedFor
+}
+
 // fromCopy adds the calls of the copy that are not in what was saved, when the media relay still holds their session: a call that ended after the copy was
 // made has none any more.
-func (s *Store) fromCopy(ctx context.Context, p Plan, now time.Time, have []*Call, r *Result) []*Call {
-	b, age, err := s.read(fileCopy, now)
-	if err != nil || len(b) == 0 || age > MaxAge {
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+func (s *Store) fromCopy(ctx context.Context, p Plan, have []*Call, r *Result, next *state) []*Call {
+	b, age, err := s.read(fileCopy, s.Now())
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
 			r.Problem = "the copy of the calls cannot be read: " + plain(err)
 		}
 		return have
 	}
-	listed, bad := parseCopy(b)
-	if len(listed) == 0 && bad == 0 {
-		return have
+	if head, rest, _ := bytes.Cut(b, []byte("\n")); bytes.HasPrefix(head, []byte(copyHead)) {
+		b = rest
+		if at, err := strconv.ParseFloat(strings.TrimPrefix(string(head), copyHead), 64); err == nil {
+			age = since(s.up(), at).Abs()
+		}
 	}
-	if p.Relay == "" || s.Sessions == nil {
-		r.LeftOut += len(listed) + bad
-		r.Problem = "the media relay is on another host, so it is not known which calls are still up"
-		return have
-	}
-	ids, err := s.Sessions(ctx)
-	if err != nil {
-		r.LeftOut += len(listed) + bad
-		r.Problem = "the media relay did not say which calls are still up"
-		return have
-	}
-	r.LeftOut += bad
+	all, bad := parseCopy(b)
 	known := map[string]bool{}
 	for _, c := range have {
 		known[c.CallID] = true
 	}
-	held := map[string]bool{}
-	for _, id := range ids {
-		held[id] = true
+	listed := slices.DeleteFunc(all, func(c *Call) bool { return !c.up() || known[c.CallID] })
+	if len(listed)+bad == 0 {
+		return have
 	}
+	lose := func(why string) []*Call {
+		r.LeftOut += len(listed) + bad
+		r.Problem = why
+		return have
+	}
+	if age > MaxAge {
+		return lose(fmt.Sprintf("the signalling service was killed, and the last copy of the calls is %.0f minutes old", age.Minutes()))
+	}
+	if p.Relay == "" || s.Sessions == nil {
+		return lose("the media relay is on another host, so it is not known which calls are still up")
+	}
+	held, err := s.Sessions(ctx)
+	if err != nil {
+		return lose("the media relay did not say which calls are still up")
+	}
+	r.LeftOut += bad
 	n := 0
 	for _, c := range listed {
 		switch {
-		case !c.up() || known[c.CallID]:
-		case !held[c.CallID]:
+		case s.over(held, c):
 			r.Ended++
 		case c.check() != nil:
 			r.LeftOut++
@@ -276,6 +475,7 @@ func (s *Store) fromCopy(ctx context.Context, p Plan, now time.Time, have []*Cal
 		}
 	}
 	if n > 0 {
+		next.Look = true
 		if r.From == FromSave {
 			r.From = FromBoth
 		} else {
@@ -298,42 +498,147 @@ func unique(calls []*Call) []*Call {
 	})
 }
 
-// Confirm says that the service is up on the tables of the last Restore. They are emptied: they are read once, and hold data of callers.
-func (s *Store) Confirm() error {
-	m, err := s.mark()
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	d, _, derr := s.read(fileDialogs, s.Now())
-	v, _, verr := s.read(fileVars, s.Now())
-	// the service may have ended again meanwhile and written its calls: those are not touched
-	if err == nil && derr == nil && verr == nil && m.Digest == digest(d, v) {
+// Started names the last start, for Confirm.
+func (s *Store) Started() string { return s.state().Start }
+
+// Confirm says that the service is up on the tables of that start. They are emptied: they are read once, and hold data of callers. When there has been another start
+// since, nothing is touched: its tables may not have been read yet.
+func (s *Store) Confirm(start string) error {
+	defer s.lock()()
+	m := s.state()
+	if m.Start == start && !m.Confirmed && start != "" {
+		d, _, derr := s.read(fileDialogs, s.Now())
+		v, _, verr := s.read(fileVars, s.Now())
 		empty := Plan{}.build(nil)
-		for _, n := range s.names() {
-			switch {
-			case n == fileDialogs || n == fileVars:
-				err = s.write(n, empty[n])
-			case n == fileVersion || n == fileCopy || n == fileCopyNew || n == fileLoading || strings.HasPrefix(n, fileAside):
-			case strings.HasPrefix(n, fileHeld): // it is up, and without them: they are to blame
-				err = os.Rename(filepath.Join(s.Dir, n), filepath.Join(s.Dir, fileAside+"."+strings.TrimPrefix(n, fileHeld)))
-			default:
-				err = s.write(n, []byte(htableHeader+"\n"))
-			}
-			if err != nil {
-				return err
+		// the service may have ended again meanwhile and written its calls: those are not touched
+		if derr == nil && verr == nil && m.Digest == digest(d, v) {
+			for _, n := range s.names() {
+				var err error
+				switch {
+				case n == fileDialogs || n == fileVars:
+					err = s.put(n, empty[n])
+				case n == fileVersion || n == fileCopy || n == fileCopyNew || n == fileState || n == fileAsked || n == fileEnded || n == fileLock || n == "drain" || strings.HasSuffix(n, ".new") || strings.HasPrefix(n, fileAside):
+				case strings.HasPrefix(n, fileHeld): // it is up, and without them: they are to blame
+					err = os.Rename(filepath.Join(s.Dir, n), filepath.Join(s.Dir, fileAside+"."+strings.TrimPrefix(n, fileHeld)))
+				default:
+					err = s.put(n, []byte(htableHeader+"\n"))
+				}
+				if err != nil {
+					return err
+				}
 			}
 		}
+		m.Confirmed, m.Held, m.Digest = true, false, digest(empty[fileDialogs], empty[fileVars])
+		b, err := json.Marshal(m)
+		if err != nil {
+			return err
+		}
+		return s.put(fileState, b)
 	}
-	return os.Remove(filepath.Join(s.Dir, fileLoading))
+	// links to the tables of the image (lastResort) are files again as soon as there is room, or the service could not write its calls when it ends
+	empty := EmptyTables()
+	for _, n := range s.names() {
+		if fi, err := os.Lstat(filepath.Join(s.Dir, n)); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+			continue
+		}
+		b, is := empty[n]
+		if !is {
+			b = empty[emptyTable]
+		}
+		if err := s.write(n, b); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Missing counts the calls that were given to that start and that the service does not have, or has without what their requests need: its memory was too small for
+// them. A call that has ended since is not one of them.
+func (s *Store) Missing(start string, dump func(path string) error) (int, error) {
+	m := s.state()
+	if m.Start != start || len(m.Calls) == 0 {
+		return 0, nil
+	}
+	calls, err := s.list(dump, "drain")
+	_ = os.Remove(filepath.Join(s.Dir, "drain"))
+	if err != nil {
+		return 0, err
+	}
+	whole := map[place]bool{}
+	for _, c := range calls {
+		whole[place{c.Entry, c.ID}] = !c.up() || c.check() == nil
+	}
+	n := 0
+	for _, at := range m.Calls {
+		if !whole[at] {
+			n++
+		}
+	}
+	return n, nil
+}
+
+// Look ends the calls of that start whose media session is gone by now. After a kill a call may come back that ended in the last seconds before it: the relay goes on
+// listing its session for some seconds. It waits until those are over.
+func (s *Store) Look(ctx context.Context, start string, dump func(path string) error, end func(entry int, id int64) error, sleep func(time.Duration)) (ended int, err error) {
+	m := s.state()
+	if m.Start != start || !m.Look || s.Sessions == nil {
+		return 0, nil
+	}
+	if d := deletedFor - since(s.up(), m.Up); d > 0 {
+		sleep(d)
+	}
+	calls, err := s.list(dump, "drain")
+	_ = os.Remove(filepath.Join(s.Dir, "drain"))
+	if err != nil {
+		return 0, err
+	}
+	held, err := s.Sessions(ctx) // after the listing: a call that is not in it is not looked for
+	if err != nil {
+		return 0, err
+	}
+	given := map[place]bool{}
+	for _, at := range m.Calls {
+		given[at] = true
+	}
+	for _, c := range calls {
+		if given[place{c.Entry, c.ID}] && c.up() && c.audio() && s.over(held, c) && end(c.Entry, c.ID) == nil {
+			ended++
+		}
+	}
+	return ended, nil
+}
+
+// Asked notes that the end that follows was asked for.
+func (s *Store) Asked() error { return s.put(fileAsked, nil) }
+
+// Ended notes when the service ended.
+func (s *Store) Ended() error {
+	return s.put(fileEnded, []byte(strconv.FormatFloat(s.up(), 'f', 2, 64)))
 }
 
 // Copy makes the copy: dump has the service write the listing of its calls to the path it is given.
 func (s *Store) Copy(p Plan, dump func(path string) error) (Now, error) {
 	n := Now{Time: s.Now()}
-	tmp := filepath.Join(s.Dir, fileCopyNew)
+	at := filepath.Join(s.Dir, fileCopy)
+	for _, x := range s.names() {
+		if fi, err := os.Lstat(filepath.Join(s.Dir, x)); err == nil && strings.HasPrefix(x, fileAside) && n.Time.Sub(fi.ModTime()).Abs() > asideFor {
+			_ = os.RemoveAll(filepath.Join(s.Dir, x))
+		}
+	}
+	var last int64
+	if fi, err := os.Lstat(at); err == nil {
+		last = fi.Size()
+		if n.Time.Sub(fi.ModTime()).Abs() > MaxAge { // nobody uses it any more, and it holds the room for what the service writes when it ends
+			_ = os.Remove(at)
+		}
+	}
+	var fs syscall.Statfs_t
+	if err := syscall.Statfs(s.Dir, &fs); err == nil && int64(fs.Bavail)*int64(fs.Bsize) < 2*last { //nolint:gosec,unconvert,nolintlint // the types differ by system
+		return n, errors.New("there is no room for a copy of the calls")
+	}
 	calls, err := s.list(dump, fileCopyNew)
 	if err != nil {
-		_ = os.Remove(tmp)
+		_ = os.Remove(filepath.Join(s.Dir, fileCopyNew))
 		return n, err
 	}
 	for _, c := range calls {
@@ -350,7 +655,7 @@ func (s *Store) Copy(p Plan, dump func(path string) error) (Now, error) {
 			}
 		}
 	}
-	return n, os.Rename(tmp, filepath.Join(s.Dir, fileCopy))
+	return n, os.Rename(filepath.Join(s.Dir, fileCopyNew), at)
 }
 
 // Now is the calls there are, for whoever is about to restart the service. It names no call.
@@ -369,31 +674,16 @@ type Now struct {
 // NowFile is where the running copy says it.
 const NowFile = "/run/kamailio/osbc-calls-now.json"
 
-// clear removes the state that was used, or sets it aside when something was wrong with it.
-func (s *Store) clear(keep, held bool) error {
-	var errs []error
-	drop := func(n string) {
-		if err := os.RemoveAll(filepath.Join(s.Dir, n)); err != nil {
-			errs = append(errs, err)
-		}
+// lock keeps the other programs of this package out while the tables change. A start does not wait for long: it is not kept back by anything.
+func (s *Store) lock() (unlock func()) {
+	f, err := os.OpenFile(filepath.Join(s.Dir, fileLock), os.O_CREATE|os.O_RDONLY|syscall.O_NOFOLLOW, 0o600) //nolint:gosec // a name of this package in its own directory
+	if err != nil {
+		return func() {}
 	}
-	for _, n := range s.names() {
-		if strings.HasPrefix(n, fileAside) {
-			drop(n)
-		}
+	for end := time.Now().Add(lockWait); syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil && time.Now().Before(end); { //nolint:gosec // a file descriptor
+		time.Sleep(20 * time.Millisecond)
 	}
-	for _, n := range s.names() {
-		if held && strings.HasPrefix(n, fileHeld) {
-			continue
-		}
-		if keep && (n == fileDialogs || n == fileVars || n == fileCopy) {
-			if os.Rename(filepath.Join(s.Dir, n), filepath.Join(s.Dir, fileAside+"."+n)) == nil {
-				continue
-			}
-		}
-		drop(n)
-	}
-	return errors.Join(errs...)
+	return func() { _ = f.Close() }
 }
 
 func (s *Store) names() []string {
@@ -426,17 +716,62 @@ func (s *Store) read(name string, now time.Time) ([]byte, time.Duration, error) 
 	return b, now.Sub(fi.ModTime()).Abs(), err
 }
 
+// fresh makes a file that is not there yet.
+func (s *Store) fresh(name string, b []byte) error {
+	at := filepath.Join(s.Dir, name)
+	if err := os.RemoveAll(at); err != nil {
+		return err
+	}
+	create := s.create
+	if create == nil {
+		create = os.WriteFile
+	}
+	if err := create(at, b, 0o600); err != nil {
+		_ = os.Remove(at)
+		return err
+	}
+	return nil
+}
+
+// replace gives a file the name of another one, whatever that is.
+func (s *Store) replace(from, to string) error {
+	at := filepath.Join(s.Dir, to)
+	if fi, err := os.Lstat(at); err == nil && fi.IsDir() {
+		_ = os.RemoveAll(at)
+	}
+	return os.Rename(filepath.Join(s.Dir, from), at)
+}
+
 // write puts a file in place whole.
 func (s *Store) write(name string, b []byte) error {
-	tmp := filepath.Join(s.Dir, name+".tmp")
-	if err := os.Remove(tmp); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := s.fresh(name+".new", b); err != nil {
 		return err
 	}
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		_ = os.Remove(tmp)
+	return s.replace(name+".new", name)
+}
+
+// put is write, and writes over the file that is there when there is no room for another one.
+func (s *Store) put(name string, b []byte) error {
+	if err := s.write(name, b); err != nil {
+		return overwrite(filepath.Join(s.Dir, name), b)
+	}
+	return nil
+}
+
+// overwrite changes a file in place: what it holds is room enough for something that is not larger.
+func overwrite(path string, b []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // the path is the program's
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, filepath.Join(s.Dir, name))
+	defer func() { _ = f.Close() }()
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return errors.Join(errors.New("keepcalls: not a plain file"), err)
+	}
+	if _, err := f.WriteAt(b, 0); err != nil {
+		return err
+	}
+	return f.Truncate(int64(len(b)))
 }
 
 // plain is an error without the path, which says nothing to a reader of the alarm.
@@ -472,12 +807,14 @@ func WriteJSON(path string, v any) error {
 	if err != nil {
 		return err
 	}
+	b = append(b, '\n')
 	tmp := path + ".tmp"
 	if err := os.Remove(tmp); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if err := os.WriteFile(tmp, append(b, '\n'), 0o640); err != nil { //nolint:gosec // numbers and a reason; the group reads it for the alarm
-		return err
+	if err := os.WriteFile(tmp, b, 0o640); err != nil { //nolint:gosec // numbers and a reason; the group reads it for the alarm
+		_ = os.Remove(tmp)
+		return overwrite(path, b) // no room: the alarm is worth more than a whole file at every moment
 	}
 	return os.Rename(tmp, path)
 }

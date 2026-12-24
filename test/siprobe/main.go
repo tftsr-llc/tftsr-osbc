@@ -3344,6 +3344,8 @@ func (e *env) emergencyInvite(id, v string) string {
 		msg = addHeader(msg, "Resource-Priority: emergency.0")
 	case "priority":
 		msg = addHeader(msg, "Priority: emergency")
+	case "psap-callback": // RFC 7090: a PSAP calls back; not a marker of an emergency call
+		msg = addHeader(msg, "Priority: PSAP-Callback")
 	case "priority-upper":
 		msg = addHeader(msg, "Priority:  EMERGENCY ")
 	case "number":

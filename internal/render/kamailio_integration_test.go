@@ -120,10 +120,11 @@ func TestKamailioCheckRejectsBrokenConfig(t *testing.T) {
 
 // sbc is a running Kamailio + RTPEngine pair inside the test image.
 type sbc struct {
-	t    *testing.T
-	name string
-	ip   string
-	dir  string // fixture directory shared with the container as /work
+	deleteDelay int // seconds the relay keeps an ended session (as shipped: 5)
+	t           *testing.T
+	name        string
+	ip          string
+	dir         string // fixture directory shared with the container as /work
 	// ent is what the host's license carries when it is not the usual one of these tests (a pair needs the HA feature)
 	ent *license.Entitlements
 	// capped keeps the license's bound on the calls held at once; every other test runs without one, as they open more calls than the free tier has
@@ -140,12 +141,12 @@ func (s *sbc) exec(args ...string) (string, error) {
 	return run(60*time.Second, "", nil, "docker", append([]string{"exec", s.name}, args...)...)
 }
 
-// startRTPEngine starts the media relay. --delete-delay=0 makes deletions visible immediately
+// startRTPEngine starts the media relay. Without s.deleteDelay, --delete-delay=0 makes deletions visible immediately
 // (the default keeps a deleted session for 30 s).
 func (s *sbc) startRTPEngine() {
 	s.t.Helper()
 	// the relay runs on the configuration the renderer produced (its interface lines come from media_addresses), as on an SBC
-	if out, err := run(30*time.Second, "", nil, "docker", "exec", "-d", s.name, "rtpengine", "--config-file=/work/rtpengine.conf", "--delete-delay=0", "--foreground", "--log-stderr"); err != nil {
+	if out, err := run(30*time.Second, "", nil, "docker", "exec", "-d", s.name, "rtpengine", "--config-file=/work/rtpengine.conf", "--delete-delay="+strconv.Itoa(s.deleteDelay), "--foreground", "--log-stderr"); err != nil {
 		s.t.Fatalf("starting rtpengine: %v\n%s", err, out)
 	}
 	// Kamailio's module tests the relay once at start and again only after a few seconds: a relay that is not yet listening when Kamailio starts leaves the

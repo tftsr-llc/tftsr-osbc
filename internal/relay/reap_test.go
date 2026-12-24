@@ -5,6 +5,7 @@ package relay
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -87,6 +88,20 @@ func TestAnOrphanThatHasBeenIdleLongEnoughIsDeletedAndOneWithRecentMediaOrSignal
 	}
 	if r.Listed != 5 || r.Orphans != 5 || r.Deleted != 2 || r.Active != 3 {
 		t.Errorf("%+v", r)
+	}
+}
+
+func TestTheTableOfTheRelaySaysWhichSessionsHaveEnded(t *testing.T) {
+	out := map[string]bool{}
+	const row = "ID: %60s | del:%s | creat:  1798100259 | prx:127.0.0.1:34030 | redis:-1 | frgn:n | rec:n\n"
+	hostile := "x | del:y | creat"
+	if !parseSessions(fmt.Sprintf(row, "a@probe", "y")+fmt.Sprintf(row, "b@probe", "n")+fmt.Sprintf(row, hostile, "n")+"\n", out) || len(out) != 3 || !out["a@probe"] || out["b@probe"] || out[hostile] {
+		t.Errorf("%v", out)
+	}
+	for _, bad := range []string{"", "\n", "No sessions\n", "ID: a\n", "ID: a | del:", "ID: a | del:?\n"} {
+		if parseSessions(bad, map[string]bool{}) {
+			t.Errorf("%q was taken for the table", bad)
+		}
 	}
 }
 

@@ -106,6 +106,10 @@
 0644 packaging/sbc/osbc-lost-guard.nft /usr/share/osbc/osbc-lost-guard.nft
 0644 packaging/sbc/osbc-i3log-guard.nft /usr/share/osbc/osbc-i3log-guard.nft
 0644 packaging/sbc/osbc-msrp-guard.nft /usr/share/osbc/osbc-msrp-guard.nft
+0644 packaging/sbc/no-calls-version /usr/share/osbc/no-calls/version
+0644 packaging/sbc/no-calls-dialog /usr/share/osbc/no-calls/dialog
+0644 packaging/sbc/no-calls-dialog_vars /usr/share/osbc/no-calls/dialog_vars
+0644 packaging/sbc/no-calls-table /usr/share/osbc/no-calls/table
 0644 packaging/sbc/osbc-siprec-guard.nft /usr/share/osbc/osbc-siprec-guard.nft
 0644 packaging/sbc/chrony.conf /usr/share/osbc/chrony.conf
 
