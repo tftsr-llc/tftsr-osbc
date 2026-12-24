@@ -878,7 +878,7 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `500`,
 	},
 	"ha.dead_ms": {
-		Help:    "How long a peer may be silent on a path before the path is lost, in milliseconds: at least five heartbeats and 100 ms, at most 60000. 0 means six heartbeats.",
+		Help:    "How long a peer may be silent on a path before the path is lost, in milliseconds: at least five heartbeats and 100 ms, at most 60000. 0 means six heartbeats. Take four heartbeats and 1000 ms or more: with less than four heartbeats and 800 ms the other node can power this one off when its HA service has only crashed and is on its way back (a warning says so).",
 		Example: `3000`,
 	},
 	"logging": {

@@ -127,7 +127,7 @@ process owns the directory).
 - **Diff.** `GET /v1/config/diff` is a unified diff of the canonical forms of the candidate and the running configuration (empty when they
   are the same).
 - **Warnings.** `GET /v1/config`, `GET` and `PUT /v1/config/candidate`, `GET /v1/config/diff`, `POST /v1/config/import`, `commit` and `rollback` answer with `warnings`, always a list:
-  `{"code","level","text","do"}`, what is legal in that configuration but worth a person's eye ([EMERGENCY.md](EMERGENCY.md#the-warnings-of-a-configuration)). `level` is `warning` (asks for a change) or `note`; `code` keeps its
+  `{"code","level","text","do"}`, what is legal in that configuration but worth a person's eye ([CONFIG.md](CONFIG.md#warnings)). `level` is `warning` (asks for a change) or `note`; `code` keeps its
   meaning, the words may change. They never refuse a request. `GET /v1/overview` and `GET /v1/status` have `config_warnings`, the ones of level `warning` of the running configuration, absent when there is none.
 - **Commit.** `POST /v1/config/commit {revision, confirm_seconds?}` makes the candidate live through the applier and records a version.
   The applier (the root helper osbc-apply, asked through the spool; the service itself has no privileges) renders the files (a configuration that needs a license the host lacks is refused, 402 `not_licensed`), installs them all

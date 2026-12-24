@@ -10,10 +10,8 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 )
 
-// The person who commits a fence hears it when it could not be checked that the fence is not of this very node.
-func TestACommitSaysThatTheFenceCouldNotBeChecked(t *testing.T) {
-	h, _, _ := newConfigHarness(t) // nobody to ask what machine this is
-	admin := h.login("alice")
+// pairCfg is testCfg for node 1 of a pair.
+func pairCfg() config.Config {
 	c := testCfg(5060)
 	c.Listen.Address, c.RTPEngine.MediaAddresses = "192.0.2.20", []string{"192.0.2.20"}
 	c.Interfaces = []config.Interface{
@@ -23,6 +21,14 @@ func TestACommitSaysThatTheFenceCouldNotBeChecked(t *testing.T) {
 	}
 	c.HA = &config.HA{NodeID: 1, Link: config.HAPath{Local: "172.16.0.1", Peer: "172.16.0.2"}, Second: config.HAPath{Local: "10.0.0.5", Peer: "10.0.0.6"}, VIPs: []string{"192.0.2.20/24"}, Gateway: "192.0.2.1", OnFenceFailure: "hold",
 		Fence: &config.HAFence{Method: config.FenceIPMI, Address: "10.0.0.9", User: "fence", CredentialsFile: "/etc/osbc-ha/fence.cred", SystemGUID: "4c4c4544-0042-3510-8052-b9c04f4d3044"}} //nolint:gosec // the path of a file, no credential
+	return c
+}
+
+// The person who commits a fence hears it when it could not be checked that the fence is not of this very node.
+func TestACommitSaysThatTheFenceCouldNotBeChecked(t *testing.T) {
+	h, _, _ := newConfigHarness(t) // nobody to ask what machine this is
+	admin := h.login("alice")
+	c := pairCfg()
 	commit := func(port int) string {
 		t.Helper()
 		c.Trunks[0].Port = port

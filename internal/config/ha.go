@@ -3,6 +3,7 @@
 package config
 
 import (
+	"fmt"
 	"net/netip"
 	"path"
 	"regexp"
@@ -124,6 +125,27 @@ func (h HA) Heartbeat() int { return orDefault(h.HeartbeatMS, DefaultHeartbeatMS
 
 // Dead is how long a path may be silent, in milliseconds.
 func (h HA) Dead() int { return orDefault(h.DeadMS, 6*h.Heartbeat()) }
+
+// A node whose HA service crashed is heard again within haRestartMS and four heartbeats, in the worst case (internal/ha/crash_test.go measures it against the unit of
+// the service). haRestartGood leaves some room on a busy machine.
+const (
+	haRestartMS   = 800
+	haRestartGood = 1000
+)
+
+func (h HA) warnings() []Warning {
+	room := h.Dead() - 4*h.Heartbeat()
+	if room >= haRestartMS {
+		return nil
+	}
+	dead := fmt.Sprintf("ha.dead_ms is %d", h.Dead())
+	if h.DeadMS == 0 {
+		dead = fmt.Sprintf("ha.dead_ms is left out, which is %d (six heartbeats)", h.Dead())
+	}
+	return []Warning{{Code: WarnHACrash, Level: LevelWarning,
+		Text: fmt.Sprintf("%s: less four times ha.heartbeat_ms (%d) that leaves %d ms, and a node whose HA service has crashed needs up to %d ms to be back. The other node can take it for dead, power it off and take over, although it was about to be back.", dead, h.Heartbeat(), room, haRestartMS),
+		Do:   fmt.Sprintf("Set ha.dead_ms to %d or more: four times ha.heartbeat_ms, and %d.", 4*h.Heartbeat()+haRestartGood, haRestartGood)}}
+}
 
 // TimingStep refuses a change of the timing of the heartbeats that is too big for one step. The two nodes take a change one after the other, and in between each hears
 // the peer at the peer's pace and judges it by its own dead time: with 1000 ms on one side and a dead time of 600 ms on the other, a standby takes a healthy active

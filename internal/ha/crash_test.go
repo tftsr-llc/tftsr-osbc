@@ -45,6 +45,12 @@ func TestAServiceThatCrashedIsBackBeforeItsPeerCallsItDead(t *testing.T) {
 	if room := dead - 4*beat; away > room {
 		t.Errorf("a restart takes %v, and the default dead time leaves %v", away, room)
 	}
+	for less, want := range []int{0, 1} { // the warning of the configuration goes by the same time
+		h.DeadMS = int((4*beat + away).Milliseconds()) - less
+		if got := len((config.Config{HA: &h}).Warnings()); got != want {
+			t.Errorf("a dead time that leaves %v less %d ms: %d warnings", away, less, got)
+		}
+	}
 	if want := "`dead_ms` less four times `heartbeat_ms` is 800 or more"; away != 800*time.Millisecond {
 		t.Errorf("a restart takes %v: change what docs/CONFIG.md says (%q)", away, want)
 	} else if b, err := os.ReadFile("../../docs/CONFIG.md"); err != nil || !strings.Contains(string(b), want) {
