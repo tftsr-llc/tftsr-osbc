@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os/exec"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -50,6 +51,18 @@ func testAgent(t testing.TB, a Auth, boots uint32, tr *Tree) *Agent {
 	return ag
 }
 
+var keysOf sync.Map
+
+// keyOf is localize, worked out once for each password: it hashes a megabyte, and a test that sends a thousand messages took minutes with the race detector.
+func keyOf(a Auth, password, engineID []byte) []byte {
+	id := fmt.Sprintf("%v %x %x", a, password, engineID)
+	k, ok := keysOf.Load(id)
+	if !ok {
+		k, _ = keysOf.LoadOrStore(id, localize(a, password, engineID))
+	}
+	return bytes.Clone(k.([]byte))
+}
+
 // ask is a message of the user; change alters it before it is built.
 func ask(t testing.TB, a Auth, tag byte, x, y int64, names []string, change func(*msgParams)) []byte {
 	t.Helper()
@@ -61,8 +74,8 @@ func ask(t testing.TB, a Auth, tag byte, x, y int64, names []string, change func
 		}
 		vbs = append(vbs, tlv(0x30, append(tlv(0x06, o), 5, 0))...)
 	}
-	p := msgParams{msgID: 77, reportable: true, engineID: testEngine, boots: 3, etime: 60, user: "nms", auth: a, authKey: localize(a, []byte("auth password"), testEngine),
-		privKey: localize(a, []byte("priv password"), testEngine)[:16], salt: uint64(time.Now().UnixNano()), ctxEngine: testEngine, //nolint:gosec // a test
+	p := msgParams{msgID: 77, reportable: true, engineID: testEngine, boots: 3, etime: 60, user: "nms", auth: a, authKey: keyOf(a, []byte("auth password"), testEngine),
+		privKey: keyOf(a, []byte("priv password"), testEngine)[:16], salt: uint64(time.Now().UnixNano()), ctxEngine: testEngine, //nolint:gosec // a test
 		pdu: tlv(tag, cat(integer(99), integer(x), integer(y), tlv(0x30, vbs)))}
 	if change != nil {
 		change(&p)
@@ -79,9 +92,9 @@ var testNow = testStart.Add(time.Minute)
 // open reads an answer with the keys of the user.
 func open(t testing.TB, a Auth, b []byte, private bool) *inbound {
 	t.Helper()
-	k := &keySet{auth: a, authKey: localize(a, []byte("auth password"), testEngine)}
+	k := &keySet{auth: a, authKey: keyOf(a, []byte("auth password"), testEngine)}
 	if private {
-		k.privKey = localize(a, []byte("priv password"), testEngine)[:16]
+		k.privKey = keyOf(a, []byte("priv password"), testEngine)[:16]
 	}
 	in, err := parseMessage(b, k)
 	if err != nil {
@@ -148,12 +161,12 @@ func TestTheReportsOfTheStandard(t *testing.T) {
 		{"no such user", func(p *msgParams) { p.user = "root" }, oidUnknownUserName, false},
 		{"nothing signed", plain, oidUnsupportedSecLevel, false},
 		{"not encrypted", func(p *msgParams) { p.privKey = nil }, oidUnsupportedSecLevel, false},
-		{"wrong password", func(p *msgParams) { p.authKey = localize(SHA256, []byte("wrong password"), testEngine) }, oidWrongDigest, false},
-		{"another hash", func(p *msgParams) { p.auth, p.authKey = SHA1, localize(SHA1, []byte("auth password"), testEngine) }, oidWrongDigest, false},
+		{"wrong password", func(p *msgParams) { p.authKey = keyOf(SHA256, []byte("wrong password"), testEngine) }, oidWrongDigest, false},
+		{"another hash", func(p *msgParams) { p.auth, p.authKey = SHA1, keyOf(SHA1, []byte("auth password"), testEngine) }, oidWrongDigest, false},
 		{"older boots", func(p *msgParams) { p.boots = 2 }, oidNotInTimeWindow, true},
 		{"newer boots", func(p *msgParams) { p.boots = 4 }, oidNotInTimeWindow, true},
 		{"late", func(p *msgParams) { p.etime = 60 + 151 }, oidNotInTimeWindow, true},
-		{"wrong privacy password", func(p *msgParams) { p.privKey = localize(SHA256, []byte("wrong password"), testEngine)[:16] }, oidDecryptionError, true},
+		{"wrong privacy password", func(p *msgParams) { p.privKey = keyOf(SHA256, []byte("wrong password"), testEngine)[:16] }, oidDecryptionError, true},
 	} {
 		req := ask(t, SHA256, pduGet, 0, 0, name, c.change)
 		out := ag.Handle(req, testFrom, testNow)

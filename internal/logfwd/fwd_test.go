@@ -38,17 +38,14 @@ func newHarness(t *testing.T) *harness {
 	if err := os.MkdirAll(h.state, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	// cat and awk, not a loop of the shell: that reads a long line a byte at a time, which took more than ten seconds on a busy machine
 	script := `#!/bin/sh
 echo "$*" >> "` + h.args + `"
 case "$*" in *--lines=1*) tail -n 1 "` + h.data + `"; exit 0;; esac
 after=""
 for a in "$@"; do case "$a" in --after-cursor=*) after="${a#--after-cursor=}";; esac; done
-emit=1
-[ -n "$after" ] && emit=0
-while IFS= read -r line; do
-  [ "$emit" = 1 ] && printf '%s\n' "$line"
-  case "$line" in *'"__CURSOR":"'"$after"'"'*) emit=1;; esac
-done < "` + h.data + `"
+[ -z "$after" ] && { cat "` + h.data + `"; exit 0; }
+awk -v mark='"__CURSOR":"'"$after"'"' 'found; index($0, mark) { found = 1 }' "` + h.data + `"
 exit 0
 `
 	if err := os.WriteFile(h.jctl, []byte(script), 0o700); err != nil { //nolint:gosec // a test fake
@@ -105,7 +102,7 @@ func (h *harness) start(c Config) (stop func() error) {
 
 func eventually(t *testing.T, what string, f func() bool) {
 	t.Helper()
-	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+	for end := time.Now().Add(time.Minute); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
 		if f() {
 			return
 		}
