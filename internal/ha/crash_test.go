@@ -498,3 +498,52 @@ func TestTheServiceNotesThatItEndedInOrder(t *testing.T) {
 		t.Error("an end with an error is one in order")
 	}
 }
+
+// notedService is a service from Assemble whose note is in the folder, as osbc-ha runs it.
+func notedService(t *testing.T, dir string) *Service {
+	t.Helper()
+	rt, err := RuntimeFrom(fullConfig(t))
+	must(t, err)
+	w := wiring(t, &listenLog{})
+	w.CrashPath, w.Boot = filepath.Join(dir, "crashes"), "boot-a"
+	svc, closer, err := Assemble(rt, w)
+	must(t, err)
+	t.Cleanup(func() { _ = closer.Close() })
+	return svc
+}
+
+func noteFile(t *testing.T, dir string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, "crashes")) //nolint:gosec // a file of the test
+	must(t, err)
+	return string(b)
+}
+
+// The note through the whole program: a service that runs has it, one that was stopped has ended, and the one after a crash knows it.
+func TestTheServiceHasTheNoteOfACrash(t *testing.T) {
+	dir := t.TempDir()
+	must(t, os.Chmod(dir, 0o700)) //nolint:gosec // a folder
+	svc := notedService(t, dir)
+	if s := noteFile(t, dir); !strings.HasPrefix(s, "crashes-v1 boot-a run") {
+		t.Errorf("a service that runs: %q", s)
+	}
+	if svc.Node.Crashes == nil || svc.Node.Crashes.Crashed() {
+		t.Error("the first start: no note, or a crash")
+	}
+	svc = notedService(t, dir) // the first one is gone without a word
+	if !svc.Node.Crashes.Crashed() {
+		t.Error("the crash is not known")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- svc.Run(ctx) }()
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+	must(t, <-done)
+	if s := noteFile(t, dir); !strings.HasPrefix(s, "crashes-v1 boot-a ended") {
+		t.Errorf("a service that was stopped: %q", s)
+	}
+	if notedService(t, dir).Node.Crashes.Crashed() {
+		t.Error("a stop is a crash")
+	}
+}

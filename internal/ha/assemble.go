@@ -44,6 +44,8 @@ type Wiring struct {
 	ActivePath string
 	// CrashPath, when set, is the file that says whether the service before this one ended in order (crash.go).
 	CrashPath string
+	// Boot is the id of this start of the machine, for the notes that count for this start only.
+	Boot string
 }
 
 // fill puts the real thing where the wiring has nothing.
@@ -60,6 +62,9 @@ func (w *Wiring) fill(rt Runtime) {
 	}
 	if w.Listen == nil {
 		w.Listen = listenUDP
+	}
+	if w.Boot == "" {
+		w.Boot = bootID()
 	}
 }
 
@@ -161,10 +166,10 @@ func Assemble(rt Runtime, w Wiring) (*Service, io.Closer, error) {
 		}
 	}
 	if w.ActivePath != "" {
-		n.Recent = OpenActiveNote(w.ActivePath, bootID(), w.Now())
+		n.Recent = OpenActiveNote(w.ActivePath, w.Boot, w.Now())
 	}
 	if w.CrashPath != "" {
-		n.Crashes = OpenCrashNote(w.CrashPath, bootID(), w.Now())
+		n.Crashes = OpenCrashNote(w.CrashPath, w.Boot, w.Now())
 	}
 	report := reporter(w.Logf, w.Now)
 	r := &Runner{
