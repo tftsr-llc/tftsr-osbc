@@ -320,6 +320,10 @@ func supportMake(ctx context.Context, j *job) error {
 	begun := j.Now().Add(-time.Second)
 	// the helper has 14 minutes
 	if err := j.Run(ctx, Proc{Prog: "osbc-support", Args: args, Out: j.out, Actor: j.who.plain, Limit: 20 * time.Minute}); err != nil {
+		if st, serr := j.bundles().Status(); serr == nil && errors.Is(err, context.Canceled) && st.State == support.StateRunning && st.By == j.who.plain && st.Started.After(begun) {
+			j.found("bundle", st.ID)
+			j.found("left", "it was still being made")
+		}
 		return err
 	}
 	if st, err := j.bundles().Status(); err == nil {

@@ -226,6 +226,25 @@ func TestTheRecordsOfABundleNameIt(t *testing.T) {
 	if d := last(); d["stage"] != "end" || d["bundle"] != id || d["sha256"] != sumText("mine") {
 		t.Errorf("make: %v", d)
 	}
+	// Ctrl-C and a lost login end the waiting: the bundle is made all the same, and the record says which one
+	m.put(t, filepath.Join(support.DefaultRun, "x"), "")
+	for by, want := range map[string]string{AdminUser: other, "alice": ""} {
+		m.say = func(p Proc) (string, error) {
+			b, err := json.Marshal(support.Status{State: support.StateRunning, ID: other, By: by, Started: m.Now()})
+			if err != nil {
+				t.Error(err)
+			}
+			m.put(t, filepath.Join(support.DefaultState, support.StatusFile), string(b))
+			return "", context.Canceled
+		}
+		if out, code := m.line(t, "support make"); code != 0 {
+			t.Fatal(out)
+		}
+		if d := last(); d["stage"] != "end" || d["bundle"] != want || d["sha256"] != "" || (d["left"] != "") != (want != "") {
+			t.Errorf("ended by %s: %v", by, d)
+		}
+	}
+	m.bundle(t, st, "sealed")
 	if err := os.WriteFile(m.path(filepath.Join(support.DefaultState, support.BundleFile)), []byte("SEALED!!"), 0o600); err != nil { // not the one of the status
 		t.Fatal(err)
 	}
