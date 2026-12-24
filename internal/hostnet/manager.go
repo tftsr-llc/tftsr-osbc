@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -280,6 +281,47 @@ func order(links map[string]owned) []string {
 }
 
 func hasAddr(l config.Interface) bool { return len(l.Addresses) > 0 }
+
+// WouldChange says whether Apply would change the host's network. It changes nothing itself. A change that waits for its confirmation is one that Apply undoes first.
+func (m *Manager) WouldChange(links []config.Interface) (bool, error) {
+	unlock, err := m.lock()
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	if _, waiting, err := m.readMarker(); err != nil || waiting {
+		return waiting, err
+	}
+	if len(links) == 0 {
+		return false, nil
+	}
+	want, err := Keyfiles(links)
+	if err != nil {
+		return false, err
+	}
+	rec, err := m.readRecord()
+	if err != nil {
+		return false, err
+	}
+	for _, l := range links {
+		cur, err := os.ReadFile(filepath.Join(m.Dir, FileName(l.Name))) //nolint:gosec // the keyfile directory
+		if errors.Is(err, os.ErrNotExist) {
+			return true, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("hostnet: %w", err)
+		}
+		if string(cur) != want[FileName(l.Name)] {
+			return true, nil
+		}
+	}
+	for name := range rec.Links {
+		if !slices.ContainsFunc(links, func(l config.Interface) bool { return l.Name == name }) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
 
 // Apply makes the host's network the model, or leaves it as it was and says why. A change that waits for its confirmation is undone first: this
 // apply goes on from what was confirmed (it is what the revert of a commit that nobody confirmed does, and that may be a configuration with no

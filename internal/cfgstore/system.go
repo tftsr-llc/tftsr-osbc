@@ -171,6 +171,9 @@ type SystemApplier struct {
 	// SNMPPasswords reads the passwords of the agent's users, for ApplySNMP (nil: it is refused).
 	SNMPPasswords func(config.Config) map[string]string
 
+	// CallsUp counts the calls that are up or being set up, for ApplyIdle. Nil, or an error: the number is not known, and ApplyIdle waits.
+	CallsUp func(context.Context) (int, error)
+
 	journalFailed atomic.Bool
 }
 
@@ -242,10 +245,19 @@ func (l *limitedWriter) Write(p []byte) (int, error) {
 }
 
 // Apply makes c the configuration the SBC runs, or leaves it running what it ran. The host's network comes first; whatever fails after it puts it back.
-func (a *SystemApplier) Apply(c config.Config) error {
-	netPending := false
-	err := a.apply(c, &netPending)
-	if err != nil && netPending {
+func (a *SystemApplier) Apply(c config.Config) error { return a.applyRun(c, &applyRun{}) }
+
+// ApplyIdle is Apply for a change that nobody at the SBC decided to end calls for. What the files say decides: a change that touches no call that is up is applied; one
+// that does is applied only when no call is up, and is otherwise a *CallsUpError, with everything as it was. The calls are counted again just before the first
+// service is touched. New calls are not refused meanwhile, so one that is set up in that very moment is lost, as with Apply.
+func (a *SystemApplier) ApplyIdle(c config.Config) error { return a.applyRun(c, &applyRun{idle: true}) }
+
+// applyRun is one apply: whether it waits for the calls, and whether it left a change of the network to confirm.
+type applyRun struct{ idle, netPending bool }
+
+func (a *SystemApplier) applyRun(c config.Config, r *applyRun) error {
+	err := a.apply(c, r)
+	if err != nil && r.netPending {
 		ctx, cancel := context.WithTimeout(context.Background(), restartTimeout)
 		defer cancel()
 		if rerr := a.Network.Revert(ctx); rerr != nil {
@@ -357,7 +369,7 @@ func (a *SystemApplier) ConfirmNetwork(tag string) error {
 	return a.Network.Confirm(ctx, tag)
 }
 
-func (a *SystemApplier) apply(c config.Config, netPending *bool) error {
+func (a *SystemApplier) apply(c config.Config, r *applyRun) error {
 	if c.HA != nil {
 		// Until a quiesced standby is kept from taking over, a node of a pair is never quiesced (docs/MAINTENANCE.md). The lock keeps a
 		// quiesce from starting while this host becomes one.
@@ -374,7 +386,7 @@ func (a *SystemApplier) apply(c config.Config, netPending *bool) error {
 	if a.Runtime != nil {
 		rt = a.Runtime(c)
 	}
-	err := a.applyWith(c, rt, netPending)
+	err := a.applyWith(c, rt, r)
 	if err == nil && a.AfterApply != nil {
 		a.AfterApply(c, rt) // what the host keeps beside the files (where the revocation lists come from, and which contexts the profile names a list for)
 	}
@@ -389,10 +401,10 @@ const journalFile = "journal-retention-days"
 
 // applyWith makes the files live (applyFiles). The drop-in of journald is not read by a service the applier restarts, so a change of it alone restarts
 // nothing of the signalling, and journald is restarted only once everything else has succeeded.
-func (a *SystemApplier) applyWith(c config.Config, rt render.Runtime, netPending *bool) error {
+func (a *SystemApplier) applyWith(c config.Config, rt render.Runtime, r *applyRun) error {
 	var journal bool
 	a.journalFailed.Store(false)
-	err := a.applyFiles(c, rt, netPending, &journal)
+	err := a.applyFiles(c, rt, r, &journal)
 	if err == nil {
 		a.enableForBoot(c)
 		if serr := a.setUpSNMP(); serr != nil {
@@ -496,7 +508,7 @@ func (a *SystemApplier) InstallFiles(c config.Config) error {
 }
 
 // applyFiles is the rest of applyWith; journal is set when the drop-in of journald was installed, changed or removed.
-func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPending *bool, journal *bool) error {
+func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, r *applyRun, journal *bool) error {
 	files, err := a.files(c, rt)
 	if err != nil {
 		return err
@@ -504,13 +516,18 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPendin
 	// also for a configuration with no interfaces: a change of the network that waits for its confirmation is undone by it (the revert of a commit
 	// that was made on a configuration with none), and with nothing waiting the host is left alone
 	if a.Network != nil {
+		if r.idle {
+			if err := a.networkIdle(c); err != nil {
+				return err
+			}
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), restartTimeout)
 		p, err := a.Network.Apply(ctx, c.NetworkLinks(), Digest(c))
 		cancel()
 		if err != nil {
 			return err
 		}
-		*netPending = p.Tag != ""
+		r.netPending = p.Tag != ""
 	}
 	old, err := deploy.Snapshot(a.Root)
 	if err != nil {
@@ -535,26 +552,15 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPendin
 	if err != nil {
 		return err
 	}
-	// the file of the retention is not one of the services: it does not make them restart. It is in the snapshot, so a failure after this point puts it back
-	// with the others (journald is told only when everything succeeded, so it never saw the new value)
-	if i := slices.Index(changed, journalFile); i >= 0 {
-		*journal = true
-		changed = slices.Delete(slices.Clone(changed), i, i+1)
+	// the file of the retention is in the snapshot, so a failure after this point puts it back with the others (journald is told only when everything
+	// succeeded, so it never saw the new value)
+	*journal = slices.Contains(changed, journalFile)
+	sides := sidecars(c)
+	for i, setup := range []func(context.Context) error{a.LoSTSetup, a.MSRPSetup, a.I3Setup, a.SIPRECSetup} {
+		sides[i].setup = setup
 	}
-	// neither is the file of the SNMPv3 agent: no call depends on it, and its service is set up when everything else succeeded (setUpSNMP)
-	if i := slices.Index(changed, render.SNMPConfigFile); i >= 0 {
-		changed = slices.Delete(slices.Clone(changed), i, i+1)
-	}
-	// The sidecars' files are not the signalling service's or the relay's: a change of them alone drops no call.
-	sides := []*sidecar{
-		{what: "the LoST sidecar", unit: "osbc-lost-setup.service", setup: a.LoSTSetup, doc: render.LoSTConfigFile, files: lostFiles, settings: lostSettings, wanted: c.LoST != nil},
-		{what: "the MSRP relay", unit: "osbc-msrp-setup.service", setup: a.MSRPSetup, doc: render.MSRPConfigFile, files: msrpFiles, settings: func(d string) string { return d }, wanted: c.MSRP != nil},
-		{what: "the logging service", unit: "osbc-i3log-setup.service", setup: a.I3Setup, doc: render.I3ConfigFile, files: i3Files, settings: i3Settings, wanted: c.I3Logging != nil},
-		{what: "the recording service", unit: "osbc-siprec-setup.service", setup: a.SIPRECSetup, doc: render.SIPRECConfigFile, files: siprecFiles, settings: func(d string) string { return d }, wanted: c.SIPREC != nil},
-	}
-	for _, s := range sides {
-		changed = s.take(changed, old, files)
-	}
+	changed = servicesChanged(changed, sides, old, files)
+	impact := impactOfChange(changed, sides)
 	// The LoST sidecar sends to the logging service's port: the service is set up first where it is wanted (the port is held before the sidecar can send)
 	// and last where it goes (the sidecar stops sending before the port is let go).
 	lostSide, i3Side := sides[0], sides[2]
@@ -622,6 +628,16 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPendin
 		}
 		return nil
 	}
+	// idle says whether a change that waits for the calls can go on.
+	idle := func() error {
+		if !r.idle || !impact.Any() {
+			return nil
+		}
+		return a.noCalls()
+	}
+	if err := idle(); err != nil {
+		return undo(err)
+	}
 	// alone: nothing else changes with it, so there is no restart it has to come before
 	if len(changed) == 0 || len(changed) == 1 && changed[0] == "osbc.nft" {
 		if err := setUp(func(*sidecar) bool { return true }); err != nil {
@@ -687,11 +703,18 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPendin
 		}
 		return fwCmd(a.FirewallUnload)
 	}
+	if err := idle(); err != nil { // the check takes some seconds
+		return undo(err)
+	}
 	if err := loadFirewall(); err != nil {
 		return undo(fmt.Errorf("the firewall rules did not load: %w", err))
 	}
 	// Before the restart: the signalling service must not call a port nobody holds.
-	if err := setUp(func(s *sidecar) bool { return s.wanted }); err != nil {
+	err = setUp(func(s *sidecar) bool { return s.wanted })
+	if err == nil {
+		err = idle() // the last look before the restart
+	}
+	if err != nil {
 		err = sideFailed(err)
 		if e := firewallBack(); e != nil {
 			err = fmt.Errorf("%w; and the previous firewall rules did not load again: %w", err, e)
