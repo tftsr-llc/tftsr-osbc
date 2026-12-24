@@ -13,8 +13,8 @@ import (
 // when the destination trunk is known, just before the call is sent, and may be limited to some trunks. Within a stage the first rule whose pattern
 // takes the number is the only one applied. A "+" before the number is not part of it and stays where it is.
 //
-// The number of an emergency call is never edited: a rule may not be written for an emergency number, and the script leaves alone a call marked as
-// an emergency, a call for an emergency number, and a number that an edit would turn into one.
+// An emergency number is never edited: a rule may not be written for one, and the script leaves alone a call for one and a number that an edit would turn into
+// one. A call that is only marked as an emergency is routed by its number as dialled; the rules edit it as a last try, when nothing takes that number.
 
 const (
 	NumberInbound  = "inbound"

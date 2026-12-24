@@ -279,7 +279,7 @@ func TestOnlyAStrongMarkerPreempts(t *testing.T) {
 	// the three strong markers set the strong mark; the Priority header and the emergency namespace of Resource-Priority do not
 	for _, want := range []string{
 		"^urn:service:sos([.][a-z0-9_.-]+)?(;.*)?$\") {\n\t\t$var(mark) = 1;\n\t\t$var(strong) = 1;",
-		"$var(ruri) =~ \"^sips?:911([;][^@]*)?@\" || $var(ruri) =~ \"^tel:911([;]|$)\")) {\n\t\t$var(mark) = 1;\n\t\t$var(strong) = 1;",
+		"$var(ruri) =~ \"^sips?:911([;][^@]*)?@\" || $var(ruri) =~ \"^tel:911(;[^@]*)?$\")) {\n\t\t$var(mark) = 1;\n\t\t$var(strong) = 1;",
 		"(^|,)[[:space:]]*esnet[.][0-9]\") {\n\t\t\t\t$var(strong) = 1;",
 	} {
 		if !strings.Contains(em, want) {

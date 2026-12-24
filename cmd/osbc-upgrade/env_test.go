@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/binrpc"
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/deploy"
 	"github.com/tftsr-llc/tftsr-osbc/internal/freeze"
 	"github.com/tftsr-llc/tftsr-osbc/internal/maint"
@@ -172,7 +173,7 @@ func TestTheConfigurationIsRenderedWithTheNewReleaseFromItsOwnBytesAndCheckedBef
 	if err := r.env(false).Check(); err != nil {
 		t.Fatal(err)
 	}
-	render, check := r.idx("osbc-apply install-files -root "+r.root), r.idx("kamailio -M 32 -c -f "+filepath.Join(r.root, "etc/kamailio/kamailio.cfg"))
+	render, check := r.idx("osbc-apply install-files -root "+r.root), r.idx("kamailio -M 144 -c -f "+filepath.Join(r.root, "etc/kamailio/kamailio.cfg"))
 	if render < 0 || check < render || string(r.stdin) != "{}" {
 		t.Errorf("%v stdin %q", r.log, r.stdin)
 	}
@@ -191,8 +192,13 @@ func TestTheConfigurationIsRenderedWithTheNewReleaseFromItsOwnBytesAndCheckedBef
 	}
 	r = newEnvRig(t)
 	r.errs["kamailio"] = errors.New("syntax")
-	if err := r.env(false).Check(); err == nil {
-		t.Error("a configuration that kamailio refuses was taken")
+	if err := r.env(false).Check(); err == nil || errors.Is(err, config.ErrTooLarge) {
+		t.Errorf("a configuration that kamailio refuses: %v", err)
+	}
+	r = newEnvRig(t)
+	r.errs["kamailio -M 144"] = errors.New("exit status 1")
+	if err := r.env(false).Check(); !errors.Is(err, config.ErrTooLarge) || r.idx("systemctl restart") >= 0 {
+		t.Errorf("a configuration that is only too large: %v %v", err, r.log)
 	}
 	r = newEnvRig(t)
 	_ = os.Remove(filepath.Join(r.cfg, "state.json"))

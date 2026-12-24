@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Building the page: text goes in as text nodes, attributes are a short list of known names, nothing is parsed as markup.
 
-import { frameSrcOk } from './lib.js';
+import { configWarnings, frameSrcOk } from './lib.js';
 
 // h builds an element. Attributes are a short list of known names; text is a text node; nothing is parsed as markup.
 export function h(tag, attrs, ...kids) {
@@ -81,4 +81,12 @@ export function frame(src, title) {
   el.className = 'grafana-frame';
   el.setAttribute('src', src);
   return el;
+}
+
+// warningNotices is one box for each warning of a configuration: what is wrong, and what to do. A note is drawn quietly. They cannot be closed: they go when the
+// configuration is put right.
+export function warningNotices(warnings) {
+  return configWarnings(warnings).map(w => h('div', { class: `notice confwarn${w.kind === 'warning' ? ' warn' : ''}` },
+    h('p', null, w.kind === 'warning' ? h('span', { class: 'glyph', 'aria-hidden': 'true' }, '▲') : null, h('strong', null, `${w.title}: `), w.text),
+    w.todo ? h('p', null, h('strong', null, 'What to do: '), w.todo) : null));
 }

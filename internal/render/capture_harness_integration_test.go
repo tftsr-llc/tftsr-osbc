@@ -16,23 +16,20 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 )
 
-// The SBC of every integration test sends a copy of its signalling to the lab capture receiver (docs/CAPTURE.md, "The integration suite"):
+// The SBC of every integration test can send a copy of its signalling to a capture receiver (docs/CAPTURE.md, "The lab feed"). It is off unless the person who runs
+// the suite names the receiver, OSBC_IT_CAPTURE=host:port: no address is written here, so no run sends anything to a host by itself.
 //
-//   - the feed is HEP 3 over TCP to labCaptureDefault, headers only, SIP and RTCP, capped at labCapturePPS messages a second, with an agent id that names the
+//   - the feed is HEP 3 over TCP, headers only, SIP and RTCP, capped at labCapturePPS messages a second, with an agent id that names the
 //     run of the suite (itCaptureID), so that its traces can be found;
 //   - before a run the address is tried with a TCP connect of three seconds, made from a container of the image (the path the SBC's own copies take, not the
-//     host's, which may differ from it); when it does not answer (anyone running the suite away from the lab) the feed is left
-//     out, with one line in the log, and no test fails for it: synthetic traffic never goes to an address that is not the lab receiver;
-//   - OSBC_IT_CAPTURE=off leaves it out, and OSBC_IT_CAPTURE=host:port sends it there instead (after the same probe);
+//     host's, which may differ from it); when it does not answer the feed is left
+//     out, with one line in the log, and no test fails for it;
 //   - the tests of load and floods leave it out (sbc.noLabCapture), and the tests of the feed itself ask for it explicitly or not at all (they set their own
 //     feeds, and the lab feed is added beside them);
 //   - nothing in the suite removes the feed from a receiver: only containers are throw-away.
 const (
-	// labCaptureDefault is the address of the lab's capture receiver (Homer). 172.0.0.0/16 is the lab's own network, and also publicly routable address space: this
-	// address is used by the lab and by nothing else, which is why a run away from the lab must not send to it (the probe below, and OSBC_IT_CAPTURE=off).
-	labCaptureDefault = "172.0.0.93:9060"
-	labCapturePPS     = 20
-	labCaptureName    = "lab"
+	labCapturePPS  = 20
+	labCaptureName = "lab"
 )
 
 // itCaptureID is the agent id of the run: the seconds since 2020, so that it grows from run to run and fits the 31 bits an id may have.
@@ -46,14 +43,10 @@ var (
 
 // labCaptureTarget is where the lab feed goes, or "" for nowhere.
 func labCaptureTarget() string {
-	switch v := os.Getenv("OSBC_IT_CAPTURE"); v {
-	case "":
-		return labCaptureDefault
-	case "off":
-		return ""
-	default:
+	if v := os.Getenv("OSBC_IT_CAPTURE"); v != "off" {
 		return v
 	}
+	return ""
 }
 
 // labCaptureReachable tries the address once per run: a TCP connect within three seconds, made from a container of the SBC image on the default network, which is
@@ -76,7 +69,7 @@ func addLabCapture(t *testing.T, c *config.Config, reachable func(string) bool) 
 	t.Helper()
 	addr := labCaptureTarget()
 	if addr == "" || !reachable(addr) {
-		logLabOnce(t, "capture: the lab receiver is not used (off, or "+addr+" does not answer): no copy of this run is sent")
+		logLabOnce(t, "capture: no receiver is used (none in OSBC_IT_CAPTURE, or it does not answer): no copy of this run is sent")
 		return
 	}
 	trial := *c
@@ -94,14 +87,28 @@ func addLabCapture(t *testing.T, c *config.Config, reachable func(string) bool) 
 	*c = trial
 }
 
+// testReceiver is a documentation address: nothing is sent to it, the tests that name it only look at the configuration.
+const testReceiver = "198.51.100.9:9060"
+
 var labLogOnce sync.Once
 
 func logLabOnce(t *testing.T, msg string) {
 	labLogOnce.Do(func() { t.Log(msg) })
 }
 
+func TestTheHarnessSendsNothingUnlessTheReceiverIsNamed(t *testing.T) {
+	for _, v := range []string{"", "off"} {
+		t.Setenv("OSBC_IT_CAPTURE", v)
+		c := base()
+		addLabCapture(t, &c, func(a string) bool { t.Errorf("OSBC_IT_CAPTURE=%q: %q is tried", v, a); return true })
+		if c.Capture != nil {
+			t.Errorf("OSBC_IT_CAPTURE=%q: a feed to %+v", v, c.Capture)
+		}
+	}
+}
+
 func TestTheHarnessAddsTheLabFeedOnlyWhenTheProbeSucceeds(t *testing.T) {
-	t.Setenv("OSBC_IT_CAPTURE", "")
+	t.Setenv("OSBC_IT_CAPTURE", testReceiver)
 	yes, no := func(string) bool { return true }, func(string) bool { return false }
 	c := base()
 	addLabCapture(t, &c, no)
@@ -113,7 +120,7 @@ func TestTheHarnessAddsTheLabFeedOnlyWhenTheProbeSucceeds(t *testing.T) {
 		t.Fatalf("no lab feed with an answer: %+v", c.Capture)
 	}
 	f := c.Capture.Feeds[0]
-	if f.Address != labCaptureDefault || f.EffectiveTransport() != config.CaptureTCP || f.IncludeBodies || !f.SIP || !f.RTCP || f.CaptureID != itCaptureID || f.MaxPPS != labCapturePPS || !f.InsecurePlaintext {
+	if f.Address != testReceiver || f.EffectiveTransport() != config.CaptureTCP || f.IncludeBodies || !f.SIP || !f.RTCP || f.CaptureID != itCaptureID || f.MaxPPS != labCapturePPS || !f.InsecurePlaintext {
 		t.Errorf("%+v", f)
 	}
 	if err := c.Validate(); err != nil {
@@ -130,12 +137,7 @@ func TestTheHarnessAddsTheLabFeedOnlyWhenTheProbeSucceeds(t *testing.T) {
 
 func TestTheHarnessLabFeedFollowsTheEnvironment(t *testing.T) {
 	yes := func(string) bool { return true }
-	t.Setenv("OSBC_IT_CAPTURE", "off")
 	c := base()
-	addLabCapture(t, &c, yes)
-	if c.Capture != nil {
-		t.Error("a feed with OSBC_IT_CAPTURE=off")
-	}
 	t.Setenv("OSBC_IT_CAPTURE", "198.51.100.9:9999")
 	addLabCapture(t, &c, yes)
 	if c.Capture == nil || c.Capture.Feeds[0].Address != "198.51.100.9:9999" {
@@ -145,15 +147,12 @@ func TestTheHarnessLabFeedFollowsTheEnvironment(t *testing.T) {
 
 // A configuration that cannot take the feed is left as it was, and the test goes on.
 func TestTheHarnessLeavesOutALabFeedAConfigurationCannotTake(t *testing.T) {
-	t.Setenv("OSBC_IT_CAPTURE", "")
+	t.Setenv("OSBC_IT_CAPTURE", testReceiver)
 	c := base()
 	c.Listen.TCPPort = 0 // a tcp feed is sent from a TCP listener
 	addLabCapture(t, &c, func(string) bool { return true })
 	if c.Capture != nil {
 		t.Errorf("%+v", c.Capture)
-	}
-	if strings.Contains(labCaptureDefault, "localhost") {
-		t.Error("the default is a name")
 	}
 }
 
@@ -162,7 +161,7 @@ func TestTheHarnessLeavesOutALabFeedAConfigurationCannotTake(t *testing.T) {
 func TestTheLabFeedCarriesTheCopiesOfARun(t *testing.T) {
 	addr := labCaptureTarget()
 	if addr == "" || !labCaptureReachable(addr) {
-		t.Skip("the lab capture receiver does not answer (or OSBC_IT_CAPTURE=off): no copy is sent")
+		t.Skip("no capture receiver is named (OSBC_IT_CAPTURE=host:port), or it does not answer: no copy is sent")
 	}
 	s := startSBC(t, nil)
 	if got := s.probe("normal-call"); !strings.HasPrefix(got, "OK") {

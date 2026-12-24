@@ -59,6 +59,12 @@ Size for this if a lost kernel module must not reduce capacity. Plain audio:
 The most in use during any run was 2.9 GB. SIP shared memory peaked at 154 MB of
 the 256 MB shipped.
 
+The signalling service with the largest usual configuration (1,000 trunks, the longest
+lists of rules, every feature, 8 listen addresses) had 0.9 GB resident without load, with
+its shared memory. The sizes above have room for it. Its processes reserve much more than
+they use (192 MB each), so `vm.overcommit_memory` must not be 2
+([CONFIG.md](CONFIG.md#how-large-a-configuration-may-be)).
+
 ## Media ports
 
 **Calculated:** UDP 16384-65535 allows 12,288 concurrent calls per

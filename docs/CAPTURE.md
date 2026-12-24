@@ -108,14 +108,13 @@ Unit and render tests run with `go test ./...`. The integration tests (`go test 
 receiver written for the test (`test/heprecv`): they decode the chunks (capture id, protocol, timestamps, payload type, payload, correlation id), and prove that a PIDF-LO
 and an SDP do not reach a feed by default and do with `include_bodies`; and that a dead feed does not slow a call. `TestRTCPOfACallReachesTheFeed` sends RTP and RTCP sender reports through the media relay of a call and checks that the receiver gets RTCP chunks (HEP payload type 5, RTCP JSON as RTPEngine emits it) whose correlation id is the call's Call-ID.
 
-### The lab feed (on by default in the integration suite)
+### The lab feed (off unless you name a receiver)
 
-**Every SBC container the integration suite starts is also given a second capture feed to the lab receiver (`172.0.0.93:9060` (the lab's address: 172.0.0.0/16 is the lab's own network but publicly routable address space, which is why the probe must succeed before anything is sent), TCP, HEP v3, `include_bodies` false, SIP
-and RTCP, a rate cap of 20 a second).** The runs therefore send synthetic traffic to the lab receiver unless you turn it off with `OSBC_IT_CAPTURE=off`. The agent id of a run is a number that grows
+**With `OSBC_IT_CAPTURE=host:port` every SBC container the integration suite starts also sends a copy of its signalling to that receiver** (TCP, HEP v3, `include_bodies` false, SIP
+and RTCP, a rate cap of 20 a second). Without it nothing leaves the test containers, and the suite holds no address of its own: name a receiver only when you want the synthetic traffic there. The agent id of a run is a number that grows
 from run to run (the seconds since 2020), so its traces can be found. Before a run the harness tries a TCP connect (3 s) from a container of the SBC image, which is the path the SBC's own copies take (the host's may differ): if it fails, the feed is left out, with one log line,
 and the test does not fail.
 
-- `OSBC_IT_CAPTURE=off` leaves it out. `OSBC_IT_CAPTURE=host:port` sends it there instead (after the same probe).
 - The lab receiver offers no TLS and `include_bodies` needs TLS, so the lab feed is **headers only**, over plain TCP (`insecure_plaintext`).
 - The load and flood tests do not have it.
 - The feed and the receiver's data are **deliberately left in place** after a run: no test or helper removes or reverts them.

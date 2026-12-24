@@ -159,6 +159,26 @@ func TestATraceShowsTheWholeCallAndNothingElse(t *testing.T) {
 	}
 }
 
+// A trace for 911 finds a call whose number has parameters, which hold a digit of their own; a trace for the digits of both does not.
+func TestATraceForANumberDoesNotReadItsParameters(t *testing.T) {
+	s := startSBCConfig(t, fromOwn(), nil)
+	c := traceService(t, s)
+	for value, want := range map[string]int{"911": 1, "9111": 0} {
+		if err := c.Clear(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Start(t.Context(), trace.Filter{Kind: trace.KindNumber, Value: value, Minutes: 5}); err != nil {
+			t.Fatal(err)
+		}
+		if got := s.probe("sos-from:911;phone-context=+1"); got != "seen=one,two,own final=500" {
+			t.Fatalf("the call: %s", got)
+		}
+		if _, calls := caught(t, c, 8*want); len(calls) != want {
+			t.Errorf("a trace for %s caught %d calls, want %d", value, len(calls), want)
+		}
+	}
+}
+
 // An emergency call beside i3 logging: the location of the caller is in the messages, and not in the trace.
 func TestATraceOfAnEmergencyCallHasNoLocation(t *testing.T) {
 	s := startI3(t)

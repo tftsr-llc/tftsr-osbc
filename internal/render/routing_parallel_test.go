@@ -77,10 +77,11 @@ func TestTheForkIsSetUpBeforeTheCallIsRelayed(t *testing.T) {
 func TestAParallelRuleLeavesAMarkedCallToTheRouteTable(t *testing.T) {
 	c := forked()
 	c.Emergency = &config.Emergency{Numbers: []string{"911"}, MaxInvitePerSec: 100, MaxPerSourcePerSec: 10, TrustedFrom: "trunks_and_allowed"}
-	body := routeBody(t, mustRender(t, c), "DISPATCH")
-	inOrder(t, body, "# routing rule n11\n\tif ($var(found) == 0 && $var(sos) == 0 && !isflagset(4) &&")
+	inOrder(t, routeBody(t, mustRender(t, c), "DISPATCH"), "$var(mayfork) = 1;\n\tif (isflagset(4)) {\n\t\t$var(mayfork) = 0;\n\t}\n\troute(RULES);")
+	body := routeBody(t, mustRender(t, c), "RULES")
+	inOrder(t, body, "# routing rule n11\n\tif ($var(found) == 0 && $var(sos) == 0 && $var(mayfork) == 1 &&")
 	// a serial rule is as it was
-	if strings.Contains(body, "# routing rule from-carrier\n\tif ($var(found) == 0 && $var(sos) == 0 && !isflagset(4)") {
+	if strings.Contains(body, "# routing rule from-carrier\n\tif ($var(found) == 0 && $var(sos) == 0 && $var(mayfork)") {
 		t.Error("a serial rule is given the test of a parallel one")
 	}
 	// without the emergency class there is no such flag

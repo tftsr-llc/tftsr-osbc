@@ -154,6 +154,10 @@ route[TRACE_MATCH] {
 
 # route[TRACE_DIGITS]: $var(trm) = 1 when the digits of $var(trd) end with those of $var(trv).
 route[TRACE_DIGITS] {
+	# the parameters of a user part (911;phone-context=+1) are not digits of the number
+	if ($var(trd) =~ ";") {
+		$var(trd) = $(var(trd){s.select,0,;});
+	}
 	$var(trd) = $(var(trd){s.numeric});
 	$var(tro) = $(var(trd){s.len}) - $(var(trv){s.len});
 	if ($var(tro) >= 0 && $(var(trd){s.substr,$var(tro),0}) == $var(trv)) {

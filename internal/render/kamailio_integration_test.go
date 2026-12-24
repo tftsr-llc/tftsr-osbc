@@ -81,7 +81,7 @@ func runKamailioCheck(t *testing.T, f Files) (string, error) {
 		}
 	}
 	return run(60*time.Second, "", nil, "docker", "run", "--rm", "--network=none", "--cap-drop=ALL", "--read-only",
-		"-v", dir+":/etc/kamailio:ro", image, "kamailio", "-M", strconv.Itoa(config.PrivateMemoryMB), "-c", "-f", "/etc/kamailio/kamailio.cfg")
+		"-v", dir+":/etc/kamailio:ro", image, "kamailio", "-M", strconv.Itoa(config.CheckMemoryMB), "-c", "-f", "/etc/kamailio/kamailio.cfg")
 }
 
 func TestRenderedConfigPassesKamailioCheck(t *testing.T) {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The configuration pages: edit the candidate with a form made from the schema the service gives, review the diff, commit (with a confirmation window), the
 // history with roll back, export and import. The service checks every candidate; the page only helps to write one.
-import { h, table, download } from './dom.js';
+import { h, warningNotices, table, download } from './dom.js';
 import { mibButtons } from './mibs.js';
 import { PREFILL_EXAMPLES } from './preview.js';
 import { addsAPair, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, errorText, formatTime, startValue, newItem, placeholderOf, isOpen, toggleOpen, plain, bytesToBase64, schemaKey, fileField, uploadTarget, uploadedText, certStatus, hiddenField, fieldVisible, listedPath, pruneFence, hostIdentity, parentChoices, nicChoices, referenceField, referenceNames, referenceOptions, bmcNetworkRead, freezeNote, LIFT_PHRASE } from './lib.js';
@@ -409,7 +409,7 @@ async function editTab(ctx, box, banner) {
           page.revision = r.body.revision;
           page.present = true;
           page.dirty = false;
-          msg.append(notice('good', `Saved as the candidate (revision ${r.body.revision}). It is not running until you commit it.`));
+          msg.append(notice('good', `Saved as the candidate (revision ${r.body.revision}). It is not running until you commit it.`), ...warningNotices(r.body.warnings));
         } else msg.append(notice('error', errorText(r.status, r.body)));
       },
     },
@@ -477,7 +477,7 @@ async function reviewTab(ctx, box, banner) {
   if (my !== ctx.state.epoch) return;
   box.append(banner);
   if (!present) { box.append(h('p', null, 'There is no candidate: nothing to commit.')); return; }
-  box.append(h('p', null, d.body.changed ? 'The candidate differs from the running configuration:' : 'The candidate is the same as the running configuration.'), diffBlock(d.body.diff));
+  box.append(h('p', null, d.body.changed ? 'The candidate differs from the running configuration:' : 'The candidate is the same as the running configuration.'), diffBlock(d.body.diff), ...warningNotices(d.body.warnings));
   if (addsAPair(d.body.diff)) box.append(notice('notice warn', 'This puts the node into a pair. The users, passwords and API tokens of a pair are one set, the active node\'s: if this node becomes the standby, its own are replaced when the two nodes connect, and users that only it has are set aside. Make sure that you can sign in with an administrator of the node that will be active.'));
   if (page.dirty) box.append(notice('notice warn', 'The form holds changes that are not saved. This is the saved candidate: save first if you want those changes in it.'));
   if (!d.body.changed || !can(ctx.state, 'config.commit')) return;
@@ -573,7 +573,7 @@ async function transferTab(ctx, box, banner) {
         notice(dry ? 'notice' : 'good', dry ? 'Nothing was changed. This is what loading it would do:' : 'Loaded into the candidate. Review it, then commit.'),
         h('dl', { class: 'kv' }, h('dt', null, 'Applied'), h('dd', null, listOf(r.body.applied).join(', ') || 'none'), h('dt', null, 'Skipped'), h('dd', null, listOf(r.body.skipped).join(', ') || 'none'),
           h('dt', null, 'Emptied'), h('dd', null, listOf(r.body.cleared).join(', ') || 'none')),
-        diffBlock(r.body.diff));
+        diffBlock(r.body.diff), ...warningNotices(r.body.warnings));
     };
     box.append(h('h2', null, 'Import'), h('p', null, 'An exported document goes into the candidate, never straight into the running configuration.'), file, ta,
       h('div', { class: 'field check' }, host, label('Include what belongs to this host (addresses, interfaces, the node of a pair)', 'hb')),
