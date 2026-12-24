@@ -1879,3 +1879,64 @@ test('a private key does not leave the browser', () => {
   assert.match(sshKeyProblem('ssh-ed25519 AAAA\nssh-ed25519 BBBB'), /one line/);
   assert.equal(sshKeyProblem('ssh-ed25519 AAAA me@laptop\n'), '');
 });
+
+// A page small enough for the dialog of the SSH keys: what is taken out of it, or is switched off, has no focus any more, and a key goes to what has it and to all around it.
+function smallPage() {
+  class Node {
+    constructor(tag) { Object.assign(this, { tag, kids: [], attrs: {}, listeners: {}, parentNode: null, value: '', off: false }); }
+    get isConnected() { return this === body || Boolean(this.parentNode?.isConnected); }
+    get textContent() { return this.kids.map(k => (k instanceof Node ? k.textContent : k)).join(''); }
+    get disabled() { return this.off; }
+    set disabled(v) { this.off = v; settle(); }
+    setAttribute(k, v) { this.attrs[k] = v; }
+    addEventListener(ev, fn) { this.listeners[ev] = fn; }
+    append(...kids) { for (const k of kids) { if (k instanceof Node) k.parentNode = this; this.kids.push(k); } }
+    replaceChildren(...kids) { for (const k of this.kids) if (k instanceof Node) k.parentNode = null; this.kids = []; this.append(...kids); settle(); }
+    remove() { if (this.parentNode) { this.parentNode.kids = this.parentNode.kids.filter(k => k !== this); this.parentNode = null; } settle(); }
+    contains(n) { for (let x = n; x; x = x.parentNode) if (x === this) return true; return false; }
+    focus() { if (this.isConnected && !this.off && (/^(button|input|textarea|select)$/.test(this.tag) || 'tabindex' in this.attrs)) document.activeElement = this; }
+    all() { return [this, ...this.kids.flatMap(k => (k instanceof Node ? k.all() : []))]; }
+    button(text) { return this.all().find(n => n.tag === 'button' && n.textContent === text); }
+  }
+  const body = new Node('body');
+  const document = { body, activeElement: body, createElement: tag => new Node(tag), createTextNode: text => { const n = new Node('#text'); n.kids = [text]; return n; } };
+  const settle = () => { if (!document.activeElement.isConnected || document.activeElement.off) document.activeElement = body; };
+  const press = key => { for (let n = document.activeElement, on = true; n && on; n = n.parentNode) n.listeners.keydown?.({ key, stopPropagation: () => { on = false; }, preventDefault() {} }); };
+  return { Node, document, press };
+}
+
+test('the dialog of the SSH keys keeps the focus when what had it goes, so that Esc still closes it', async () => {
+  const page = smallPage();
+  const before = { Node: globalThis.Node, document: globalThis.document };
+  Object.assign(globalThis, { Node: page.Node, document: page.document });
+  try {
+    const { openKeys } = await import('./assets/ui/keys.js');
+    const settled = () => new Promise(resolve => { setImmediate(resolve); });
+    const act = async (dialog, text) => { const b = dialog.button(text); b.focus(); assert.equal(page.document.activeElement, b); await b.listeners.click(); await settled(); };
+    const cases = {
+      'a key that was removed': [204, async d => { await act(d, 'Remove…'); await act(d, 'Remove the key'); }],
+      'a removal that was refused': [403, async d => { await act(d, 'Remove…'); await act(d, 'Remove the key'); }],
+      'a removal that was given up': [204, async d => { await act(d, 'Remove…'); await act(d, 'Cancel'); }],
+      'a key that was added': [201, async d => {
+        d.all().find(n => n.tag === 'textarea').value = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFl7a3mV0XWqkqkZQm0Q4y7tqTn0i6dJt5m2cJc7r2aX laptop';
+        d.button('Add the key').focus();
+        await d.all().find(n => n.tag === 'form').listeners.submit({ preventDefault() {} });
+        await settled();
+      }],
+    };
+    for (const [name, [status, run]] of Object.entries(cases)) {
+      const main = page.document.createElement('main');
+      page.document.body.replaceChildren(main);
+      const api = async method => (method === 'GET' ? { status: 200, body: { max: 5, keys: [{ name: 'laptop', fingerprint: 'SHA256:x', added: '', added_by: 'vera' }] } } : { status, body: {} });
+      openKeys({ state: { epoch: 1, me: { name: 'admin' } }, api, redraw() {} }, main, 'vera', null);
+      await settled();
+      const dialog = main.all().find(n => n.attrs.role === 'dialog');
+      await run(dialog);
+      assert.ok(dialog.contains(page.document.activeElement), `${name}: the focus left the dialog`);
+      page.press('Escape');
+      assert.equal(dialog.isConnected, false, `${name}: Esc does not close the dialog`);
+    }
+  } finally {
+    Object.assign(globalThis, before);
+  }
+});
