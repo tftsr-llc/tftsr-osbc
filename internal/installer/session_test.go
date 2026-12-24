@@ -93,3 +93,17 @@ func TestTheReleaseIsKeptForTheWayBack(t *testing.T) {
 		t.Error("an installation without the kept release was called finished")
 	}
 }
+
+// The input can end, or never end, when the disk is written already: nobody is told then that nothing was changed.
+func TestAnInputThatEndsBehindTheInstallationDoesNotSayThatNothingWasChanged(t *testing.T) {
+	const said = "nothing was changed"
+	s, out := newSession(t, append([]string{""}, single()...)...)
+	if err := s.Go(context.Background()); err == nil || strings.Contains(err.Error()+out.String(), said) || !strings.Contains(out.String(), "Remove the medium") {
+		t.Errorf("behind the installation: %v\n%s", err, out)
+	}
+	s, out = newSession(t, append([]string{""}, single()...)...)
+	s.rig.fail = "mkfs.xfs"
+	if err := s.Go(context.Background()); err == nil || strings.Contains(err.Error()+out.String(), said) || !strings.Contains(out.String(), "Type again") {
+		t.Errorf("behind a failure: %v\n%s", err, out)
+	}
+}

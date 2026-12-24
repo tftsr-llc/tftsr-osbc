@@ -250,6 +250,19 @@ func TestALineThatIsNoCommandIsRefusedAndRecorded(t *testing.T) {
 	}
 }
 
+// The login program has said it already: the person reads it once.
+func TestALineThatTheLoginRefusedIsNotRefusedAloudAgain(t *testing.T) {
+	m := newMachine(t)
+	for _, q := range []console.Request{{Refused: true}, {Refused: true, Words: []string{"show", "logs"}}} {
+		if out, code := m.ask(t, q); out != "" || code != exitUsage {
+			t.Errorf("%d %q", code, out)
+		}
+	}
+	if len(m.events) != 2 || m.events[1].Target != "show logs" {
+		t.Errorf("%+v", m.events)
+	}
+}
+
 func TestAPasswordInTheWrongPlaceIsNotRecorded(t *testing.T) {
 	m := newMachine(t)
 	m.ask(t, console.Request{Words: []string{"console", "password", "Sommer2026geheim"}})

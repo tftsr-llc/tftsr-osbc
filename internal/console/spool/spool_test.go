@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -46,6 +47,61 @@ func TestRecordsReachTheAuditLogOnceAndInOrder(t *testing.T) {
 	}
 	if n, _, err := Collect(filepath.Join(dir, "none"), 0, nil); n != 0 || err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The helper runs with a umask that leaves its files to root alone. The management service, which takes the records, is only in the group of the folder.
+func TestARecordCanBeReadByTheGroupWhateverTheUmaskIs(t *testing.T) {
+	defer syscall.Umask(syscall.Umask(0o077))
+	dir := t.TempDir()
+	if err := Write(dir, time.Unix(1700000000, 0), event("console.login")); err != nil {
+		t.Fatal(err)
+	}
+	f, err := filepath.Glob(filepath.Join(dir, "*.json"))
+	if err != nil || len(f) != 1 {
+		t.Fatal(f, err)
+	}
+	if fi, err := os.Stat(f[0]); err != nil || fi.Mode().Perm() != 0o640 {
+		t.Fatal(fi.Mode(), err)
+	}
+}
+
+// A record that cannot be read is not a forged one: it stays, it is said, and it does not hold up the others.
+func TestARecordThatCannotBeReadIsNotThrownAway(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads every file")
+	}
+	dir := t.TempDir()
+	for i := range 3 {
+		if err := Write(dir, time.Unix(1700000000, int64(i)), event("console.login")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f, _ := filepath.Glob(filepath.Join(dir, "*.json"))
+	if err := os.Chmod(f[1], 0); err != nil {
+		t.Fatal(err)
+	}
+	ok := func(audit.Event) error { return nil }
+	n, bad, err := Collect(dir, os.Getuid(), ok)
+	if n != 2 || bad != 0 || !errors.Is(err, os.ErrPermission) {
+		t.Fatal(n, bad, err)
+	}
+	if err := os.Chmod(f[1], 0o640); err != nil { //nolint:gosec // the mode of a record
+		t.Fatal(err)
+	}
+	if n, bad, err := Collect(dir, os.Getuid(), ok); n != 1 || bad != 0 || err != nil {
+		t.Fatal(n, bad, err)
+	}
+	// of another user it is no record, readable or not
+	if err := Write(dir, time.Unix(1700000001, 0), event("console.login")); err != nil {
+		t.Fatal(err)
+	}
+	f, _ = filepath.Glob(filepath.Join(dir, "*.json"))
+	if err := os.Chmod(f[0], 0); err != nil {
+		t.Fatal(err)
+	}
+	if n, bad, err := Collect(dir, os.Getuid()+1, ok); n != 0 || bad != 1 || err != nil {
+		t.Fatal(n, bad, err)
 	}
 }
 

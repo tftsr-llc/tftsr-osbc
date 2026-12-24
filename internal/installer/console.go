@@ -61,7 +61,7 @@ func (c *Console) line() (string, error) {
 		return "\x00", nil // too long: no check takes it
 	}
 	if err != nil {
-		return "", errors.New("the input ended before the questions did: nothing was changed")
+		return "", errors.New("the input ended before the questions did") // and no word about what was changed: some questions come when the disk is written
 	}
 	return strings.TrimLeft(strings.TrimRight(string(b), "\r\n"), "\x00"), nil // some terminals send CR NUL for Enter, and the NUL is there with the next line
 }
@@ -71,11 +71,11 @@ func (c *Console) line() (string, error) {
 // What came before the question is no answer to it: the rest of a text that was pasted, or the second byte of an Enter (some terminals send CR LF). When that byte comes later than
 // this looks it is an empty line right behind the question, and the question is asked again: an empty answer has a meaning at some of them.
 func (c *Console) answer(question string, hidden bool) (string, error) {
-	for {
+	for told := false; ; {
 		if c.Quiet != nil {
 			some, endless := c.Quiet.Settle(cli.AnswerCalm, c.calm, cli.LongPaste)
 			if endless {
-				return "", errors.New("the input does not end: nothing was changed")
+				return "", errors.New("the input does not end")
 			}
 			if some {
 				c.Say("  (what was typed or pasted before this question does not count)")
@@ -84,6 +84,10 @@ func (c *Console) answer(question string, hidden bool) (string, error) {
 		s, early, err := c.one(question, hidden)
 		if err != nil || s != "" || !early {
 			return s, err
+		}
+		if !told {
+			c.Say("  (an empty line came at once: press Enter again to leave it empty)")
+			told = true
 		}
 	}
 }

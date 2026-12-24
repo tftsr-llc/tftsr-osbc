@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/testimage"
 )
 
 func TestARenderedTLSConfigurationPassesKamailioCheck(t *testing.T) {
@@ -37,7 +39,7 @@ func TestKamailioCheckRejectsAMissingTLSModule(t *testing.T) {
 
 // The directory the key files go in exists in the image, readable only by root and the service's group.
 func TestTheImageHasAPrivateTLSDirectory(t *testing.T) {
-	out, err := run(60*time.Second, "", nil, "docker", "run", "--rm", "--platform", "linux/amd64", "--entrypoint", "stat", image, "-c", "%a %U %G", "/etc/osbc/tls")
+	out, err := run(60*time.Second, "", nil, "docker", "run", "--rm", "--platform", "linux/amd64", "--entrypoint", "stat", testimage.SBC(), "-c", "%a %U %G", "/etc/osbc/tls")
 	if err != nil || strings.TrimSpace(out) != "750 root kamailio" {
 		t.Fatalf("/etc/osbc/tls: want 750 root kamailio, got %q (%v)", out, err)
 	}

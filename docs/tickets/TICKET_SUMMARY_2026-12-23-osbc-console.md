@@ -120,6 +120,10 @@ Commands of branches that merge later have their place in the table: `ha takeove
 
 - **What comes behind an answer** (`y`, the sentence of `ha takeover`, a password, a pasted text) is thrown away and the command refused, also when the machine was paused meanwhile, and when the terminal cannot be watched. The look takes 0.3 seconds behind `y` and 1 second behind the others. The first line at the prompt after such a command is not run by an Enter that comes with it. The same in `osbc-cli`. Tests run both programs on a real terminal (a pty), with pauses by SIGSTOP.
 - **The questions of `setup` and of the installer**: the second byte of a CR LF or CR NUL does not answer the next question, also when it comes late: an empty line in the first second behind a question asks it again. What was typed or pasted before a question is thrown away, and the screen says so. Tests answer every question on a real terminal and compare the result.
+  An empty line that came at once is asked again with the reason, once per question. The messages for an input that ends no longer say "nothing was changed", which is wrong behind an installation.
+- **The records of the console reach the audit log**: the helper wrote them so that only root could read them, and the management service took them for forged ones and removed them. They were in the journal only. Found on a virtual machine; the file mode no longer depends on the umask, and a record of root that cannot be read stays and is reported.
+- **A refused line is refused once** on the screen, not twice.
+- **Integration tests** take the image from `OSBC_SBC_IMAGE` at run time. When it is set, a missing image is a failure and not a skip. `make integration` has every package with such tests, and a test keeps it so.
 - **`service restart`** asks afterwards whether the service runs. It says when the service is not in use on this SBC, or did not start; both count as a failure.
 - **SNMP** (merged from main): the console restarts and shows the service `snmp`, and a backup has the password files of `/etc/osbc-snmp-keys`. The user `osbc-console` has the number 264, because 263 is the one of `osbc-snmp`. Nothing changes the number on a machine built from this branch before the merge: there is none, and nothing was released.
 - **Merge notes**:
@@ -140,6 +144,13 @@ Done here: unit tests of every part, among them attempts to break out (metachara
 8. Network tools while calls run: load, ping, scan and capture at their limits, no lost packet of a call.
 9. SSH keys of users: each role, deleted user, removed key, lowered role during a session; the pair, with a standby of the older release; the dialog in a browser (keyboard and screen reader too).
 10. Backup on a USB stick, reinstallation, restore.
+
+Done on 2026-12-23 on a virtual machine made from the image (emulated x86, SELinux enforcing, real sshd), and not needed again:
+
+- SSH: key of `osbcadmin` only; root, `osbc`, an unknown key and a password are refused. A command, `-t`, `sftp`, `scp` both ways, `-s sftp`, a second session in one connection: refused. `-L`, `-R`, `-D`, `-W`, `-J`, `-w`: nothing passes. Variables that the client sends change nothing.
+- The screen (serial line): login with the password, a wrong one, root and `osbc` refused. `setup` with a terminal that sends CR LF: every answer is where it belongs, and the SBC starts with it.
+- Pasted texts with a command behind them, `y` with a command behind it, over a fast and a slow line (2500 bytes a second, 350 ms), and with the machine paused for 6 seconds: nothing of it ran.
+- No denial of SELinux in the journal. The records of the console are in the audit log.
 
 From the first review (console, closing of the system):
 

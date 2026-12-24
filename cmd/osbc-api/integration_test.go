@@ -5,7 +5,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"crypto/ed25519"
 	"encoding/hex"
@@ -18,10 +17,8 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/license"
+	"github.com/tftsr-llc/tftsr-osbc/internal/testimage"
 )
-
-// sbcImage is the image under test: OSBC_SBC_IMAGE names another one than `make sbc-image` builds.
-var sbcImage = cmp.Or(os.Getenv("OSBC_SBC_IMAGE"), "osbc-sbc:dev")
 
 // TestTheManagementServiceRunsUnderSystemdFromTheImage starts the image with systemd as PID 1 and checks what the shipped units, tmpfiles
 // file and binaries do: the service runs as the unprivileged user osbc with no capabilities, answers over TLS, keeps its state private and
@@ -33,8 +30,8 @@ func TestTheManagementServiceRunsUnderSystemdFromTheImage(t *testing.T) {
 	defer cancel()
 	name := fmt.Sprintf("osbc-api-systemd-%d", time.Now().UnixNano())
 	if out, err := exec.CommandContext(ctx, "docker", "run", "-d", "--rm", "--name", name, "--privileged", "--cgroupns=host", //nolint:gosec // constants
-		"-v", "/sys/fs/cgroup:/sys/fs/cgroup:rw", "-v", "/dev/null:/etc/systemd/system/systemd-sysctl.service", sbcImage, "/sbin/init").CombinedOutput(); err != nil {
-		t.Skipf("this Docker cannot run systemd in a container: %v\n%s", err, out)
+		"-v", "/sys/fs/cgroup:/sys/fs/cgroup:rw", "-v", "/dev/null:/etc/systemd/system/systemd-sysctl.service", testimage.Need(t), "/sbin/init").CombinedOutput(); err != nil {
+		testimage.Missing(t, "this Docker cannot run systemd in a container: %v\n%s", err, out)
 	}
 	t.Cleanup(func() { _, _ = exec.Command("docker", "rm", "-f", name).CombinedOutput() }) //nolint:gosec,noctx // cleanup must run after the context ended
 	ex := func(script string) (string, error) {
@@ -42,7 +39,7 @@ func TestTheManagementServiceRunsUnderSystemdFromTheImage(t *testing.T) {
 		return string(out), err
 	}
 	if out, err := ex(`i=0; until systemctl is-system-running 2>/dev/null | grep -qE 'running|degraded'; do i=$((i+1)); [ $i -le 60 ] || { systemctl is-system-running; exit 1; }; sleep 1; done`); err != nil {
-		t.Skipf("systemd did not come up in the container: %v\n%s", err, out)
+		testimage.Missing(t, "systemd did not come up in the container: %v\n%s", err, out)
 	}
 	out, err := ex(`set -eu
 ip=$(hostname -i | cut -d' ' -f1)
@@ -173,7 +170,7 @@ grep -c 'emergency' /etc/kamailio/routes.cfg /etc/kamailio/kamailio.cfg | head -
 func TestTheImageCarriesNoMachineID(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "docker", "run", "--rm", sbcImage, "sh", "-c", "test -e /etc/machine-id && ! test -s /etc/machine-id && echo empty").CombinedOutput() //nolint:gosec // constants
+	out, err := exec.CommandContext(ctx, "docker", "run", "--rm", testimage.SBC(), "sh", "-c", "test -e /etc/machine-id && ! test -s /etc/machine-id && echo empty").CombinedOutput() //nolint:gosec // constants
 	if err != nil || !strings.Contains(string(out), "empty") {
 		t.Fatalf("/etc/machine-id of the image is not empty: %v %s", err, out)
 	}
@@ -188,8 +185,8 @@ func TestTheClockGuardRunsUnderSystemdAndAnAcknowledgementIsTaken(t *testing.T) 
 	defer cancel()
 	name := fmt.Sprintf("osbc-clock-systemd-%d", time.Now().UnixNano())
 	if out, err := exec.CommandContext(ctx, "docker", "run", "-d", "--rm", "--name", name, "--privileged", "--cgroupns=host", //nolint:gosec // constants
-		"-v", "/sys/fs/cgroup:/sys/fs/cgroup:rw", "-v", "/dev/null:/etc/systemd/system/systemd-sysctl.service", sbcImage, "/sbin/init").CombinedOutput(); err != nil {
-		t.Skipf("this Docker cannot run systemd in a container: %v\n%s", err, out)
+		"-v", "/sys/fs/cgroup:/sys/fs/cgroup:rw", "-v", "/dev/null:/etc/systemd/system/systemd-sysctl.service", testimage.Need(t), "/sbin/init").CombinedOutput(); err != nil {
+		testimage.Missing(t, "this Docker cannot run systemd in a container: %v\n%s", err, out)
 	}
 	t.Cleanup(func() { _, _ = exec.Command("docker", "rm", "-f", name).CombinedOutput() }) //nolint:gosec,noctx // cleanup must run after the context ended
 	ex := func(script string) (string, error) {
@@ -197,7 +194,7 @@ func TestTheClockGuardRunsUnderSystemdAndAnAcknowledgementIsTaken(t *testing.T) 
 		return string(out), err
 	}
 	if out, err := ex(`i=0; until systemctl is-system-running 2>/dev/null | grep -qE 'running|degraded'; do i=$((i+1)); [ $i -le 60 ] || { systemctl is-system-running; exit 1; }; sleep 1; done`); err != nil {
-		t.Skipf("systemd did not come up in the container: %v\n%s", err, out)
+		testimage.Missing(t, "systemd did not come up in the container: %v\n%s", err, out)
 	}
 	out, err := ex(`set -eu
 systemd-tmpfiles --create

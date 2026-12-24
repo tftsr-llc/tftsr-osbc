@@ -195,7 +195,7 @@ Every command is in the audit log of the SBC (page Audit log, `audit verify`) wi
 
 ## A virtual machine from the disk image
 
-The image has no address and no configuration. At its first start it takes the host name, the address, the name servers and the SSH keys of `osbcadmin` from the cloud-init drive of the hypervisor (label `cidata`), and nothing else: commands, users, passwords and files of that drive are ignored. Log in with the key (`ssh -t`) or, once it has a password, on the screen, and type `setup`: it asks the questions of the installer and restarts the SBC.
+The image has no address and no configuration. At its first start it takes the host name, the address, the name servers and the SSH keys of `osbcadmin` from the cloud-init drive of the hypervisor (label `cidata`), and nothing else: commands, users, passwords and files of that drive are ignored. It reads plain `name: value` lines and lists, as Proxmox writes them. A drive with another form, a block of text behind `|` for example, is refused as a whole: correct the drive and restart the machine. Log in with the key (`ssh -t`) or, once it has a password, on the screen, and type `setup`: it asks the questions of the installer and restarts the SBC.
 
 ## What closes the system
 

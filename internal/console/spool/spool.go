@@ -62,7 +62,9 @@ func Write(dir string, now time.Time, ev audit.Event) error {
 	if err != nil {
 		return err
 	}
-	_, err = f.Write(b)
+	if err = f.Chmod(0o640); err == nil { // the umask of the helper would keep the management service out
+		_, err = f.Write(b)
+	}
 	if err == nil {
 		err = f.Sync()
 	}
@@ -98,7 +100,7 @@ func holds(r *os.Root, n int) (bool, error) {
 }
 
 // Collect gives the waiting records to the audit log, oldest first, and removes each one that it took. owner is the user whose files are believed (root). A file that is not a
-// record is removed and counted, so that it cannot hold up the others.
+// record is removed and counted, so that it cannot hold up the others. One of the owner that cannot be read stays, and err says so when the others are taken.
 func Collect(dir string, owner int, record func(audit.Event) error) (taken, bad int, err error) {
 	r, err := os.OpenRoot(dir)
 	if errors.Is(err, os.ErrNotExist) {
@@ -118,11 +120,16 @@ func Collect(dir string, owner int, record func(audit.Event) error) (taken, bad 
 		return 0, 0, err
 	}
 	sort.Strings(names)
+	var unread error
 	for _, n := range names {
 		if !strings.HasSuffix(n, ".json") || strings.HasPrefix(n, ".") {
 			continue
 		}
 		ev, rerr := readRecord(r, n, owner)
+		if errors.Is(rerr, os.ErrPermission) && ofOwner(r, n, owner) {
+			unread = rerr
+			continue
+		}
 		if rerr != nil {
 			bad++
 			_ = r.Remove(n)
@@ -136,7 +143,16 @@ func Collect(dir string, owner int, record func(audit.Event) error) (taken, bad 
 			return taken, bad, err
 		}
 	}
-	return taken, bad, nil
+	return taken, bad, unread
+}
+
+func ofOwner(r *os.Root, name string, owner int) bool {
+	fi, err := r.Lstat(name)
+	if err != nil {
+		return false
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	return ok && fi.Mode().IsRegular() && int(st.Uid) == owner
 }
 
 func readRecord(r *os.Root, name string, owner int) (audit.Event, error) {

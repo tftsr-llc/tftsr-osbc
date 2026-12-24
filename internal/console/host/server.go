@@ -358,7 +358,7 @@ func (e *Env) answer(ctx context.Context, gone <-chan struct{}, q console.Reques
 			ev.Target = call.Command.Name
 		}
 		e.note(ev)
-		if err != nil {
+		if err != nil && !q.Refused { // the login program has said it
 			_, _ = fmt.Fprintln(out, err)
 		}
 		return exitUsage

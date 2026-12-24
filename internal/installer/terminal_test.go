@@ -187,15 +187,24 @@ func TestAtATerminalALateLineEndIsNoAnswer(t *testing.T) {
 	} {
 		forBoth(t, name, func(t *testing.T, disk bool) {
 			p, all := atTheQuestions(t, disk, calm), everyQuestion(disk)
+			hints := 0
 			for i, q := range all {
 				p.next(q)
 				if name != "the machine is paused" || i%4 == 3 { // it takes long
 					late(p)
 					p.next(q)
+					hints++
+					if q.question == "VLAN tag (empty: none): " { // the reason is said once
+						p.Send("\n")
+						p.next(q)
+					}
 				}
 				p.Send(q.answer + "\r")
 			}
 			p.result(all)
+			if n := strings.Count(p.Screen(), "press Enter again to leave it empty"); n != hints {
+				t.Errorf("the reason is there %d times, want %d", n, hints)
+			}
 		})
 	}
 	forBoth(t, "a late NUL is not a part of the answer", func(t *testing.T, disk bool) {
