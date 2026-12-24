@@ -37,7 +37,7 @@ var ErrNotLicensed = errors.New("render: the configuration uses a feature that n
 var ErrNotImplemented = errors.New("render: not implemented yet")
 
 // moveApplyTmpl is what a moved call takes from the destination it goes to (route[LOST_MOVE], route[ROUTE_MOVE]).
-const moveApplyTmpl = `{{define "progressCond"}}{{if or .LoSTOverflow .RouteFailover}}($dlg_var(failover) == "1"{{if .LoSTOverflow}} || $dlg_var(lovf) == "1"{{end}}{{if .RouteFailover}} || $dlg_var(rn1) != $null{{end}}){{else}}$dlg_var(failover) == "1"{{end}}{{end}}{{define "moveApply"}}
+const moveApplyTmpl = `{{define "progressCond"}}{{if or .LoSTOverflow .RouteFailover .NamedTrunks}}($dlg_var(failover) == "1"{{if .LoSTOverflow}} || $dlg_var(lovf) == "1"{{end}}{{if .RouteFailover}} || $dlg_var(rn1) != $null{{end}}{{if .NamedTrunks}} || $dlg_var(dnsu) != $null || $dlg_var(fkold) == "1" || $avp(dnsauth) != $null{{end}}){{else}}$dlg_var(failover) == "1"{{end}}{{end}}{{define "moveApply"}}
 {{- if .Preempt}}
 	$var(pvneed) = $var(ovpv);
 {{.PreemptEnd}}
@@ -97,6 +97,18 @@ const moveApplyTmpl = `{{define "progressCond"}}{{if or .LoSTOverflow .RouteFail
 		t_set_fr({{.NoProgFR}}, 3000);
 	}
 {{- end}}
+{{- if .NamedTrunks}}
+	# The name of the trunk moved shortly before DNS fell silent: the address before is the second one, and the first has 3 s to answer (route[DNS_OLD]).
+	route(DNS_OLD);
+	$dlg_var(dnsat) = $null;
+	$dlg_var(dnsu) = $null;
+	$dlg_var(dnsh) = $null;
+	if ($var(dnsh) =~ ".") {
+		$dlg_var(dnsh) = $var(dnsh);
+		$dlg_var(dnsu) = $var(dnsu);
+		t_set_fr({{.NoProgFR}}, 3000);
+	}
+{{- end}}
 	if ($avp(lrt) != $null) {
 		t_on_branch("LOST_ROUTE");
 	}
@@ -125,6 +137,18 @@ server_signature=no
 {{- if .IPv6}}
 dns_try_ipv6=yes
 {{- end}}
+# No process that handles a packet asks a name server: one that does not answer would hold it for seconds, and sixteen calls would hold them all. The addresses of
+# the names this SBC sends to are put into Kamailio's own DNS cache by a program a timer process runs (osbc-dns); a name that is not there fails at once.
+{{- if .RelayName}}
+# (The media relay is configured by a host name, which its module looks up when a process starts: each name server is asked once, for a second.)
+dns_retr_time=1
+dns_retr_no=1
+{{- else}}
+dns_servers_no=0
+{{- end}}
+# in KB: the names of 1,000 trunks take about 200, the names peers give for themselves the rest; when it is full the entry not used for longest goes
+dns_cache_mem=4096
+dns_cache_del_nonexp=yes
 # the replies the SBC sends run onsend_route too: without this a trace (docs/TRACE.md), a capture feed (docs/CAPTURE.md) and i3 logging see only the replies the SBC receives
 onsend_route_reply=yes
 {{- range .UDP}}
@@ -180,10 +204,10 @@ loadmodule "dialog.so"
 loadmodule "db_text.so"
 loadmodule "htable.so"
 loadmodule "ipops.so"
-{{- if .Hosts}}
+{{- if .Names}}
 loadmodule "exec.so"
 {{- end}}
-{{- if or .Hosts .TLSTrunks .Failover .Preempt .Capture}}
+{{- if or .Names .TLSTrunks .Failover .Preempt .Capture}}
 loadmodule "rtimer.so"
 {{- end}}
 loadmodule "rtpengine.so"
@@ -321,16 +345,22 @@ modparam("htable", "htable", "lic=>size=2;")
 modparam("htable", "htable", "routes=>size=15;dbmode=0;dbtable={{.RoutesTable}};")
 {{- end}}
 modparam("htable", "htable", "trusted=>size=10;")
-# Addresses host names (a trunk's or an allowed one) resolved to. Filled by a timer process, never by a packet;
-# an entry is renewed on every refresh and lapses an hour after the last one, so a name that stops resolving
-# keeps its last known addresses for an hour.
+# Addresses host names (a trunk's or an allowed one) resolved to. Filled by a timer process, never by a packet; each entry ends at the time the resolver
+# gives it, an hour from now at most, so that a resolver that hangs ends every trust (internal/hostdns).
 modparam("htable", "htable", "dnstrusted=>size=10;autoexpire=3600;")
+{{- if .Names}}
 modparam("htable", "htable", "dnsctl=>size=4;")
-{{- if .ListHosts}}
-# Whether the name of a destination in a routing list resolved at the last run of the resolver (up or down; no entry: not known, treated as up). A destination
-# whose name is down is passed over before anything is sent: tm answers a send to a name it cannot resolve with 478 itself and runs no failure route.
-modparam("htable", "htable", "dnsdest=>size=6;autoexpire=300;")
+# The address calls go to of each name this SBC sends to; "-" when no address is known, and no entry before the first lookup. dnsown: the names of the
+# configuration, there from the start (route[PEER_NAME]). dnswait: the calls that wait for the first lookup (route[DNS_WAIT]).
+modparam("htable", "htable", "dnsname=>size=10;")
+modparam("htable", "htable", "dnsown=>size=10;")
+# The address before a name moved, while it is the second one (route[DNS_OLD]); the resolver renews it in every run.
+modparam("htable", "htable", "dnsold=>size=8;autoexpire=3600;")
+modparam("htable", "htable", "dnswait=>size=8;autoexpire=64;")
 {{- end}}
+# The host name a peer gives for itself, and the address it signals from (route[PEER_NAMES]).
+modparam("htable", "htable", "dnspeer=>size=10;autoexpire={{.SlotAfter}};")
+modparam("htable", "htable", "dnspeerby=>size=10;autoexpire={{.SlotAfter}};")
 {{- if .TLSTrunks}}
 # A TLS trunk is called only while it is listed in tlsok: set by a probe that saw a verified certificate naming the trunk, gone
 # 30 s after the last good probe. tlsprobed paces the probes of a trunk that passes (one every 10 s), tlsflight holds back a
@@ -362,16 +392,13 @@ modparam("htable", "htable", "stats=>size=8;")
 {{- if .Preempt}}
 {{.PreemptTables}}
 {{- end}}
-{{- if .ForkRPC}}
-# The branch of a fork that answers second is acknowledged and ended by the script (route[FORK_LOSER]), through the transaction module's RPC.
+# The script itself uses some of the RPCs (route[PEER_NAMES] is one place).
 loadmodule "jsonrpcs.so"
-{{- end}}
 {{- if .Failover}}
 # A trunk with alternate addresses: the list of addresses (dispatcher.list) and the order a call tries them in. Whether an address
 # is up is decided by the script (route[DSPROBE], every 5 s: an OPTIONS to each address, two misses mark it down, one answer up):
 # the module's own pings never marked an address down.
 loadmodule "dispatcher.so"
-loadmodule "jsonrpcs.so"
 modparam("dispatcher", "list_file", "{{.DispatcherList}}")
 modparam("dispatcher", "flags", 2)
 modparam("rtimer", "timer", "name=dsprobe;interval=5;mode=1;")
@@ -384,14 +411,11 @@ loadmodule "uac.so"
 modparam("uac", "restore_mode", "none")
 {{- end}}
 {{- end}}
-{{- if .Hosts}}
-# Host names are resolved by a generated script (osbc-dns.sh: getent, which reads /etc/hosts and DNS and returns
-# every address of every family; each lookup bounded by timeout) in a timer process: the first time shortly
-# after start (and every 2 s until something resolved), then every 30 s.
-modparam("rtimer", "timer", "name=dnsfirst;interval=2;mode=1;")
-modparam("rtimer", "exec", "timer=dnsfirst;route=DNS_FIRST;")
-modparam("rtimer", "timer", "name=dnsrefresh;interval=30;mode=1;")
-modparam("rtimer", "exec", "timer=dnsrefresh;route=DNS_REFRESH;")
+{{- if .Names}}
+# Host names are resolved by the program osbc-dns (/etc/hosts and DNS, every address of the families of the listeners) in one timer process, so that two runs
+# never overlap: at once after the start, every 2 s until every name has an address, then every 30 s (route[DNS_TICK]).
+modparam("rtimer", "timer", "name=dnstick;interval={{.DNSTickUs}}u;mode=1;")
+modparam("rtimer", "exec", "timer=dnstick;route=DNS_TICK;")
 {{- end}}
 {{- if .TLSTrunks}}
 # The pre-flight to the TLS trunks (route[TLSPROBE] in routes.cfg), every 2 s.
@@ -1207,10 +1231,15 @@ route[LOST_DONE] {
 	route(LOST_FREE);
 }
 
-# The Route of a call that keeps its service URN names the address each attempt goes to, an alternate of the trunk included.
+# The Route of a call that keeps its service URN names the trunk as it is configured ($avp(lrh)): by its host name, which a proxy may compare with its own. Without
+# one it is the address each attempt goes to, an alternate of the trunk included.
 branch_route[LOST_ROUTE] {
 	if ($avp(lrt) != $null) {
-		append_hf("Route: <sip:$dd:$dp;transport=$avp(lrt);lr>\r\n");
+		if ($avp(lrh) != $null) {
+			append_hf("Route: <sip:$avp(lrh);transport=$avp(lrt);lr>\r\n");
+		} else {
+			append_hf("Route: <sip:$dd:$dp;transport=$avp(lrt);lr>\r\n");
+		}
 	}
 }
 {{- end}}
@@ -1300,6 +1329,13 @@ request_route {
 			# it with the peer recorded in the dialog.
 			$du = $var(peer);
 			dlg_manage();
+			if (is_method("INVITE")) {
+				$var(pns) = "callee";
+				if ($ft == $dlg(from_tag)) {
+					$var(pns) = "caller";
+				}
+				route(PEER_AGAIN);
+			}
 			# Whatever Route headers remain were written by the sender.
 			remove_hf("Route");
 {{- if .Topology}}
@@ -1568,6 +1604,15 @@ request_route {
 		}
 		$dlg_var(rset) = $var(rset);
 		$dlg_var(oru) = $var(oru);
+		t_set_fr({{.NoProgFR}}, 3000);
+	}
+{{- end}}
+{{- if .NamedTrunks}}
+	# The name of the trunk moved shortly before DNS fell silent: the address before is the second one, and the first has 3 s to answer (route[DNS_OLD]).
+	route(DNS_OLD);
+	if ($var(dnsh) =~ ".") {
+		$dlg_var(dnsh) = $var(dnsh);
+		$dlg_var(dnsu) = $var(dnsu);
 		t_set_fr({{.NoProgFR}}, 3000);
 	}
 {{- end}}
@@ -1977,7 +2022,11 @@ branch_route[MSRP_MOVED] {
 {{- if .LoST}}
 	# a transaction has one branch route: this one does what branch_route[LOST_ROUTE] does too
 	if ($avp(lrt) != $null) {
-		append_hf("Route: <sip:$dd:$dp;transport=$avp(lrt);lr>\r\n");
+		if ($avp(lrh) != $null) {
+			append_hf("Route: <sip:$avp(lrh);transport=$avp(lrt);lr>\r\n");
+		} else {
+			append_hf("Route: <sip:$dd:$dp;transport=$avp(lrt);lr>\r\n");
+		}
 	}
 {{- end}}
 	$var(msgct) = $cT;
@@ -2829,6 +2878,22 @@ route[RELAY] {
 	if (is_method("INVITE") && !has_totag()) {
 		record_route();
 	}
+{{- if .NamedTrunks}}
+	# An address nothing can be sent to (no route to it, no connection) is one that does not answer.
+	if ($var(sockok) == 1 && is_method("INVITE") && !has_totag() && $dlg_var(dnsu) != $null) {
+		t_set_disable_internal_reply(1);
+		if (t_relay()) {
+			exit;
+		}
+		t_set_disable_internal_reply(0);
+		route(DNS_MOVE);
+{{- if .LoST}}
+		if ($avp(lrt) != $null) {
+			t_on_branch("LOST_ROUTE");
+		}
+{{- end}}
+	}
+{{- end}}
 	if ($var(sockok) != 1 || !t_relay()) {
 		if (is_method("INVITE") && !has_totag()) {
 			# The offer already created an RTPEngine session (an unresolvable trunk, for
@@ -3006,7 +3071,7 @@ onreply_route[MEDIA_REPLY] {
 		remove_hf("History-Info");
 	}
 {{- end}}
-{{- if and (or .Failover .LoSTOverflow .RouteFailover) (not .NoProgMS)}}
+{{- if and (or .Failover .LoSTOverflow .RouteFailover .NamedTrunks) (not .NoProgMS)}}
 	# A provisional reply (not 100) means the address rang or at least took the call: it is not handed to another address later.
 	if (status =~ "^1" && status != 100 && {{template "progressCond" .}}) {
 		$dlg_var(progress) = "1";
@@ -3024,7 +3089,7 @@ onreply_route[MEDIA_REPLY] {
 {{- if .TLSTrunks}}
 	route(TLSREPLY);
 {{- end}}
-{{- if and (or .Failover .LoSTOverflow .RouteFailover) .NoProgMS}}
+{{- if and (or .Failover .LoSTOverflow .RouteFailover .NamedTrunks) .NoProgMS}}
 	# A provisional reply (not 100) means the address rang or at least took the call: it is not handed to another address later, and from here the
 	# limit is the ring time, not the wait for a first sign of life. Only a reply this SBC accepts does it (a stray or refused 180 is no sign of life).
 	if (status =~ "^1" && status != 100 && {{template "progressCond" .}} && $var(foreign) == 0 && $ft != $tt && $var(multisdp) != 1{{if .TLSTrunks}} && $var(tlsbad) != 1{{end}}) {
@@ -3424,6 +3489,17 @@ route[FORK_WIN] {
 		$var(fkw) = $(dlg_var(fkl){s.select,2,,});
 	} else if ($var(fki) == 3) {
 		$var(fkw) = $(dlg_var(fkl){s.select,3,,});
+{{- if .NamedTrunks}}
+	} else if ($var(fki) == 4) {
+		# (from here on the branches of route[FORK_OLD])
+		$var(fkw) = $(dlg_var(fkl){s.select,4,,});
+	} else if ($var(fki) == 5) {
+		$var(fkw) = $(dlg_var(fkl){s.select,5,,});
+	} else if ($var(fki) == 6) {
+		$var(fkw) = $(dlg_var(fkl){s.select,6,,});
+	} else if ($var(fki) == 7) {
+		$var(fkw) = $(dlg_var(fkl){s.select,7,,});
+{{- end}}
 	}
 	$var(trunkid) = "";
 {{.ForkWinner}}	if ($var(trunkid) == "") {
@@ -3570,9 +3646,89 @@ route[ROUTE_MOVE] {
 failure_route[MEDIA_FAIL] {
 {{- if .Fork}}
 	# a call that went to several trunks and was answered by none
-	if (is_method("INVITE") && $dlg_var(fkl) != $null && $dlg_var(fkwin) == $null && !t_is_canceled()) {
+	if (is_method("INVITE") && $dlg_var(fkl) != $null && $dlg_var(fkwin) == $null && !t_is_canceled(){{if .NamedTrunks}} && $dlg_var(fkold) == $null{{end}}) {
 		$var(sk) = "fork_all_failed";
 		route(STAT_INC);
+	}
+{{- end}}
+{{- if .NamedTrunks}}
+	# The name of the trunk moved shortly before DNS fell silent, and the new address did not answer, or answered 408 or 503 (or a reply that moves the calls of the
+	# rule on): the same call goes to the one before, ahead of every other destination. An emergency call goes there after every refusal but "busy" and "cancelled":
+	# the new address may be a forged one, and its "403" or "603" is then nobody's decision about the call. A call that rang, or was cancelled, goes nowhere.
+	if (is_method("INVITE") && !t_is_canceled() && $dlg_var(progress) == $null && ($dlg_var(dnsu) != $null{{if .Fork}} || $dlg_var(fkold) == "1"{{end}}) && ((t_branch_timeout(){{if not .NoProgMS}} && !t_branch_replied(){{end}}) || t_check_status("408|503"){{if .LoST}} || ($dlg_var(lostc) != $null && t_check_status("500|504")){{end}}{{if .RouteFailover}} || {{.RouteReplies}}{{end}} || ((isflagset(2) || isflagset(5)) && t_check_status("^[456]") && !t_check_status("486|487|600")))) {
+		# A demand for a password is noted (tm drops the replies of the addresses that were left): when the old address does not decide about the call, it goes to
+		# the next destination, and with none to try the caller gets the demand below and calls again with a password.
+		if ((isflagset(2) || isflagset(5)) && t_check_status("401|407")) {
+			# (what the trunk wrote goes into a reply of ours: 8000 characters at most, and no carriage return that some reader could take for the end of a line; a
+			# line feed ends the header for the parser already, and a folded line stays one)
+			$var(demand) = "";
+			if ($T_rpl($(hdr(WWW-Authenticate)[0])) != $null && !($T_rpl($(hdr(WWW-Authenticate)[0])) =~ "\r([^\n]|$)") && $(var(demand){s.len}) + $(T_rpl($(hdr(WWW-Authenticate)[0])){s.len}) < 8000) {
+				$var(demand) = $var(demand) + "WWW-Authenticate: " + $T_rpl($(hdr(WWW-Authenticate)[0])) + "\r\n";
+			}
+			if ($T_rpl($(hdr(WWW-Authenticate)[1])) != $null && !($T_rpl($(hdr(WWW-Authenticate)[1])) =~ "\r([^\n]|$)") && $(var(demand){s.len}) + $(T_rpl($(hdr(WWW-Authenticate)[1])){s.len}) < 8000) {
+				$var(demand) = $var(demand) + "WWW-Authenticate: " + $T_rpl($(hdr(WWW-Authenticate)[1])) + "\r\n";
+			}
+			if ($T_rpl($(hdr(WWW-Authenticate)[2])) != $null && !($T_rpl($(hdr(WWW-Authenticate)[2])) =~ "\r([^\n]|$)") && $(var(demand){s.len}) + $(T_rpl($(hdr(WWW-Authenticate)[2])){s.len}) < 8000) {
+				$var(demand) = $var(demand) + "WWW-Authenticate: " + $T_rpl($(hdr(WWW-Authenticate)[2])) + "\r\n";
+			}
+			if ($T_rpl($(hdr(Proxy-Authenticate)[0])) != $null && !($T_rpl($(hdr(Proxy-Authenticate)[0])) =~ "\r([^\n]|$)") && $(var(demand){s.len}) + $(T_rpl($(hdr(Proxy-Authenticate)[0])){s.len}) < 8000) {
+				$var(demand) = $var(demand) + "Proxy-Authenticate: " + $T_rpl($(hdr(Proxy-Authenticate)[0])) + "\r\n";
+			}
+			if ($T_rpl($(hdr(Proxy-Authenticate)[1])) != $null && !($T_rpl($(hdr(Proxy-Authenticate)[1])) =~ "\r([^\n]|$)") && $(var(demand){s.len}) + $(T_rpl($(hdr(Proxy-Authenticate)[1])){s.len}) < 8000) {
+				$var(demand) = $var(demand) + "Proxy-Authenticate: " + $T_rpl($(hdr(Proxy-Authenticate)[1])) + "\r\n";
+			}
+			if ($T_rpl($(hdr(Proxy-Authenticate)[2])) != $null && !($T_rpl($(hdr(Proxy-Authenticate)[2])) =~ "\r([^\n]|$)") && $(var(demand){s.len}) + $(T_rpl($(hdr(Proxy-Authenticate)[2])){s.len}) < 8000) {
+				$var(demand) = $var(demand) + "Proxy-Authenticate: " + $T_rpl($(hdr(Proxy-Authenticate)[2])) + "\r\n";
+			}
+			$avp(dnsdemand) = $var(demand);
+			$avp(dnsauth) = "" + $T_reply_code;
+		}
+		$var(sockok) = 1;
+{{- if .Multi}}
+		if ($dlg_var(tsock) != $null && $dlg_var(tsock) != "") {
+			if (!set_send_socket("$dlg_var(tsock)")) {
+				$var(sockok) = 0;
+			}
+		}
+{{- end}}
+{{- if .Fork}}
+		if ($dlg_var(fkold) == "1") {
+			route(FORK_OLD);
+		} else {
+			route(DNS_MOVE);
+		}
+{{- else}}
+		route(DNS_MOVE);
+{{- end}}
+		t_reset_fr();
+		# The new address refused a call to 911: nobody needs to wait for an old one that says nothing for longer than 3 s. A first provisional answer, 100 too,
+		# gives it the time of any call.
+		if ((isflagset(2) || isflagset(5)) && !t_branch_timeout()) {
+			t_set_fr({{.NoProgMoved}}, 3000);
+		}
+{{- if .NoProgMS}}
+		t_set_max_lifetime({{.RingMS}}, 0);
+{{- end}}
+{{- if or .LoSTOverflow .RouteFailover}}
+		# with destinations still to come this address has 3 s to answer too
+		if ({{if .RouteFailover}}$dlg_var(rn1) != $null{{end}}{{if and .LoSTOverflow .RouteFailover}} || {{end}}{{if .LoSTOverflow}}$dlg_var(lovf) == "1"{{end}}) {
+			t_set_fr({{.NoProgFR}}, 3000);
+		}
+{{- end}}
+		t_on_failure("MEDIA_FAIL");
+{{- if .LoST}}
+		if ($avp(lrt) != $null) {
+			t_on_branch("LOST_ROUTE");
+		}
+{{- end}}
+{{- if .MSRP}}
+		if ($dlg_var(mix_moved) == "1") {
+			t_on_branch("MSRP_MOVED");
+		}
+{{- end}}
+		if ($var(sockok) == 1 && t_relay()) {
+			exit;
+		}
 	}
 {{- end}}
 {{- if .Failover}}
@@ -3629,9 +3785,14 @@ failure_route[MEDIA_FAIL] {
 {{- if .LoSTOverflow}}
 	# A call routed by location whose chosen trunk (and its alternate addresses) answered 408, 500, 503 or 504 (a proxy in front of the PSAP says 500 and 504
 	# for what a PSAP says 503 and 408), or not at all, and has not rung goes to the default trunk, once (route[LOST_MOVE]). A cancelled call is sent nowhere.
-	if ($dlg_var(lovf) == "1" && is_method("INVITE"){{if .MSRP}} && $dlg_var(msrp) != "1"{{end}} && !t_is_canceled() && $dlg_var(progress) == $null && ((t_branch_timeout(){{if not .NoProgMS}} && !t_branch_replied(){{end}}) || t_check_status("408|500|503|504"))) {
+	if ($dlg_var(lovf) == "1" && is_method("INVITE"){{if .MSRP}} && $dlg_var(msrp) != "1"{{end}} && !t_is_canceled() && $dlg_var(progress) == $null && ((t_branch_timeout(){{if not .NoProgMS}} && !t_branch_replied(){{end}}) || t_check_status("408|500|503|504"){{if .NamedTrunks}} || ($avp(dnsauth) != $null && !t_check_status("^3|486|487|600")){{end}})) {
 		route(LOST_MOVE);
 		if ($var(ovok) == 1) {
+{{- if .NamedTrunks}}
+			# (from here on the new destination decides; a demand for a password stays the caller's answer only when nothing could be sent to it)
+			$var(demanded) = $avp(dnsauth);
+			$avp(dnsauth) = $null;
+{{- end}}
 			t_on_failure("MEDIA_FAIL");
 			$var(sockok) = 1;
 {{- if .Multi}}
@@ -3644,6 +3805,11 @@ failure_route[MEDIA_FAIL] {
 			if ($var(sockok) == 1 && t_relay()) {
 				exit;
 			}
+{{- if .NamedTrunks}}
+			if ($var(demanded) =~ "^40") {
+				$avp(dnsauth) = $var(demanded);
+			}
+{{- end}}
 			# the new branch could not be sent: the cleanup below frees the call slot and the media session
 		}
 	}
@@ -3651,9 +3817,14 @@ failure_route[MEDIA_FAIL] {
 {{- if .RouteFailover}}
 	# A call with destinations left in its routing rule's list goes to the next one that can take it (route[ROUTE_MOVE]) when this one did not answer,
 	# or answered one of the rule's replies, and has not rung. A cancelled call is sent nowhere.
-	if ($dlg_var(rn1) != $null && is_method("INVITE"){{if .MSRP}} && $dlg_var(msrp) != "1"{{end}} && !t_is_canceled() && $dlg_var(progress) == $null && ((t_branch_timeout(){{if not .NoProgMS}} && !t_branch_replied(){{end}}) || {{.RouteReplies}})) {
+	if ($dlg_var(rn1) != $null && is_method("INVITE"){{if .MSRP}} && $dlg_var(msrp) != "1"{{end}} && !t_is_canceled() && $dlg_var(progress) == $null && ((t_branch_timeout(){{if not .NoProgMS}} && !t_branch_replied(){{end}}) || {{.RouteReplies}}{{if .NamedTrunks}} || ($avp(dnsauth) != $null && !t_check_status("^3|486|487|600")){{end}})) {
 		route(ROUTE_MOVE);
 		while ($var(ovok) == 1) {
+{{- if .NamedTrunks}}
+			# (from here on the new destination decides; a demand for a password stays the caller's answer only when nothing could be sent to it)
+			$var(demanded) = $avp(dnsauth);
+			$avp(dnsauth) = $null;
+{{- end}}
 			t_on_failure("MEDIA_FAIL");
 			$var(sockok) = 1;
 {{- if .Multi}}
@@ -3666,6 +3837,11 @@ failure_route[MEDIA_FAIL] {
 			if ($var(sockok) == 1 && t_relay()) {
 				exit;
 			}
+{{- if .NamedTrunks}}
+			if ($var(demanded) =~ "^40") {
+				$avp(dnsauth) = $var(demanded);
+			}
+{{- end}}
 			# it could not be sent (a name that does not resolve, no send socket): the next one; with none left the cleanup below frees the call
 			# slot and the media session. A call cancelled meanwhile takes no new branch and is no failure of a destination.
 			if (t_is_canceled()) {
@@ -3689,6 +3865,18 @@ failure_route[MEDIA_FAIL] {
 	if ($dlg_var(media) == "2") {
 		rtpengine_delete("from-tag=$dlg_var(m_tag) to-tag=$ft");
 	}
+{{- if .NamedTrunks}}
+	# The new address of the trunk's name demanded a password and the old one did not decide: it said nothing, or refused without ringing. The caller gets the
+	# demand. Busy, a call that rang and a caller who hung up are decided, and end as they do without a demand.
+	if ($avp(dnsauth) != $null && $avp(dnsdemand) != "" && !t_is_canceled() && $dlg_var(progress) == $null && !t_check_status("^3|401|407|486|487|600")) {
+		append_to_reply("$avp(dnsdemand)");
+		if ($avp(dnsauth) == "401") {
+			t_reply("401", "Unauthorized");
+		} else {
+			t_reply("407", "Proxy Authentication Required");
+		}
+	}
+{{- end}}
 {{- if .BlockRedirects}}
 	# A 3xx answer from a trunk that does not pass redirects: the caller is told 502, and never sees the Contact the trunk chose.
 	# (In a failure route $si is the source of the original request: the reply's is $T_rpl($si).)
@@ -3715,6 +3903,7 @@ failure_route[MEDIA_FAIL] {
 event_route[dialog:start] {
 	$shtex(calls=>$dlg_var(ckey)) = {{.SlotAfter}};
 	$dlg_var(answered) = "1";
+	route(PEER_NAMES);
 	route(TEXT_COUNT);
 {{- if .CDR}}
 	route(CDR_ANSWER);
@@ -3729,6 +3918,117 @@ event_route[dialog:start] {
 {{- if .Preempt}}
 {{.PreemptStart}}
 {{- end}}
+}
+
+# The BYEs the SBC makes itself (the cap on the length of a call, a force, a preemption) go where each side said it is: the first Record-Route of its side, or its
+# Contact. A side may say a host name there. It is not looked up: the name is taken for the address the side signals from, which is where every other request of the call
+# goes too. A name of the configuration is never taken for anything else than what the resolver found.
+# (The dialog does not have the callee's side yet when this runs: it is read from the answer. With two proxies on that side only the far one is seen.)
+route[PEER_NAMES] {
+	$var(pnu) = "";
+	if ($dlg(from_rs) =~ "<sips?:") {
+		$var(pnu) = $(dlg(from_rs){nameaddr.uri});
+	} else if ($dlg(from_contact) =~ "^sips?:") {
+		$var(pnu) = $dlg(from_contact);
+	}
+	$var(pna) = "";
+	if ($dlg_var(to_caller) =~ "^sips?:") {
+		$var(pna) = $(dlg_var(to_caller){uri.host});
+	}
+	$var(pns) = "caller";
+	route(PEER_NAME);
+	if ($var(pnn) != "" && $dlg(from_rs) =~ "<sips?:") {
+		$dlg_var(pnfixcaller) = "1";
+	}
+	$var(pns) = "callee";
+	$var(pna) = $si;
+	$var(pnu) = "";
+	if ($hdr(Record-Route) =~ "<sips?:") {
+		$var(pnu) = $(hdr(Record-Route){nameaddr.uri});
+	}
+	route(PEER_NAME);
+	if ($var(pnn) != "") {
+		$dlg_var(pnfixcallee) = "1";
+	}
+	if ($var(pnn) == "" && $hdr(Contact) =~ "sips?:") {
+		$var(pnu) = $(hdr(Contact){nameaddr.uri});
+		route(PEER_NAME);
+	}
+}
+
+# route[PEER_AGAIN]: a side ($var(pns)) that has been authenticated says in a later INVITE where it is from now on: this is the only message the
+# dialog takes a new Contact from, and the BYE goes to the Contact it has. One that is reached by the name of a proxy of its own stays there: the route of a call does not change.
+route[PEER_AGAIN] {
+	if ($var(pns) == "caller" && $dlg_var(pnfixcaller) != $null || $var(pns) == "callee" && $dlg_var(pnfixcallee) != $null) {
+		return;
+	}
+	if ($hdr(Contact) =~ "sips?:") {
+		$var(pna) = $si;
+		$var(pnu) = $(hdr(Contact){nameaddr.uri});
+		route(PEER_NAME);
+	}
+}
+
+# route[PEER_NAME]: the host of the URI $var(pnu), when it is a name ($var(pnn), empty when it is not), is taken for the address $var(pna).
+# Each side ($var(pns)) of a call has one name: with another one the last goes, or a peer could fill the tables with a new name in every INVITE. A name that another
+# call has too (dnspeerby: the call that has it, "*" for several) stays: that call may still need it.
+route[PEER_NAME] {
+	$var(pnn) = "";
+	if (!($var(pnu) =~ "^sips?:")) {
+		return;
+	}
+	$var(pnn) = $(var(pnu){uri.host}{s.tolower});
+	if (!($var(pnn) =~ "^[a-z0-9_.-]+$") || $var(pnn) =~ "^[0-9.]+$") {
+		$var(pnn) = "";
+		return;
+	}
+	if (!($var(pna) =~ "^[0-9a-fA-F.:]+$")) {
+		return;
+	}
+{{- if .Names}}
+	if ($sht(dnsown=>$var(pnn)) != $null) {
+		return;
+	}
+{{- end}}
+	# ("" and not $null, which a $var takes as a number that is not compared with a name)
+	$var(pno) = "";
+	$var(pnc) = $(ci{s.md5});
+	if ($var(pns) == "caller" && $dlg_var(pncaller) != $null) {
+		$var(pno) = $dlg_var(pncaller);
+	} else if ($var(pns) == "callee" && $dlg_var(pncallee) != $null) {
+		$var(pno) = $dlg_var(pncallee);
+	}
+	if ($var(pno) != "" && $var(pno) != $var(pnn) && $sht(dnspeer=>$var(pno)) == $var(pna) && $sht(dnspeerby=>$var(pno)) == $var(pnc)) {
+		$sht(dnspeer=>$var(pno)) = $null;
+		$sht(dnspeerby=>$var(pno)) = $null;
+		jsonrpc_exec('{"jsonrpc":"2.0","id":1,"method":"dns.delete_a","params":["$var(pno)"]}');
+		jsonrpc_exec('{"jsonrpc":"2.0","id":1,"method":"dns.delete_aaaa","params":["$var(pno)"]}');
+	}
+	if ($var(pno) != $var(pnn)) {
+		if ($var(pns) == "callee") {
+			$dlg_var(pncallee) = $var(pnn);
+		} else {
+			$dlg_var(pncaller) = $var(pnn);
+		}
+	}
+	$var(pnt) = "a";
+	if ($var(pna) =~ ":") {
+		$var(pnt) = "aaaa";
+	}
+	# two peers of one name: the address of the last call counts (the BYE of the other's call may miss it, as it would with any name two hosts have)
+	if ($sht(dnspeer=>$var(pnn)) != $null && $sht(dnspeer=>$var(pnn)) != $var(pna)) {
+		jsonrpc_exec('{"jsonrpc":"2.0","id":1,"method":"dns.delete_a","params":["$var(pnn)"]}');
+		jsonrpc_exec('{"jsonrpc":"2.0","id":1,"method":"dns.delete_aaaa","params":["$var(pnn)"]}');
+	}
+	if ($sht(dnspeer=>$var(pnn)) == $null) {
+		$sht(dnspeerby=>$var(pnn)) = $var(pnc);
+	} else if ($sht(dnspeerby=>$var(pnn)) != $var(pnc)) {
+		$sht(dnspeerby=>$var(pnn)) = "*";
+	} else {
+		$sht(dnspeerby=>$var(pnn)) = $var(pnc); # (it lives as long as the name)
+	}
+	$sht(dnspeer=>$var(pnn)) = $var(pna);
+	jsonrpc_exec('{"jsonrpc":"2.0","id":1,"method":"dns.add_$var(pnt)","params":["$var(pnn)",{{.SlotAfter}},"$var(pna)",0]}');
 }
 
 # A BYE the SBC makes itself (a force, the cap on the length of a call, no ACK, route[ENDCALL]). Kamailio 6.1.5 skips the end event below
@@ -3888,7 +4188,6 @@ type mainData struct {
 	ClearKeys                                                             bool   // security.allow_clear_srtp_keys: SDES keys may cross a signalling that is not encrypted (lab and load tests)
 	Record                                                                bool   // a routing rule or a trunk records its calls: the answered ones are listed for the recording service
 	Fork                                                                  bool   // a routing rule rings its destinations at once
-	ForkRPC                                                               bool   // the fork loads the JSON-RPC module itself
 	ForkWinner                                                            string // route[FORK_WIN]: what each trunk of a fork is to the call it answers
 	RouteReplies                                                          string // the condition on the reply that moves such a call on
 	CapUnset                                                              string
@@ -3924,8 +4223,10 @@ type mainData struct {
 	EgressJS   string // path of the generated egress checker
 	// Flood limits (config.Limits with the defaults applied). UnknownAll caps all unknown sources together.
 	Unknown, Trusted, Global, UnknownAll, TrustedAll, Ban, TCPLimit int
-	Hosts                                                           []string // host names to resolve (trunks and allowed sources)
-	ListHosts                                                       []string // host names of destinations in routing lists: only whether they resolve is kept
+	Names                                                           bool // there are host names to resolve (osbc-dns)
+	NamedTrunks                                                     bool // and a trunk has one
+	RelayName                                                       bool // the media relay is configured by a host name, which its module looks up itself
+	DNSTickUs                                                       int  // how often the timer of the resolver looks whether there is something to do
 }
 
 // Kamailio renders kamailio.cfg and routes.cfg. The configuration is validated
@@ -3999,8 +4300,11 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	if d.NoProgMS > 0 {
 		// every move starts the ring time again: the early dialog and the call slot outlast the most the moves can add
 		extra := config.MaxEmergencyChain * (c.Timers.NoProgress() + config.MaxAlternates*3)
+		if named(c) {
+			extra += config.MaxEmergencyChain * c.Timers.NoProgress() // the address before a name moved, too
+		}
 		d.EarlySec, d.PreSlot = d.EarlySec+extra, d.PreSlot+extra
-		d.NoProgFR, d.NoProgMoved = strconv.Itoa(d.NoProgMS), strconv.Itoa(d.RingMS)
+		d.NoProgFR, d.NoProgMoved = noProgFR(c), strconv.Itoa(d.RingMS)
 	}
 	if c.HA != nil {
 		d.DMQ, d.DMQPort = true, DMQPort
@@ -4039,10 +4343,10 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	// Fixed, not derived from the global limit: these bound the memory spoofed addresses can take (about 200 bytes
 	// an entry, entries gone after a few seconds).
 	d.UnknownAll, d.TrustedAll = 2000, 20000
-	d.Hosts = c.Plan().Hosts()
-	d.ListHosts = listHosts(c)
+	d.NamedTrunks = named(c)
+	d.Names, d.DNSTickUs, d.RelayName = len(dnsNames(c)) > 0, dnsTickMS*1000, relayByName(c)
 	if captureSIP(c) {
-		head, err := captureHead(c, rt, len(d.Hosts) > 0)
+		head, err := captureHead(c, rt, d.Names)
 		if err != nil {
 			return nil, err
 		}
@@ -4078,7 +4382,6 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	d.Fork = forkOn(c)
 	d.ClearKeys = c.Security.AllowClearSRTPKeys
 	d.Record = recordOn(c)
-	d.ForkRPC = d.Fork && !d.Failover // the module is loaded once, by the alternate addresses or by the fork
 	if d.Fork {
 		d.ForkWinner = forkWinner(c)
 		d.CapUnset = capUnset(c)
@@ -4128,8 +4431,8 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	if j := JournalRetention(c); j != "" {
 		files["journal-retention-days"] = j
 	}
-	if len(d.Hosts) > 0 {
-		files["osbc-dns.sh"] = dnsScript(d.Hosts, d.ListHosts)
+	if d.Names {
+		files["osbc-dns.json"] = dnsConfig(c)
 	}
 	if d.Failover {
 		files["dispatcher.list"] = dispatcherList(c)
@@ -4291,6 +4594,7 @@ func routes(c config.Config) string {
 	}
 	b.WriteString(nextRoutes(c))
 	b.WriteString(forkRoutes(c))
+	b.WriteString(forkOldRoute(c))
 	b.WriteString(forkSources(c))
 
 	// Who may send an initial request at all: the trunks' own addresses and the allowed list. Single addresses
@@ -4367,6 +4671,12 @@ func routes(c config.Config) string {
 	for _, ip := range esingles {
 		fmt.Fprintf(&b, "\t$sht(emergsrc=>%s) = 1;\n", ip)
 	}
+	for _, n := range sentNames(c) {
+		fmt.Fprintf(&b, "\t$sht(dnsown=>%s) = 1;\n", n)
+	}
+	if len(dnsNames(c)) > 0 {
+		b.WriteString("\troute(DNS_KNOWN);\n")
+	}
 	b.WriteString("}\n")
 	b.WriteString("\n# $var(trusted) = 1 when the packet's source is a trunk address, in the allowed list, or an address a\n# trusted host name resolved to. Table lookups and subnet tests only: no resolver.\nroute[SRC_TRUSTED] {\n\t$var(trusted) = 0;\n")
 	b.WriteString(classTests(plan, trustVerdict))
@@ -4402,10 +4712,8 @@ func routes(c config.Config) string {
 		}
 		b.WriteString("}\n")
 	}
-	if len(hosts) > 0 {
-		b.WriteString("\n# Once: ticks every 2 s from a few seconds after start until a resolution stored an address (30 tries, then the 30 s refresh carries on alone).\nroute[DNS_FIRST] {\n\tif ($sht(dnsctl=>done) != $null) {\n\t\treturn;\n\t}\n\tif ($sht(dnsctl=>tries) == $null) {\n\t\t$sht(dnsctl=>tries) = 0;\n\t}\n\tif ($sht(dnsctl=>tries) >= 30) {\n\t\treturn;\n\t}\n\t$var(tries) = $sht(dnsctl=>tries) + 1;\n\t$sht(dnsctl=>tries) = $var(tries);\n\troute(DNS_REFRESH);\n\tif ($var(dnsok) == 1) {\n\t\t$sht(dnsctl=>done) = 1;\n\t}\n}\n")
-		b.WriteString("\n# Runs the generated resolver script (it prints how many addresses it stored).\nroute[DNS_REFRESH] {\n\t$var(dnsok) = 0;\n\texec_avp(\"sh " + DNSScriptPath + "\", \"$avp(dnsn)\");\n\tif ($avp(dnsn) != $null && $avp(dnsn) != \"0\") {\n\t\t$var(dnsok) = 1;\n\t} else {\n\t\txlog(\"L_WARN\", \"no trusted host name resolved to an address\\n\");\n\t}\n\t$avp(dnsn) = $null;\n}\n")
-	}
+	b.WriteString(dnsRoutes(c))
+	b.WriteString(dnsOldRoutes(c))
 
 	// Who may send requests and replies as the trunk of a dialog. Addresses are canonical IP text, the
 	// form Kamailio reports in $si.
@@ -4465,55 +4773,15 @@ func requestURI(c config.Config, t config.Trunk) string {
 	if !slices.Contains(lostTargets(c), t.Name) {
 		return "\t\t" + plain
 	}
-	keep := fmt.Sprintf("if ($var(lostcall) == 1 && $(ru{s.substr,0,4}) =~ \"^urn:\") {\n\t\t\t$avp(lrt) = \"%s\";\n\t\t\tt_on_branch(\"LOST_ROUTE\");\n\t\t} else {\n\t\t\t%s\t\t}\n", t.Transport, plain)
+	host := "$(avp(lrh)[*]) = $null;" // the address of the attempt
+	if HostKey(t.Host) != "" {
+		host = fmt.Sprintf("$avp(lrh) = \"%s\";", hostPort(t))
+	}
+	keep := fmt.Sprintf("if ($var(lostcall) == 1 && $(ru{s.substr,0,4}) =~ \"^urn:\") {\n\t\t\t"+host+"\n\t\t\t$avp(lrt) = \"%s\";\n\t\t\tt_on_branch(\"LOST_ROUTE\");\n\t\t} else {\n\t\t\t%s\t\t}\n", t.Transport, plain)
 	if t.EmergencyRequestURI == config.EmergencyURIRewrite {
 		return fmt.Sprintf("\t\tif ($var(lostcall) == 1 && $ru =~ \"^urn:service:sos([.;]|$)\") {\n\t\t\t$ru = \"sip:911@%s\";\n\t\t} else %s", hostPort(t), keep)
 	}
 	return "\t\t" + keep
-}
-
-// dnsScript is the resolver Kamailio runs in a timer process. For each name it asks getent (/etc/hosts and DNS,
-// every address of every family; at most 64 addresses, five seconds per name) and stores the addresses in the
-// dnstrusted table through Kamailio's control socket; the table renews them. It prints how many it stored, so the
-// first-run logic can tell a start with DNS not ready from a good one. The names are validated configuration
-// (letters, digits, dots and hyphens, never starting with a hyphen).
-func dnsScript(hosts, listed []string) string {
-	var b strings.Builder
-	b.WriteString("#!/bin/sh\n# Generated by tftsr-osbc. Do not edit: changes are overwritten.\n")
-	b.WriteString("# Resolves the trusted host names and renews their addresses in Kamailio's dnstrusted table.\n")
-	b.WriteString("# The names are looked up 16 at a time (a dead name costs its 5 s once, not once per name in a row).\n")
-	b.WriteString("# Each name's addresses are numbered 1..64 and the run is cut at cap addresses by that number, so a cut takes\n")
-	b.WriteString("# every name's LAST addresses and never a whole name; an address two names share is stored once.\n")
-	b.WriteString("cap=4096\n")
-	b.WriteString("names=\"" + strings.Join(hosts, " ") + "\"\n")
-	b.WriteString("ips=$(printf '%s\\n' $names | xargs -n 1 -P 16 sh -c '\n")
-	b.WriteString("\tout=$(timeout -k 1 5 getent ahosts \"$1\" 2>/dev/null | grep STREAM | cut -d\" \" -f1 | head -n 64)\n")
-	b.WriteString("\tif [ -z \"$out\" ]; then\n")
-	b.WriteString("\t\techo \"osbc-dns: $1 did not resolve\" >&2\n")
-	b.WriteString("\t\tlogger -t osbc-dns \"$1 did not resolve\" 2>/dev/null\n")
-	b.WriteString("\telse\n\t\tprintf \"%s\\n\" \"$out\" | cat -n\n\tfi\n")
-	b.WriteString("\texit 0' _ | sort -k1,1n | awk '!seen[$2]++ { print $2 }')\n")
-	b.WriteString("n=0\ni=0\nfor ip in $ips; do\n")
-	b.WriteString("\tcase \"$ip\" in 0.0.0.0|::) continue ;; esac\n")
-	b.WriteString("\ti=$((i + 1))\n")
-	b.WriteString("\tif [ \"$i\" -gt \"$cap\" ]; then\n")
-	b.WriteString("\t\techo \"osbc-dns: more than $cap addresses, the rest are not trusted\" >&2\n")
-	b.WriteString("\t\tlogger -t osbc-dns \"more than $cap addresses, the rest are not trusted\" 2>/dev/null\n")
-	b.WriteString("\t\tbreak\n\tfi\n")
-	b.WriteString("\t# kamcmd exits 0 when the server refused the command and says so on its output\n")
-	b.WriteString("\tr=$(kamcmd htable.sets dnstrusted \"$ip\" 1 2>&1) || continue\n")
-	b.WriteString("\tcase \"$r\" in *rror*) ;; *) n=$((n + 1)) ;; esac\n")
-	b.WriteString("done\n")
-	if len(listed) > 0 {
-		// whether each destination of a routing list resolves: up or down in dnsdest (an entry lapses after 5 minutes, and a name with no entry is taken as up)
-		b.WriteString("# The names of destinations in routing lists: only whether they resolve is kept (a call is not sent to a name that does not).\n")
-		b.WriteString("printf '%s\\n' " + strings.Join(listed, " ") + " | xargs -n 1 -P 16 sh -c '\n")
-		b.WriteString("\ttimeout -k 1 5 getent ahosts \"$1\" >/dev/null 2>&1\n\t# only exit 2 (not found) is down: a lookup that timed out or failed otherwise leaves the last answer\n")
-		b.WriteString("\tcase $? in 0) v=up ;; 2) v=down ;; *) exit 0 ;; esac\n")
-		b.WriteString("\tkamcmd htable.sets dnsdest \"$1\" \"$v\" >/dev/null 2>&1\n\texit 0' _\n")
-	}
-	b.WriteString("echo \"$n\"\n")
-	return b.String()
 }
 
 // singleAddress is a network of one address written as the address, as Kamailio's table holds it; any other stays a network.
@@ -4570,6 +4838,9 @@ func dispatchInit(c config.Config) string {
 		b.WriteString("\t$var(rec) = 0;\n") // $var values outlive the message in a worker
 	}
 	b.WriteString("\t$var(trunkid) = \"\";\n\t$var(trunkdyn) = 0;\n\t$var(msflags) = \"\";\n\t$var(smode) = \"\";\n\t$var(cflags) = \"\";\n\t$var(codecs) = \"\";\n\t$var(failover) = 0;\n")
+	if named(c) {
+		b.WriteString("\t$var(dnsk) = \"\";\n") // the trunk's host name
+	}
 	if realms(c) {
 		b.WriteString("\t$var(trealm) = \"\";\n") // $var values outlive the message in a worker
 	}
@@ -4602,7 +4873,7 @@ func trunkBlock(c config.Config, t config.Trunk) string {
 	b.WriteString(numberCall(c, t.Name))
 	b.WriteString(requestURI(c, t))
 	fmt.Fprintf(&b, "\t\t$var(trunkid) = \"%s\";\n\t\t$var(trunkdyn) = %d;\n", t.Name, dyn)
-	b.WriteString(reachGate(c, t, listHosts(c)))
+	b.WriteString(dnsGate(c, t))
 	if realms(c) {
 		fmt.Fprintf(&b, "\t\t$var(trealm) = \"%s\";\n", realmOf(c, t.MediaOf(c)))
 	}
@@ -4645,7 +4916,7 @@ func trunkBlock(c config.Config, t config.Trunk) string {
 		b.WriteString("\t\treturn;\n\t}\n")
 		return b.String()
 	}
-	fmt.Fprintf(&b, "\t\t$du = \"sip:%s;transport=%s\";\n\t\treturn;\n\t}\n", hostPort(t), t.Transport)
+	fmt.Fprintf(&b, "\t\t$du = %s;\n\t\treturn;\n\t}\n", trunkURI(t))
 	return b.String()
 }
 

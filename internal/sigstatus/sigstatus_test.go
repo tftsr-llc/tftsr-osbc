@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -94,6 +95,37 @@ func collectCmds() map[string]string {
 		"systemctl show rtpengine -p LoadState,ActiveState,NRestarts": "LoadState=loaded\nActiveState=active\nNRestarts=0\n",
 		"kamcmd -s unix:/run/kamailio/kamailio_ctl htable.dump stats": dumpStats,
 		"kamcmd -s unix:/run/kamailio/kamailio_ctl htable.dump tlsok": dumpTLS,
+	}
+}
+
+// What the resolver found of the host names; a configuration without host names has no such file, and that is not the same as an empty one.
+func TestTheHostNamesAreRead(t *testing.T) {
+	was, wasCopy := DNSFile, DNSCopy
+	defer func() { DNSFile, DNSCopy = was, wasCopy }()
+	DNSFile, DNSCopy = filepath.Join(t.TempDir(), "addresses.json"), filepath.Join(t.TempDir(), "copy.json")
+	if st := Collect(fakeRun(collectCmds(), nil), time.Now()); st.DNSKnown || st.DNS != nil {
+		t.Errorf("%+v", st)
+	}
+	const file = `{"version":1,"done":1800000000,"names":{"ok.example":{"verdict":"answered","use":"192.0.2.1"},"silent.example":{"verdict":"silent","use":"192.0.2.1","send_end":1800600000,"from_end":1800080000},"gone.example":{"verdict":"gone","use":"","full":"gone.example.corp.example"},"odd.example":{"verdict":"gone","use":"","full":"odd.example.<b>"},"else.example":{"verdict":"gone","use":"","full":"other.example"}}}`
+	if err := os.WriteFile(DNSFile, []byte(file), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st := Collect(fakeRun(collectCmds(), nil), time.Now())
+	want := map[string]DNSName{"ok.example": {State: DNSResolved}, "gone.example": {State: DNSNone, Gone: true, Full: "gone.example.corp.example"}, "odd.example": {State: DNSNone, Gone: true}, "else.example": {State: DNSNone, Gone: true},
+		"silent.example": {State: DNSLastKnown, Use: "192.0.2.1", SendEnd: time.Unix(1800600000, 0).UTC(), FromEnd: time.Unix(1800080000, 0).UTC()}}
+	if !st.DNSKnown || !reflect.DeepEqual(st.DNS, want) || st.DNSRun.Unix() != 1800000000 {
+		t.Errorf("%+v", st)
+	}
+	// the disk cannot be written: the copy in memory is the newer one. A damaged entry takes nothing from the others. One name moved shortly before.
+	const newer = `{"version":1,"seq":9,"done":1800000900,"unkept":1800000300,"names":{"bad.example":7,"ok.example":{"verdict":"silent","use":"192.0.2.2","addrs":[{"ip":"192.0.2.2","state":"in"},{"ip":"192.0.2.1","state":"moved"}],"old":{"ip":"192.0.2.1"},"old_end":1800600000},"long.example":{"verdict":"silent","use":"192.0.2.2","old":{"ip":"192.0.2.1"}}}}`
+	if err := os.WriteFile(DNSCopy, []byte(newer), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st = Collect(fakeRun(collectCmds(), nil), time.Now())
+	want = map[string]DNSName{"ok.example": {State: DNSLastKnown, Addrs: []string{"192.0.2.2"}, Use: "192.0.2.2", Old: "192.0.2.1"},
+		"long.example": {State: DNSLastKnown, Use: "192.0.2.2"}} // (it moved long ago)
+	if !reflect.DeepEqual(st.DNS, want) || st.DNSRun.Unix() != 1800000900 || st.DNSUnkept.Unix() != 1800000300 {
+		t.Errorf("%+v", st)
 	}
 }
 

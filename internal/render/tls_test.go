@@ -174,7 +174,7 @@ func TestTheRouteSelectsTheTrunksClientProfileAndName(t *testing.T) {
 		t.Error("a trunk with a server name is selected by that name, not by an id")
 	}
 	// the profile is chosen before the destination is set, in the trunk's own route block
-	if strings.Index(r, `$xavp(tls=>server_name)`) > strings.Index(r, `$du = "sip:pbx.example.com:5071;transport=tls"`) {
+	if strings.Index(r, `$xavp(tls=>server_name)`) > strings.Index(r, `$du = "sip:" + $var(dnsa) + ":5071;transport=tls"`) {
 		t.Error("the TLS profile is selected after the destination")
 	}
 }
@@ -329,6 +329,8 @@ func TestATLSTrunkIsGatedOnAVerifiedCertificateName(t *testing.T) {
 			t.Errorf("routes.cfg lacks %q", want)
 		}
 	}
+	// the end of a probe nobody answered, 30 s after it was sent, does not remove what a later one has seen
+	inOrder(t, r, "event_route[uac:reply] {", "if ($uac_req(evtype) == 2 && $sht(tlsok=>$var(tn)) != $null) {", "return;", "$sht(tlsok=>$var(tn)) = $null;")
 	// the gate sits inside the route's block, before the call is handed on
 	block := between(r, `$var(trunkid) = "pbx"`, "\n\t\treturn;\n\t}\n")
 	if !strings.Contains(block, `tlsok=>pbx`) {

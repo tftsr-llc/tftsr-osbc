@@ -20,9 +20,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
-
 	"github.com/tftsr-llc/tftsr-osbc/internal/binrpc"
+	"github.com/tftsr-llc/tftsr-osbc/internal/hostdns"
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 )
 
 // DefaultFile is where the helper publishes.
@@ -55,6 +55,13 @@ type Status struct {
 	// that showed a certificate naming the trunk.
 	TLSKnown bool     `json:"tls_known"`
 	TLSOK    []string `json:"tls_ok,omitempty"`
+	// DNSKnown says the resolver's file was read (it is there only when the configuration has host names). DNS is what the resolver last found of each of them, in
+	// lower case, and DNSRun the time of its last complete run.
+	DNSKnown bool               `json:"dns_known,omitempty"`
+	DNS      map[string]DNSName `json:"dns,omitempty"`
+	DNSRun   time.Time          `json:"dns_run,omitzero"`
+	// DNSUnkept is since when the resolver's file cannot be written to the disk: what it knows is lost with the next start of the host.
+	DNSUnkept time.Time `json:"dns_unkept,omitzero"`
 	// Maintenance is the refusal the running service gives while quiesced, 0 when it takes calls; nil when it is not known.
 	Maintenance *int `json:"maintenance,omitempty"`
 	// Dialogs says when the call IDs of the dialogs were last listed (and how many there were): the listing is what keeps the relay's sessions from
@@ -252,7 +259,80 @@ func Collect(run Run, now time.Time) Status {
 		}
 		sort.Strings(st.TLSOK)
 	}
+	// the newer copy, and what can be read of it when an entry is damaged
+	if f, _ := hostdns.Newest(DNSFile, DNSCopy); f.Done != 0 || len(f.Names) > 0 {
+		st.DNSKnown, st.DNS, st.DNSRun, st.DNSUnkept = true, dnsNames(f), clockTime(f.Done), clockTime(f.Unkept)
+	}
 	return st
+}
+
+// DNSFile and DNSCopy are the resolver's file and its copy in memory (a test points them elsewhere).
+var DNSFile, DNSCopy = hostdns.StatePath, hostdns.RunPath
+
+// What the resolver says of a host name (osbc-dns).
+const (
+	DNSResolved  = 1
+	DNSLastKnown = 2 // it did not resolve, and calls go to its last known address
+	DNSNone      = 3 // no address is known, and calls are not sent to it
+)
+
+// DNSName is what is known of a host name. The two times are there while it does not resolve.
+type DNSName struct {
+	State int `json:"state"`
+	// Gone says that a name server answered that the name has no address; otherwise none answered.
+	Gone bool `json:"gone,omitempty"`
+	// SendEnd is until when calls go to the last known address, FromEnd until when calls from the last known addresses are taken (zero: none was ever known).
+	SendEnd time.Time `json:"send_end,omitzero"`
+	FromEnd time.Time `json:"from_end,omitzero"`
+	// Addrs are the last known addresses, and Use is the one calls go to. Old is the one before, where a call goes that Use does not take: it is there only when
+	// the name moved shortly before the servers fell silent.
+	Addrs []string `json:"addrs,omitempty"`
+	Use   string   `json:"use,omitempty"`
+	Old   string   `json:"old,omitempty"`
+	// Full is the name of the search list that has an address, while the name itself has none.
+	Full string `json:"full,omitempty"`
+}
+
+// nameChars are those of a host name (the file is the signalling service's, and its text gets into an alarm).
+const nameChars = "abcdefghijklmnopqrstuvwxyz0123456789.-_"
+
+func dnsNames(f *hostdns.File) map[string]DNSName {
+	out := map[string]DNSName{}
+	for name, n := range f.Names {
+		d := DNSName{State: DNSNone, Gone: n.Verdict == hostdns.Gone, SendEnd: clockTime(n.SendEnd), FromEnd: clockTime(n.FromEnd)}
+		switch {
+		case n.Verdict == hostdns.Answered:
+			d.State = DNSResolved
+		case n.Use.IsValid():
+			d.State = DNSLastKnown
+		}
+		if d.State != DNSResolved {
+			for _, a := range n.Addrs {
+				if a.State != hostdns.Moved {
+					d.Addrs = append(d.Addrs, a.IP.String())
+				}
+			}
+		}
+		if d.State == DNSLastKnown {
+			d.Use = n.Use.String()
+			if n.Old != nil && n.OldEnd != 0 {
+				d.Old = n.Old.IP.String()
+			}
+		}
+		if d.Gone && len(n.Full) <= 253 && strings.HasPrefix(n.Full, name+".") && strings.Trim(n.Full, nameChars) == "" {
+			d.Full = n.Full
+		}
+		out[name] = d
+	}
+	return out
+}
+
+// clockTime is a time of day of the resolver's file, zero for none.
+func clockTime(s int64) time.Time {
+	if s == 0 {
+		return time.Time{}
+	}
+	return time.Unix(s, 0).UTC()
 }
 
 // shmem reads `kamcmd stats.get_statistics shmem:` (the memory in use, fragmentation included, against the total), or nil when it cannot be read or makes no sense.

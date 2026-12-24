@@ -128,7 +128,7 @@ func TestRenderRefusesExtraArgumentsAndUnknownFlags(t *testing.T) {
 
 // The packaged kamailio.service grants CAP_CHOWN (AmbientCapabilities), which would let the service user chown
 // its own configuration back to itself. The image ships a drop-in that removes every capability and makes
-// the file system read-only for the service except its run directory.
+// the file system read-only for the service except its run directory and the file of its resolver.
 func TestTheServiceUnitIsHardened(t *testing.T) {
 	b, err := os.ReadFile("../../packaging/sbc/osbc-hardening.conf")
 	if err != nil {
@@ -138,7 +138,7 @@ func TestTheServiceUnitIsHardened(t *testing.T) {
 	for _, l := range strings.Split(string(b), "\n") {
 		have[strings.TrimSpace(l)] = true
 	}
-	for _, want := range []string{"[Service]", "AmbientCapabilities=", "CapabilityBoundingSet=", "NoNewPrivileges=yes", "ProtectSystem=strict", "ReadWritePaths=/run/kamailio", "PrivateTmp=yes"} {
+	for _, want := range []string{"[Service]", "AmbientCapabilities=", "CapabilityBoundingSet=", "NoNewPrivileges=yes", "ProtectSystem=strict", "ReadWritePaths=/run/kamailio -/var/lib/osbc-dns", "PrivateTmp=yes"} {
 		if !have[want] {
 			t.Errorf("the drop-in lacks %q", want)
 		}
@@ -163,7 +163,7 @@ func TestTheInstanceUnitIsHardenedToo(t *testing.T) {
 	for _, l := range strings.Split(string(b), "\n") {
 		have[strings.TrimSpace(l)] = true
 	}
-	for _, want := range []string{"[Service]", "AmbientCapabilities=", "CapabilityBoundingSet=", "NoNewPrivileges=yes", "ProtectSystem=strict", "ReadWritePaths=/run/kamailio-%i", "PrivateTmp=yes"} {
+	for _, want := range []string{"[Service]", "AmbientCapabilities=", "CapabilityBoundingSet=", "NoNewPrivileges=yes", "ProtectSystem=strict", "ReadWritePaths=/run/kamailio-%i -/var/lib/osbc-dns", "Environment=OSBC_DNS_INSTANCE=%i", "PrivateTmp=yes"} {
 		if !have[want] {
 			t.Errorf("the instance drop-in lacks %q", want)
 		}

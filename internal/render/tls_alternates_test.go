@@ -64,6 +64,7 @@ func TestTheAnswerOfAnAddressProbeSetsTheEntryAndTheDispatcherState(t *testing.T
 			t.Errorf("the probe's answer lacks %q:\n%s", want, reply)
 		}
 	}
+	inOrder(t, reply, "if ($uac_req(evtype) == 2 && $sht(tlsok=>$var(tk)) != $null) {", "return;", `$var(dsst) = "i";`)
 }
 
 // A call goes only to an address whose entry is set: the gate looks at the address the dispatcher chose, after it chose.

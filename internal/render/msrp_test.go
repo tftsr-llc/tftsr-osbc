@@ -249,7 +249,7 @@ func TestAnMSRPCallDoesNotMoveToAnotherTrunk(t *testing.T) {
 	fail := block(t, f["kamailio.cfg"]+f["routes.cfg"], "failure_route[MEDIA_FAIL] {")
 	n := 0
 	for _, l := range strings.Split(fail, "\n") {
-		if strings.Contains(l, "$dlg_var(rn1) != $null") {
+		if strings.Contains(l, "$dlg_var(rn1) != $null") && strings.Contains(l, "is_method") {
 			n++
 			if !strings.Contains(l, `$dlg_var(msrp) != "1"`) {
 				t.Errorf("a call of the routing list moves on whatever it is: %s", l)

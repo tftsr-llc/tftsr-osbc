@@ -309,6 +309,79 @@ func (e *env) tlsTrunk(serverCert string) string {
 	return fmt.Sprintf("%s invite=%v caller=%s", hs, got, strings.ReplaceAll(final, " ", "_"))
 }
 
+// tlsOld: the TLS trunk whose name moved shortly before DNS fell silent. The new address (the loopback) shows the trunk's certificate and leaves the INVITE without an
+// answer; the old one (this container's) shows oldCert. It says which of them got the INVITE, in order, and what became of the call.
+func (e *env) tlsOld(oldCert string) string {
+	clients, err := loadPool("ca.pem")
+	if err != nil {
+		return "error:" + err.Error()
+	}
+	went := make(chan string, 16)
+	var srvs []*trunkSrv
+	for i, name := range []string{"new", "old"} {
+		cert, err := tls.LoadX509KeyPair(tlsDir+[]string{"trunk", oldCert}[i]+".crt", tlsDir+[]string{"trunk", oldCert}[i]+".key")
+		if err != nil {
+			return "error:" + err.Error()
+		}
+		at := &env{ip: []string{"127.0.0.1", e.ip}[i]}
+		srv, err := at.newTrunk(&tls.Config{Certificates: []tls.Certificate{cert}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: clients, MinVersion: tls.VersionTLS12}, func(c *tls.Conn, msg string) {
+			if !strings.HasPrefix(msg, "INVITE ") {
+				return
+			}
+			went <- name
+			if name == "old" {
+				_, _ = c.Write([]byte(reply(msg, "486 Busy Here", "told", false)))
+			}
+		})
+		if err != nil {
+			return "error:" + err.Error()
+		}
+		defer func() { _ = srv.ln.Close() }()
+		srvs = append(srvs, srv)
+	}
+	srvs[0].waitProbed(20 * time.Second)
+	srvs[1].waitProbed(12 * time.Second)
+	time.Sleep(1500 * time.Millisecond) // the answer to the probe is on its way, on a busy host for longer than usual
+	c := &call{id: "to1", fromTag: "fto1", ip: e.ip}
+	e.caller.send(sbcPort, c.request("INVITE", fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), "", 1, nil, ""))
+	final := e.caller.recvMatching(8*time.Second, finalFor("to1"))
+	var order []string
+	for len(went) > 0 {
+		order = append(order, <-went)
+	}
+	return fmt.Sprintf("went=%s final=%s", strings.Join(order, ","), status(final))
+}
+
+// tlsBack: a TLS trunk nobody was at comes back, and gets a call every half second for 17 s (its connection ends after 25 s). It answers each with a 486.
+func (e *env) tlsBack() string {
+	cert, err := tls.LoadX509KeyPair(tlsDir+"trunk.crt", tlsDir+"trunk.key")
+	if err != nil {
+		return "error:" + err.Error()
+	}
+	srv, err := e.newTrunk(&tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}, func(c *tls.Conn, msg string) {
+		if strings.HasPrefix(msg, "INVITE ") {
+			_, _ = c.Write([]byte(reply(msg, "486 Busy Here", "tb", false)))
+		}
+	})
+	if err != nil {
+		return "error:" + err.Error()
+	}
+	defer func() { _ = srv.ln.Close() }()
+	if !srv.waitProbed(20 * time.Second) {
+		return "not probed"
+	}
+	time.Sleep(1500 * time.Millisecond)
+	finals := map[string]int{}
+	for i := range 34 {
+		id := fmt.Sprintf("tb%d", i)
+		c := &call{id: id, fromTag: "f" + id, ip: e.ip}
+		e.caller.send(sbcPort, c.request("INVITE", fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), "", 1, nil, ""))
+		finals[status(e.caller.recvMatching(3*time.Second, finalFor(id)))]++
+		time.Sleep(500 * time.Millisecond)
+	}
+	return fmt.Sprintf("finals=%v", finals)
+}
+
 // tlsConnLimit opens many TCP connections to the TLS listener and never starts a handshake (a slow-loris against the
 // accept path), then counts how many the SBC still holds open.
 func (e *env) tlsConnLimit() string {
