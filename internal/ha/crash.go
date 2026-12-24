@@ -112,6 +112,11 @@ func (c *CrashNote) Clean() error { return c.write(crashEnded) }
 // noteEnd is for a service that was asked to end, or ends for new settings: that is no crash, whatever goes wrong until it has ended. So it is written when the end
 // begins: systemd kills a service that takes too long to stop.
 func (s *Service) noteEnd() {
+	if s.Node.Off != nil { // the service may be away for long, and nobody listens meanwhile
+		if err := s.Node.Off.End(); err != nil {
+			s.Logf("osbc-ha: the note that the other node is confirmed powered off could not be taken away: %s", oneLine(err.Error()))
+		}
+	}
 	if s.Node.Crashes == nil {
 		return
 	}

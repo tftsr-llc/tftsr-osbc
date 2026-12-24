@@ -172,7 +172,7 @@ If the standby raises `ha.pair.unformed` because it was not heard on the address
 
 **The record.** `api ha takeover` and the page are in the audit log. A takeover is not held up when the audit log cannot take records (a full disk, for example): it is then missing there. The journal of the HA service (`journalctl -u osbc-ha`) has every takeover that was asked, also the ones from the host, and what came of it.
 
-If `osbc-ha` starts again on this node while the other one is still off, take over again: the statement is not kept.
+If somebody restarts `osbc-ha` or the machine on this node while the other one is still off, take over again: the statement is not kept. After a **crash** of `osbc-ha` it is: the node asks the controller of the other one, and with no answer it is active again after some seconds ([HA-REPLICATION.md](HA-REPLICATION.md#a-crash-while-the-other-node-is-off)). Before you switch the other node on again, see that its heartbeat cables are in.
 
 ## The audit log: segments, retention, pruning
 

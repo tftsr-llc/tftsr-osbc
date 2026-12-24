@@ -44,6 +44,8 @@ type Wiring struct {
 	ActivePath string
 	// CrashPath, when set, is the file that says whether the service before this one ended in order (crash.go).
 	CrashPath string
+	// OffPath, when set, is the file that remembers over a crash that the peer was confirmed off (peeroff.go). It needs CrashPath.
+	OffPath string
 	// Boot is the id of this start of the machine, for the notes that count for this start only.
 	Boot string
 }
@@ -172,6 +174,13 @@ func Assemble(rt Runtime, w Wiring) (*Service, io.Closer, error) {
 		n.Crashes = OpenCrashNote(w.CrashPath, w.Boot, w.Now())
 		if why := n.Crashes.Why(); why != "" {
 			w.Logf("osbc-ha: it is not known how the service before this one ended, so this start counts as one after a crash: %s", why)
+		}
+	}
+	if w.OffPath != "" {
+		off := OpenOffNote(w.OffPath, w.Boot, w.Key, rt, n.Crashes != nil && n.Crashes.Crashed() && n.Crashes.Why() == "", w.Now())
+		n.Off = off
+		if why := off.Why(); why != "" {
+			w.Logf("osbc-ha: the note that node %d was confirmed powered off does not count: %s", n.PeerID, why)
 		}
 	}
 	report := reporter(w.Logf, w.Now)

@@ -31,7 +31,7 @@ func (n *Node) startWait() time.Duration {
 
 // waitsForLower says whether this node, with a peer that is silent, still leaves the lower id its time.
 func (n *Node) waitsForLower(now time.Time) bool {
-	return n.role == Standby && !n.peerHeard && n.ID > n.PeerID && !n.graceOver(now)
+	return n.role == Standby && !n.peerHeard && !n.off.kept && n.ID > n.PeerID && !n.graceOver(now)
 }
 
 // countGateway takes the answer (gw) of the gateway at now. An answer counts until the next question, so that a gateway that answers every other one gets there too;
@@ -116,13 +116,15 @@ func (a *ActiveNote) Keep(now time.Time) error {
 }
 
 // Clear takes the note away.
-func (a *ActiveNote) Clear() error {
-	d, err := openDir(filepath.Dir(a.path))
+func (a *ActiveNote) Clear() error { return removeNote(a.path) }
+
+func removeNote(path string) error {
+	d, err := openDir(filepath.Dir(path))
 	if err != nil {
 		return err
 	}
 	defer func() { _ = d.Close() }()
-	if err := d.Remove(filepath.Base(a.path)); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := d.Remove(filepath.Base(path)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	return nil

@@ -33,6 +33,7 @@ const (
 	defaultRecord  = "/var/lib/osbc-ha/peer-heard"
 	defaultStatus  = "/run/osbc-ha/status.json"
 	defaultCrashes = "/run/osbc-ha/crashes"
+	defaultOff     = "/run/osbc-ha/peer-off"
 	defaultActive  = "/run/osbc-ha/last-active"
 	// the sockets of the replication: this program serves the first (the management service calls it), the management service serves the second
 	defaultOutSocket = "/run/osbc-ha-sync/sync.sock"
@@ -250,6 +251,7 @@ func runService(args []string, stderr io.Writer, e env) int {
 	recordPath := fs.String("pair-record", defaultRecord, "the file that remembers that the two nodes of the pair have heard each other")
 	activePath := fs.String("active-note", defaultActive, "the file in which the active node notes that it is active (gone when the machine starts)")
 	crashPath := fs.String("crash-note", defaultCrashes, "the file that says whether the service before this one ended in order (gone when the machine starts)")
+	offPath := fs.String("peer-off-note", defaultOff, "the file that remembers over a crash that the other node was confirmed powered off (gone when the machine starts)")
 	statusPath := fs.String("status", defaultStatus, "the status file for the management service")
 	apiUser := fs.String("api-user", defaultAPIUser, "the user of the management service, which the replication relay serves (empty: no relay)")
 	outSocket := fs.String("out-socket", defaultOutSocket, "the socket this program serves for the management service")
@@ -283,7 +285,7 @@ func runService(args []string, stderr io.Writer, e env) int {
 		return fail(fmt.Errorf("the epoch file: %w", err))
 	}
 	logf := func(format string, a ...any) { _, _ = fmt.Fprintf(stderr, format+"\n", a...) } // the lines say where they come from
-	w := ha.Wiring{Key: key, Epoch: epoch, Now: e.now, Alarms: status, Logf: logf, RuntimePath: *runtimePath, RecordPath: *recordPath, ActivePath: *activePath, CrashPath: *crashPath}
+	w := ha.Wiring{Key: key, Epoch: epoch, Now: e.now, Alarms: status, Logf: logf, RuntimePath: *runtimePath, RecordPath: *recordPath, ActivePath: *activePath, CrashPath: *crashPath, OffPath: *offPath}
 	w.Control = &ha.ControlSetup{UID: 0, Socket: *ctlSocket} // without a management service the takeover by root on the host still works
 	if *apiUser != "" {
 		// the replication is not what a node fails over by: a missing user is a line in the log, and the node runs without the relay

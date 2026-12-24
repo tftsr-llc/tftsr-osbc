@@ -92,6 +92,9 @@ func TestRunServesTheNodeOfTheRuntimeFile(t *testing.T) {
 	if s.rt.NodeID != 1 || len(s.w.Key) != ha.KeySize || s.w.Epoch == 0 || s.w.Alarms == nil || s.w.Logf == nil {
 		t.Errorf("%+v %+v", s.rt, s.w)
 	}
+	if s.w.CrashPath != "/run/osbc-ha/crashes" || s.w.OffPath != "/run/osbc-ha/peer-off" || s.w.ActivePath != "/run/osbc-ha/last-active" { // gone when the machine starts
+		t.Errorf("the notes: %q %q %q", s.w.CrashPath, s.w.OffPath, s.w.ActivePath)
+	}
 }
 
 func TestEachStartHasAHigherEpoch(t *testing.T) {

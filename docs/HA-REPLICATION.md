@@ -80,7 +80,7 @@ A second request while a statement stands is accepted and changes nothing: neith
 
 A controller that wrongly says "on" is taken out of the configuration: `ha.fence` is the node's own part, so a standby can remove it, and then the statement stands alone ([OPERATIONS.md](OPERATIONS.md#take-over-by-hand)).
 
-The statement is about this loss of the peer. It is kept in memory only and ends when the peer is heard, when the role changes, when the node is quiesced, when `osbc-ha` starts again, and 90 seconds after the dead time. `on_fence_failure` does not change. `ha.takeover` in `GET /v1/overview` says `offered`, `in_progress` or `failed` with the reason.
+The statement is about this loss of the peer. Until this node is active it is in memory only, and ends when the peer is heard, when the node is quiesced, when `osbc-ha` starts again, and 90 seconds after the dead time. Once this node is active on it, it is kept over a crash of `osbc-ha` ([below](#a-crash-while-the-other-node-is-off)). `on_fence_failure` does not change. `ha.takeover` in `GET /v1/overview` says `offered`, `in_progress` or `failed` with the reason.
 
 When the other node comes back it starts as a standby, hears the active node, and stays the standby. If the statement was wrong and two are active, they settle it when they hear each other, as every split brain: the higher term stays, then the lower id.
 
@@ -103,8 +103,34 @@ When the power of a site comes back and the two nodes do not hear each other (a 
 - **What it does to calls.** The addresses stay on while the process is away. The new process takes them off first, because it does not know what its peer did meanwhile, and is a standby. The other node then takes the role as soon as it hears it. Nobody has the addresses for about a second at most.
 - **Node 1 leaves the role to node 2 after a crash.** Without that it would take the role back itself, after 3 s without an active node, and one that crashed again and again would never get there while node 2 waited for it for ever. So after a crash, and only then, node 1 says in its heartbeats that it hands over, for twice the dead time, and takes the role by itself only after three times the dead time (9 s; node 2 may believe the word for a dead time after it was said), or, once it has listened for a dead time, when node 2 has no gateway or is quiesced. Node 2 needs no such word: node 1 takes the role from a node 2 that says that it is a standby.
 - **A service that crashes again and again** loses the role at its first crash. If it lives too short to be heard at all, the other node powers it off after the dead time, as a silent peer. In a simulation of both nodes, with lives of 0.05 to 8 s, the other node had the role each time, nobody had the addresses for 2.7 s at most, and never were two active. On the standby a loop changes nothing about the calls, but there is no failover while it lasts.
-- **What tells it:** `ha.service.crashed` on the node, for ten minutes, with the number of crashes. How the service ended is noted in `/run/osbc-ha/crashes`; a start of the machine, a stop and a change of the settings are no crash.
+- **After a crash as the standby node 1 has nothing to leave.** As soon as the new process has heard node 2 as the active node, it does not say that it hands over and does not wait. Otherwise a switchover in these seconds would give node 1 the role, node 2 would take it back on that word, and both would be active.
+- **What tells it:** `ha.service.crashed` on the node, for ten minutes, with the number of crashes. How the service ended is noted in `/run/osbc-ha/crashes`; a start of the machine, a stop and a change of the settings are no crash, also when the stop goes wrong or systemd has to cut it short. A note that cannot be read or written, or is damaged, counts as a crash: the alarm and the journal then say that it is not known.
+- **Node 2 that crashes while its fence runs** has not been active and has not heard node 1 since its new start: it waits the 51 s of a start ([above](#two-nodes-that-start-at-the-same-time)) before its next fence. The controller may have taken the first order all the same.
 - **There is no limit of starts.** systemd's own (5 in 10 s) would leave the node without its HA service for good after a few crashes. A service that ends with an error of its own soon after its start (a full disk, an address that is not there) waits 2 s before the next try.
+
+### A crash while the other node is off
+
+A node that runs alone hears nobody after a crash of its HA service. Its fence confirms again that the other node is off, and it is active after some seconds. But when the controller of the other node gives no answer, or there is no fence, it would wait for a person with `hold`, and no calls are taken, 911 calls too. So it remembers what was confirmed (owner, 2026-12-23):
+
+- **What is remembered:** that the controller confirmed the other node off, or that a person said so and this node became active on it. Not that the site chose `promote`, and not that the other node is only silent.
+- **After the crash** the node listens for one dead time. Then it **asks the controller first**, with no order to power off. "Off" confirms it. "On" ends what was remembered, and the node does what it does with any silent peer. With no answer (up to 10 seconds for each question), or no fence, what was remembered counts as the statement of a person, and the node takes the role: after about 3 seconds with no fence, and up to about 15 with a controller that is silent. Node 2 does not wait the 51 s. `ha.failover` says why it is active.
+- **It ends at any sign of life of the other node**: a heartbeat with the key of the pair on any path, in one direction too, whatever role it says. The note is deleted in the same step. After that the usual rules hold.
+- **It does not go into another situation:**
+
+  | What happens | What was remembered |
+  |---|---|
+  | the machine starts again | gone: the note is in `/run`, with the id of this start of the machine |
+  | a stop or a restart of the service that a person asks for, or one for new settings | deleted when the stop is asked for: nobody listens meanwhile. After a restart take over again |
+  | the service is away for more than a minute, whatever the reason (the clock of the machine went on or back, too) | does not count: the note says when this node last listened, every 2 s |
+  | another key, node id, address of a heartbeat path, or machine behind the fence | does not count. A fence that is removed changes nothing |
+  | this node is quiesced and a standby | deleted, as a statement of a person ends too. A quiesced **active** node keeps it, but after a crash it is a quiesced standby and takes no role |
+  | the note is damaged, or others may write it or its folder | does not count |
+
+- **The note** is `/run/osbc-ha/peer-off` (`osbc-ha run -peer-off-note`). Only root and the user `osbc-ha` can write there, and a code made with the key of the pair is over its content.
+- **Nothing was confirmed when the active node only stayed active.** A node that is active when its peer dies fences nobody and asks nobody. If its service crashes then, and the controller is silent, there is nothing to remember: it waits for a person **once**. After that takeover it is remembered.
+- **What the owner accepted:** the other node is switched on in just that moment, while both heartbeat paths are down and its controller gives no answer. Nothing tells this node, and it takes the role. The other one does not take it by itself unless its fence or its site says so.
+
+What was tried in a simulation of two nodes: crashes of a node that runs alone, once, days later and in a loop, on either node, with and without a fence; the other node switched on at each moment from 6 s before to 8 s after the crash, with one path cut or none; and random runs with crashes, stops, power failures, cut paths, dead controllers and gateways. Never two active nodes for longer than 1.5 s.
 
 ### Known limits
 
@@ -137,7 +163,7 @@ When the power of a site comes back and the two nodes do not hear each other (a 
   - When neither node is active and the gateway comes back, the role is taken after about 1.1 s instead of 0.25 s on node 2 alone, and about 0.6 s instead of 0.25 s when both gateways come back.
   - With `hold` and **no fence**, 87 of these 200 double faults end with **no active node** until a person takes over: both nodes raise `ha.peer.lost` and `ha.fence.hold`, and both offer Maintenance, Take over by hand. That is the rule of `hold`, and better than two nodes with one address. With a fence one node was active in all 200.
   - The other times are as before (default settings): a start of both nodes 3 s, a planned switchover 0.6 s, a planned stop 0.4 s, the gateway of the active node lost 1.1 s, an active node that dies 2.6 s and the time of the fence.
-- **A restart of `osbc-ha` on the node that was taken over on**, while the other node is still dead and nothing can confirm that it is off, makes it a standby that waits again: the statement is not kept. Take over again.
+- **A restart of `osbc-ha` by a person, or of the machine, on the node that was taken over on**, while the other node is still dead and nothing can confirm that it is off, makes it a standby that waits again: what was confirmed is kept over a crash only. Take over again.
 - **A node that comes back with both paths cut** and a fence that works powers off the node that was taken over on, after one dead time: it knows the pair, and hears nobody. Look at the cables before the repaired node is switched on.
 - **`promote` and a fence that fails**: the node takes the role also when the controller says that the peer is still on, for example after a power off that had no effect. If only the cables were cut, two nodes are active. A site that does not want that chooses `hold`.
 - **`promote` with no fence**: a pair that has formed and loses both paths has two active nodes until the paths are back, also when both nodes start with the paths cut.

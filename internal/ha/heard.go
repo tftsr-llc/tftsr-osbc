@@ -71,21 +71,29 @@ type PairRecord struct {
 	left    bool // the peer said that it goes to other addresses
 }
 
+// pairCode is a code over a value, made with the key of the pair for one node.
+func pairCode(key []byte, node int, what, of string) string {
+	m := hmac.New(sha256.New, key)
+	_, _ = fmt.Fprintf(m, "%s|%s|%d|%s", pairRecordLabel, what, node, of)
+	return hex.EncodeToString(m.Sum(nil))
+}
+
+// fencedMachine is the machine that the fence powers off (empty: there is no fence).
+func (r Runtime) fencedMachine() string {
+	if r.Fence == nil {
+		return ""
+	}
+	return strings.ToLower(r.Fence.SystemGUID + r.Fence.SystemUUID) // one of the two is set, by the method
+}
+
+// pathEnds is a path by its addresses. The port is a constant of the program: a release with another one would not hear one with this one.
+func pathEnds(p RuntimePath) string { return fmt.Sprintf("%s|%s|%d", p.Local, p.Peer, HeartbeatPort) }
+
 // OpenPairRecord reads the record at path for this pair. It never fails: a record that is missing, damaged or of another pair is "not formed", with the reason.
 func OpenPairRecord(path string, key []byte, rt Runtime) *PairRecord {
-	machine := ""
-	if f := rt.Fence; f != nil {
-		machine = strings.ToLower(f.SystemGUID + f.SystemUUID) // one of the two is set, by the method
-	}
-	code := func(what, of string) string {
-		m := hmac.New(sha256.New, key)
-		_, _ = fmt.Fprintf(m, "%s|%s|%d|%s", pairRecordLabel, what, rt.NodeID, of)
-		return hex.EncodeToString(m.Sum(nil))
-	}
-	// the port is a constant of the program: a release with another one would not hear one with this one
-	ends := func(p RuntimePath) string { return fmt.Sprintf("%s|%s|%d", p.Local, p.Peer, HeartbeatPort) }
+	code := func(what, of string) string { return pairCode(key, rt.NodeID, what, of) }
 	r := &PairRecord{path: path, replace: replaceFile, pair: code("pair", ""), fence: rt.Fence != nil, has: pairClaims{notProven, [2]string{notProven, notProven}},
-		now:   pairClaims{code("machine", machine), [2]string{code("link", ends(rt.Link)), code("second", ends(rt.Second))}},
+		now:   pairClaims{code("machine", rt.fencedMachine()), [2]string{code("link", pathEnds(rt.Link)), code("second", pathEnds(rt.Second))}},
 		names: [2]string{fmt.Sprintf("the HA link (%s to %s)", rt.Link.Local, rt.Link.Peer), fmt.Sprintf("the second path (%s to %s)", rt.Second.Local, rt.Second.Peer)}}
 	got, err := readPairRecord(path)
 	f := strings.Fields(got)

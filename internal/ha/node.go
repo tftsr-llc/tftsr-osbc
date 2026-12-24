@@ -59,7 +59,9 @@ type Node struct {
 	// Recent says whether this node was active a moment before its service started (nil: it was not; firstfence.go).
 	Recent ActiveMemory
 	// Crashes says how the service before this one ended (nil: in order; crash.go).
-	Crashes     CrashMemory
+	Crashes CrashMemory
+	// Off remembers over a crash that the peer was confirmed off (nil: it does not; peeroff.go).
+	Off         OffMemory
 	Policy      FencePolicy
 	Gateway     func(ctx context.Context) bool
 	Now         func() time.Time
@@ -77,6 +79,7 @@ type Node struct {
 	handedOver   bool
 	yields       bool // after a crash node 1 says that node 2 may have the role (crash.go)
 	waits        bool // and gives it the time to take it
+	off          peerOff
 	peerLed      bool // this process has heard the peer as the active node
 	peerHeard    bool
 	formed       bool          // the two nodes have heard each other on both paths as they are now, in this process or an earlier one (Memory)
@@ -181,6 +184,7 @@ func (n *Node) Start(ctx context.Context) error {
 	n.formed = n.Memory != nil && n.Memory.Formed()
 	n.moved = n.Memory != nil && n.Memory.Proved() != [2]bool{true, true}
 	n.remember(n.start, Peer{}) // a record of other addresses is taken out at once: a service that ends before its first step ran on these all the same
+	n.restoreOff()
 	n.wasActive, n.fenceTakes = n.Recent != nil && n.Recent.WasActive(), fenceTotalTime
 	if why := n.waitText(n.start); why != "" {
 		n.logf("osbc-ha: unless node %d is heard, %s", n.PeerID, why)
@@ -212,7 +216,7 @@ func (n *Node) input(now time.Time, p Peer) Input {
 	return Input{Role: n.role, Term: n.term, Peer: p, Gateway: n.gw, Settled: now.Sub(n.start) >= n.Dead, PeerHeard: n.peerHeard, HandedOver: n.handedOver,
 		HoldDown: n.waits || !n.lastChange.IsZero() && now.Sub(n.lastChange) < n.HoldDownFor, GatewayRecent: now.Before(n.holdUntil), Grace: n.graceOver(now), Fence: n.fence, FenceFor: n.fenceFor,
 		Episode: n.episode, OnFenceFailure: n.Policy, ID: n.ID, PeerID: n.PeerID, Switchover: n.switchAsked(now), SkipLink: skipLink, SkipSecond: skipSecond, Quiesced: n.q,
-		Formed: n.formed, WasOff: !n.offAt.IsZero(), Takeover: n.takeoverDue(now)}
+		Formed: n.formed, WasOff: !n.offAt.IsZero(), Takeover: n.takeoverDue(now) || n.keptOff(now)}
 }
 
 // switchoverWait is how long a request for a switchover stands: a standby that does not become ready in that time leaves it unanswered, and a later moment must
@@ -340,6 +344,7 @@ func (n *Node) look(now time.Time) (Peer, bool) {
 		n.moved = false
 	}
 	n.checkTakeover(now, seen)
+	n.checkOff(now, seen)
 	return p, seen
 }
 
@@ -494,7 +499,7 @@ func (n *Node) Step(ctx context.Context) error {
 		n.holdAfterGateway(now) // after look: the silence may be seen in this very step
 	}
 	// A statement does not rest on a failure of long ago, and never on one in which the controller said that the peer is on: the fence is tried once more first.
-	if n.fenceDue(now) || (n.fence == FenceFailed && (n.fenceOn || !now.Before(n.fenceAgain)) && n.takeoverDue(now)) || (n.fence == FenceFailed && n.fenceEarly && !n.waitsForLower(now)) {
+	if n.fenceDue(now) || (n.fence == FenceFailed && (n.fenceOn || !now.Before(n.fenceAgain)) && (n.takeoverDue(now) || n.keptOff(now))) || (n.fence == FenceFailed && n.fenceEarly && !n.waitsForLower(now)) {
 		n.fence = FenceNotTried
 	}
 	in := n.input(now, p)
@@ -526,6 +531,7 @@ func (n *Node) Step(ctx context.Context) error {
 		}
 		if n.fenceOn {
 			n.offAt = time.Time{} // somebody has switched it on
+			n.forgetOff("its controller says that it is powered on")
 		}
 		if n.fenceOn && act == AskThenPromote {
 			n.fence = FenceNotTried // that was an answer to the person, not a fence that failed
@@ -550,6 +556,7 @@ func (n *Node) Step(ctx context.Context) error {
 			if act == FenceThenPromote {
 				n.offAt = n.Now()
 			}
+			n.confirmOff(offController, n.Now())
 			n.logf("osbc-ha: node %d is powered off: its controller confirms it", n.PeerID)
 		}
 		if err := ctx.Err(); err != nil {
@@ -580,7 +587,12 @@ func (n *Node) Step(ctx context.Context) error {
 				errs = append(errs, err)
 			}
 			why := "the peer is silent and was fenced"
-			if seen && in.HandedOver {
+			if !seen && n.off.kept {
+				why = "the peer is silent, and before the last crash of this service " + n.offText()
+				if n.Fence != nil {
+					why += "; the controller gives no answer now"
+				}
+			} else if seen && in.HandedOver {
 				why = "this node takes the role back: it handed over and the peer has lost the gateway too"
 			} else if seen {
 				why = "the peer is a standby and this node takes the role"
@@ -590,6 +602,11 @@ func (n *Node) Step(ctx context.Context) error {
 				why = "a person said that the peer is powered off, and its controller confirms it"
 			} else if n.fence != FenceDone {
 				why = "the peer is silent and could not be fenced: the site chose to take over"
+			}
+			if n.off.kept {
+				n.confirmOff(n.off.how, now)
+			} else if !seen && in.Takeover && n.fence != FenceDone {
+				n.confirmOff(offHand, now)
 			}
 			n.mu.Lock()
 			n.switchUntil, n.setAsk = time.Time{}, "" // a request is for the node that was active when it was made
@@ -661,6 +678,7 @@ func (n *Node) Step(ctx context.Context) error {
 	n.mu.Unlock()
 	errs = append(errs, n.checkAddresses(ctx, now)...)
 	n.noteActive(now)
+	n.noteOff(now)
 	n.publish(n.role, in.Settled && n.gw && (!in.Quiesced || n.role == Active)) // an active node that is quiesced can still hand over;  before the alarms are synced: the status file says what the node is now, not what it was a step ago
 	if err := n.sync(now, p, seen, in.Settled, holding); err != nil {
 		errs = append(errs, fmt.Errorf("ha: the alarms could not be updated: %w", err))

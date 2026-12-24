@@ -37,6 +37,7 @@ type world struct {
 	both   time.Duration
 	orders int // power off orders carried out
 	taken  int // takeovers by hand that made a node active
+	kept   int // takeovers on what was known before a crash
 }
 
 type heldBeat struct {
@@ -76,6 +77,7 @@ type worldNode struct {
 	leaves time.Time     // since when its service is ending: it says goodbye, and then starts again
 	halts  bool          // it does not start again: the machine is shut down
 	crash  bool          // its service ended without a word, and the next one knows
+	starts int           // of the machine
 	noNote bool          // the next one does not know
 }
 
@@ -230,6 +232,7 @@ func (x *worldNode) boot() {
 		x.n.Fence = x.powerOffOther
 	}
 	x.n.Memory = OpenPairRecord(x.path, worldKey(x.key), rt)
+	x.n.Off = simOff(x.path, x.starts, worldKey(x.key), rt, x.crash && !x.noNote, w.now)
 	x.n.Crashes, x.crash = simNote{x.crash && !x.noNote}, false
 	x.n.Recent = &worldNote{x: x, was: !x.last.IsZero() && w.now.Sub(x.last) <= activeNoteFor}
 	x.ctx, x.kill = context.WithCancel(context.Background())
@@ -291,6 +294,7 @@ func (x *worldNode) powerOffOther(ctx context.Context) error {
 
 func (x *worldNode) powerOff() {
 	x.w.note("node %d is off", x.id)
+	x.starts++
 	x.on, x.vip.held, x.offAt, x.last, x.leaves, x.halts = false, false, nil, time.Time{}, time.Time{}, false
 	x.killed()
 }
@@ -382,6 +386,17 @@ func (w *world) tick() {
 				if is == Active && strings.Contains(x.n.failoverText, "a person said") {
 					if w.taken++; x.saidOn {
 						w.fail("node %d takes over on the word of a person although the controller says that node %d is on", x.id, x.other().id)
+					}
+				}
+				if is == Active && strings.Contains(x.n.failoverText, "before the last crash") {
+					w.kept++
+					if o := x.other(); x.saidOn {
+						w.fail("node %d takes over on what it knew before a crash although the controller says that node %d is on", x.id, o.id)
+					} else if o.on && !w.wrong && !w.chose {
+						// accepted by the owner: it was switched on while nothing of it arrives here
+						if w.wrong = true; w.arrives(PathLink, o) && w.arrives(PathSecond, o) && w.now.Sub(o.n.start) > time.Second {
+							w.fail("node %d takes over from node %d, whose heartbeats arrive", x.id, o.id)
+						}
 					}
 				}
 				if is == Active && strings.Contains(x.n.failoverText, "the site chose") {
@@ -531,7 +546,7 @@ func TestWhateverHappensToAPairTheRulesHold(t *testing.T) {
 	if testing.Short() {
 		least = 10
 	}
-	orders, taken, healed := 0, 0, 0
+	orders, taken, healed, kept := 0, 0, 0, 0
 	for seed := int64(1); seed <= seeds; seed++ {
 		policy := HoldOnFenceFailure
 		if seed%5 == 0 {
@@ -555,8 +570,9 @@ func TestWhateverHappensToAPairTheRulesHold(t *testing.T) {
 		orders += w.orders
 		taken += w.taken
 		healed += w.healed
+		kept += w.kept
 	}
-	if t.Logf("%d power offs, %d takeovers by hand, %d pairs healed", orders, taken, healed); orders < least || taken < least || healed < 3 {
+	if t.Logf("%d power offs, %d takeovers by hand, %d pairs healed, %d takeovers on what was known before a crash", orders, taken, healed, kept); orders < least || taken < least || healed < 3 {
 		t.Error("the runs show little")
 	}
 }

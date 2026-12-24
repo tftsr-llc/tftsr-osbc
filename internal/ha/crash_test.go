@@ -4,6 +4,7 @@ package ha
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -67,6 +68,7 @@ type crashSim struct {
 	both   time.Duration
 	most   time.Duration // the longest time in which two had the role
 	cut    [2]bool       // a path
+	noBMC  [2]bool       // the controller of the node does not answer
 }
 
 type crashNode struct {
@@ -80,6 +82,8 @@ type crashNode struct {
 	backAt       time.Time
 	path         string
 	addr         int // the address of the link
+	boot         int // the starts of the machine
+	noGW         bool
 	al           *fakeAlarms
 }
 
@@ -114,22 +118,38 @@ func (s *crashSim) start(x *crashNode) {
 	rt := onAddresses(fmt.Sprintf("10.0.0.%d", x.id+2*x.addr), fmt.Sprintf("10.0.0.%d", 3-x.id+2*x.addr), fmt.Sprintf("10.1.0.%d", x.id), fmt.Sprintf("10.1.0.%d", 3-x.id))
 	rt.NodeID = x.id
 	x.n = &Node{ID: x.id, PeerID: 3 - x.id, Peers: tr, VIP: x.vip, Alarms: x.al, Dead: s.dead, HoldDownFor: s.dead, Policy: s.policy,
-		Gateway: func(context.Context) bool { return true }, Now: func() time.Time { return s.now }, Crashes: simNote{x.crashed}}
+		Gateway: func(context.Context) bool { return !x.noGW }, Now: func() time.Time { return s.now }, Crashes: simNote{x.crashed}}
 	if s.fence {
 		rt.Fence = &RuntimeFence{SystemUUID: testUUID}
 		x.n.Fence = func(ctx context.Context) error {
+			o := s.x[2-x.id]
+			switch {
+			case s.noBMC[o.id-1]:
+				return errors.New("no answer")
+			case askOnly(ctx) && (o.up || !o.backAt.IsZero()):
+				return errPeerOn
+			case askOnly(ctx):
+				return nil
+			}
 			if err := beforePowerOff(ctx); err != nil {
 				return err
 			}
 			s.orders++
-			o := s.x[2-x.id]
-			o.up, o.backAt, o.vip.held = false, time.Time{}, false
+			o.up, o.backAt, o.vip.held, o.boot = false, time.Time{}, false, o.boot+1
 			return nil
 		}
 	}
 	x.n.Memory = OpenPairRecord(x.path, key, rt)
+	x.n.Off = simOff(x.path, x.boot, key, rt, x.crashed, s.now)
 	must(s.t, x.n.Start(context.Background()))
 	x.up, x.beatAt, x.step = true, s.now, s.now.Add(s.beat) // the first heartbeat at once, the first step after a tick
+}
+
+// simOff is the real note of a node, beside its record. It does not wait for the disk (in /run there is none): a simulation writes it many thousand times.
+func simOff(record string, boot int, k []byte, rt Runtime, crashed bool, now time.Time) *OffNote {
+	o := OpenOffNote(filepath.Join(filepath.Dir(record), "peer-off"), fmt.Sprint("boot-", boot), k, rt, crashed, now)
+	o.replace = func(d *os.Root, name, content string) error { return d.WriteFile(name, []byte(content), 0o600) }
+	return o
 }
 
 // crash ends the process without a word: its addresses stay on until the next one starts.
