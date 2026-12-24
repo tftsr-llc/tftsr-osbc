@@ -22,8 +22,8 @@ type Watcher struct {
 	Find func(ctx context.Context, callID string) (Request, error)
 	// RetryEvery is the wait before a call that was not recorded is dialled again (default 10 s). It doubles with each try, up to maxWait.
 	RetryEvery time.Duration
-	// MaxTries is how many times a call that is not an emergency call is dialled before it is left (default 6: five minutes). An emergency call is dialled
-	// emergencyTries times (over an hour).
+	// MaxTries is how many times a call that is not an emergency call is dialled before it is left (default 6: five minutes). An emergency call is never left:
+	// it is dialled for as long as it stands, every maxWait at the end.
 	MaxTries int
 	// Workers is how many calls are dialled at once (default 4): one slow recording server holds up its own calls, not all of them.
 	Workers int
@@ -41,7 +41,12 @@ type Watcher struct {
 	// inherited (with the time) also when a list that is short for a moment does not have them.
 	listed    bool
 	inherited map[string]time.Time
-	repeats   []time.Time // the repeated tries of the last minute
+	repeats   []time.Time // the repeated tries of the last minute that failed or are under way
+	// awaySince is when the first try failed for want of a recording server with none recorded since (zero: none), and started the recordings there were at the
+	// last round.
+	awaySince time.Time
+	started   int64
+	round     int // the repeated tries of this round
 }
 
 type watched struct {
@@ -50,15 +55,20 @@ type watched struct {
 	tries   int
 	looks   int // how often it had nothing to record
 	next    time.Time
+	// noServer is whether the last try failed at the recording servers, and not at the media relay.
+	noServer bool
 	// missing is whether the call is to be recorded and is not: the last try failed. emergency is what kind of call it is.
 	missing, emergency bool
 }
 
 const (
-	maxWait        = 5 * time.Minute
-	emergencyTries = 20
-	// maxRepeats is the most repeated tries of all calls in a minute. A first try is not held up.
+	maxWait = 5 * time.Minute
+	// maxRepeats is the most repeated tries of all calls in a minute, without those that recorded the call. A first try is not held up.
 	maxRepeats = 30
+	// maxRound is the most repeated tries in a round.
+	maxRound = 10
+	// awayFor is how long no recording server took a call before the next recording means that one is back. A server that refuses one call and takes others is not away.
+	awayFor = 30 * time.Second
 	// maxLookWait bounds the wait before a call with nothing to record is looked at again (it starts at 2 s): it may speak at any time.
 	maxLookWait = time.Minute
 	// portsWait is the wait after recording had no ports to take.
@@ -102,11 +112,29 @@ func (w *Watcher) NotRecorded() (calls, emergency int) {
 // repeat takes one of the repeated tries of this minute, if there is one. The caller holds w.mu.
 func (w *Watcher) repeat(now time.Time) bool {
 	w.repeats = slices.DeleteFunc(w.repeats, func(t time.Time) bool { return now.Sub(t) >= time.Minute })
-	if len(w.repeats) >= maxRepeats {
+	if len(w.repeats) >= maxRepeats || w.round >= maxRound {
 		return false
 	}
+	w.round++
 	w.repeats = append(w.repeats, now)
 	return true
+}
+
+// serverBack looks whether a recording was made after the recording servers were away: the calls they did not take are then tried again now, once more those that
+// were left. The caller holds w.mu.
+func (w *Watcher) serverBack(started int64, now time.Time) {
+	if started == w.started {
+		return
+	}
+	w.started = started
+	if !w.awaySince.IsZero() && now.Sub(w.awaySince) >= awayFor {
+		for _, st := range w.state {
+			if st.missing && st.noServer {
+				st.done, st.next = false, now
+			}
+		}
+	}
+	w.awaySince = time.Time{}
 }
 
 // inherit notes the calls of a list that may have been taken over. The caller holds w.mu.
@@ -220,6 +248,11 @@ func (w *Watcher) Tick(ctx context.Context) {
 		workers = 4
 	}
 	now := w.now()
+	started := w.Svc.Stats().Started
+	w.mu.Lock()
+	w.serverBack(started, now)
+	w.round = 0
+	w.mu.Unlock()
 	var todo []candidate
 	for _, p := range ids {
 		if ctx.Err() != nil {
@@ -294,16 +327,16 @@ func (w *Watcher) Tick(ctx context.Context) {
 		if ctx.Err() != nil {
 			break
 		}
-		jobs <- c
+		if w.may(c) {
+			jobs <- c
+		}
 	}
 	close(jobs)
 	wg.Wait()
 }
 
-func (w *Watcher) dial(ctx context.Context, c candidate, every time.Duration, maxTries int) {
-	if c.req.Emergency {
-		maxTries = emergencyTries
-	}
+// may says whether a call is dialled in this round. It is asked in the order of the round, so that an emergency call gets the ports and the tries there are first.
+func (w *Watcher) may(c candidate) bool {
 	if err := w.Svc.Ports.Room(c.req.Emergency); err != nil {
 		// not a try: it is dialled when there are ports
 		w.mu.Lock()
@@ -311,14 +344,15 @@ func (w *Watcher) dial(ctx context.Context, c candidate, every time.Duration, ma
 		c.st.next = w.now().Add(portsWait)
 		w.mu.Unlock()
 		w.say("ports", "siprec: calls are not recorded: %v", err)
-		return
+		return false
 	}
 	w.mu.Lock()
-	allowed := c.st.tries == 0 || w.repeat(w.now())
-	w.mu.Unlock()
-	if !allowed {
-		return // the next rounds look again
-	}
+	defer w.mu.Unlock()
+	return c.st.tries == 0 || w.repeat(w.now()) // if not, the next rounds look again
+}
+
+func (w *Watcher) dial(ctx context.Context, c candidate, every time.Duration, maxTries int) {
+	repeated := c.st.tries > 0 // (only this round's worker writes it)
 	status, err := w.Svc.Start(ctx, c.req)
 	if err == nil {
 		err = status.why
@@ -330,6 +364,9 @@ func (w *Watcher) dial(ctx context.Context, c candidate, every time.Duration, ma
 	switch {
 	case err == nil && status.Recording:
 		st.done, st.missing = true, false
+		if n := len(w.repeats); repeated && n > 0 {
+			w.repeats = w.repeats[:n-1] // it does not count: with the servers back the calls that wait are soon recorded
+		}
 	case nothingToRecord(err):
 		st.missing = false
 		st.looks++
@@ -339,13 +376,17 @@ func (w *Watcher) dial(ctx context.Context, c candidate, every time.Duration, ma
 		st.next = now.Add(portsWait)
 	default:
 		st.missing = true
+		st.noServer = !ofTheRelay(err)
+		if st.noServer && w.awaySince.IsZero() {
+			w.awaySince = now
+		}
 		st.tries++
 		st.next = now.Add(growing(every, st.tries, maxWait))
-		if st.tries >= maxTries {
-			st.done = true // left
-			if w.Logf != nil {
-				w.Logf("siprec: the call %s was not recorded after %d tries: %v", c.p.CallID, st.tries, err)
-			}
+		if st.tries >= maxTries && !c.req.Emergency {
+			st.done = true // left, unless the servers were away and are back
+		}
+		if st.tries == maxTries && w.Logf != nil {
+			w.Logf("siprec: the call %s was not recorded after %d tries: %v", c.p.CallID, st.tries, err)
 		}
 	}
 }

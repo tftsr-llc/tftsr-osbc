@@ -28,6 +28,7 @@ type rigCall struct {
 	forCaller        int // where the caller sends
 	forCallee        int // where the callee sends
 	callerIsSecure   bool
+	pt               byte // the payload type of the packets
 	sentA, sentB     int
 	lastAtA, lastAtB int
 }
@@ -61,14 +62,20 @@ func send(c *net.UDPConn, p []byte, to int) {
 	_, _ = c.WriteToUDP(p, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: to})
 }
 
+func (c *rigCall) packet(seq int, payload byte) []byte {
+	p := rtp(seq, payload)
+	p[1] = p[1]&0x80 | c.pt
+	return p
+}
+
 // talk sends n packets each way at a packet every 5 ms. A caller with SRTP only listens: the rig has no cipher.
 func (c *rigCall) talk(n int) {
 	for i := 0; i < n; i++ {
 		if !c.callerIsSecure {
-			send(c.caller, rtp(c.sentA, 0xA1), c.forCaller)
+			send(c.caller, c.packet(c.sentA, 0xA1), c.forCaller)
 			c.sentA++
 		}
-		send(c.callee, rtp(c.sentB, 0xB2), c.forCallee)
+		send(c.callee, c.packet(c.sentB, 0xB2), c.forCallee)
 		c.sentB++
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -145,7 +152,7 @@ func TestFailedRecordingsAfterATakeoverLeaveThePortsAndTheAudio(t *testing.T) {
 	for _, c := range calls {
 		for i := 0; i < tries; i++ {
 			if st, err := svc.Start(context.Background(), c.request()); err != nil || st.Recording {
-				t.Fatalf("%+v %v", st, err)
+				t.Fatalf("%+v %v: %v", st, err, st.why)
 			}
 			c.talk(1)
 		}
@@ -201,6 +208,58 @@ func TestACallTakenOverIsRecordedAndItsAudioIsNotTouched(t *testing.T) {
 	}
 }
 
+// A wireless call: a codec with no fixed payload type is recorded after a takeover too, with the number and the parameters the signalling kept.
+func TestAWirelessCallTakenOverIsRecorded(t *testing.T) {
+	if !rig(t) {
+		return
+	}
+	sessionDB(t)
+	ng, kill, _ := node(t, 1)
+	c := &rigCall{id: "wireless", caller: udp(t), callee: udp(t), pt: 104, lastAtA: -1, lastAtB: -1}
+	sdp := func(conn *net.UDPConn) string {
+		return strings.Replace(sdpFor(port(conn)), "RTP/AVP 0", "RTP/AVP 104", 1) + "a=rtpmap:104 AMR-WB/16000\r\na=fmtp:104 octet-align=1\r\n"
+	}
+	off, err := ng.Do(context.Background(), map[string]any{"command": "offer", "call-id": c.id, "from-tag": "ft", "ICE": "remove", "sdp": sdp(c.caller)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ans, err := ng.Do(context.Background(), map[string]any{"command": "answer", "call-id": c.id, "from-tag": "ft", "to-tag": "tt", "ICE": "remove", "sdp": sdp(c.callee)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.forCallee, c.forCaller = relayPorts(t, str(off, "sdp"))[0], relayPorts(t, str(ans, "sdp"))[0]
+	c.talk(10)
+	c.intact(t)
+	time.Sleep(500 * time.Millisecond)
+	kill()
+	ng, _, _ = node(t, 2)
+	c.talk(10)
+	c.intact(t)
+	rec1, rec2 := udp(t), udp(t)
+	addr, invites := recorderServer(t, rec1, rec2)
+	media := rigMedia(ng)
+	kept := "104 AMR-WB/16000 octet-align=1"
+	media.Codecs = func(context.Context, string) (CallCodecs, error) { return CallCodecs{Caller: kept, Callee: kept}, nil }
+	svc := rigService(ng, addr)
+	svc.Group.Dialer.(*UDPDialer).Media = media
+	if st, err := svc.Start(context.Background(), c.request()); err != nil || !st.Recording {
+		t.Fatalf("%+v %v: %v", st, err, st.why)
+	}
+	if inv := strings.Join(invites(), ""); strings.Count(inv, "a=fmtp:104 octet-align=1") != 2 {
+		t.Fatalf("offered\n%s", inv)
+	}
+	c.talk(20)
+	c.intact(t)
+	for i, r := range []*net.UDPConn{rec1, rec2} {
+		buf := make([]byte, 2048)
+		_ = r.SetReadDeadline(time.Now().Add(time.Second))
+		n, _, err := r.ReadFromUDP(buf)
+		if want := []byte{0xA1, 0xB2}[i]; err != nil || n != 172 || buf[1]&0x7f != 104 || buf[12] != want {
+			t.Errorf("side %d: %d bytes, %v, payload type %d", i, n, err, buf[1]&0x7f)
+		}
+	}
+}
+
 // The calls of the lab: they ended while their node lost its power, so their BYE was lost and their dialogs stand on the other node. No try makes a port. A call that
 // was only silent is recorded when it speaks.
 func TestACallThatIsSilentSinceTheTakeoverTakesNoPorts(t *testing.T) {
@@ -221,7 +280,7 @@ func TestACallThatIsSilentSinceTheTakeoverTakesNoPorts(t *testing.T) {
 	before := ports(t)
 	for i := 0; i < 100; i++ {
 		if st, err := svc.Start(context.Background(), c.request()); !errors.Is(err, ErrNoAudio) {
-			t.Fatalf("%+v %v", st, err)
+			t.Fatalf("%+v %v: %v", st, err, st.why)
 		}
 	}
 	if after := ports(t); after != before || svc.Stats().Unrecorded != 0 {
@@ -251,14 +310,14 @@ func TestTheCopyOfTheOldNodeEndsWhenTheNewRecordingStands(t *testing.T) {
 		for _, c := range calls {
 			svc := rigService(ng, addr)
 			if st, err := svc.Start(context.Background(), c.request()); err != nil || !st.Recording {
-				t.Fatalf("%+v %v", st, err)
+				t.Fatalf("%+v %v: %v", st, err, st.why)
 			}
 		}
 	})
 	c := calls[0]
 	refused := rigService(ng, newRecorder(t, "486 Busy Here").addr)
 	if st, err := refused.Start(context.Background(), c.request()); err != nil || st.Recording {
-		t.Fatalf("%+v %v", st, err)
+		t.Fatalf("%+v %v: %v", st, err, st.why)
 	}
 	drain(old1)
 	c.talk(5)
@@ -270,7 +329,7 @@ func TestTheCopyOfTheOldNodeEndsWhenTheNewRecordingStands(t *testing.T) {
 		new1, new2 := udp(t), udp(t)
 		addr, _ := recorderServer(t, new1, new2)
 		if st, err := rigService(ng, addr).Start(context.Background(), c.request()); err != nil || !st.Recording {
-			t.Fatalf("%+v %v", st, err)
+			t.Fatalf("%+v %v: %v", st, err, st.why)
 		}
 		drain(old2)
 		c.talk(10)

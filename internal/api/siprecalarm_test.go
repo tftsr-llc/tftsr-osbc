@@ -13,7 +13,7 @@ import (
 )
 
 func TestTheAlarmsOfTheRecordingClientAreInTheCatalogue(t *testing.T) {
-	want := map[string]alarm.Severity{"siprec.status.unknown": alarm.Major, "siprec.unrecorded": alarm.Critical, "siprec.no_server": alarm.Major, "siprec.calls.not_recorded": alarm.Major}
+	want := map[string]alarm.Severity{"siprec.status.unknown": alarm.Major, "siprec.unrecorded": alarm.Critical, "siprec.no_server": alarm.Major, "siprec.calls.not_recorded": alarm.Major, "siprec.ports.unknown": alarm.Minor}
 	for id, sev := range want {
 		if d, ok := alarm.Lookup(id); !ok || d.Severity != sev || !slices.Contains(siprecIDs, id) {
 			t.Errorf("%s: %+v %v", id, d, ok)
@@ -74,6 +74,14 @@ func TestTheCallsThatAreNotRecordedAreCountedInTheAlarm(t *testing.T) {
 		if len(got) != 1 || got[0].ID != "siprec.calls.not_recorded" || got[0].Detail != c.want {
 			t.Errorf("%+v, want %q", got, c.want)
 		}
+	}
+}
+
+func TestPortsThatCannotBeCountedAreSaid(t *testing.T) {
+	var r siprecRun
+	c, _ := r.conditions(tc0, siprec.ServiceStatus{Time: tc0, Stats: siprec.Stats{PortsUnknown: true}}, nil)
+	if len(c) != 1 || c[0].ID != "siprec.ports.unknown" || c[0].Detail == "" {
+		t.Errorf("%+v", c)
 	}
 }
 

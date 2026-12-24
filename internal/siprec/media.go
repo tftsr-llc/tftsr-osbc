@@ -52,6 +52,8 @@ type Subscriber struct {
 	Pair bool
 	// Fresh says that a call was set up on this node while it was active (Watcher.Fresh). Nil, or false, is a call that may have been taken over.
 	Fresh func(callID string) bool
+	// Codecs gives the codecs the signalling kept for a call, for one that may have been taken over. Nil, or an error, and only codecs with a fixed payload type are known.
+	Codecs func(ctx context.Context, callID string) (CallCodecs, error)
 	// Ports bounds what recording holds. Nil is no bound.
 	Ports *PortBudget
 
@@ -65,9 +67,9 @@ type owedLeg struct{ callID, tag string }
 
 // copyState is what is known of a copy between its request and its end.
 type copyState struct {
-	from  []string    // the tags of the call that are copied, one for each leg
-	codec []codecLine // of each leg (create and connect)
-	old   []string    // legs of an earlier run, or of the node that was active before: taken away when this copy stands
+	from  []string   // the tags of the call that are copied, one for each leg
+	codec []legCodec // of each leg (create and connect)
+	old   []string   // legs of an earlier run, or of the node that was active before: taken away when this copy stands
 }
 
 // Subscription is the relay's offer for a recording: the SDP to send the recording server, and the tag that names the subscription.
@@ -109,23 +111,6 @@ func legTags(tag string) []string {
 		return []string{tag + "-1", tag + "-2"}
 	}
 	return []string{tag}
-}
-
-// codecLine is a codec with a payload type that is fixed (RFC 3551): the relay tells the name of the codec a call uses but not its payload type.
-type codecLine struct {
-	name string // as the relay and an rtpmap write it
-	pt   string
-}
-
-var fixedCodecs = []codecLine{{"PCMU/8000", "0"}, {"GSM/8000", "3"}, {"G723/8000", "4"}, {"PCMA/8000", "8"}, {"G722/8000", "9"}, {"G728/8000", "15"}, {"G729/8000", "18"}}
-
-func fixedCodec(name string) (codecLine, bool) {
-	name = strings.TrimSuffix(name, "/1")
-	i := slices.IndexFunc(fixedCodecs, func(c codecLine) bool { return strings.EqualFold(c.name, name) })
-	if i < 0 {
-		return codecLine{}, false
-	}
-	return fixedCodecs[i], true
 }
 
 // session is what the relay says of a call.
@@ -242,7 +227,7 @@ func (s *Subscriber) Subscribe(ctx context.Context, callID string, fromTags []st
 	if fresh && ses.written {
 		return s.subscribePlain(ctx, callID, st)
 	}
-	st.codec, err = codecsOf(ses, fromTags)
+	st.codec, err = s.codecsOf(ctx, callID, ses, fromTags)
 	switch {
 	case err == nil:
 		return s.subscribeLegs(ctx, callID, st)
@@ -253,8 +238,9 @@ func (s *Subscriber) Subscribe(ctx context.Context, callID string, fromTags []st
 	return Subscription{}, err
 }
 
-// codecsOf finds what describes the audio of each side. A side that has sent nothing is described by the other: the two agreed on the codec.
-func codecsOf(ses session, tags []string) ([]codecLine, error) {
+// codecsOf finds what describes the audio of each side. A side that has sent nothing is described by the other: the two agreed on the codec. The packets of a side
+// have the payload types that the other side declared.
+func (s *Subscriber) codecsOf(ctx context.Context, callID string, ses session, tags []string) ([]legCodec, error) {
 	if len(tags) != 2 {
 		return nil, fmt.Errorf("%w: a call that was taken over has two sides, not %d", ErrMedia, len(tags))
 	}
@@ -268,16 +254,22 @@ func codecsOf(ses session, tags []string) ([]codecLine, error) {
 	if names[0] == "" && names[1] == "" {
 		return nil, ErrNoAudio
 	}
-	out := make([]codecLine, len(tags))
+	var declared [2][]codecLine
+	if s.Codecs != nil {
+		if kept, err := s.Codecs(ctx, callID); err == nil { // without them a fixed payload type is still known
+			declared = [2][]codecLine{parseCodecs(kept.Caller), parseCodecs(kept.Callee)}
+		}
+	}
+	out := make([]legCodec, len(tags))
 	for i, n := range names {
 		if n == "" {
 			n = names[1-i]
 		}
-		c, ok := fixedCodec(n)
+		leg, ok := legOf(n, declared[1-i], declared[i])
 		if !ok {
 			return nil, fmt.Errorf("%w: the payload type of the codec %s is not known for a call that was taken over", ErrMedia, clean(n))
 		}
-		out[i] = c
+		out[i] = leg
 	}
 	return out, nil
 }
@@ -349,7 +341,7 @@ func sdpLines(sdp string) []string {
 }
 
 // legSection makes a media section of the recording's offer from the relay's SDP of a leg: its port and address, the codec of the call, and one direction.
-func legSection(sdp string, c codecLine) (section, addr string, err error) {
+func legSection(sdp string, codec legCodec) (section, addr string, err error) {
 	port, rtcp := "", ""
 	for _, l := range sdpLines(sdp) {
 		switch {
@@ -368,7 +360,15 @@ func legSection(sdp string, c codecLine) (section, addr string, err error) {
 	if port == "" || addr == "" {
 		return "", "", errors.New("the relay's description of a leg has no port or no address")
 	}
-	return "m=audio " + port + " RTP/AVP " + c.pt + "\r\nc=IN " + addr + "\r\na=rtpmap:" + c.pt + " " + c.name + "\r\na=sendonly\r\n" + rtcp, addr, nil
+	pts, maps := "", ""
+	for _, c := range slices.Concat(codec.audio, codec.digits) {
+		pts += " " + c.pt
+		maps += "a=rtpmap:" + c.pt + " " + c.name + "\r\n"
+		if c.fmtp != "" {
+			maps += "a=fmtp:" + c.pt + " " + c.fmtp + "\r\n"
+		}
+	}
+	return "m=audio " + port + " RTP/AVP" + pts + "\r\nc=IN " + addr + "\r\n" + maps + "a=sendonly\r\n" + rtcp, addr, nil
 }
 
 // Answer gives the relay the recording server's SDP, so it starts sending the media there.
@@ -406,7 +406,7 @@ func (s *Subscriber) answerLegs(ctx context.Context, callID string, legs []strin
 	for i, p := range parts {
 		// the call's packets are sent as they are: a server that does not take the codec would record nothing
 		f := strings.Fields(p.mline)
-		if len(f) < 4 || f[1] == "0" || !slices.Contains(f[3:], st.codec[i].pt) {
+		if len(f) < 4 || f[1] == "0" || !slices.ContainsFunc(st.codec[i].audio, func(c codecLine) bool { return slices.Contains(f[3:], c.pt) }) {
 			return fmt.Errorf("siprec: the recording server does not take the codec %s of the call", st.codec[i].name)
 		}
 	}

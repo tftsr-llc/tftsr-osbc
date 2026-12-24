@@ -2,7 +2,8 @@
 
 package main
 
-// Codec lists (docs/CONFIG.md, allowed_codecs): codec-call:OFFER:ANSWER
+// Codec lists (docs/CONFIG.md, allowed_codecs): codec-call:OFFER:ANSWER, and hold-codec-call:OFFER:ANSWER[:REINVITE], which waits for /work/continue when the call is up
+// (after /work/established), and for /work/finish after the re-INVITE (/work/reinvited).
 //
 //	A caller offers OFFER to the trunk and the trunk answers with ANSWER. Each is a comma list of codec names: PCMU PCMA G722 G729 opus telephone-event, and
 //	the words video (an H264 stream) and text (a T.140 stream). Prints what the trunk was offered and what the caller was answered, as the codecs of each media
@@ -22,6 +23,7 @@ var codecTable = []struct {
 }{
 	{"PCMU", 0, "PCMU/8000"}, {"PCMA", 8, "PCMA/8000"}, {"G722", 9, "G722/8000"}, {"G729", 18, "G729/8000"},
 	{"telephone-event", 101, "telephone-event/8000"}, {"opus", 96, "opus/48000/2"},
+	{"AMR-WB", 104, "AMR-WB/16000\r\na=fmtp:104 octet-align=1;mode-change-capability=2"},
 }
 
 // codecSDP builds an SDP from a comma list of names.
@@ -126,7 +128,7 @@ func codecsOf(msg string) string {
 }
 
 // codecCall is one call to the usual trunk.
-func (e *env) codecCall(offer, answer, reinvite string) string {
+func (e *env) codecCall(offer, answer, reinvite string, hold bool) string {
 	id := fmt.Sprintf("cc%d", time.Now().UnixNano()%1000000000000)
 	c := &call{id: id, fromTag: "f" + id, ip: e.ip, sdpBody: codecSDP(e.ip, 40000, offer)}
 	if offer == "nosdp" { // a late offer: the trunk makes the offer
@@ -152,8 +154,20 @@ func (e *env) codecCall(offer, answer, reinvite string) string {
 	if len(rrs) > 0 {
 		contact := fmt.Sprintf("sip:trunk@%s:%d", e.ip, trunkPort)
 		e.caller.send(sbcPort, c.request("ACK", contact, "tt"+id, 1, []string{rrs[0]}, ""))
+		if hold {
+			signal("established")
+			if !waitFor("continue", 60*time.Second) {
+				return "FAIL no-continue-signal"
+			}
+		}
 		if reinvite != "" {
 			out += e.codecReInvite(c, id, rrs[0], reinvite)
+			if hold {
+				signal("reinvited")
+				if !waitFor("finish", 60*time.Second) {
+					return "FAIL no-finish-signal"
+				}
+			}
 		}
 		e.caller.send(sbcPort, c.request("BYE", contact, "tt"+id, 2, []string{rrs[0]}, ""))
 		if bye := e.trunk.recvMatching(3*time.Second, forCall(id, isRequest("BYE"))); bye != "" {

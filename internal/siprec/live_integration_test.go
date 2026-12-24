@@ -93,9 +93,13 @@ func recorderServer(t *testing.T, media1, media2 *net.UDPConn) (addr string, inv
 				mu.Lock()
 				got = append(got, msg)
 				mu.Unlock()
+				format := "0" // the first the offer has
+				if _, m, ok := strings.Cut(msg, "\r\nm=audio "); ok {
+					format = strings.Fields(m)[2]
+				}
 				body = "v=0\r\no=- 2 2 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\n" +
-					"m=audio " + strconv.Itoa(port(media1)) + " RTP/AVP 0\r\na=recvonly\r\na=label:1\r\n" +
-					"m=audio " + strconv.Itoa(port(media2)) + " RTP/AVP 0\r\na=recvonly\r\na=label:2\r\n"
+					"m=audio " + strconv.Itoa(port(media1)) + " RTP/AVP " + format + "\r\na=recvonly\r\na=label:1\r\n" +
+					"m=audio " + strconv.Itoa(port(media2)) + " RTP/AVP " + format + "\r\na=recvonly\r\na=label:2\r\n"
 			}
 			if !strings.Contains(to, "tag=") {
 				to += ";tag=rec1"

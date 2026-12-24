@@ -68,6 +68,13 @@ func TestAQuarterOfThePortsIsKeptForNewCalls(t *testing.T) {
 	if err := b.Room(true); err != nil {
 		t.Fatalf("ports that cannot be counted stop recording: %v", err)
 	}
+	if st := (&Service{Ports: b}).Stats(); !st.PortsUnknown || st.PortsFull {
+		t.Fatalf("the status does not say that the ports cannot be counted: %+v", st)
+	}
+	fail, now = nil, now.Add(3*time.Second)
+	if st := (&Service{Ports: b}).Stats(); st.PortsUnknown {
+		t.Fatalf("they can be counted again: %+v", st)
+	}
 	var none *PortBudget
 	if none.Room(false) != nil || none.take("a", 4) != nil || none.Held() != 0 || none.Max() != 0 {
 		t.Fatal("no budget is no bound")

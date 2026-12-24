@@ -22,7 +22,7 @@ Three programs, each with the least it needs:
 |---|---|---|
 | `osbc-api` | takes the request, checks the role, writes the audit record, asks the recording client over loopback (127.0.0.1:8098) | `osbc` |
 | `osbc-siprec` | asks the media relay for a copy of the media, opens the recording session, keeps the table of recordings, ends them on request or when it stops | `osbc-siprec` (no other group) |
-| `osbc-dialog` | answers one question on a unix socket: the dialog data (tags, URIs, NENA identifiers) of an answered call by its Call-ID | `osbc-dialog` (group `kamailio`) |
+| `osbc-dialog` | answers on a unix socket: the dialog data (tags, URIs, NENA identifiers) of an answered call by its Call-ID, the list of marked calls, and the codecs of one | `osbc-dialog` (group `kamailio`) |
 
 The recording client never reaches the signalling service's control socket, which could end calls: the helper is the only part that holds that group, and it asks `dlg.dlg_list` for one Call-ID and nothing else. Only the management service may connect to the client's control port (a firewall table, `osbc-siprec-guard.nft`).
 
@@ -44,8 +44,9 @@ The metadata is RFC 7865 `complete` data: the session with its start time, both 
 The copy of a call takes as many media ports as the call (four), and a relay with no free port gives a new call no audio. So recording is bounded, and **the audio of calls comes first, before the recording of an emergency call too**:
 
 - **A try that fails leaves nothing.** The client chooses the tag of every leg it asks the relay for (`osbcrec-...`), so it can take it away (`unsubscribe` of that tag) also when the relay refuses, or does not answer. What cannot be taken away at once is taken away later (every 10 seconds). `delete` is never used: it could end the call.
-- **The wait grows**: 10, 20, 40, 80, 160 and then 300 seconds. An emergency call is tried 20 times (over an hour), any other call 6 times (five minutes), then it is left, and counted in `siprec.calls.not_recorded` until it ends. All calls together get 30 repeated tries a minute, emergency calls first; a first try is never held up.
-- **Recording holds at most half of the media ports** (24,576 of 49,152: 6,144 recordings at one server; calls that are not emergency calls get three quarters of that), and takes none that would leave fewer than a quarter of the range free. A call that is not recorded for that reason is looked at again every 30 seconds.
+- **The wait grows**: 10, 20, 40, 80, 160 and then 300 seconds. An emergency call is never given up: it is tried every five minutes for as long as it stands. Any other call is tried 6 times (five minutes), then it is left, and counted in `siprec.calls.not_recorded` until it ends. All calls together get 30 repeated tries a minute that fail, at most 10 in a round of two seconds, emergency calls first; a first try is never held up.
+- **When the recording servers are back** (a recording is made, whoever asked for it, after none was for 30 seconds), all calls they did not take are tried again at once, 10 in each round, emergency calls first, the ones that were left too. There is no probe of an idle server: with no new call the first emergency call to be tried again finds it, within five minutes.
+- **Recording holds at most half of the media ports** (24,576 of 49,152: 6,144 recordings at one server; calls that are not emergency calls get three quarters of that), and takes none that would leave fewer than a quarter of the range free (when the ports in use cannot be counted, the alarm `siprec.ports.unknown` says that this part does not hold). A call that is not recorded for that reason is looked at again every 30 seconds.
 - A call whose session the relay does not hold, or that has carried no audio since a takeover, is not a try: it is looked at again after 2 seconds up to a minute, with a query that opens nothing.
 
 ## After a takeover
@@ -59,9 +60,13 @@ The relay of the node that takes over restores its sessions from the session dat
 
 What such a recording cannot do:
 
-- **Only codecs with a fixed payload type** (PCMU, PCMA, G.722, G.729, GSM, G.723, G.728) are recorded: the relay tells the name of a codec but not its number. A call with another codec (Opus, AMR, EVS) is not recorded after a takeover, and is counted in `siprec.calls.not_recorded`. The same holds on a pair for the calls that are up when the client restarts.
+- **The payload type of a codec comes from the signalling.** The relay tells the name of the codec it sees but not its number, and AMR, AMR-WB, EVS and Opus (wireless 911 uses the first three) have no fixed one. So the
+  script keeps, for a call that is recorded and no other, the codecs each side declared (number, name, parameters; at most 600 bytes a side, only well-formed ones) in the table `recc`, which goes to the other node of a pair
+  as the list of marked calls does, follows a re-INVITE and is cleared when the call ends. The client asks `osbc-dialog` for them, checks them again and offers the recording server the codec with its number and parameters, and
+  the digits (`telephone-event`). A codec declared with two numbers (AMR in both packings) is offered with both.
+- With no such list (the call was set up before both nodes had this release, or by a node that did not mark it) only codecs with a fixed number are recorded: PCMU, PCMA, G.722, G.729, GSM, G.723, G.728. Another call is counted in
+  `siprec.calls.not_recorded`.
 - It starts when the call has carried audio since the takeover (a second or two).
-- The offer has no `telephone-event`: digits sent as such packets are copied, and the recording server was not told of them.
 - A side with more than one audio stream is not recorded.
 
 ## Emergency calls: fail open
@@ -76,7 +81,7 @@ A recording ends when the call ends (the client asks the signalling service ever
 
 ## Alarms
 
-`siprec.status.unknown`, `siprec.unrecorded`, `siprec.no_server`, `siprec.calls.not_recorded`: see [ALARMS.md](ALARMS.md#recording-client).
+`siprec.status.unknown`, `siprec.unrecorded`, `siprec.no_server`, `siprec.calls.not_recorded`, `siprec.ports.unknown`: see [ALARMS.md](ALARMS.md#recording-client).
 
 ## Limits to know
 

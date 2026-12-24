@@ -5,6 +5,7 @@ package siprec
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"sync"
@@ -125,24 +126,24 @@ func TestACallThatNoServerTakesIsRetriedAFewTimes(t *testing.T) {
 	}
 }
 
-// An emergency call goes on without a recording when no server answers: it is dialled again for longer, never more often than the wait says, and it is recorded
-// when the server is back.
-func TestAnEmergencyCallWithNoRecordingIsRetriedForLongerButNotForEver(t *testing.T) {
+// An emergency call goes on without a recording when no server answers: it is never given up. The wait grows to five minutes, and it is dialled every five minutes
+// for as long as it stands.
+func TestAnEmergencyCallWithNoRecordingIsNeverGivenUp(t *testing.T) {
 	r := newWatchRig()
 	r.f.failed = map[string]bool{"a": true}
 	r.pending, r.emerg["c1"] = []Pending{{CallID: "c1", FromTag: "ft"}}, true
-	got := r.tryTimes(12 * time.Hour)
-	if len(got) != 20 || !slices.Equal(got[:8], []int{0, 10, 30, 70, 150, 310, 610, 910}) {
-		t.Fatalf("dialled %d times, at %v", len(got), got)
+	got := r.tryTimes(24 * time.Hour)
+	if len(got) < 290 || !slices.Equal(got[:8], []int{0, 10, 30, 70, 150, 310, 610, 910}) {
+		t.Fatalf("dialled %d times, at %v", len(got), got[:min(len(got), 10)])
+	}
+	for i := 6; i < len(got); i++ {
+		if got[i]-got[i-1] != 300 {
+			t.Fatalf("a wait of %d s after try %d", got[i]-got[i-1], i)
+		}
 	}
 	if n, e := r.w.NotRecorded(); n != 1 || e != 1 {
 		t.Fatalf("%d not recorded, %d emergency calls", n, e)
 	}
-
-	r = newWatchRig()
-	r.f.failed = map[string]bool{"a": true}
-	r.pending, r.emerg["c1"] = []Pending{{CallID: "c1", FromTag: "ft"}}, true
-	r.tryTimes(time.Minute)
 	r.f.failed = nil // the server is back
 	r.tryTimes(5 * time.Minute)
 	if got := r.svc.Active(); len(got) != 1 || !got[0].Recording {
@@ -153,7 +154,7 @@ func TestAnEmergencyCallWithNoRecordingIsRetriedForLongerButNotForEver(t *testin
 	}
 }
 
-// The repeated tries of all calls together are limited, an emergency call before the others; a first try is not held up.
+// The repeated tries of all calls together are limited, in a round and in a minute, an emergency call before the others; a first try is not held up.
 func TestTheRepeatedTriesOfTheNodeAreLimited(t *testing.T) {
 	r := newWatchRig()
 	r.svc.Max = 0
@@ -171,8 +172,8 @@ func TestTheRepeatedTriesOfTheNodeAreLimited(t *testing.T) {
 	seen := map[string]int{}
 	r.svc.Group.Dialer = dialFunc(func(s Session) { r.mu.Lock(); seen[s.CallID]++; r.mu.Unlock() }, r.f)
 	r.w.Tick(context.Background())
-	if len(r.f.calls) != 230 {
-		t.Fatalf("%d repeated tries in a round, want 30", len(r.f.calls)-200)
+	if len(r.f.calls) != 210 {
+		t.Fatalf("%d repeated tries in a round, want 10", len(r.f.calls)-200)
 	}
 	for i := 190; i < 200; i++ {
 		if seen["c"+strconv.Itoa(i)] != 1 {
@@ -180,12 +181,93 @@ func TestTheRepeatedTriesOfTheNodeAreLimited(t *testing.T) {
 		}
 	}
 	r.tryTimes(58 * time.Second)
-	if n := len(r.f.calls); n > 230+30 {
-		t.Fatalf("%d repeated tries in about a minute", n-200)
+	if n := len(r.f.calls); n > 230 {
+		t.Fatalf("%d repeated tries in a minute", n-200)
 	}
 	if n, e := r.w.NotRecorded(); n != 200 || e != 10 {
 		t.Fatalf("%d not recorded, %d emergency calls", n, e)
 	}
+}
+
+// A recording server that was away answers again (a new call is recorded, by whoever asked for it): the calls it did not take are tried again at once, those that
+// were left too, a few in each round and emergency calls first. The ones the media relay gave no copy of are not: the server has nothing to do with them.
+func TestWhenTheServerIsBackTheCallsNotRecordedAreTriedAgainSoon(t *testing.T) {
+	r := newWatchRig()
+	r.svc.Max = 0
+	add := func(id string, emergency bool) {
+		r.pending = append(r.pending, Pending{CallID: id, FromTag: "ft"})
+		r.emerg[id] = emergency
+	}
+	tries := 0
+	broken := refuseOne{id: "media", err: fmt.Errorf("%w: a codec", ErrMedia), tries: &tries, inner: r.f}
+	r.svc.Group.Dialer = broken
+	add("media", false)
+	r.f.failed = map[string]bool{"a": true}
+	for i := 0; i < 60; i++ {
+		add("c"+strconv.Itoa(i), i >= 45)
+	}
+	r.tryTimes(2 * time.Hour) // the ordinary calls were left long ago
+	if n, e := r.w.NotRecorded(); n != 61 || e != 15 {
+		t.Fatalf("%d not recorded, %d emergency calls", n, e)
+	}
+	r.f.failed = nil
+	q := req()
+	q.CallID = "asked-for-by-hand"
+	if st, err := r.svc.Start(context.Background(), q); err != nil || !st.Recording {
+		t.Fatal(st, err)
+	}
+	var order []string
+	r.svc.Group.Dialer = dialFunc(func(s Session) { r.mu.Lock(); order = append(order, s.CallID); r.mu.Unlock() }, broken)
+	r.w.Tick(context.Background())
+	if len(order) != 10 {
+		t.Fatalf("%d calls in the first round, want 10", len(order))
+	}
+	r.tryTimes(20 * time.Second)
+	if len(order) != 60 || slices.Contains(order, "media") {
+		t.Fatalf("%d calls tried again: %v", len(order), order)
+	}
+	for i, id := range order { // (the calls of a round are dialled side by side)
+		if r.emerg[id] && i >= 20 || !r.emerg[id] && i < 10 {
+			t.Fatalf("the emergency calls are not in the first two rounds: %v", order[:20])
+		}
+	}
+	if n, e := r.w.NotRecorded(); n != 1 || e != 0 {
+		t.Fatalf("%d not recorded, %d emergency calls", n, e)
+	}
+}
+
+// A server that refuses one call while it takes others is not one that comes back: that call keeps its limit.
+func TestACallThatAServerRefusesAmongOthersKeepsItsLimit(t *testing.T) {
+	r := newWatchRig()
+	r.svc.Max = 0
+	tries := 0
+	r.svc.Group.Dialer = refuseOne{id: "bad", err: errors.New("488"), tries: &tries, inner: r.f}
+	r.pending = []Pending{{CallID: "bad", FromTag: "ft"}}
+	for i := 0; i < 1800; i++ {
+		if i%5 == 0 { // a new call is recorded every ten seconds
+			r.pending = append(r.pending[:1:1], Pending{CallID: "c" + strconv.Itoa(i), FromTag: "ft"})
+		}
+		r.w.Tick(context.Background())
+		r.now = r.now.Add(2 * time.Second)
+	}
+	if tries != 3 {
+		t.Fatalf("%d tries, want 3 (MaxTries)", tries)
+	}
+}
+
+type refuseOne struct {
+	id    string
+	err   error
+	tries *int
+	inner dialer
+}
+
+func (d refuseOne) Start(ctx context.Context, server string, s Session) (Recording, error) {
+	if s.CallID == d.id {
+		*d.tries++
+		return nil, d.err
+	}
+	return d.inner.Start(ctx, server, s)
 }
 
 // A call with no audio since the takeover (its BYE was lost with the other node), or with no session at the relay, is looked at less and less often and is

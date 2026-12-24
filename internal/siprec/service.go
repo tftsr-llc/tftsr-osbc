@@ -78,6 +78,8 @@ type Stats struct {
 	Ports     int  `json:"ports"`
 	PortsMax  int  `json:"ports_max"`
 	PortsFull bool `json:"ports_full"`
+	// PortsUnknown says that the ports in use cannot be counted: a quarter of them is then not kept free for calls.
+	PortsUnknown bool `json:"ports_unknown"`
 }
 
 // Stats gives the counters.
@@ -87,6 +89,7 @@ func (s *Service) Stats() Stats {
 	st := s.stats
 	st.Active = len(s.recs)
 	st.Ports, st.PortsMax, st.PortsFull = s.Ports.Held(), s.Ports.Max(), s.Ports.Room(true) != nil
+	st.PortsUnknown = s.Ports.Unknown()
 	return st
 }
 

@@ -15,8 +15,10 @@ Cause: RTPEngine mr26.3.1.5 does not write the SDP parameters of a call (`media-
 ## Work Implemented
 - `internal/siprec/media.go`: the client chooses the tag of each leg and takes it away on any failure (again later if the relay did not answer); on a pair, `create`, `create answer` and `connect` in place of `subscribe request` for a session that may be a restored one; the copy of the old node ends when the new one stands.
 - `internal/siprec/ports.go`: recording holds at most half of the media ports and leaves a quarter free.
-- `internal/siprec/watcher.go`: waits of 10 s doubling to 5 min, 6 tries (20 for an emergency call, before: no limit), 30 repeated tries a minute for the node, which calls are this node's own.
+- `internal/siprec/watcher.go`: waits of 10 s doubling to 5 min, 6 tries for an ordinary call, an emergency call is never given up; 30 repeated tries a minute that fail, 10 in a round; when the recording servers are back all calls they did not take are tried again at once, emergency calls first; which calls are this node's own.
+- Codecs with no fixed payload type (AMR, AMR-WB, EVS, Opus): `route[REC_KEEP]` and `recCodecs` in the script keep what each side of a recorded call declared in the table `recc` (copied to the peer); `osbc-dialog` gives it, `internal/siprec/codecs.go` checks and uses it. (A dialog variable does not do: the copy of a dialog on the other node has none of those set at the answer.)
 - `internal/siprec/{group,service,control,client}.go`, `internal/api/recordings.go`: a failure of the relay is told apart from one of the recording servers (`no_media`, `no_audio`, `no_ports`).
+- Notice `siprec.ports.unknown` (minor) and `ports_unknown` in the status when the ports in use cannot be counted.
 - Alarm `siprec.calls.not_recorded` (major); the status has the number of calls not recorded and the ports held.
 - `internal/render/siprec.go`: `pair` in the service's configuration.
 - Tests in containers without the host's network (`internal/siprec/rig_integration_test.go`); the older live test runs there too.
@@ -24,7 +26,9 @@ Cause: RTPEngine mr26.3.1.5 does not write the SDP parameters of a call (`media-
 
 ## Testing Needed
 - Unit and integration tests are in the repository (`go test -tags integration -run 'Takeover|TakenOver|OldNode|RestoredSession|CopyOfEach' ./internal/siprec`).
-- Image: `/proc/self/net/udp` can be read under the unit's sandbox (status: `ports_max` 24576, no `ports_full` on an idle node).
+- Image: `/proc/self/net/udp` can be read under the unit's sandbox (status: `ports_max` 24576, no `ports_full` and no `ports_unknown` on an idle node).
 - Lab pair, with the relay's kernel forwarding, which the containers do not have: a marked plain call and a marked TLS/SRTP call, power off the active node; both are recorded within about 10 s, audio in both directions without a gap, listen to the recording. Then the same with the BYE lost: no growth of the ports in an hour.
+- A wireless call (AMR-WB, EVS) through a takeover, listened to at the recording server.
+- A recording server away for ten minutes with calls up, then back.
 - A real recording server: it takes the offer of a call that was taken over.
 - Switch back (a second takeover), and a restart of `osbc-siprec` with calls up.

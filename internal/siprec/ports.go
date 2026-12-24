@@ -30,6 +30,7 @@ type PortBudget struct {
 	sum    int
 	used   int
 	usedAt time.Time
+	blind  bool // the last count failed
 }
 
 // inUseFor is how long a count of the ports is used: it is read from a table with a line for each.
@@ -66,6 +67,16 @@ func (b *PortBudget) Room(emergency bool) error {
 	return b.room(portsOf(2), emergency)
 }
 
+// Unknown says that the ports in use could not be counted at the last look: only the bound on what recording holds is kept then.
+func (b *PortBudget) Unknown() bool {
+	if b == nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.blind
+}
+
 func (b *PortBudget) room(n int, emergency bool) error {
 	most := b.Total / 2
 	if !emergency {
@@ -83,6 +94,7 @@ func (b *PortBudget) room(n int, emergency bool) error {
 	}
 	if b.usedAt.IsZero() || now.Sub(b.usedAt) >= inUseFor {
 		used, err := b.InUse()
+		b.blind = err != nil
 		if err != nil {
 			return nil //nolint:nilerr // ports that cannot be counted do not stop a recording: the bound on what recording holds stands
 		}

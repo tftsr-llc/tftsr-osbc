@@ -118,6 +118,7 @@ var Catalogue = []Def{
 	{"siprec.unrecorded", Critical, "An emergency call went on with no recording because no recording server answered, or the media relay gave no copy (fail open)"},
 	{"siprec.no_server", Major, "A recording was asked for and no recording server answered, the media relay gave no copy, or the limit of recordings was reached: the call is not recorded"},
 	{"siprec.calls.not_recorded", Major, "Calls that are to be recorded are up and are not recorded: every try failed, or recording may take no more media ports"},
+	{"siprec.ports.unknown", Minor, "The recording client cannot count the media ports in use: it does not see when few are left for calls (it still takes at most half of them)"},
 	{"snmp.status.unknown", Minor, "The status of the SNMPv3 agent is missing or not current: it may not be running, and a monitoring system gets no answer"},
 	{"snmp.address.unavailable", Minor, "The SNMPv3 agent cannot listen on a management address of this node"},
 	{"snmp.users.missing", Minor, "A user of the SNMPv3 agent has no usable password files on this node, and cannot ask it"},

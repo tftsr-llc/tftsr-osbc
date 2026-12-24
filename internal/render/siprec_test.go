@@ -111,6 +111,12 @@ func TestRecordMarksTheDialogAndListsTheAnsweredCall(t *testing.T) {
 			`$sht(recq=>$dlg_var(ckey)) = $dlg(from_tag) + " " + $dlg(callid);`,
 			`$sht(recq=>$dlg_var(ckey)) = $null;`,
 			`$sht(recq=>$var(ckey)) = $null;`,
+			`modparam("htable", "htable", "recc=>`,
+			"route[REC_KEEP] {\n	if ($dlg_var(rec) != \"1\") {\n		return;",
+			`$sht(recc=>$dlg_var(ckey)|c) = $null;`,
+			`$sht(recc=>$dlg_var(ckey)|t) = $null;`,
+			`$sht(recc=>$var(ckey)|c) = $null;`,
+			`$sht(recc=>$var(ckey)|t) = $null;`,
 		} {
 			if !strings.Contains(a, want) {
 				t.Errorf("%s: %q is not rendered", name, want)
@@ -120,7 +126,7 @@ func TestRecordMarksTheDialogAndListsTheAnsweredCall(t *testing.T) {
 			t.Errorf("%s: the mark is not reset for each dispatch", name)
 		}
 	}
-	if a := recordScript(t, func(*config.Config) {}); strings.Contains(a, "recq") || strings.Contains(a, "$var(rec)") {
+	if a := recordScript(t, func(*config.Config) {}); strings.Contains(a, "recq") || strings.Contains(a, "recc") || strings.Contains(a, "REC_KEEP") || strings.Contains(a, "$var(rec)") {
 		t.Error("the script lists calls for recording though nothing records")
 	}
 }

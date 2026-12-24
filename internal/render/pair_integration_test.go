@@ -24,11 +24,12 @@ func startPair(t *testing.T) (a, b *sbc) {
 }
 
 // startPairWith is startPair with a change to the configuration of both nodes.
-func startPairWith(t *testing.T, mutate func(*config.Config)) (a, b *sbc) {
+func startPairWith(t *testing.T, mutate func(*config.Config), features ...license.Feature) (a, b *sbc) {
 	t.Helper()
 	a, b = newSBC(t), newSBC(t)
 	e := license.Free()
 	e.Features = append(e.Features, license.FeatureHA, license.FeatureNENA)
+	e.Features = append(e.Features, features...)
 	a.ent, b.ent = &e, &e
 	node := func(self, other *sbc, id int) {
 		hc, _ := haPairConfig()

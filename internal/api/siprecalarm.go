@@ -11,7 +11,7 @@ import (
 )
 
 // The alarms of the recording client, from the status osbc-siprec publishes (docs/SIPREC.md). A count that rose keeps its alarm as long as those of i3 logging do.
-var siprecIDs = []string{"siprec.status.unknown", "siprec.unrecorded", "siprec.no_server", "siprec.calls.not_recorded"}
+var siprecIDs = []string{"siprec.status.unknown", "siprec.unrecorded", "siprec.no_server", "siprec.calls.not_recorded", "siprec.ports.unknown"}
 
 type siprecRun struct {
 	seeded                          bool
@@ -57,6 +57,9 @@ func (r *siprecRun) conditions(now time.Time, st siprec.ServiceStatus, err error
 	}
 	if st.Stats.NotRecorded > 0 {
 		out = append(out, alarm.Condition{ID: "siprec.calls.not_recorded", Detail: notRecordedDetail(st.Stats)})
+	}
+	if st.Stats.PortsUnknown {
+		out = append(out, alarm.Condition{ID: "siprec.ports.unknown", Detail: "the recording client cannot count the media ports in use: calls are recorded, and it does not see when few ports are left for calls (it still takes at most half)"})
 	}
 	return out, siprecIDs
 }

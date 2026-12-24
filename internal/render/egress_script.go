@@ -449,6 +449,56 @@ function codecsOK(body, allowed, every) {
   return 1;
 }
 
+// The codecs of the one active audio stream of a description, for the recording of a call that is taken over by the other node (route[REC_KEEP]): "<payload type>
+// <name>/<clock>[/<channels>][ <parameters>]", with a "|" between. A codec that is not well formed is left out, and what does not fit in 600 bytes. A description that
+// could be read in two ways (a number mapped twice) gives nothing, as one with no audio or more than one stream of it.
+var REC_STATIC = {"0": "PCMU/8000", "3": "GSM/8000", "4": "G723/8000", "8": "PCMA/8000", "9": "G722/8000", "13": "CN/8000", "15": "G728/8000", "18": "G729/8000"};
+
+function recCodecs(body) {
+  var lines = body.split("\n"), audio = null, cur = null, i, l, m, n, e, out = "";
+  for (i = 0; i < lines.length; i++) {
+    l = lines[i].replace(/\r$/, "");
+    if (l.substring(0, 2) === "--") { cur = null; continue; }
+    if (l.substring(0, 2) === "m=") {
+      cur = null;
+      m = /^m=audio (\d{1,5})(?:\/\d+)? RTP\/[A-Z\/]+ ([0-9 ]{1,400})$/.exec(l);
+      if (m === null || parseInt(m[1], 10) === 0) { continue; }
+      if (audio !== null) { return ""; }
+      audio = cur = {pts: m[2].split(" "), names: {}, params: {}};
+    } else if (cur !== null && l.substring(0, 9) === "a=rtpmap:") {
+      m = /^a=rtpmap:(\d{1,3}) (.*)$/.exec(l);
+      if (m === null || cur.names[m[1]] !== undefined) { return ""; }
+      cur.names[m[1]] = m[2];
+    } else if (cur !== null && l.substring(0, 7) === "a=fmtp:") {
+      m = /^a=fmtp:(\d{1,3}) (.*)$/.exec(l);
+      if (m === null || cur.params[m[1]] !== undefined) { return ""; }
+      cur.params[m[1]] = m[2];
+    }
+  }
+  if (audio === null) { return ""; }
+  for (i = 0; i < audio.pts.length; i++) {
+    n = audio.pts[i];
+    if (!/^(0|[1-9][0-9]{0,2})$/.test(n) || parseInt(n, 10) > 127) { continue; }
+    e = audio.names[n] !== undefined ? audio.names[n] : REC_STATIC[n];
+    if (e === undefined || !/^[A-Za-z0-9._-]{1,32}\/[0-9]{4,6}(\/[1-8])?$/.test(e)) { continue; }
+    if (audio.params[n] !== undefined) {
+      if (!/^[A-Za-z0-9 =;,.\/_:+-]{1,200}$/.test(audio.params[n])) { continue; }
+      e += " " + audio.params[n];
+    }
+    e = (out === "" ? "" : "|") + n + " " + e;
+    if (out.length + e.length > 600) { break; }
+    out += e;
+  }
+  return out;
+}
+
+function osbc_rec_codecs() {
+  var c = "";
+  try { c = recCodecs(String(KSR.pv.get("$rb"))); } catch (e) { warn("osbc-egress: " + e + "\n"); }
+  KSR.pv.sets("$var(rcl)", c);
+  return 1;
+}
+
 // A key line (a=crypto for SDES, a=key-mgmt, a k= line) in an SDP that came over a transport that is not encrypted: the keys would be readable on the wire. The test is loose on purpose
 // (a line after a CR or an LF, spaces around the equals sign, any case) and a failure of it counts as a key.
 function osbc_keys() {
