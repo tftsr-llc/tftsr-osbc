@@ -15,9 +15,9 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/console"
-	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
 	"github.com/tftsr-llc/tftsr-osbc/internal/console/spool"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
+	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
 	"github.com/tftsr-llc/tftsr-osbc/internal/maint"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 	"github.com/tftsr-llc/tftsr-osbc/internal/upgradeweb"

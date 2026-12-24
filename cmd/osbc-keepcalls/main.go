@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -48,6 +49,8 @@ const (
 	relayWait   = 14 * time.Second
 	retryWait   = 6 * time.Second
 	relayAnswer = 2 * time.Second
+	// settleWait is how long confirm goes on asking a relay that still comes, or gives no answer, before it leaves that to watch: the unit counts as started only afterwards.
+	settleWait, settleEvery = 10 * time.Second, time.Second
 	// roleAge is how old the published role of the node may be.
 	roleAge = 30 * time.Second
 )
@@ -118,7 +121,7 @@ func (o options) restore(ctx context.Context, st *keepcalls.Store) error {
 	if err != nil {
 		return err // a script of another release, which reads none of the tables
 	}
-	defer sessions(st, plan, waitForRelay(ctx, plan))()
+	defer sessions(st, plan, sync.OnceValue(func() relayIs { return waitForRelay(ctx) }))() // asked for, and waited for, only when there are calls with audio
 	r, err := st.Restore(ctx, plan, plan.Pair && o.role() == "standby")
 	if err != nil {
 		_, _ = fmt.Fprintln(o.stderr, "osbc-keepcalls: the tables could not be written, not even empty ones:", err)
@@ -173,32 +176,34 @@ func relayState(ctx context.Context) relayIs {
 	return relayGone
 }
 
-// waitForRelay waits until the media relay of this host has started, when it is about to (a boot, a new configuration of the relay), and says whether it does not run after all.
+// waitForRelay waits until the media relay of this host has started, when it is about to (a boot, a new configuration of the relay), and says what it came to.
 // The signalling service starts in any case: without it nobody reaches 911. That is why its unit is not ordered after the one of the relay, whose start can wait for others.
-func waitForRelay(ctx context.Context, p keepcalls.Plan) (gone bool) {
-	if p.Relay == "" {
-		return false
-	}
+func waitForRelay(ctx context.Context) relayIs {
 	for start := time.Now(); ; time.Sleep(200 * time.Millisecond) {
 		is, waited := relayState(ctx), time.Since(start)
 		switch {
-		case is == relayRuns:
-			return false
-		case is == relayGone, waited > relayWait, is == relayFailed && waited > retryWait, ctx.Err() != nil:
-			return true
+		case is == relayRuns, is == relayGone, waited > relayWait, is == relayFailed && waited > retryWait, ctx.Err() != nil:
+			return is
 		}
 	}
 }
 
-// sessions gives the store the media relay of this host to ask, if there is one.
-func sessions(st *keepcalls.Store, p keepcalls.Plan, gone bool) (done func()) {
+// sessions gives the store the media relay of this host to ask, if there is one. is says what systemd says of it.
+func sessions(st *keepcalls.Store, p keepcalls.Plan, is func() relayIs) (done func()) {
+	st.Sessions, st.RelayUp = nil, nil
 	if p.Relay == "" {
 		return func() {}
 	}
 	c := &relay.Client{Addr: p.Relay, TCP: true, Timeout: relayAnswer}
-	st.Sessions, st.RelayUp = c.Sessions, c.Uptime
-	if gone {
-		st.Sessions = func(context.Context) (map[string]bool, error) { return nil, keepcalls.ErrRelayGone }
+	st.RelayUp = c.Uptime
+	st.Sessions = func(ctx context.Context) ([]string, error) {
+		switch is() {
+		case relayGone:
+			return nil, keepcalls.ErrRelayGone
+		case relayComes, relayFailed:
+			return nil, keepcalls.ErrRelayComing
+		}
+		return c.List(ctx)
 	}
 	return func() { _ = c.Close() }
 }
@@ -265,18 +270,34 @@ func (o options) confirm(ctx context.Context, st *keepcalls.Store, rpc binrpc.RP
 			r.Problem = fmt.Sprintf("the signalling service came up without all it needs for %d calls: its shared memory is too small (security.limits.shared_memory_mb)", missing)
 		})
 	}
-	err = errors.Join(err, st.EndLost(start, keepcalls.End(rpc)))
 	if b, rerr := os.ReadFile(o.script); rerr == nil {
 		if plan, perr := keepcalls.ReadPlan(string(b)); perr == nil {
-			defer sessions(st, plan, plan.Relay != "" && relayState(ctx) == relayGone)()
-			ended, lost, lerr := st.Look(ctx, start, keepcalls.Dump(rpc), keepcalls.End(rpc), time.Sleep)
-			if ended+lost > 0 {
-				o.correct(func(r *keepcalls.Result) { r.Looked(ended, lost) })
-			}
-			merr = errors.Join(merr, lerr)
+			merr = errors.Join(merr, o.settle(ctx, st, plan, start, rpc, settleWait))
 		}
 	}
 	return errors.Join(err, merr)
+}
+
+// settle ends the calls of a start that have no audio, or ended before it, once the relay says which they are. What it does not say in this time is left to the next one.
+func (o options) settle(ctx context.Context, st *keepcalls.Store, plan keepcalls.Plan, start string, rpc binrpc.RPC, wait time.Duration) error {
+	defer sessions(st, plan, func() relayIs { return relayState(ctx) })()
+	for began := time.Now(); ; time.Sleep(settleEvery) {
+		spared, err := st.EndLost(ctx, start, keepcalls.Dump(rpc), keepcalls.End(rpc))
+		if spared > 0 {
+			o.correct(func(r *keepcalls.Result) { r.Spared(spared) })
+		}
+		if err == nil {
+			break
+		}
+		if ctx.Err() != nil || time.Since(began) >= wait {
+			return err
+		}
+	}
+	ended, lost, err := st.Look(ctx, start, keepcalls.Dump(rpc), keepcalls.End(rpc), time.Sleep)
+	if ended+lost > 0 {
+		o.correct(func(r *keepcalls.Result) { r.Looked(ended, lost) })
+	}
+	return err
 }
 
 // correct changes what restore said, when more is known, and says it.
@@ -325,12 +346,13 @@ func (o options) watch(ctx context.Context, st *keepcalls.Store, rpc binrpc.RPC)
 		}
 		up := st.Started() // before it is asked: what answers now is that start, or one before it whose confirmation is long over
 		n, err := st.Copy(plan, keepcalls.Dump(rpc))
+		took := time.Since(start) // of the copy alone: the relay may take its time below
 		if err == nil {
 			err = keepcalls.WriteJSON(o.now, n)
 		}
 		if err == nil {
-			// it answers, so it is up: for a start whose own confirmation gave up too early
-			err = errors.Join(st.Confirm(up), st.EndLost(up, keepcalls.End(rpc)))
+			// it answers, so it is up: for a start whose own confirmation gave up too early, or did not hear from the relay
+			err = errors.Join(st.Confirm(up), o.settle(ctx, st, plan, up, rpc, 0))
 		}
 		// the service may be down or starting: said once
 		now := ""
@@ -347,7 +369,7 @@ func (o options) watch(ctx context.Context, st *keepcalls.Store, rpc binrpc.RPC)
 				last = err.Error()
 			}
 		}
-		t := time.NewTimer(max(copyEvery, copyShare*time.Since(start)))
+		t := time.NewTimer(max(copyEvery, copyShare*took))
 		select {
 		case <-ctx.Done():
 			t.Stop()

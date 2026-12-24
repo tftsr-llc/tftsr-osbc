@@ -2,7 +2,8 @@
 # keeps its calls in (docs/KEEP-CALLS.md): when that service is killed it writes nothing, and its next start takes the copy. It also says how many calls there are, for
 # the warning before a commit (/run/kamailio/osbc-calls-now.json: numbers only).
 #
-# It runs as the user of the signalling service, whose folder it is (mode 0700: the copy holds data of callers and the keys of SRTP), and has no network.
+# It runs as the user of the signalling service, whose folder it is (mode 0700: the copy holds data of callers and the keys of SRTP). Of the network it has only this host: it
+# asks a media relay that came late which calls it holds, before those whose audio is gone are ended.
 
 [Unit]
 Description=OSBC copy of the calls that are up
@@ -29,6 +30,7 @@ NoNewPrivileges=yes
 SystemCallFilter=@system-service
 SystemCallErrorNumber=EPERM
 IPAddressDeny=any
+IPAddressAllow=localhost
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
@@ -43,7 +45,7 @@ RestrictSUIDSGID=yes
 RestrictRealtime=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
-RestrictAddressFamilies=AF_UNIX
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 SystemCallArchitectures=native
 
 [Install]

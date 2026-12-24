@@ -109,9 +109,9 @@ func configCommand(ctx context.Context, args []string, stdin io.Reader, stdout, 
 
 type hostConfig struct {
 	state, key, dir, spool, haFile, haUser, haCtl, sigFile string
-	wait, dry                                     bool
-	stdin                                         io.Reader
-	stdout, stderr                                io.Writer
+	wait, dry                                              bool
+	stdin                                                  io.Reader
+	stdout, stderr                                         io.Writer
 }
 
 var errNoConfig = errors.New("this SBC has no configuration yet")
