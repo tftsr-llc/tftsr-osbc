@@ -23,6 +23,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
 	"github.com/tftsr-llc/tftsr-osbc/internal/cli"
 	"github.com/tftsr-llc/tftsr-osbc/internal/console"
+	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 	"github.com/tftsr-llc/tftsr-osbc/internal/installer"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sshkey"
 )
@@ -375,7 +376,7 @@ func (s *session) secret(a console.Asks) (string, error) {
 		return "", errors.New("this command asks for something that is typed: use a terminal (ssh -t)")
 	}
 	if a == console.AskTakeover {
-		s.say("Type the sentence THE OTHER NODE IS POWERED OFF to go on.")
+		s.say("Type the sentence " + ha.TakeoverPhrase + " to go on.")
 		a, err := s.prompt("Sentence: ")
 		if err == nil && s.settle(s.calm) {
 			return "", errBehind

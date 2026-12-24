@@ -181,23 +181,32 @@ func NextStoredEpoch(path string, now time.Time) (uint64, error) {
 		return 0, errors.New("ha: the stored epoch is beyond any clock: the file is damaged or was changed: delete it to start from the clock")
 	}
 	e := NextEpoch(last, now)
+	if err := replaceFile(r, name, strconv.FormatUint(e, 10)+"\n"); err != nil {
+		return 0, fmt.Errorf("ha: the epoch file: %w", err)
+	}
+	return e, nil
+}
+
+// replaceFile replaces a file of the directory whole and durably: a new file, flushed, renamed over the old one, and the directory flushed.
+func replaceFile(r *os.Root, name, content string) error {
 	var tmp *os.File
 	var tmpName string
 	for i := 0; i < 16 && tmp == nil; i++ {
 		var rnd [8]byte
 		if _, err := io.ReadFull(rand.Reader, rnd[:]); err != nil {
-			return 0, err
+			return err
 		}
-		tmpName = fmt.Sprintf(".epoch-%x", rnd)
+		tmpName = fmt.Sprintf(".%s-%x", name, rnd)
+		var err error
 		if tmp, err = r.OpenFile(tmpName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600); err != nil && !errors.Is(err, os.ErrExist) {
-			return 0, fmt.Errorf("ha: the epoch file: %w", err)
+			return err
 		}
 	}
 	if tmp == nil {
-		return 0, errors.New("ha: no free name for the epoch file")
+		return errors.New("no free name for a new file")
 	}
-	fail := func(err error) (uint64, error) { _ = tmp.Close(); _ = r.Remove(tmpName); return 0, err }
-	if _, err := tmp.WriteString(strconv.FormatUint(e, 10) + "\n"); err != nil {
+	fail := func(err error) error { _ = tmp.Close(); _ = r.Remove(tmpName); return err }
+	if _, err := tmp.WriteString(content); err != nil {
 		return fail(err)
 	}
 	if err := tmp.Sync(); err != nil {
@@ -205,14 +214,14 @@ func NextStoredEpoch(path string, now time.Time) (uint64, error) {
 	}
 	if err := tmp.Close(); err != nil {
 		_ = r.Remove(tmpName)
-		return 0, err
+		return err
 	}
 	if err := r.Rename(tmpName, name); err != nil {
 		_ = r.Remove(tmpName)
-		return 0, err
+		return err
 	}
 	if err := syncRoot(r); err != nil {
-		return 0, fmt.Errorf("ha: the epoch directory could not be flushed: %w", err)
+		return fmt.Errorf("the directory could not be flushed: %w", err)
 	}
-	return e, nil
+	return nil
 }

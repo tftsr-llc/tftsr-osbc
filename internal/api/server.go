@@ -275,6 +275,8 @@ type Deps struct {
 	Maintenance *Maintenance
 	// Switchover, when set, asks the HA service of this node to hand the role to the standby (a *SwitchRefused is its refusal with the reason).
 	Switchover func(ctx context.Context) error
+	// Takeover, when set, tells the HA service of this node, a standby, that a person said that the other node is powered off (refusals as for Switchover).
+	Takeover func(ctx context.Context) error
 	// PeerMaintenance, when set, asks the standby of the pair, through the HA service's relay, to quiesce (with the answer code) or to resume: action is "quiesce" or
 	// "resume". Its refusal is a *replica.PeerRefused, and no answer from it replica.ErrPeerUnreachable. Only the active node's service asks it (maintpeer.go).
 	PeerMaintenance func(ctx context.Context, action string, code int) error

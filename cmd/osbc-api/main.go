@@ -258,7 +258,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 	msrpFile := fs.String("msrp-status-file", "/run/osbc-msrp/status.json", "the status of the MSRP relay (osbc-msrp), from which the msrp.* alarms are raised when the configuration has an msrp section")
 	haFile := fs.String("ha-status-file", "/run/osbc-ha/status.json", "the conditions of the HA service (osbc-ha), from which the ha.* alarms are raised on a node in a pair")
 	haUser := fs.String("ha-user", "osbc-ha", "the user of the HA service: the replication of the configuration talks to the programs of that user only (empty: no replication)")
-	haCtlSock := fs.String("ha-control-socket", "/run/osbc-ha-sync/control.sock", "the socket on which osbc-ha takes the switchover command")
+	haCtlSock := fs.String("ha-control-socket", "/run/osbc-ha-sync/control.sock", "the socket on which osbc-ha takes the switchover and the takeover command")
 	haSyncSock := fs.String("ha-sync-socket", "/run/osbc-ha-sync/sync.sock", "the socket on which osbc-ha takes this service's offers for the standby")
 	replicaSock := fs.String("replica-socket", "/run/osbc-replica/replica.sock", "the socket this service serves to osbc-ha for what the active node pushes to this node when it is the standby")
 	sigFile := fs.String("sigstatus-file", sigstatus.DefaultFile, "the state of the signalling service and the media relay, published by osbc-sigstatus (alarms are raised from it)")
@@ -313,6 +313,8 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 		return 1
 	}
 	defer func() { _ = cs.Close() }()
+	files := filesClientOf(*filesSpool)
+	cs.SetOwnUUID(ownUUIDOf(files))
 	eng, err := alarm.New(filepath.Join(*state, "alarms.json"), nil)
 	if err != nil {
 		out(stderr, "osbc-api:", err)
@@ -439,7 +441,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 	}
 	api.AuditConfigEvents(cs, st.log, func(f string, a ...any) { out(stderr, fmt.Sprintf(f, a...)) })
 	records := &consoleTrouble{now: time.Now}
-	srv, err := api.New(api.Deps{ConsoleRecords: records.lines, SSO: ssoMgr, GUI: gui.HandlerFraming(grafanaOriginOf(cs.Running)), GrafanaURL: grafanaBaseOf(cs.Running), DemoHistory: demoHistoryOf(cs.Running), CDR: cdrs.stores, Trace: trace.NewClient(*traceSock), IsTrunk: isTrunkOf(cs.Running), Freeze: freezeOf(gate, cs.Running), CDRStatus: func() (cdr.Status, error) { return cdr.ReadStatus(*cdrFile, time.Now()) }, Switchover: switchoverOf(cs.Running, *haCtlSock, *haUser, uidOf, ha.AskSwitchover), Maintenance: maintenance, PeerMaintenance: peerMaintenanceOf(*haSyncSock, *haUser, uidOf, ha.LocalCall), Upgrade: upgradeStagerOf(*upgradeSpool), Support: supportClientOf(*supportSpool, *supportState), Files: filesClientOf(*filesSpool), FilesNet: filesClientOf(*filesNetSpool), ChannelsFile: *alarmFile, ChannelsState: *state, FileInUse: inUseAny(func() []any { return []any{ssoMgr.Settings()} }, fileInUseBy(cs), channelsName(*alarmFile)), Auth: st.auth, BootOpen: bootOpen, NotChecked: func() []string { return spool.ReadTrouble(spool.TroubleFile) }, NotTakenBack: func() []string { return spool.ReadTrouble(spool.StuckFile) }, ConsoleWaits: func() string { return spool.Waits(spool.WaitFile) }, UpgradeWaits: func() string { return spool.BeforeUpgrade(spool.WaitFile, cs.Settled) }, SSHKeyUse: sshKeyUse, ConsoleFiles: spool.Files{Captures: spool.CaptureDir, Backups: spool.BackupDir}, AdminKeys: &adminKeys{list: spool.AdminKeysFile, ask: spool.RemoveKeyFile, wait: 15 * time.Second}, Audit: st.log, AuditDir: st.auditDir, AuditKey: st.key, Allow: prefixes, Version: version, Extra: api.ConfigRoutes(cs, func() string { return spool.TakingBack(spool.WaitFile) }), ConfigWarnings: api.RunningWarnings(cs, func(f string, a ...any) { out(stderr, "osbc-api: "+fmt.Sprintf(f, a...)) }), AuditForward: forwardStatus(fwd), Alarms: eng, CertLacks: unnamedManagementVIP(cs.Running, cert), ServedCert: cert, Signalling: func() (sigstatus.Status, error) { return sigstatus.Read(*sigFile, time.Now()) }, HA: haStatus(cs, *haFile), Role: overviewRoleOf(cs.Running, newReplicationRole(replicationOpts{statusFile: *haFile, haUser: *haUser, uidOf: uidOf})), HAInfo: haInfoOf(cs.Running, nodeStatusReader(replicationOpts{statusFile: *haFile, haUser: *haUser, uidOf: uidOf})), I3: i3Status(cs, *i3File), MSRP: msrpStatus(cs, *msrpFile), SIPREC: siprecStatus(cs, *siprecFile), SNMP: snmpStatus(cs, *snmpFile), SNMPApply: cs.ApplySNMP, SNMPRevision: snmpRevision(cs), SNMPTrunks: snmpTrunksOf(cs.Running), Recorder: recorderOf(cs, &siprec.ControlClient{Base: *siprecURL}), Replica: replConds, TLSTrunks: tlsTrunkNames(cs), NamedHosts: namedHosts(cs.Running), CRLContexts: crlContextNames(cs), OCSPCerts: ocspCertNames(cs), OCSPInstall: func() (ocsp.InstallStatusDoc, error) { return ocsp.ReadInstallStatus(*ocspInstallFile, time.Now()) }, CRLFetch: func() (crl.FetchStatus, error) { return crl.ReadFetchStatus(*crlFetchFile, time.Now()) }, CRLInstall: func() (crl.InstallStatus, error) { return crl.ReadInstallStatus(*crlInstallFile, time.Now()) }, Reapply: cs.Reapply, License: publishedLicense(*licenseStatus), AckClock: clockAcker(*clockAckDir), DiskPaths: []api.DiskPath{{Name: "state", Path: *state}, {Name: "log", Path: "/var/log"}},
+	srv, err := api.New(api.Deps{ConsoleRecords: records.lines, SSO: ssoMgr, GUI: gui.HandlerFraming(grafanaOriginOf(cs.Running)), GrafanaURL: grafanaBaseOf(cs.Running), DemoHistory: demoHistoryOf(cs.Running), CDR: cdrs.stores, Trace: trace.NewClient(*traceSock), IsTrunk: isTrunkOf(cs.Running), Freeze: freezeOf(gate, cs.Running), CDRStatus: func() (cdr.Status, error) { return cdr.ReadStatus(*cdrFile, time.Now()) }, Switchover: switchoverOf(cs.Running, *haCtlSock, *haUser, uidOf, ha.AskSwitchover), Takeover: switchoverOf(cs.Running, *haCtlSock, *haUser, uidOf, ha.AskTakeover), Maintenance: maintenance, PeerMaintenance: peerMaintenanceOf(*haSyncSock, *haUser, uidOf, ha.LocalCall), Upgrade: upgradeStagerOf(*upgradeSpool), Support: supportClientOf(*supportSpool, *supportState), Files: files, FilesNet: filesClientOf(*filesNetSpool), ChannelsFile: *alarmFile, ChannelsState: *state, FileInUse: inUseAny(func() []any { return []any{ssoMgr.Settings()} }, fileInUseBy(cs), channelsName(*alarmFile)), Auth: st.auth, BootOpen: bootOpen, NotChecked: func() []string { return spool.ReadTrouble(spool.TroubleFile) }, NotTakenBack: func() []string { return spool.ReadTrouble(spool.StuckFile) }, ConsoleWaits: func() string { return spool.Waits(spool.WaitFile) }, UpgradeWaits: func() string { return spool.BeforeUpgrade(spool.WaitFile, cs.Settled) }, SSHKeyUse: sshKeyUse, ConsoleFiles: spool.Files{Captures: spool.CaptureDir, Backups: spool.BackupDir}, AdminKeys: &adminKeys{list: spool.AdminKeysFile, ask: spool.RemoveKeyFile, wait: 15 * time.Second}, Audit: st.log, AuditDir: st.auditDir, AuditKey: st.key, Allow: prefixes, Version: version, Extra: api.ConfigRoutes(cs, func() string { return spool.TakingBack(spool.WaitFile) }), ConfigWarnings: api.RunningWarnings(cs, func(f string, a ...any) { out(stderr, "osbc-api: "+fmt.Sprintf(f, a...)) }), AuditForward: forwardStatus(fwd), Alarms: eng, CertLacks: unnamedManagementVIP(cs.Running, cert), ServedCert: cert, Signalling: func() (sigstatus.Status, error) { return sigstatus.Read(*sigFile, time.Now()) }, HA: haStatus(cs, *haFile), Role: overviewRoleOf(cs.Running, newReplicationRole(replicationOpts{statusFile: *haFile, haUser: *haUser, uidOf: uidOf})), HAInfo: haInfoOf(cs.Running, nodeStatusReader(replicationOpts{statusFile: *haFile, haUser: *haUser, uidOf: uidOf})), I3: i3Status(cs, *i3File), MSRP: msrpStatus(cs, *msrpFile), SIPREC: siprecStatus(cs, *siprecFile), SNMP: snmpStatus(cs, *snmpFile), SNMPApply: cs.ApplySNMP, SNMPRevision: snmpRevision(cs), SNMPTrunks: snmpTrunksOf(cs.Running), Recorder: recorderOf(cs, &siprec.ControlClient{Base: *siprecURL}), Replica: replConds, TLSTrunks: tlsTrunkNames(cs), NamedHosts: namedHosts(cs.Running), CRLContexts: crlContextNames(cs), OCSPCerts: ocspCertNames(cs), OCSPInstall: func() (ocsp.InstallStatusDoc, error) { return ocsp.ReadInstallStatus(*ocspInstallFile, time.Now()) }, CRLFetch: func() (crl.FetchStatus, error) { return crl.ReadFetchStatus(*crlFetchFile, time.Now()) }, CRLInstall: func() (crl.InstallStatus, error) { return crl.ReadInstallStatus(*crlInstallFile, time.Now()) }, Reapply: cs.Reapply, License: publishedLicense(*licenseStatus), AckClock: clockAcker(*clockAckDir), DiskPaths: []api.DiskPath{{Name: "state", Path: *state}, {Name: "log", Path: "/var/log"}},
 		Logf: func(f string, a ...any) { out(stderr, "osbc-api: "+fmt.Sprintf(f, a...)) }})
 	if err != nil {
 		out(stderr, "osbc-api:", err)
@@ -1004,6 +1006,23 @@ func switchoverOf(running func() (config.Config, bool), sock, haUser string, uid
 			return &api.SwitchRefused{Reason: re.Reason} // the node's own answer; a time-out or a busy socket may still be carried out, and is not a refusal
 		}
 		return err
+	}
+}
+
+// ownUUIDOf asks the file helper what machine this is (nil: there is no helper to ask).
+func ownUUIDOf(h api.FileHelper) func() (string, error) {
+	if h == nil {
+		return nil
+	}
+	return func() (string, error) {
+		res, err := h.Do(filesweb.Request{Op: filesweb.OpSystemUUID})
+		if err != nil {
+			return "", err
+		}
+		if !res.OK {
+			return "", errors.New(res.Error)
+		}
+		return res.UUID, nil
 	}
 }
 

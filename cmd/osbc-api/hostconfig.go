@@ -17,8 +17,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/tftsr-llc/tftsr-osbc/internal/api"
 	"github.com/tftsr-llc/tftsr-osbc/internal/audit"
 	"github.com/tftsr-llc/tftsr-osbc/internal/buildinfo"
 	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
@@ -34,6 +36,9 @@ const hostConfirm = 10 * time.Minute
 // hostUIDOf finds the user of the pair's service (a variable for the tests).
 var hostUIDOf = uidOf
 
+// hostFiles is the file helper, which says what machine this is (a variable for the tests).
+var hostFiles = filesClientOf
+
 // configCommand is the configuration for the console of the SBC (docs/CONSOLE.md). export and versions read beside the service. The others own the store and the audit log for
 // as long as they run, so the service is stopped meanwhile; they go through the checks and the root helper of a commit in the web interface.
 func configCommand(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, usage func() int) int {
@@ -48,6 +53,7 @@ func configCommand(ctx context.Context, args []string, stdin io.Reader, stdout, 
 	fl.StringVar(&h.key, "audit-key-file", audit.DefaultKeyFile, "the audit log's key file")
 	fl.StringVar(&h.dir, "config-dir", defaultConfigDir, "the directory of the configuration store")
 	fl.StringVar(&h.spool, "apply-spool", defaultSpoolDir, "the directory in which requests are left for the root helper")
+	fl.StringVar(&h.files, "files-spool", "/var/spool/osbc-files", "the directory in which requests are left for the root helper that says what machine this is")
 	fl.StringVar(&h.haFile, "ha-status", "/run/osbc-ha/status.json", "the status file of the pair")
 	fl.StringVar(&h.haUser, "ha-user", "osbc-ha", "the user of the pair's service")
 	fl.StringVar(&h.haCtl, "ha-control-socket", "/run/osbc-ha-sync/control.sock", "the socket on which osbc-ha answers")
@@ -104,10 +110,10 @@ func configCommand(ctx context.Context, args []string, stdin io.Reader, stdout, 
 }
 
 type hostConfig struct {
-	state, key, dir, spool, haFile, haUser, haCtl string
-	wait, dry                                     bool
-	stdin                                         io.Reader
-	stdout, stderr                                io.Writer
+	state, key, dir, spool, files, haFile, haUser, haCtl string
+	wait, dry                                            bool
+	stdin                                                io.Reader
+	stdout, stderr                                       io.Writer
 }
 
 var errNoConfig = errors.New("this SBC has no configuration yet")
@@ -245,6 +251,9 @@ func (h hostConfig) open(ctx context.Context, what, target string) (st *stores, 
 	}
 	setGates(ctx, cs, replicationOpts{statusFile: h.haFile, ctlSock: h.haCtl, haUser: h.haUser, uidOf: hostUIDOf, logf: func(f string, a ...any) { _, _ = fmt.Fprintf(h.stderr, f+"\n", a...) },
 		freeze: freeze.New(buildinfo.Version, func() bool { return freeze.FileThere(freeze.File) }, time.Now, filepath.Join(h.state, "peer-release.json"))})
+	if own := ownUUIDOf(hostFiles(h.files)); own != nil {
+		cs.SetOwnUUID(sync.OnceValues(own)) // asked before the commit and in it
+	}
 	return st, cs, ev, nil
 }
 
@@ -341,6 +350,9 @@ func (h hostConfig) commit(ctx context.Context, what, target string, change func
 		if v.HAPathsUnchecked {
 			d["ha_paths"] = "unchecked"
 		}
+		if v.FenceUnchecked {
+			d["fence"] = "not_checked"
+		}
 	}
 	if err := record(st, ev, d, err); err != nil {
 		if v.N != 0 {
@@ -349,6 +361,9 @@ func (h hostConfig) commit(ctx context.Context, what, target string, change func
 		return err
 	}
 	_, _ = fmt.Fprintf(h.stdout, "The configuration is in force as version %d.\n", v.N)
+	if v.FenceUnchecked {
+		_, _ = fmt.Fprintln(h.stdout, api.FenceUncheckedText)
+	}
 	if warn != "" {
 		_, _ = fmt.Fprintln(h.stdout, warn)
 	}

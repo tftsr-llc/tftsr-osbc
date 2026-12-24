@@ -24,7 +24,7 @@ type fakePeers struct {
 func (f *fakePeers) Paths(time.Time) [2]PathView { return f.paths }
 
 func (f *fakePeers) Peer(time.Time) Peer { return f.p }
-func (f *fakePeers) GatewayLost()        { f.gatewayLost++ }
+func (f *fakePeers) GatewayChanged()     { f.gatewayLost++ }
 
 type fakeVIP struct {
 	log        *[]string
@@ -88,6 +88,34 @@ func (f *fakeAlarms) has(id string) bool {
 	return false
 }
 
+// fakeMemory is the record of the pair: the rigs are pairs that formed before, as the nodes of a site are.
+type fakeMemory struct {
+	formed bool
+	proved [2]bool
+	err    error
+	kept   int
+}
+
+func (m *fakeMemory) Formed() bool { return m.formed }
+func (m *fakeMemory) Why() string  { return "there is no record" }
+func (m *fakeMemory) Stale() bool  { return false }
+func (m *fakeMemory) Forget()      { m.formed, m.proved = false, [2]bool{} }
+func (m *fakeMemory) Proved() [2]bool {
+	if m.formed {
+		return [2]bool{true, true}
+	}
+	return m.proved
+}
+
+func (m *fakeMemory) Keep(heard [2]bool) error {
+	if m.err == nil {
+		m.proved[0], m.proved[1] = m.proved[0] || heard[0], m.proved[1] || heard[1]
+		m.formed = m.formed || m.proved[0] && m.proved[1]
+		m.kept++
+	}
+	return m.err
+}
+
 type rig struct {
 	n     *Node
 	peers *fakePeers
@@ -103,7 +131,7 @@ func newRig(t *testing.T, id int) *rig {
 	r := &rig{peers: &fakePeers{}, al: &fakeAlarms{}, now: time.Unix(1000, 0), gw: true}
 	r.vip = &fakeVIP{log: &r.log}
 	r.n = &Node{ID: id, PeerID: 3 - id, Peers: r.peers, VIP: r.vip, Alarms: r.al, Dead: 3 * time.Second, HoldDownFor: 5 * time.Second,
-		Gateway: func(context.Context) bool { return r.gw }, Now: func() time.Time { return r.now }, Policy: HoldOnFenceFailure}
+		Gateway: func(context.Context) bool { return r.gw }, Now: func() time.Time { return r.now }, Policy: HoldOnFenceFailure, Memory: &fakeMemory{formed: true}}
 	if err := r.n.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -304,7 +332,7 @@ func TestAHandedOverNodeTakesTheRoleBackWhenThePeerLosesTheGatewayToo(t *testing
 	}
 	found := false
 	for _, c := range r.al.conds {
-		if c.ID == "ha.failover" && strings.Contains(c.Detail, "takes the role back") {
+		if c.ID == "ha.failover" && strings.HasSuffix(c.Detail, "this node takes the role back: the peer did not take it, and says that it has no gateway either") {
 			found = true
 		}
 	}
@@ -366,11 +394,12 @@ func TestTheHighestTermSeenCountsEvenAfterTheNodeGaveWay(t *testing.T) {
 func TestTheHigherIDWaitsForAPeerThatWasNeverHeard(t *testing.T) {
 	r := newRig(t, 2)
 	r.n.Fence = func(context.Context) error { r.log = append(r.log, "fence"); return nil }
-	_ = r.step(4 * time.Second) // settled, but the grace (twice the dead time) has not passed
+	_ = r.step(0)
+	_ = r.step(4 * time.Second) // settled, but the grace has not passed
 	if len(r.log) != 1 {
 		t.Errorf("acted before the grace: %v", r.log)
 	}
-	_ = r.step(3 * time.Second)
+	_ = r.step(3*time.Second + fenceTotalTime)
 	if r.n.State().Role != Active {
 		t.Errorf("did not act after the grace: %v", r.log)
 	}
@@ -892,7 +921,7 @@ func (f *tailPeers) Peer(now time.Time) Peer {
 	}
 	return f.p
 }
-func (f *tailPeers) GatewayLost() {}
+func (f *tailPeers) GatewayChanged() {}
 
 func TestAFlappingPeerWithTheTrackersTailIsNotFencedOnEveryFlap(t *testing.T) {
 	calls := 0
@@ -1470,6 +1499,15 @@ func TestAnActiveNodeThatHandedOverTakesTheRoleBackWhenTheStandbyDoesNotTakeIt(t
 	_ = r.step(6 * time.Second)
 	if r.n.State().Role != Active {
 		t.Errorf("the pair was left with no active node: %+v", r.n.State())
+	}
+	told := false // what is known, and nothing of the gateway: the peer says that it has one
+	for _, c := range r.al.conds {
+		if c.ID == "ha.failover" {
+			told = strings.HasSuffix(c.Detail, "this node takes the role back: the peer did not take it") && !strings.Contains(c.Detail, "gateway")
+		}
+	}
+	if !told {
+		t.Errorf("the failover alarm: %v", r.al.conds)
 	}
 }
 
