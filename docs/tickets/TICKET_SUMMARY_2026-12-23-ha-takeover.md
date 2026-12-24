@@ -90,3 +90,50 @@ On the lab pair, with no calls that matter:
 27. **A new disk with a path down.** Pull the second path, delete `/var/lib/osbc-ha/peer-heard` on the standby and restart its `osbc-ha`. Expect `ha.pair.unformed` on **both** nodes with the second path named. Plug it in: the alarm goes on both within a few seconds.
 
 Also: the integration tests (`TestRealRedfishServiceIsFenced` now also asks without an order), and a security review of the change.
+
+## Lab results
+
+Run on 2026-12-23 from 17:30 to 19:13 local time on sbc-1 (172.0.0.121, node 1) and sbc-2 (172.0.0.122, node 2): management address 172.0.0.124, service address 10.99.2.10, heartbeats every 500 ms, dead time 3 s, `hold`, fence over IPMI. Package osbc-1.3.0-1, a test build of the combined tree at 74385340 (failover at 7322cc35). A watcher asked each node five times a second who has the service address: **never both** in the whole run. "Nobody" is the time without the service address.
+
+| # | Result | What happened |
+|---|---|---|
+| 1 | Pass | Each node took 36 s, the other one carried the role. `peer-heard` on both, no `ha.pair.unformed`. Nobody: 0.8 s at the switchover between the two upgrades |
+| 2 | Pass | Fence confirmed, standby active. Nobody: 8.3 s, most of it the controller |
+| 3 | Pass | 35 s without a takeover, `ha.fence.hold`; active 3.8 s after the request, 20 of 20 calls, `ha.takeover` in the audit log. Asked through the API, the panel of the page was not looked at |
+| 4 | Pass | Back as the standby in about 18 s, active node unchanged (every time a node was switched on again) |
+| 5 | Pass | Controller blocked with nft: `ha.fence.failed` after about 3 s, no takeover, by hand 3.8 s after the request |
+| 6 | Pass | Imitated: `ipmitool` of the standby took the power off and did nothing. Takeover refused with "says that it is powered on". With the fence removed and the node really off: active 3.7 s after the request |
+| 7 | Pass | Refused by the API and by the command ("is heard") |
+| 8 | Pass | Active in about 4 s, 20 of 20 calls. With `osbc-api` stopped the request is in the journal of `osbc-ha`, not in the audit log |
+| 9 | Pass | `ha.pair.unformed` after 3 s, `ha.heartbeat.refused` on both after 28 s; healthy 6 s after the key was back |
+| 10 | Pass | Node 1 active 20 s after its start, with its fence |
+| 11 | Pass | Cut with nft from the start of the machine. Node 1 powered node 2 off and was active. Nobody: 32 s, the start included |
+| 12 | Pass | "waits 51s", then its fence; active 69 s after its start. A first try did not count: node 2 had no fence because of a fault in the test script |
+| 13 | Pass | Active again about 15 s after the restart was asked (the stop, about 6 s, the fence), not 51 s |
+| 14 | Pass | A minute without the gateway: both stayed on. 15 s after it was back, node 1 had powered node 2 off |
+| 15 | In part | Power off in both directions (2, 18, 21), and a node's own UUID is refused on both. **Not done:** two cloned VMs with one UUID |
+| 16 | Pass | 45 s, no `ha.pair.unformed` |
+| 17 | Pass | 75 s without a takeover, by hand 3.8 s after the request, node 2 joined as the standby |
+| 18 | Pass | Link and second path (a second address on the management interface). `ha.pair.unformed` on both in between, gone about 10 s after the hand-over, which came 2 to 120 s after the commit. Then the active node was switched off: takeover by itself, nobody for 7.6 s |
+| 19 | Pass | No power off, also after a restart of each service. A restart of the active node's service there leaves no active node until a path is back, as documented (83 s here) |
+| 20 | Pass | No takeover in 60 s, by hand 5.5 s after the request |
+| 21 | Pass | Fence and takeover by itself. Nobody: 8.3 s |
+| 22 | **Fail** | The crashed node was powered off in 3 of 3 runs, see below |
+| 23 | Pass | Neither became active, `ha.fence.hold` on both, by hand 3.7 s after the request with the other node really off |
+| 24 | Pass | Imitated with a small file system of its own, filled up. The record was deleted, no power off. With no room at its start, `osbc-ha` does not start |
+| 25 | Pass | One order, confirmed after 6.4 s, the node stayed off. The node was not up again within that time, so "heard again during the power off" was not reached |
+| 26 | Pass | Two runs: nobody for 0.7 and 0.9 s, no power off |
+| 27 | Pass | Alarm on both after 3.4 s with the second path named, gone 3.8 s after it was plugged in |
+
+### Found
+
+1. **Test 22: a crash of `osbc-ha` on the active node often ends in its power off.** Also with no change of an address: 2 of 3 runs. The other node takes over properly (nobody for 7 to 10 s), but a node that was coming back is switched off. `RestartSec=2s`, the start and the first heartbeat, which is refused because it does not echo yet, take about as long as the dead time of 3 s. With `RestartSec=1s` as an experiment (removed again): 0 of 4. Both parts are on main already. When the script started the service again at once instead of waiting for systemd, the test passed; that run does not count. Not changed here: a shorter wait needs a look at the start limit of systemd, and the other way, to hold the fence back for an authentic heartbeat of a new process, changes the rule of the fence. Until it is decided, the expectation of test 22 does not hold.
+2. **An address change can stop half way.** If the standby restarts, or was away, between the two commits, the active node keeps its old address: the replication uses the link, so it never learns that the standby holds the configuration (seen twice). `ha.settings.pending` comes after 5 minutes and its way out works (`systemctl restart osbc-ha` on the standby, then on the active node). That needs root on the host, which the locked appliance gives to nobody.
+
+### Limits of the run
+
+- Cables, gateway and controller were cut with nft on the nodes, not at a switch.
+- The medium has no `-test` mark, because release 1.1.0 does not know the field; the build says that it is a test release. sbc-2 did not trust the throwaway key of the medium, so its public half was added there as `lab2.pub`.
+- Calls ran for 12 minutes across test 1, 2, 4 and part of 18: 1359 of 1403 answered, 71 failed. The report does not say which event each failure belongs to.
+
+At the end: both nodes on osbc-1.3.0-1, the configuration equal to the one before, fence set on both, one active node, no alarm but the notice of the last failover (`ha.failover`), 30 of 30 calls.
