@@ -408,7 +408,7 @@ func TestSlotsExpireOnTheirOwnAndOutliveTheirDialog(t *testing.T) {
 		`$shtex(calls=>$dlg_var(ckey)) = 46800;`,
 		// in-dialog traffic must not stretch the dialog past the slot
 		`modparam("dialog", "timeout_noreset", 1)`,
-		`modparam("dialog", "default_timeout", 43200)`,
+		`modparam("dialog", "default_timeout", 43440)`,
 		`autoexpire=46800`,
 	} {
 		if !strings.Contains(m, want) {
@@ -496,7 +496,7 @@ func TestRingAndCallLimitsAreConfigurable(t *testing.T) {
 		`modparam("tm", "max_inv_lifetime", 300000)`,   // milliseconds
 		`modparam("dialog", "early_timeout", 360)`,     // seconds: ring + 60
 		`$shtex(calls=>$var(ckey)) = 420;`,             // seconds: ring + 120
-		`modparam("dialog", "default_timeout", 43200)`, // seconds
+		`modparam("dialog", "default_timeout", 43440)`, // seconds
 		`$shtex(calls=>$dlg_var(ckey)) = 46800;`,       // seconds: call cap + 1 h
 		`autoexpire=46800`,
 	} {
@@ -512,7 +512,7 @@ func TestRingAndCallLimitsAreConfigurable(t *testing.T) {
 		`modparam("tm", "max_inv_lifetime", 600000)`,
 		`modparam("dialog", "early_timeout", 660)`,
 		`$shtex(calls=>$var(ckey)) = 720;`,
-		`modparam("dialog", "default_timeout", 86400)`,
+		`modparam("dialog", "default_timeout", 86640)`,
 		`$shtex(calls=>$dlg_var(ckey)) = 90000;`,
 		`autoexpire=90000`,
 	} {
@@ -1186,9 +1186,9 @@ func TestWithOnlyAddressesNoResolverIsLoaded(t *testing.T) {
 	if _, ok := f["osbc-dns.json"]; ok {
 		t.Error("no host names, so nothing to resolve")
 	}
-	for _, bad := range []string{`exec.so`, `rtimer.so`, `getent`, `DNS_TICK`, `dnsname`} {
+	for _, bad := range []string{`exec.so`, `getent`, `DNS_TICK`, `dnsname`} {
 		if strings.Contains(f["kamailio.cfg"], bad) || strings.Contains(f["routes.cfg"], bad) {
-			t.Errorf("a configuration without host names must not load the command runner or a timer: %s", bad)
+			t.Errorf("a configuration without host names must not load the command runner or look names up: %s", bad)
 		}
 	}
 }
@@ -1555,7 +1555,7 @@ func haPairConfig() (config.Config, license.Entitlements) {
 	return c, e
 }
 
-// The calls of a node are copied to its peer by Kamailio's own replication over the HA link: dialogs and the call slots, nothing else.
+// The calls of a node are copied to its peer by Kamailio's own replication over the HA link: dialogs, the call slots and what the calls keep for their records, nothing else.
 func TestAPairReplicatesItsDialogsAndCallSlotsOverTheHALink(t *testing.T) {
 	c, e := haPairConfig()
 	f, err := KamailioWith(c, e, Runtime{SessionPassword: testSessionPassword})
@@ -1578,8 +1578,8 @@ func TestAPairReplicatesItsDialogsAndCallSlotsOverTheHALink(t *testing.T) {
 			t.Errorf("lacks %q", want)
 		}
 	}
-	if n := strings.Count(k, "dmqreplicate=1"); n != 1 {
-		t.Errorf("%d tables are replicated, want only the call slots", n)
+	if n := strings.Count(k, "dmqreplicate=1"); n != 4 || !strings.Contains(grepLine(k, `"cdrl=>`), "dmqreplicate=1") || !strings.Contains(grepLine(k, `"up=>`), "dmqreplicate=1") || !strings.Contains(grepLine(k, `"dnspeer=>`), "dmqreplicate=1") {
+		t.Errorf("%d tables are replicated, want only the call slots, the data of the records, what is known of the answered calls and the names of the peers", n)
 	}
 	if strings.Index(k, `loadmodule "dmq.so"`) > strings.Index(k, `loadmodule "dialog.so"`) || strings.Index(k, `loadmodule "dmq.so"`) > strings.Index(k, `loadmodule "htable.so"`) {
 		t.Error("dmq must be loaded before dialog and htable")

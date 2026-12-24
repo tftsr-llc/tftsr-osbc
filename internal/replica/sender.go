@@ -76,8 +76,13 @@ type Sender struct {
 	// SSHKeys gives the document of the SSH keys of the users; nil keeps them out. They are sent once the standby has the users.
 	SSHKeys func() ([]byte, error)
 	// CDR gives the records of calls that ended at or after the time (Unix seconds), oldest first, at most max, that this node made (not the ones it took from the
-	// other node); the active node tells them to the standby, one batch at a time, in the sealed class. Nil: not told.
+	// other node); the active node tells them to the standby, in the sealed class. Nil: not told.
 	CDR func(afterEnd int64, max int) ([]cdr.Record, error)
+	// CDRHistory starts a look at all the records this node made, from the newest to the oldest: the standby is asked which it lacks. Nil: CDR is told from the oldest on.
+	CDRHistory func() *cdr.Walk
+	// CDRLack says which records the copy of the other node's records lacks, and CDRAdopt takes them into it: the active node fetches what only the standby has. Nil: it does not.
+	CDRLack  func([]cdr.Mark) ([]bool, error)
+	CDRAdopt func([]cdr.Record) error
 	// Settings tells this node's HA service that the standby holds the configuration that runs, whose HA settings have the sum: the service then hands the role
 	// over and starts again if it runs on other settings (internal/ha/settings.go). done: it runs on them. Nil: not told, and new settings wait.
 	Settings func(ctx context.Context, run config.Config, sum string) (done bool, err error)
@@ -117,6 +122,8 @@ type Sender struct {
 	cdrAfter     int64     // the end time (Unix seconds) the next batch is asked from; 0: from the oldest
 	cdrNext      time.Time // not before, after a failure
 	cdrFail      bool
+	hist         cdrHistory
+	pull         cdrPull
 	setSum       string           // the settings of what runs
 	setDone      string           // the settings the HA service said it runs on
 	setNext      time.Time        // it is told again not before
@@ -143,6 +150,8 @@ func (s *Sender) Step(ctx context.Context) {
 	}
 	run, ok := s.Running()
 	if err == nil && role == "active" && ok && run.HA != nil {
+		defer s.pullHistory(ctx) // last: what this node has goes out first
+		defer s.pushHistory(ctx)
 		defer s.pushCDR(ctx)
 		defer s.pushSSHKeys(ctx) // after the users they belong to
 		defer s.pushAuth(ctx)
@@ -153,6 +162,10 @@ func (s *Sender) Step(ctx context.Context) {
 		s.alarmSent, s.alarmAt, s.alarmNext, s.alarmFail = "", time.Time{}, time.Time{}, false
 		s.authSent, s.authHave, s.authAt, s.authNext, s.authFail = [sha256.Size]byte{}, false, time.Time{}, time.Time{}, false
 		s.sshSent, s.sshAt, s.sshNext, s.sshFail = [sha256.Size]byte{}, time.Time{}, time.Time{}, false
+		s.pull = cdrPull{}
+		if s.CDRHistory != nil {
+			s.cdrAfter, s.cdrTold, s.cdrNext, s.hist = 0, nil, time.Time{}, cdrHistory{} // what the other node holds is not known when this node is active again
+		}
 	}
 	if err != nil || role != "active" || !ok || run.HA == nil {
 		// not the active node of a pair: nothing to push, nothing to alarm on; and what the other node holds is not known when this node is active again
@@ -542,80 +555,4 @@ func temporary(why string) bool {
 		}
 	}
 	return false
-}
-
-// cdrOverlap is how far back each batch starts from the last end time told: a record is written to the store a moment after it ended, and the standby drops
-// what it has by identifier. The identifiers told inside that window are kept, so nothing is told twice.
-const cdrOverlap = 2
-
-// pushCDR tells the standby one batch of the records of calls that ended since the last one told. The records are PII, so they go only in the sealed class. A failure
-// raises no alarm of its own (the push of the configuration alarms for a standby that cannot be reached) and is logged once; the cursor is kept only in memory: a
-// sender that restarts begins at the oldest record again, and the standby drops what it has.
-func (s *Sender) pushCDR(ctx context.Context) {
-	if s.CDR == nil {
-		return
-	}
-	now := s.Now()
-	if now.Before(s.cdrNext) {
-		return
-	}
-	recs, err := s.CDR(s.cdrAfter, cdr.MaxBatchRecords+len(s.cdrTold))
-	if err != nil {
-		s.cdrNext = now.Add(authRetry)
-		if !s.cdrFail {
-			s.Logf("replica: the records of calls could not be read to tell the standby: %s", clean(err.Error()))
-		}
-		s.cdrFail = true
-		return
-	}
-	var out []cdr.Record
-	for _, r := range recs {
-		if _, told := s.cdrTold[r.ID]; !told && r.SourceNode == "" { // what came from the other node goes back to nobody
-			out = append(out, r)
-		}
-	}
-	batch := cdr.Batch(out)
-	if len(batch) == 0 && len(out) > 0 {
-		batch = out[:1] // never happens for a record the store wrote (a line is shorter than a batch); it must not stop the rest
-		if _, err := json.Marshal(batch); err != nil {
-			batch = nil
-		}
-	}
-	if len(batch) == 0 {
-		return
-	}
-	if role, err := s.Role(); err != nil || role != "active" {
-		return
-	}
-	doc, err := json.Marshal(batch)
-	if err == nil {
-		var b []byte
-		b, err = json.Marshal(map[string]any{"op": "cdr", "cdr": json.RawMessage(doc)})
-		if err == nil {
-			_, err = s.Call(ctx, append([]byte{ha.SealedClass}, b...))
-		}
-	}
-	if err != nil {
-		s.cdrNext = now.Add(authRetry)
-		if !s.cdrFail {
-			s.Logf("replica: the records of calls could not be told to the standby: %s", clean(err.Error()))
-		}
-		s.cdrFail = true
-		return
-	}
-	s.cdrFail = false
-	if s.cdrTold == nil {
-		s.cdrTold = map[string]int64{}
-	}
-	for _, r := range batch {
-		s.cdrTold[r.ID] = r.EndTime.Unix()
-	}
-	if next := batch[len(batch)-1].EndTime.Unix() - cdrOverlap; next > s.cdrAfter {
-		s.cdrAfter = next
-	}
-	for id, e := range s.cdrTold { // what ended before the window is not asked for again
-		if e < s.cdrAfter {
-			delete(s.cdrTold, id)
-		}
-	}
 }

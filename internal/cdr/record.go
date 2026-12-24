@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -95,6 +96,42 @@ type Record struct {
 	Emergency            bool       `json:"emergency"`
 	EmergencyMarker      string     `json:"emergency_marker,omitempty"`
 	Recorded             bool       `json:"recorded"`
+	// Unknown names the fields of this record whose value the node that wrote it did not have (docs/CDR.md, "What a takeover can lose"): they are empty or zero here,
+	// and that says nothing of the call.
+	Unknown []string `json:"unknown,omitempty"`
+}
+
+// The fields a record may name in Unknown, in the order they are named.
+const (
+	UnknownRing     = "ring_time"
+	UnknownAnswer   = "answer_time"
+	UnknownDuration = "duration_seconds"
+	UnknownEgress   = "egress_trunk"
+	UnknownDst      = "dst"
+	UnknownRecorded = "recorded"
+	UnknownStatus   = "status"
+	UnknownEnd      = "end_time"
+)
+
+// UnknownFields lists the closed set of the fields a record may name in Unknown.
+func UnknownFields() []string {
+	return []string{UnknownRing, UnknownAnswer, UnknownDuration, UnknownEgress, UnknownDst, UnknownRecorded, UnknownStatus, UnknownEnd}
+}
+
+// notKnown is what the script writes for a value its node does not have.
+const notKnown = "?"
+
+// knows says whether the record's node had the value of the field.
+func (r Record) knows(field string) bool { return !slices.Contains(r.Unknown, field) }
+
+// validUnknown says whether the list holds fields of the set only, each once.
+func validUnknown(u []string) bool {
+	for i, f := range u {
+		if !slices.Contains(UnknownFields(), f) || slices.Contains(u[:i], f) {
+			return false
+		}
+	}
+	return true
 }
 
 // Line is the record as one line of the store: JSON with no newline inside, and one at the end.
@@ -124,6 +161,9 @@ func ParseLine(line []byte) (Record, error) {
 	}
 	if !validID(r.ID) || r.StartTime.IsZero() || r.EndTime.IsZero() {
 		return Record{}, errors.New("cdr: the line is not a whole record")
+	}
+	if !validUnknown(r.Unknown) {
+		return Record{}, errors.New("cdr: the line names an unknown field that is not one of the set")
 	}
 	return r, nil
 }
@@ -251,7 +291,7 @@ func destination(uri string) (addr, proto string) {
 	return host + ":" + port, proto
 }
 
-// mapCause turns what the script saw into the end cause of the closed set. raw is one of bye_caller, bye_callee, sys, limit, preempt, cancel, refused, failed.
+// mapCause turns what the script saw into the end cause of the closed set. raw is one of bye_caller, bye_callee, sys, limit, preempt, endcall, cancel, refused, failed, lost.
 func mapCause(raw string, status int, reason string, answered bool) (string, bool) {
 	switch raw {
 	case "bye_caller":
@@ -266,6 +306,8 @@ func mapCause(raw string, status int, reason string, answered bool) (string, boo
 		return CausePreempted, answered
 	case "endcall":
 		return CauseForced, answered
+	case "lost": // no node saw the end
+		return CauseError, answered
 	case "cancel":
 		return CauseCancelled, false
 	case "refused":
@@ -310,11 +352,20 @@ func ParseQueueValue(v string) (Record, error) {
 	if err != nil || t0 == nil {
 		return r, errors.New("cdr: the start time is not a time")
 	}
-	tr, err := instant(t[2])
+	unknown := map[string]bool{}
+	// known takes a token that may say that the value is not known: it is then read as none
+	known := func(tok, field string) string {
+		if tok != notKnown {
+			return tok
+		}
+		unknown[field] = true
+		return "-"
+	}
+	tr, err := instant(known(t[2], UnknownRing))
 	if err != nil {
 		return r, errors.New("cdr: the ring time is not a time")
 	}
-	ta, err := instant(t[3])
+	ta, err := instant(known(t[3], UnknownAnswer))
 	if err != nil {
 		return r, errors.New("cdr: the answer time is not a time")
 	}
@@ -348,7 +399,7 @@ func ParseQueueValue(v string) (Record, error) {
 		return r, errors.New("cdr: the source transport is not one of the set")
 	}
 	r.Src, r.SrcTransport = net.JoinHostPort(ip.String(), strconv.FormatInt(port, 10)), t[11]
-	du, err := field(t[12], MaxURI)
+	du, err := field(known(t[12], UnknownDst), MaxURI)
 	if err != nil {
 		return r, fmt.Errorf("cdr: the destination: %w", err)
 	}
@@ -356,7 +407,7 @@ func ParseQueueValue(v string) (Record, error) {
 	if r.IngressTrunk, err = field(t[13], MaxName); err != nil {
 		return r, fmt.Errorf("cdr: the ingress trunk: %w", err)
 	}
-	if r.EgressTrunk, err = field(t[14], MaxName); err != nil {
+	if r.EgressTrunk, err = field(known(t[14], UnknownEgress), MaxName); err != nil {
 		return r, fmt.Errorf("cdr: the egress trunk: %w", err)
 	}
 	if r.CallID, err = field(t[15], MaxCallID); err != nil || r.CallID == "" {
@@ -384,8 +435,12 @@ func ParseQueueValue(v string) (Record, error) {
 		}
 		r.Emergency, r.EmergencyMarker = true, t[20]
 	}
-	switch t[21] {
+	switch known(t[21], UnknownRecorded) {
 	case "0":
+	case "-":
+		if t[21] == "-" {
+			return r, errors.New("cdr: the recorded flag is not 0 or 1")
+		}
 	case "1":
 		r.Recorded = true
 	default:
@@ -414,7 +469,7 @@ func ParseQueueValue(v string) (Record, error) {
 		return &y
 	}
 	r.RingTime, r.AnswerTime = between(tr), between(ta)
-	cause, answered := mapCause(t[7], r.Status, r.Reason, r.AnswerTime != nil)
+	cause, answered := mapCause(t[7], r.Status, r.Reason, r.AnswerTime != nil || unknown[UnknownAnswer])
 	if cause == "" {
 		return r, errors.New("cdr: the end cause is not one of the set")
 	}
@@ -423,16 +478,31 @@ func ParseQueueValue(v string) (Record, error) {
 		r.AnswerTime = nil
 	}
 	r.TotalSeconds = int(r.EndTime.Sub(r.StartTime) / time.Second)
-	if r.AnswerTime != nil {
+	if t[7] == "lost" {
+		// the time in the value is when what was kept of the call ran out, and not when the call ended
+		unknown[UnknownEnd], unknown[UnknownStatus] = true, !r.Answered
+		r.TotalSeconds = 0
+	}
+	// The answer and the end can be of the clocks of two nodes: a call that ends before its answer, or that is longer than any call may be, has no duration that can be told.
+	odd := ta != nil && (te.Before(*ta) || te.Sub(*ta) > maxCall)
+	if r.Answered && (unknown[UnknownEnd] || r.AnswerTime == nil || odd) {
+		unknown[UnknownDuration] = true
+	}
+	if r.AnswerTime != nil && !unknown[UnknownDuration] {
 		r.DurationSeconds = int(r.EndTime.Sub(*r.AnswerTime) / time.Second)
 	}
 	first := r.AnswerTime
 	if r.RingTime != nil {
 		first = r.RingTime
 	}
-	if first != nil {
+	if first != nil && !unknown[UnknownRing] {
 		p := int(first.Sub(r.StartTime) / time.Second)
 		r.PDDSeconds = &p
+	}
+	for _, f := range UnknownFields() {
+		if unknown[f] {
+			r.Unknown = append(r.Unknown, f)
+		}
 	}
 	return r, nil
 }

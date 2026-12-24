@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"slices"
 	"sort"
 	"time"
 )
@@ -23,7 +24,7 @@ func (s *Store) Since(endUnix int64, max int) ([]Record, error) {
 		return nil, nil
 	}
 	var out []Record
-	held := map[string]bool{}      // a record twice in the files (a write that could not be cut back, then written again) is told once
+	held := map[string]Record{}    // a record twice in the files (a write that could not be cut back, an end that was seen after all) is told once, the better one
 	for _, fi := range s.files() { // oldest first, the open file last
 		if !fi.open && fi.max < endUnix {
 			continue
@@ -34,15 +35,15 @@ func (s *Store) Since(endUnix int64, max int) ([]Record, error) {
 		}
 		var part []Record
 		if _, err := s.scan(fi, func(r Record) bool {
-			if r.EndTime.Unix() >= endUnix && !held[r.ID] {
-				held[r.ID] = true
+			if h, twice := held[r.ID]; r.EndTime.Unix() >= endUnix && (!twice || better(r, h)) {
+				held[r.ID] = r
 				part = append(part, r)
 			}
 			return true
 		}); err != nil {
 			return nil, err
 		}
-		out = append(out, part...)
+		out = slices.DeleteFunc(append(out, part...), func(r Record) bool { return better(held[r.ID], r) })
 		// a record's end time inside a file is not strictly sorted: sort, and keep only the oldest max (memory is bounded by max plus one file's matches)
 		sort.SliceStable(out, func(i, j int) bool { return out[i].EndTime.Before(out[j].EndTime) })
 		if len(out) > max {
@@ -70,11 +71,14 @@ func Batch(recs []Record) []Record {
 
 // validPeer checks a record from the other node as if it were hostile, and returns it cleaned. Nothing is recomputed from what the sender says except what a
 // reader of the record would trust: the closed sets, the ranges and the shapes are enforced here.
-func validPeer(r Record, peer string) (Record, error) {
+func validPeer(r Record, peer string, now time.Time) (Record, error) {
 	if !validID(r.ID) {
 		return r, errors.New("cdr: a record of the peer has no identifier")
 	}
 	lo, hi := time.Unix(minEpoch, 0), time.Unix(maxEpoch, 0)
+	if r.EndTime.After(now.Add(24 * time.Hour)) { // it would outlive the retention, and stand before all others
+		return r, errors.New("cdr: a record of the peer ends in the future")
+	}
 	for _, t := range []time.Time{r.StartTime, r.EndTime} {
 		if t.Before(lo) || t.After(hi) {
 			return r, errors.New("cdr: a record of the peer has a time out of range")
@@ -106,6 +110,9 @@ func validPeer(r Record, peer string) (Record, error) {
 	if h, _, err := net.SplitHostPort(r.Src); err != nil || net.ParseIP(h) == nil {
 		return r, errors.New("cdr: a record of the peer has no source address")
 	}
+	if !validUnknown(r.Unknown) {
+		return r, errors.New("cdr: a record of the peer names an unknown field outside the set")
+	}
 	r.CallID = Clean(r.CallID, MaxCallID)
 	if r.CallID == "" {
 		return r, errors.New("cdr: a record of the peer has no Call-ID")
@@ -123,12 +130,21 @@ func validPeer(r Record, peer string) (Record, error) {
 // AdoptPeer takes a batch of records from the other node of the pair into this (the peer) store, marking each with the node it came from. A record that is not right
 // (it was not made by this software, or by a newer one) is skipped and counted (PeerSkipped); the rest of the batch is taken.
 func (s *Store) AdoptPeer(recs []Record, peerNode string) (int, error) {
+	out, err := s.peerRecords(recs, peerNode)
+	if err != nil {
+		return 0, err
+	}
+	return s.Append(out)
+}
+
+// peerRecords is the records of a batch that are right, marked with the node they came from.
+func (s *Store) peerRecords(recs []Record, peerNode string) ([]Record, error) {
 	if len(recs) > MaxBatchRecords {
-		return 0, errors.New("cdr: the batch of the peer is larger than a batch may be")
+		return nil, errors.New("cdr: the batch of the peer is larger than a batch may be")
 	}
 	out := make([]Record, 0, len(recs))
 	for _, r := range recs {
-		v, err := validPeer(r, peerNode)
+		v, err := validPeer(r, peerNode, s.o.Now())
 		if err != nil {
 			// a record this version does not understand (a direction or a cause a newer node knows): skipped and counted, so that it does not hold the others back
 			s.peerSkipped.Add(1)
@@ -136,7 +152,7 @@ func (s *Store) AdoptPeer(recs []Record, peerNode string) (int, error) {
 		}
 		out = append(out, v)
 	}
-	return s.Append(out)
+	return out, nil
 }
 
 // PeerSkipped is how many records of the other node AdoptPeer has skipped since this store was opened.

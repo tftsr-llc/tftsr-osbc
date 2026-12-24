@@ -167,7 +167,7 @@ route[DNS_OLD] {
 	if (!($var(dnsk) =~ ".") || $sht(dnsold=>$var(dnsk)) == $null) {
 		return;
 	}
-	$var(dnsh) = $sht(dnsold=>$var(dnsk));
+	$var(dnsh) = "" + $sht(dnsold=>$var(dnsk));
 ` + tls + `	if ($var(dnsh) =~ ".") {
 		$var(dnsu) = "sip:" + $var(dnsh) + ":" + $dp + ";transport=" + $dP;
 	}

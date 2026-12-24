@@ -3,7 +3,7 @@
 // Every value is shown as text (plain, h); a record from a newer service with a value this page does not know is shown as it is, as text.
 import { h, table, download } from './dom.js';
 import { refreshNow } from './pair.js';
-import { cdrCause, cdrDirection, cdrDuration, cdrTrunkOf, cdrQuery, cdrExportName, cdrRows, cdrNote, cursorPush, cursorPop, CDR_RANGES, CDR_CAUSES, errorText, formatTime, listOf, plain, recordingsPlace } from './lib.js';
+import { cdrCause, cdrDirection, cdrDuration, cdrKnown, cdrTrunkOf, cdrQuery, cdrExportName, cdrRows, cdrNote, cursorPush, cursorPop, CDR_RANGES, CDR_CAUSES, errorText, formatTime, listOf, plain, recordingsPlace } from './lib.js';
 
 const REFRESH_MS = 10000;
 
@@ -39,16 +39,17 @@ function detailRows(r) {
   const c = cdrCause(r.end_cause);
   const t = v => (v === undefined || v === null || v === '' ? '—' : plain(v, 300));
   const when = v => (typeof v === 'string' && v !== '' ? formatTime(v) : '—');
+  const k = (name, text) => cdrKnown(r, name, text);
   const secs = v => (Number.isInteger(v) && v >= 0 ? `${v} s` : '—');
   return [
     ['Call-ID', t(r.call_id)], ['Record ID', t(r.id)], ['Handled by node', t(r.node)], ['Recorded by the other node', r.source_node ? t(r.source_node) : null],
-    ['Started (setup)', when(r.start_time)], ['Ringing', when(r.ring_time)], ['Answered', when(r.answer_time)], ['Ended', when(r.end_time)],
-    ['Post-dial delay', secs(r.pdd_seconds)], ['Connected time', r.answered ? `${cdrDuration(r.duration_seconds, true)} (${secs(r.duration_seconds)})` : '— (not answered)'], ['Total time', secs(r.total_seconds)],
+    ['Started (setup)', when(r.start_time)], ['Ringing', k('ring_time', when(r.ring_time))], ['Answered', k('answer_time', when(r.answer_time))], ['Ended', k('end_time', when(r.end_time))],
+    ['Post-dial delay', secs(r.pdd_seconds)], ['Connected time', k('duration_seconds', r.answered ? `${cdrDuration(r.duration_seconds, true)} (${secs(r.duration_seconds)})` : '— (not answered)')], ['Total time', k('end_time', secs(r.total_seconds))],
     ['Calling number', t(r.caller_number)], ['Calling number (P-Asserted-Identity)', t(r.caller_pai)], ['Called number (as sent)', t(r.called_number)], ['Called number (as received)', t(r.called_number_original)],
-    ['Direction', cdrDirection(r.direction)], ['Ingress trunk', t(r.ingress_trunk)], ['Egress trunk', t(r.egress_trunk)],
-    ['Source', `${t(r.src)}${r.src_transport ? ` (${plain(r.src_transport, 8)})` : ''}`], ['Destination', r.dst ? `${t(r.dst)}${r.dst_transport ? ` (${plain(r.dst_transport, 8)})` : ''}` : '—'],
-    ['Final SIP status', `${Number.isInteger(r.status) ? r.status : '—'} ${plain(r.reason, 120)}`.trim()], ['Answered', r.answered ? 'yes' : 'no'],
-    ['End cause', `${c.symbol} ${c.label}`], ['Emergency', r.emergency ? `yes${r.emergency_marker ? ` (marked by: ${plain(r.emergency_marker, 40)})` : ''}` : 'no'], ['Recorded (SIPREC)', r.recorded ? 'yes' : 'no'],
+    ['Direction', cdrDirection(r.direction)], ['Ingress trunk', t(r.ingress_trunk)], ['Egress trunk', k('egress_trunk', t(r.egress_trunk))],
+    ['Source', `${t(r.src)}${r.src_transport ? ` (${plain(r.src_transport, 8)})` : ''}`], ['Destination', k('dst', r.dst ? `${t(r.dst)}${r.dst_transport ? ` (${plain(r.dst_transport, 8)})` : ''}` : '—')],
+    ['Final SIP status', k('status', `${Number.isInteger(r.status) ? r.status : '—'} ${plain(r.reason, 120)}`.trim())], ['Answered', r.answered ? 'yes' : 'no'],
+    ['End cause', `${c.symbol} ${c.label}`], ['Emergency', r.emergency ? `yes${r.emergency_marker ? ` (marked by: ${plain(r.emergency_marker, 40)})` : ''}` : 'no'], ['Recorded (SIPREC)', k('recorded', r.recorded ? 'yes' : 'no')],
   ].filter(x => x[1] !== null);
 }
 
@@ -169,7 +170,7 @@ export async function callsView(ctx) {
         h('td', { title: formatTime(rec.start_time) }, rec.start_time ? new Date(Date.parse(rec.start_time)).toLocaleString() : '—'),
         h('td', null, plain(rec.caller_number, 40) || '—'), h('td', null, plain(rec.called_number, 40) || '—'),
         h('td', null, cdrDirection(rec.direction).split(' (')[0]), h('td', null, cdrTrunkOf(rec)),
-        h('td', null, cdrDuration(rec.duration_seconds, rec.answered === true)), h('td', null, badge(rec.end_cause), rec.emergency ? h('span', { class: 'cause cause-major' }, ' ⚑ Emergency') : null));
+        h('td', null, cdrKnown(rec, 'duration_seconds', cdrDuration(rec.duration_seconds, rec.answered === true))), h('td', null, badge(rec.end_cause), rec.emergency ? h('span', { class: 'cause cause-major' }, ' ⚑ Emergency') : null));
       const open = () => openDetail(document.getElementById('app'), rec, tr);
       tr.addEventListener('click', open);
       tr.addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); open(); } });

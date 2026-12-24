@@ -439,13 +439,19 @@ func (s *sbc) boot(cfg func(*config.Config), post func(Files), prep func(dir, ip
 	s.startKamailio(quiesced)
 }
 
+// launchKamailio starts the signalling service of the rendered files and does not wait for it: for a test in which a probe holds the port the question needs.
+func (s *sbc) launchKamailio() {
+	s.t.Helper()
+	if out, err := run(30*time.Second, "", nil, "docker", "exec", "-d", s.name, "sh", "-c", s.kamailio); err != nil {
+		s.t.Fatalf("starting kamailio: %v\n%s", err, out)
+	}
+}
+
 // startKamailio starts the signalling service of the rendered files and waits until it answers.
 func (s *sbc) startKamailio(quiesced bool) {
 	t := s.t
 	t.Helper()
-	if out, err := run(30*time.Second, "", nil, "docker", "exec", "-d", s.name, "sh", "-c", s.kamailio); err != nil {
-		t.Fatalf("starting kamailio: %v\n%s", err, out)
-	}
+	s.launchKamailio()
 	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(500 * time.Millisecond) {
 		if s.ready != nil && s.ready() {
 			return

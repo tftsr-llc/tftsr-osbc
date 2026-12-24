@@ -155,8 +155,8 @@ unknown or damaged file stops the service from starting instead of being ignored
 | `snmp.users.missing` | minor | A user of the SNMPv3 agent has no usable password files on this node, and cannot ask it |
 | `snmp.setup.failed` | minor | The SNMPv3 agent could not be set up with the configuration and the passwords of this SBC: a change is not in effect for it |
 | `snmp.auth.failed` | warning | The SNMPv3 agent refused messages of an allowed source: a user or a password that it does not know, or no encryption |
-| `cdr.write.failing` | major | The call detail record store cannot be written, or its queue cannot be read: finished calls are lost after two minutes |
-| `cdr.records.lost` | major | Call detail records were dropped (a flood of refused calls over the limit, or queue entries that were not records): some calls have no record |
+| `cdr.write.failing` | major | The call detail record store cannot be written, or its queue cannot be read: finished calls are lost after two minutes (one with less than 128 MB of shared memory) |
+| `cdr.records.lost` | major | Call detail records were lost (calls that ended with no data of the call on this node after a takeover, a flood over the limit, records that waited too long in the queue, or queue entries that were not records): some calls have no record |
 | `cdr.status.unknown` | major | The status of the call detail record service is missing or not current: it may not be running, and finished calls may not be recorded |
 | `lost.unreachable` | major | The LoST sidecar does not answer, or every LoST server is unavailable: calls that need a mapping go to the default trunk |
 | `lost.default_routing` | major | Calls went to the default trunk because LoST could not answer (a timeout, an unreachable or failing server, a refusal, an overload, or no answer from the sidecar) |
@@ -347,8 +347,14 @@ Raised while the configuration has an `snmp` section, from the status the agent 
 Raised from the status `osbc-cdr` writes every 5 seconds (`/var/lib/osbc-cdr/status.json`: counts and flags only; [CDR.md](CDR.md)) while the running configuration keeps records (the `cdr` section is not switched off). They end when it is. While the status is
 missing or older than two minutes only `cdr.status.unknown` is decided. A call is never held up by any of them.
 
-- `cdr.write.failing` (major): the store cannot be written (a full or failing disk) or the queue in the signalling service cannot be read. Finished calls wait in the queue for two minutes; after that they are lost. Ends when a write works again.
-- `cdr.records.lost` (major): the signalling service dropped records because more calls ended or were refused in a second than a record budget allows (`cdr_dropped`; the budgets come from the shared memory, see [CDR.md](CDR.md#how-a-record-is-made); a retransmitted INVITE of a refusal that has its record is not counted), or the service took queue entries that were not records out of the queue. Held for 30 minutes after the last. The counts are since the service started: what they hold when the management service starts raises nothing.
+- `cdr.write.failing` (major): the store cannot be written (a full or failing disk) or the queue in the signalling service cannot be read. Finished calls wait in the queue for two minutes (one minute with less than 128 MB of shared memory); after that they are lost. Ends when a write works again.
+- `cdr.records.lost` (major): records of calls are missing for good. The detail says how many since the alarm was raised, and why, each reason by itself:
+  - *calls that ended with no data of the call on this node* (`cdr_unmade`): after a takeover, a call the other node could not tell this node about (the two were not connected when it was answered, or one ran an earlier release), or a call from before this node's signalling service was started again. These calls went through; only the record is missing;
+  - *over the limit of records in a second* (`cdr_dropped`): more calls ended or were refused in a second than a record budget allows (the budgets come from the shared memory, see [CDR.md](CDR.md#how-a-record-is-made); a retransmitted INVITE of a refusal that has its record is not counted);
+  - *waited in the queue for longer than it keeps them* (`cdr_expired`: two minutes, one minute with less than 128 MB of shared memory): `osbc-cdr` did not run or could not write; look for `cdr.write.failing` and `cdr.status.unknown` before it;
+  - *entries of the queue that were not records*: a fault of the SBC. Send a support bundle.
+
+  Held for 30 minutes after the last. The counts are since the services started: what they hold when the management service starts raises nothing.
 
 ## Logins and users
 

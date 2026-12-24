@@ -29,6 +29,8 @@
 //	nena-final-<code>  the trunk refuses with a final answer that carries Geolocation-Error and other i3 headers (424, 486, 480, 603)
 //	topology         a call between a caller and a trunk that each have internal addresses (a second Via, a Record-Route, a Contact): prints what each side saw of the
 //	                 other's (topology.go)
+//	replay-from-stranger  a call to 911, and a copy of its INVITE from an address that is no trunk (replay.go)
+//	topology-proxies, topology-quoted  the same call with three proxies in front of the caller, and with one whose name holds a comma (topology.go)
 //	topology-contacts  the same call with a Contact that is more than one, in a request and in its answers (topology.go)
 //	topology-forged  the same call, then requests with masked values that were made up, and requests that name a victim (topology.go)
 //	reinvite-reject  a re-INVITE the trunk refuses must not delete the call's media session
@@ -72,6 +74,7 @@
 //	routable-invite  initial INVITE for a routable number; prints the first response line
 //
 // lost-*, fake-sidecar:*   LoST routing, see lost.go
+// moved-*  a call that goes on through the other node of a pair, see moved.go
 // msrp-*   MSRP calls through the relay, see msrp.go
 // silent-dns, named-*, dns-sink   host names and a name server that does not answer, see silentdns.go
 //
@@ -284,10 +287,12 @@ func reply(req, status, toTag string, record bool) string {
 }
 
 type env struct {
+	trunkLate                      time.Duration // how much later than usual the trunk gets the INVITE (another was tried first)
 	ip                             string
 	caller, trunk, victim, attack  *peer
 	lastOK200Anchored              bool
 	estFail                        string // the step of establish that did not happen
+	topoRR                         string // the Record-Route lines of the caller of the topology call, in place of the one it has
 	trunkNoCL                      bool   // the trunk's answers of the topology scenarios carry no Content-Length
 	lastTrunkInvite, lastCaller200 string // the INVITE the trunk received, and the 200 the caller received, of the last call established
 	lastTrunkMsg                   string // the last message the trunk sent, verbatim (what an on-path attacker could replay)
@@ -326,7 +331,7 @@ func (e *env) establish(id string) (c *call, rr string, ok bool) {
 func (e *env) establishWith(id string, tweak func(string) string) (c *call, rr string, ok bool) {
 	c = &call{id: id, fromTag: "f" + id, ip: e.ip}
 	e.caller.send(sbcPort, tweak(c.request("INVITE", fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), "", 1, nil, "")))
-	inv := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
+	inv := e.trunk.recvMatching(3*time.Second+e.trunkLate, isRequest("INVITE"))
 	if inv == "" {
 		e.estFail = "the trunk got no INVITE"
 		return c, "", false
@@ -870,6 +875,11 @@ func (e *env) trunkBye() string {
 	if !ok {
 		return "FAIL establish"
 	}
+	return e.trunkHangsUp(c, rr)
+}
+
+// trunkHangsUp ends an established call from the trunk's side.
+func (e *env) trunkHangsUp(c *call, rr string) string {
 	bye := fmt.Sprintf("BYE sip:caller@%s:%d SIP/2.0\r\nVia: SIP/2.0/UDP %s:%d;rport;branch=z9hG4bKtrunkbye\r\nMax-Forwards: 70\r\nRoute: %s\r\n"+
 		"From: <sip:callee@%s>;tag=tt%s\r\nTo: <sip:caller@%s>;tag=%s\r\nCall-ID: %s@probe\r\nCSeq: 50 BYE\r\nContent-Length: 0\r\n\r\n",
 		e.ip, callerPort, e.ip, trunkPort, rr, e.ip, c.id, e.ip, c.fromTag, c.id)
@@ -3029,6 +3039,15 @@ func main() {
 		res = e.redirect()
 	case "redirect-reinvite":
 		res = e.redirectReinvite()
+	case "topology-proxies": // three proxies in front of the caller, two of them in one line
+		p := "<sip:" + topoCallerProxy
+		e.topoRR = "Record-Route: " + p + ";lr>\r\nRecord-Route: " + p + ":5061;lr>, " + p + ":5062;lr>\r\n"
+		res = e.topologyCall()
+	case "topology-quoted": // a proxy with a name that holds a comma and an escaped quote
+		e.topoRR = "Record-Route: \"a, \\\"b\\\", c\" <sip:" + topoCallerProxy + ";lr>\r\n"
+		res = e.topologyCall()
+	case "replay-from-stranger":
+		res = e.replayed()
 	case "topology":
 		res = e.topologyCall()
 	case "topology-contacts":
@@ -3054,6 +3073,23 @@ func main() {
 		res = e.freshAbuse()
 	case "hold-call":
 		res = e.holdCall()
+	case "moved-caller", "moved-trunk", "moved-sbc", "moved-back-caller", "moved-back-sbc", "moved-reinvite":
+		res = e.movedCall(strings.TrimPrefix(os.Args[2], "moved-"))
+	case "moved-far-caller", "moved-far-trunk", "moved-far-reinvite":
+		res = e.movedFar(strings.TrimPrefix(os.Args[2], "moved-far-"))
+	case "moved-late-caller", "moved-late-trunk", "moved-late-sbc":
+		res = e.movedLate(strings.TrimPrefix(os.Args[2], "moved-late-"))
+	case "moved-preempt":
+		res = e.movedPreempt()
+	case "moved-regular-sbc":
+		e.trunkLate = time.Second
+		res = e.movedCall("sbc")
+	case "relay-late":
+		res = e.relaySession("ml1@probe", "ttml1")
+	case "moved-named-sbc":
+		res = e.movedNamed()
+	case "moved-ringing":
+		res = e.movedRinging()
 	case "many-calls":
 		res = e.manyCalls(400)
 	case "call-media":

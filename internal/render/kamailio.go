@@ -207,9 +207,7 @@ loadmodule "ipops.so"
 {{- if .Names}}
 loadmodule "exec.so"
 {{- end}}
-{{- if or .Names .TLSTrunks .Failover .Preempt .Capture}}
 loadmodule "rtimer.so"
-{{- end}}
 loadmodule "rtpengine.so"
 {{- if or .LoST .MSRP}}
 # The sidecars on the loopback (LoST: docs/LOST.md; the MSRP relay: docs/MSRP.md) are asked with http_client. A reply is stored whole (the MSRP relay's, one line of hex, is some
@@ -271,9 +269,10 @@ modparam("dialog", "early_timeout", {{.EarlySec}})
 # Answered calls: the ACK must arrive within noack_timeout (60 s). The dialog module only
 # enforces it in a sweep that runs every 90 s (not configurable), so in practice an ACK that
 # never comes ends the dialog 70 to 160 s after the answer. The dialog then lasts at most
-# {{.MaxCall}} s from the ACK; in-dialog requests do not stretch it (timeout_noreset).
+# {{.MaxCall}} s from the answer: route[CAP_TIMER] ends it, and this timer only what that did not
+# (in-dialog requests do not stretch it: timeout_noreset).
 modparam("dialog", "noack_timeout", 60)
-modparam("dialog", "default_timeout", {{.MaxCall}})
+modparam("dialog", "default_timeout", {{.DlgTimeout}})
 modparam("dialog", "timeout_noreset", 1)
 {{- if .DMQ}}
 # Dialogs and call slots (the htable below) are copied to the other node as they change, so a call survives a failover. The messages are not
@@ -311,6 +310,7 @@ modparam("htable", "htable", "forkwin=>size=8;autoexpire={{.PreSlot}};")
 modparam("htable", "htable", "forkbye=>size=8;autoexpire={{.PreSlot}};")
 {{- end}}
 modparam("htable", "htable", "calls=>size=14;autoexpire={{.SlotAfter}};{{if .DMQ}}dmqreplicate=1;{{end}}")
+{{.CallHead}}
 {{- if .CDR}}
 {{.CDRHead}}
 {{- end}}
@@ -359,8 +359,15 @@ modparam("htable", "htable", "dnsold=>size=8;autoexpire=3600;")
 modparam("htable", "htable", "dnswait=>size=8;autoexpire=64;")
 {{- end}}
 # The host name a peer gives for itself, and the address it signals from (route[PEER_NAMES]).
-modparam("htable", "htable", "dnspeer=>size=10;autoexpire={{.SlotAfter}};")
+modparam("htable", "htable", "dnspeer=>size=10;autoexpire={{.SlotAfter}};{{if .DMQ}}dmqreplicate=1;{{end}}")
 modparam("htable", "htable", "dnspeerby=>size=10;autoexpire={{.SlotAfter}};")
+{{- if .DMQ}}
+# The names are copied to the other node of the pair, which puts them into its own DNS cache (route[PEER_TAKE]): the BYEs it makes itself for a call it took
+# over go to the same names. dnspeerin: what this node's cache was given.
+modparam("htable", "htable", "dnspeerin=>size=10;autoexpire={{.SlotAfter}};")
+modparam("rtimer", "timer", "name=peernames;interval=1;mode=1;")
+modparam("rtimer", "exec", "timer=peernames;route=PEER_TAKE;")
+{{- end}}
 {{- if .TLSTrunks}}
 # A TLS trunk is called only while it is listed in tlsok: set by a probe that saw a verified certificate naming the trunk, gone
 # 30 s after the last good probe. tlsprobed paces the probes of a trunk that passes (one every 10 s), tlsflight holds back a
@@ -740,7 +747,7 @@ route[LOG_BUDGET] {
 			$var(pt) = $Ts - 1;
 			$var(k) = "s" + $var(lp) + ":" + $var(pt);
 			$var(sv) = $sht(rate=>$var(k));
-			if ($var(sv) != $null && $var(sv) > 0) {
+			if ($var(sv) > 0) {
 				xlog("L_WARN", "$var(sv) log lines suppressed in the second before\n");
 			}
 		}
@@ -947,7 +954,7 @@ route[EMERGENCY] {
 	$var(i) = 0;
 	while ($var(strong) == 0 && $var(i) < 3 && $var(i) < $var(hc)) {
 		$var(rph) = $(hdr(Resource-Priority)[$var(i)]{s.tolower});
-		if ($var(rph) != $null && $var(rph) =~ "^[[:space:]]*[a-z0-9_-]+[.][0-9]+([[:space:]]*,[[:space:]]*[a-z0-9_-]+[.][0-9]+)*[[:space:]]*$"
+		if ($var(rph) =~ "^[[:space:]]*[a-z0-9_-]+[.][0-9]+([[:space:]]*,[[:space:]]*[a-z0-9_-]+[.][0-9]+)*[[:space:]]*$"
 				&& $var(rph) =~ "(^|,)[[:space:]]*(esnet|emergency)[.][0-9]") {
 			$var(mark) = 1;
 {{- if .CDR}}
@@ -1320,6 +1327,9 @@ request_route {
 				sl_send_reply("404", "Not Here");
 				exit;
 			}
+{{- if .DMQ}}
+			route(UP_LOAD);
+{{- end}}
 			route(INDIALOG_PEER);
 			if (!loose_route()) {
 				sl_send_reply("404", "Not Here");
@@ -1543,6 +1553,10 @@ request_route {
 	set_dlg_profile("licensed");
 	$dlg_var(ckey) = $var(ckey);
 	$dlg_var(init_cseq) = $cs;
+	# A call to 911, or with an emergency marker, or a PSAP's call back: the SBC sends it no BYE at the cap on its length (route[CAP_CALL]).
+	if (isflagset(2) || isflagset(4) || isflagset(5) || ($hdrc(Priority) > 0 && $(hdr(Priority)[0]{s.tolower}{s.trim}) == "psap-callback")) {
+		$dlg_var(urgent) = "1";
+	}
 	# Remember both peers, and where the caller is, for the life of the dialog.
 	$dlg_var(to_trunk) = $du;
 	$dlg_var(to_caller) = $su;
@@ -1681,6 +1695,9 @@ request_route {
 		}
 	}
 {{- end}}
+{{- if and .CDR .DMQ}}
+	route(CDR_OFFER);
+{{- end}}
 	route(RELAY);
 }
 
@@ -1797,7 +1814,7 @@ route[MSG_CUT] {
 # route[MSG_SPLICE]: $var(msgat) says where the side this message goes to had message streams; declined ones are put there. A failure leaves the description
 # without them: the audio goes on.
 route[MSG_SPLICE] {
-	if ($var(msgat) == $null || $var(msgat) == "") {
+	if ($var(msgat) == "") {
 		return;
 	}
 	$var(msgct) = $cT;
@@ -2007,8 +2024,8 @@ route[MSRP_MOVE] {
 	$dlg_var(msg_t) = $null;
 	$dlg_var(msg_tt) = $null;
 	$dlg_var(mix_moved) = "1";
-	$var(msgdoc) = $dlg_var(mix_doc);
-	$var(msgfp) = $dlg_var(mix_c);
+	$var(msgdoc) = "" + $dlg_var(mix_doc);
+	$var(msgfp) = "" + $dlg_var(mix_c);
 	$var(msgsec) = "";
 	route(MSRP_TRY);
 	if ($dlg_var(msrp_mix) == "1") {
@@ -2049,7 +2066,7 @@ route[MSRP_MIX] {
 			}
 			route(MSRP_TRY);
 			if ($var(msgsec) != "") {
-				$var(msgat) = $dlg_var(msg_c); # the trunk is offered the stream where the caller had it
+				$var(msgat) = "" + $dlg_var(msg_c); # the trunk is offered the stream where the caller had it
 			}
 		}
 		return;
@@ -2071,10 +2088,10 @@ route[MSRP_MIX] {
 	}
 	if ($var(msgfrom) == "c") {
 		if ($dlg_var(mix_to_t) != $null) {
-			$var(msgsec) = $dlg_var(mix_to_t);
+			$var(msgsec) = "" + $dlg_var(mix_to_t);
 		}
 	} else if ($dlg_var(mix_to_c) != $null) {
-		$var(msgsec) = $dlg_var(mix_to_c);
+		$var(msgsec) = "" + $dlg_var(mix_to_c);
 	}
 }
 
@@ -2161,9 +2178,9 @@ route[MSRP_MIX_REPLY] {
 		return;
 	}
 	if ($var(msgfrom) == "t") {
-		$var(msgsec) = $dlg_var(mix_to_c);
+		$var(msgsec) = "" + $dlg_var(mix_to_c);
 	} else if ($dlg_var(mix_to_t) != $null) {
-		$var(msgsec) = $dlg_var(mix_to_t);
+		$var(msgsec) = "" + $dlg_var(mix_to_t);
 	}
 }
 
@@ -2265,8 +2282,8 @@ route[SDP_PRECHECK] {
 	# address there and RTPEngine leaves it alone) rather than refuse the call: install the new body and apply
 	# it, so the relay reads and rewrites the corrected one.
 	if ($var(egress) == 0 && $var(egressfix) == 1) {
-		$var(ect) = $cT;
-		if ($var(ect) == $null) {
+		$var(ect) = "" + $cT;
+		if ($var(ect) == "") {
 			$var(ect) = "application/sdp";
 		}
 		set_body("$(var(egresshex){s.decode.hexa})", "$var(ect)");
@@ -2352,7 +2369,7 @@ route[TOPO_OUT] {
 	$var(tvrest) = "";
 	if ($avp(tvia) =~ ",") {
 		$var(tvn) = $(var(tv1){s.len}) + 1;
-		$var(tvrest) = $(avp(tvia){s.substr,$var(tvn),0});
+		$var(tvrest) = "" + $(avp(tvia){s.substr,$var(tvn),0});
 	}
 	$var(tv1) = $(var(tv1){re.subst,/;[ ]*(received|rport)([ ]*=[^;]*)?//gi});
 	$var(tpu) = "UDP";
@@ -2369,10 +2386,14 @@ route[TOPO_OUT] {
 	}
 	$var(tv1) = "SIP/2.0/" + $var(tpu) + $(var(tv1){re.subst,/^[ ]*SIP\/2\.0\/[A-Za-z]+//});
 	$avp(tviar) = $var(tv1) + ";received=" + $si + ";rport=" + $sp;
-	if ($var(tvrest) != $null && $var(tvrest) != "") {
+	if ($var(tvrest) != "") {
 		$avp(tviar) = $avp(tviar) + "," + $var(tvrest);
 	}
 	$avp(trr) = $(hdr(Record-Route)[*]);
+	if ($avp(trr) =~ "\"") {
+		# a name in quotes may hold a comma, and the lines are told apart by theirs: the names are left out, they mean nothing to a route
+		$avp(trr) = $(avp(trr){re.subst,/"([^"\\]|\\.)*"[ ]*</</g});
+	}
 	if ($hdr(Contact) != $null) {
 		$var(tcu) = $(hdr(Contact)[0]{nameaddr.uri});
 		# only a request that sets the target of the dialog (RFC 3261, 12.2.2) gives the contact it will be reached at
@@ -2405,10 +2426,10 @@ route[TOPO_OUT] {
 		$var(tl) = "";
 		if ($ft == $dlg(from_tag)) {
 			if ($dlg_var(t_rrt) != $null) {
-				$var(tl) = $dlg_var(t_rrt);
+				$var(tl) = "" + $dlg_var(t_rrt);
 			}
 		} else if ($dlg_var(t_rrc) != $null) {
-			$var(tl) = $dlg_var(t_rrc);
+			$var(tl) = "" + $dlg_var(t_rrc);
 		}
 		if ($var(tl) != "") {
 			$var(tln) = "Route";
@@ -2418,11 +2439,10 @@ route[TOPO_OUT] {
 		# The dialog module takes as many Record-Route lines off the route set it makes of the answer as the INVITE had, and the far side is not given these: a line of
 		# this SBC's own address stands in the place of each (route[TOPO_IN] leaves it out of what the caller gets).
 		$var(tc) = 0;
-		$var(te) = $(avp(trr){s.select,0,,});
-		while ($var(te) != $null && $var(tc) < 32) {
+		$var(tcm) = $(avp(trr){s.count,,});
+		while ($var(tc) <= $var(tcm) && $var(tc) < 32) {
 			append_hf("Record-Route: <sip:{{.TopoHost}}:{{.TopoUDP}};lr;topod>\r\n");
 			$var(tc) = $var(tc) + 1;
-			$var(te) = $(avp(trr){s.select,$var(tc),,});
 		}
 	}
 	if ($var(topoin) == 1 && $tt != $null && $du != $null) {
@@ -2440,7 +2460,7 @@ route[TOPO_OUT] {
 # accepted) and replaced; the Via lines of the request are put back under the one of this SBC (tm takes that one off), and the Record-Route lines are the ones
 # of this SBC and the ones the sender of the request had: those of the other side are left out.
 route[TOPO_IN] {
-	$var(tcu) = $null;
+	$var(tcu) = "";
 	if ($hdr(Contact) != $null) {
 		$var(tcu) = $(hdr(Contact)[0]{nameaddr.uri});
 		$var(tproto) = $T_req($pr);
@@ -2458,8 +2478,9 @@ route[TOPO_IN] {
 		$var(tall) = $(hdr(Record-Route)[*]);
 		$var(tj) = 0;
 		$var(tseen) = 0;
-		$var(te) = $(var(tall){s.select,0,,});
-		while ($var(te) != $null && $var(tj) < 32) {
+		$var(tcm) = $(var(tall){s.count,,});
+		while ($var(tj) <= $var(tcm) && $var(tj) < 32) {
+			$var(te) = $(var(tall){s.select,$var(tj),,});
 			if ($var(te) =~ "^[ ]*<sips?:({{.TopoOurs}})(:[0-9]+)?[;>]") {
 				$var(tseen) = 1;
 				# a line of this SBC's address that is a placeholder (route[TOPO_OUT]) or says another address is not the SBC's own line
@@ -2471,7 +2492,6 @@ route[TOPO_IN] {
 				$var(trev) = $(var(te){s.trim}) + "," + $var(trev);
 			}
 			$var(tj) = $var(tj) + 1;
-			$var(te) = $(var(tall){s.select,$var(tj),,});
 		}
 	}
 	remove_hf("Record-Route");
@@ -2484,7 +2504,7 @@ route[TOPO_IN] {
 	$var(tl) = $var(tcr);
 	route(TOPO_APPEND);
 	$var(tln) = "Via";
-	$var(tl) = $avp(tvia);
+	$var(tl) = "" + $avp(tvia);
 	route(TOPO_APPEND);
 	# What a copy of the first answer that comes later (route[TOPO_LATE]) is given: the transaction is gone by then and tm cannot say.
 	if ($var(ok) == 1 && status =~ "^2" && is_method("INVITE")) {
@@ -2496,7 +2516,7 @@ route[TOPO_IN] {
 			$dlg_var(t_rrc) = $avp(trr);
 		}
 		$dlg_var(t_ct) = $null;
-		if ($var(tcu) != $null) {
+		if ($var(tcu) != "") {
 			$dlg_var(t_ct) = $var(tcuri);
 		}
 	}
@@ -2515,14 +2535,13 @@ route[TOPO_APPEND] {
 		return;
 	}
 	$var(tj) = 0;
-	$var(te) = $(var(tl){s.select,0,,});
-	while ($var(te) != $null && $var(tj) < 32) {
-		$var(te) = $(var(te){s.trim});
+	$var(tcm) = $(var(tl){s.count,,});
+	while ($var(tj) <= $var(tcm) && $var(tj) < 32) {
+		$var(te) = $(var(tl){s.select,$var(tj),,}{s.trim});
 		if ($var(te) != "") {
 			append_hf("$var(tln): $var(te)\r\n");
 		}
 		$var(tj) = $var(tj) + 1;
-		$var(te) = $(var(tl){s.select,$var(tj),,});
 	}
 }
 
@@ -2539,10 +2558,10 @@ route[TOPO_LATE] {
 	}
 	remove_hf("Record-Route");
 	$var(tln) = "Record-Route";
-	$var(tl) = $dlg_var(t_rr);
+	$var(tl) = "" + $dlg_var(t_rr);
 	route(TOPO_APPEND);
 	$var(tln) = "Via";
-	$var(tl) = $dlg_var(t_via);
+	$var(tl) = "" + $dlg_var(t_via);
 	route(TOPO_APPEND);
 	# Without a transaction the core finds the next hop of the answer in the second Via line of the message as it was received: the lines put on it are read
 	# again, or it has none and the answer is dropped.
@@ -2573,15 +2592,15 @@ route[RELAY] {
 	if (is_method("INVITE") && !has_totag()) {
 		$var(ms) = $var(msflags);
 	} else if ($ft == $dlg(from_tag)) {
-		$var(ms) = $dlg_var(msflags);
+		$var(ms) = "" + $dlg_var(msflags);
 	} else if (has_totag()) {
 		# the trunk's own request: only the codec limit of the trunk applies (the media security is what the SBC offers it)
-		$var(ms) = $dlg_var(cflags);
+		$var(ms) = "" + $dlg_var(cflags);
 		if ($dlg_var(cplain) == "1") {
 			$var(ms) = $var(ms) + " transport-protocol=RTP/AVP";
 		}
 	}
-	if ($var(ms) != $null && $var(ms) != "") {
+	if ($var(ms) != "") {
 		$var(rtpflags) = $var(rtpflags) + " " + $var(ms);
 	}
 {{- if .Multi}}
@@ -2701,12 +2720,12 @@ route[RELAY] {
 		}
 {{- end}}
 		# allowed_codecs: an audio stream with no codec the trunk allows is refused (488) before the relay is asked: it would be left empty
-		$var(cdc) = $dlg_var(codecs);
+		$var(cdc) = "" + $dlg_var(codecs);
 		$var(cmode) = 0;
 		if (is_method("INVITE") && !has_totag()) {
 			$var(cdc) = $var(codecs);
 		}
-		if ($var(egress) == 0 && $var(cdc) != $null && $var(cdc) != "") {
+		if ($var(egress) == 0 && $var(cdc) != "") {
 			$var(codecok) = 0;
 			jsdt_run("osbc_codecs");
 			if ($var(codecok) != 1) {
@@ -2741,9 +2760,9 @@ route[RELAY] {
 			$var(msgrpl) = 0;
 			route(MSG_KEEP);
 			if ($var(msgfrom) == "c") {
-				$var(msgat) = $dlg_var(msg_t);
+				$var(msgat) = "" + $dlg_var(msg_t);
 			} else {
-				$var(msgat) = $dlg_var(msg_c);
+				$var(msgat) = "" + $dlg_var(msg_c);
 			}
 {{- if .MSRP}}
 			route(MSRP_MIX);
@@ -2967,9 +2986,9 @@ route[LATE_REPLY] {
 	# It is answered only if it comes from a trunk of a fork, names the call's INVITE, and has not been answered before.
 	if (status =~ "^2" && $rm == "INVITE") {
 		$var(fkk) = $(ci{s.md5});
-		$var(fkw) = $sht(forkwin=>$var(fkk));
+		$var(fkw) = "" + $sht(forkwin=>$var(fkk));
 		route(FORK_SRC);
-		if ($var(fkw) != $null && $ft != $tt && $(var(fkw){s.select,0,|}) != $tt && $(var(fkw){s.select,1,|}) == $cs) {
+		if ($var(fkw) != "" && $ft != $tt && $(var(fkw){s.select,0,|}) != $tt && $(var(fkw){s.select,1,|}) == $cs) {
 			route(FORK_SRC);
 			if ($var(fksrc) == 1) {
 				$var(fkb2) = $var(fkk) + "|" + $tt;
@@ -3210,9 +3229,9 @@ onreply_route[MEDIA_REPLY] {
 			# allowed_codecs: what the trunk offers (a late-offer call) or answers, and what a caller answers to the trunk's own re-INVITE, holds no audio codec the
 			# trunk does not allow; the relay would put a stripped list back, so the SDP is refused here like one it cannot take
 			if ($var(egress) == 0) {
-				$var(cdc) = $dlg_var(codecs);
+				$var(cdc) = "" + $dlg_var(codecs);
 				$var(cmode) = 1;
-				if ($var(cdc) != $null && $var(cdc) != "") {
+				if ($var(cdc) != "") {
 					$var(codecok) = 0;
 					jsdt_run("osbc_codecs");
 					if ($var(codecok) != 1) {
@@ -3283,9 +3302,9 @@ onreply_route[MEDIA_REPLY] {
 				$var(msgrpl) = 1;
 				route(MSG_KEEP);
 				if ($var(msgfrom) == "t") {
-					$var(msgat) = $dlg_var(msg_c);
+					$var(msgat) = "" + $dlg_var(msg_c);
 				} else {
-					$var(msgat) = $dlg_var(msg_t);
+					$var(msgat) = "" + $dlg_var(msg_t);
 				}
 {{- if .MSRP}}
 				route(MSRP_MIX_REPLY);
@@ -3482,23 +3501,23 @@ route[FORK_WIN] {
 	$var(fki) = $T_branch_idx;
 	$var(fkw) = "";
 	if ($var(fki) == 0) {
-		$var(fkw) = $(dlg_var(fkl){s.select,0,,});
+		$var(fkw) = "" + $(dlg_var(fkl){s.select,0,,});
 	} else if ($var(fki) == 1) {
-		$var(fkw) = $(dlg_var(fkl){s.select,1,,});
+		$var(fkw) = "" + $(dlg_var(fkl){s.select,1,,});
 	} else if ($var(fki) == 2) {
-		$var(fkw) = $(dlg_var(fkl){s.select,2,,});
+		$var(fkw) = "" + $(dlg_var(fkl){s.select,2,,});
 	} else if ($var(fki) == 3) {
-		$var(fkw) = $(dlg_var(fkl){s.select,3,,});
+		$var(fkw) = "" + $(dlg_var(fkl){s.select,3,,});
 {{- if .NamedTrunks}}
 	} else if ($var(fki) == 4) {
 		# (from here on the branches of route[FORK_OLD])
-		$var(fkw) = $(dlg_var(fkl){s.select,4,,});
+		$var(fkw) = "" + $(dlg_var(fkl){s.select,4,,});
 	} else if ($var(fki) == 5) {
-		$var(fkw) = $(dlg_var(fkl){s.select,5,,});
+		$var(fkw) = "" + $(dlg_var(fkl){s.select,5,,});
 	} else if ($var(fki) == 6) {
-		$var(fkw) = $(dlg_var(fkl){s.select,6,,});
+		$var(fkw) = "" + $(dlg_var(fkl){s.select,6,,});
 	} else if ($var(fki) == 7) {
-		$var(fkw) = $(dlg_var(fkl){s.select,7,,});
+		$var(fkw) = "" + $(dlg_var(fkl){s.select,7,,});
 {{- end}}
 	}
 	$var(trunkid) = "";
@@ -3903,6 +3922,7 @@ failure_route[MEDIA_FAIL] {
 event_route[dialog:start] {
 	$shtex(calls=>$dlg_var(ckey)) = {{.SlotAfter}};
 	$dlg_var(answered) = "1";
+	route(UP_KEEP);
 	route(PEER_NAMES);
 	route(TEXT_COUNT);
 {{- if .CDR}}
@@ -3994,13 +4014,16 @@ route[PEER_NAME] {
 	$var(pno) = "";
 	$var(pnc) = $(ci{s.md5});
 	if ($var(pns) == "caller" && $dlg_var(pncaller) != $null) {
-		$var(pno) = $dlg_var(pncaller);
+		$var(pno) = "" + $dlg_var(pncaller);
 	} else if ($var(pns) == "callee" && $dlg_var(pncallee) != $null) {
-		$var(pno) = $dlg_var(pncallee);
+		$var(pno) = "" + $dlg_var(pncallee);
 	}
 	if ($var(pno) != "" && $var(pno) != $var(pnn) && $sht(dnspeer=>$var(pno)) == $var(pna) && $sht(dnspeerby=>$var(pno)) == $var(pnc)) {
 		$sht(dnspeer=>$var(pno)) = $null;
 		$sht(dnspeerby=>$var(pno)) = $null;
+{{- if .DMQ}}
+		$sht(dnspeerin=>$var(pno)) = $null;
+{{- end}}
 		jsonrpc_exec('{"jsonrpc":"2.0","id":1,"method":"dns.delete_a","params":["$var(pno)"]}');
 		jsonrpc_exec('{"jsonrpc":"2.0","id":1,"method":"dns.delete_aaaa","params":["$var(pno)"]}');
 	}
@@ -4028,8 +4051,103 @@ route[PEER_NAME] {
 		$sht(dnspeerby=>$var(pnn)) = $var(pnc); # (it lives as long as the name)
 	}
 	$sht(dnspeer=>$var(pnn)) = $var(pna);
+{{- if .DMQ}}
+	$sht(dnspeerin=>$var(pnn)) = $var(pna);
+{{- end}}
 	jsonrpc_exec('{"jsonrpc":"2.0","id":1,"method":"dns.add_$var(pnt)","params":["$var(pnn)",{{.SlotAfter}},"$var(pna)",0]}');
 }
+
+{{- if .DMQ}}
+# route[PEER_TAKE]: every second, what the other node copied into dnspeer goes into this node's DNS cache, and what it took out leaves it. (Two loops: a loop
+# of this script ends after 100 rounds. What is left after 32 changes of one kind is done in the next run.)
+route[PEER_TAKE] {
+	$var(ptn) = 0;
+	$var(pto) = 0;
+	$var(ptm) = 1;
+	sht_iterator_start("pni", "dnspeer");
+	while ($var(pto) < 90 && $var(ptm) == 1) {
+		$var(pto) = $var(pto) + 1;
+		$var(pti) = 0;
+		while ($var(pti) < 90 && $var(ptm) == 1) {
+			$var(pti) = $var(pti) + 1;
+			if (!sht_iterator_next("pni")) {
+				$var(ptm) = 0;
+			} else {
+				$var(ptk) = "" + $shtitkey(pni);
+				$var(pta) = "" + $shtitval(pni);
+				$var(pth) = "" + $sht(dnspeerin=>$var(ptk));
+				$var(ptown) = 0;
+{{- if .Names}}
+				if ($sht(dnsown=>$var(ptk)) != $null) {
+					$var(ptown) = 1;
+				}
+{{- end}}
+				if ($var(ptown) == 0 && $var(pth) != $var(pta)) {
+					$avp(ptadd) = $var(ptk) + "|" + $var(pta) + "|" + $var(pth);
+					$sht(dnspeerin=>$var(ptk)) = $var(pta);
+					$var(ptn) = $var(ptn) + 1;
+					if ($var(ptn) >= 32) {
+						$var(ptm) = 0;
+					}
+				}
+			}
+		}
+	}
+	sht_iterator_end("pni");
+	$var(ptn) = 0;
+	$var(pto) = 0;
+	$var(ptm) = 1;
+	sht_iterator_start("pnd", "dnspeerin");
+	while ($var(pto) < 90 && $var(ptm) == 1) {
+		$var(pto) = $var(pto) + 1;
+		$var(pti) = 0;
+		while ($var(pti) < 90 && $var(ptm) == 1) {
+			$var(pti) = $var(pti) + 1;
+			if (!sht_iterator_next("pnd")) {
+				$var(ptm) = 0;
+			} else {
+				$var(ptk) = "" + $shtitkey(pnd);
+				if ($sht(dnspeer=>$var(ptk)) == $null) {
+					$avp(ptdel) = $var(ptk);
+					$var(ptn) = $var(ptn) + 1;
+					if ($var(ptn) >= 32) {
+						$var(ptm) = 0;
+					}
+				}
+			}
+		}
+	}
+	sht_iterator_end("pnd");
+	# (the tables are changed and the cache is told outside the iterators, which hold a slot)
+	$var(pto) = 0;
+	while ($var(pto) < 32 && $avp(ptdel) != $null) {
+		$var(pto) = $var(pto) + 1;
+		$var(ptk) = "" + $avp(ptdel);
+		$(avp(ptdel)[0]) = $null;
+		$sht(dnspeerin=>$var(ptk)) = $null;
+		jsonrpc_exec('{"jsonrpc":"2.0","id":1,"method":"dns.delete_a","params":["$var(ptk)"]}');
+		jsonrpc_exec('{"jsonrpc":"2.0","id":1,"method":"dns.delete_aaaa","params":["$var(ptk)"]}');
+	}
+	$var(pto) = 0;
+	while ($var(pto) < 32 && $avp(ptadd) != $null) {
+		$var(pto) = $var(pto) + 1;
+		$var(ptv) = "" + $avp(ptadd);
+		$(avp(ptadd)[0]) = $null;
+		$var(ptk) = $(var(ptv){s.select,0,|});
+		$var(pta) = $(var(ptv){s.select,1,|});
+		$var(ptt) = "a";
+		if ($var(pta) =~ ":") {
+			$var(ptt) = "aaaa";
+		}
+		# (the address it had here goes first)
+		if ($(var(ptv){s.select,2,|}) =~ ".") {
+			jsonrpc_exec('{"jsonrpc":"2.0","id":1,"method":"dns.delete_a","params":["$var(ptk)"]}');
+			jsonrpc_exec('{"jsonrpc":"2.0","id":1,"method":"dns.delete_aaaa","params":["$var(ptk)"]}');
+		}
+		jsonrpc_exec('{"jsonrpc":"2.0","id":1,"method":"dns.add_$var(ptt)","params":["$var(ptk)",{{.SlotAfter}},"$var(pta)",0]}');
+	}
+}
+{{- end}}
 
 # A BYE the SBC makes itself (a force, the cap on the length of a call, no ACK, route[ENDCALL]). Kamailio 6.1.5 skips the end event below
 # when such a BYE is answered before it has finished sending, so what the event releases is released here too, before anything is sent. The
@@ -4047,6 +4165,7 @@ event_route[tm:local-request] {
 		}
 {{- end}}
 		$sht(calls=>$var(ckey)) = $null;
+		$sht(up=>$var(ckey)) = $null;
 {{- if .CDR}}
 		route(CDR_LOCAL);
 {{- end}}
@@ -4071,6 +4190,9 @@ event_route[tm:local-request] {
 
 # The call ended: free its slot so the Call-ID can be reused.
 event_route[dialog:end] {
+{{- if .DMQ}}
+	route(UP_LOAD);
+{{- end}}
 {{- if .CDR}}
 	route(CDR_END);
 {{- end}}
@@ -4097,6 +4219,7 @@ event_route[dialog:end] {
 	route(MSRP_END);
 {{- end}}
 	$sht(calls=>$dlg_var(ckey)) = $null;
+	$sht(up=>$dlg_var(ckey)) = $null;
 {{- if .Topology}}
 	$var(tk) = $(dlg(callid){s.md5});
 	# The end of a dialog by a BYE is seen inside loose_route() before the BYE is relayed, and the BYE still needs the contact it goes to: the entries are left to
@@ -4131,6 +4254,7 @@ event_route[dialog:failed] {
 {{- if .Preempt}}
 {{.PreemptRoutes}}
 {{- end}}
+{{.CallRoutes}}
 {{.MessageHooks}}
 {{.TraceRoutes}}
 {{- if .Capture}}
@@ -4177,6 +4301,7 @@ type mainData struct {
 	Capture                                                               bool // a feed carries SIP: the copy is made
 	I3Head, I3Routes                                                      string
 	CDR                                                                   bool // call detail records are made (docs/CDR.md)
+	CallHead, CallRoutes                                                  string
 	CDRHead, CDRRoutes                                                    string
 	CaptureHead, CaptureRoutes                                            string
 	TraceHead, MessageHooks, TraceRoutes                                  string // the on-demand trace, always there
@@ -4214,7 +4339,7 @@ type mainData struct {
 	TLSConfigPath                                                         string
 	IPv6                                                                  bool
 	// Timers, derived from config.Timers. Milliseconds for tm, seconds for dialog and htable.
-	Ring, RingMS, EarlySec, PreSlot, MaxCall, SlotAfter int
+	Ring, RingMS, EarlySec, PreSlot, MaxCall, DlgTimeout, SlotAfter int
 	// NoProgMS is timers.no_progress_seconds in ms (0: off); NoProgFR is what a moving call is given as its INVITE timer, until a provisional reply other than 100.
 	NoProgMS              int
 	NoProgFR, NoProgMoved string
@@ -4287,7 +4412,7 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	d := mainData{
 		RTPEngine: c.RTPEngine.Socket, IPv6: slices.ContainsFunc(c.Listen.All(), func(a string) bool { return strings.Contains(a, ":") }),
 		Ring: ring, RingMS: ring * 1000, EarlySec: ring + 60, PreSlot: ring + 120,
-		MaxCall: maxCall, SlotAfter: maxCall + 3600,
+		MaxCall: maxCall, DlgTimeout: maxCall + capWait, SlotAfter: maxCall + 3600,
 		NoProgMS: c.Timers.NoProgress() * 1000, NoProgFR: "0", NoProgMoved: "0",
 		NulChecked: []string{"ci", "hdr(From)", "hdr(To)", "hdr(Contact)", "ru"},
 	}
@@ -4394,6 +4519,7 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 		d.PreemptTables, d.PreemptReason = preemptTables(c, d.SlotAfter, d.DMQ), preemptReason
 		d.PreemptStart, d.PreemptEnd, d.PreemptRoutes = preemptStart(c), preemptEnd(c), preemptRoutes(c)
 	}
+	d.CallHead, d.CallRoutes = callHead(d.MaxCall, d.DMQ), callRoutes(d.DMQ, len(tlsTrunks(c)) > 0, unusedCallVars(d))
 	d.CPS = len(cpsTrunks(c)) > 0
 	d.CapProfiles, d.CapSet = capProfiles(c), capSet(c)
 	d.ReplaySet, d.ReplayMax = replayLimit(c)
@@ -4404,8 +4530,9 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	d.MaintTable, d.DrainAnswers = MaintenanceDBTable, drainAnswers()
 	if c.CDR.On() {
 		plan := cdrPlanFor(lim.SharedMemory(), d.EarlySec)
-		d.CDR, d.CDRHead = true, cdrHead(d.EarlySec, d.SlotAfter, plan)
-		d.CDRRoutes = cdrRoutes(c, d.MaxCall, c.EmergencyDialed(), d.Preempt, plan)
+		d.CDR, d.CDRHead = true, cdrHead(d.EarlySec, d.SlotAfter, plan, d.DMQ)
+		d.CDRRoutes = cdrRoutes(c, cdrOpts{MaxCall: d.MaxCall, EarlySec: d.EarlySec, Numbers: c.EmergencyDialed(), Preempt: d.Preempt, Pair: d.DMQ, Plan: plan,
+			Addresses: d.Failover, Overflow: d.LoSTOverflow, List: d.RouteFailover, Fork: d.Fork})
 	}
 	err := mainTmpl.Execute(&main, d)
 	if err != nil {

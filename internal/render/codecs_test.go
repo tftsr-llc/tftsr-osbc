@@ -41,7 +41,7 @@ func TestTheCodecFlagsReachTheRelayInBothDirectionsOfTheTrunkLeg(t *testing.T) {
 		`$var(cflags) = "codec-strip-all codec-except-av1`,
 		`$var(msflags) = "transport-protocol=RTP/AVP codec-strip-all codec-except-av1`, // the caller's requests to the trunk
 		`$dlg_var(cflags) = $var(cflags);`,
-		`$var(ms) = $dlg_var(cflags);`,                  // the trunk's own requests
+		`$var(ms) = "" + $dlg_var(cflags);`,             // the trunk's own requests
 		`$var(rf) = $var(rf) + " " + $dlg_var(cflags);`, // the replies
 	} {
 		if !strings.Contains(all, want) {

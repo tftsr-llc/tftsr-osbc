@@ -410,8 +410,8 @@ func TestRequestsInsideACallUseTheTrunksClientProfile(t *testing.T) {
 	if !strings.Contains(ctx, `$dlg_var(trunk_id) == "pbx"`) || !strings.Contains(ctx, `$xavp(tls=>server_name) = "pbx.example.com"`) {
 		t.Errorf("the profile is not chosen by the call's trunk:\n%s", ctx)
 	}
-	if strings.Count(body, "route(TLSCTX);") != 2 {
-		t.Errorf("route(TLSCTX) must run before the relay of a caller's in-dialog request and before dlg_bye:\n%s", body)
+	if strings.Count(body, "route(TLSCTX);") != 3 {
+		t.Errorf("route(TLSCTX) must run before the relay of a caller's in-dialog request and before each dlg_bye:\n%s", body)
 	}
 	if strings.Contains(func() string { g := mustRender(t, base()); return g["kamailio.cfg"] + g["routes.cfg"] }(), "TLSCTX") {
 		t.Error("TLSCTX is rendered without a TLS trunk")
