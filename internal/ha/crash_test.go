@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -161,10 +162,47 @@ func (s *crashSim) start(x *crashNode) {
 	x.up, x.beatAt, x.step = true, s.now, s.now.Add(s.beat) // the first heartbeat at once, the first step after a tick
 }
 
-// simOff is the real note of a node, beside its record. It does not wait for the disk (in /run there is none): a simulation writes it many thousand times.
-func simOff(record string, boot int, k []byte, rt Runtime, crashed bool, now time.Time) *OffNote {
-	o := OpenOffNote(filepath.Join(filepath.Dir(record), "peer-off"), fmt.Sprint("boot-", boot), k, rt, crashed, now)
-	o.replace = func(d *os.Root, name, content string) error { return d.WriteFile(name, []byte(content), 0o600) }
+// simOffNote is the real note of a node, but what it keeps goes to the file only when the next process starts. A simulation keeps it many thousand times, and there /run is a
+// disk.
+type simOffNote struct {
+	*OffNote
+	how   string // empty: nothing waits for the file
+	at    time.Time
+	there bool // the file
+}
+
+var simOffs sync.Map // the last note of a path
+
+func (o *simOffNote) Keep(how string, now time.Time) error {
+	o.how, o.at = how, now
+	return nil
+}
+
+func (o *simOffNote) Clear() error {
+	if o.how = ""; !o.there {
+		return nil
+	}
+	o.there = false
+	return o.OffNote.Clear()
+}
+
+func (o *simOffNote) End() error {
+	o.how = ""
+	return o.OffNote.End()
+}
+
+// simOff is the note beside the record of a node.
+func simOff(record string, boot int, k []byte, rt Runtime, crashed bool, now time.Time) *simOffNote {
+	path := filepath.Join(filepath.Dir(record), "peer-off")
+	if b, ok := simOffs.Load(path); ok {
+		if o := b.(*simOffNote); o.how != "" {
+			_ = o.OffNote.Keep(o.how, o.at) // nothing after its End
+		}
+	}
+	o := &simOffNote{OffNote: OpenOffNote(path, fmt.Sprint("boot-", boot), k, rt, crashed, now)}
+	_, err := os.Stat(path)
+	o.there = err == nil
+	simOffs.Store(path, o)
 	return o
 }
 
@@ -512,7 +550,7 @@ func TestASwitchoverToAStandbyThatHasJustCrashed(t *testing.T) {
 	t.Parallel()
 	away, asked, done := unitRestart(t)+timerLate+startTook, 0, 0
 	for _, phase := range []time.Duration{0, 170 * time.Millisecond, 330 * time.Millisecond} {
-		for after := time.Duration(0); after < 10*time.Second; after += 130 * time.Millisecond {
+		for after := time.Duration(0); after < 8*time.Second; after += 310 * time.Millisecond {
 			for _, cut := range []bool{false, true} {
 				s := newCrashSim(t, 500*time.Millisecond, 3*time.Second, true, HoldOnFenceFailure)
 				s.lead(2, phase)

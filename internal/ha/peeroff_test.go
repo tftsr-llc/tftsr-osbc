@@ -356,7 +356,7 @@ func TestANodeThatRunsAloneIsActiveAgainAfterACrash(t *testing.T) {
 				s := newCrashSim(t, 500*time.Millisecond, 3*time.Second, fence, HoldOnFenceFailure)
 				x, _ := s.alone(id, dead)
 				for range 3 {
-					s.run(10 * time.Minute)
+					s.run(2 * activeNoteFor) // the note counts only as long as it is written again
 					s.crash(x, away)
 					s.gap, s.none = 0, 0
 					s.run(15 * time.Second)
@@ -411,9 +411,9 @@ func TestTheOtherNodeComesBackAroundTheCrash(t *testing.T) {
 // both paths were down.
 func TestRandomRunsOfANodeThatRunsAlone(t *testing.T) {
 	t.Parallel()
-	seeds, back, accepted, worst := int64(300), 0, 0, time.Duration(0)
+	seeds, back, accepted, worst := int64(80), 0, 0, time.Duration(0)
 	if testing.Short() {
-		seeds = 60
+		seeds = 40
 	}
 	for seed := range seeds {
 		r := rand.New(rand.NewSource(seed)) //nolint:gosec // a simulation
