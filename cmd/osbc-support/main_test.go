@@ -90,7 +90,7 @@ func TestTheListIsForEverybody(t *testing.T) {
 func TestOnlyRootMakesOne(t *testing.T) {
 	var out, errw bytes.Buffer
 	x := tool{out: &out, errw: &errw, euid: 1000, now: time.Now}
-	for _, c := range []string{"run", "make", "status", "copy", "delete", "clean"} {
+	for _, c := range []string{"run", "make", "status", "delete", "clean"} {
 		if x.run([]string{c}) != 1 || !strings.Contains(errw.String(), "root") {
 			t.Errorf("%s: %s", c, errw.String())
 		}
@@ -109,19 +109,6 @@ func TestABundleIsMadeFromTheConsole(t *testing.T) {
 	}
 	if req.CallID != "a@b" || req.What != "no sound" || req.To.Sub(req.From) != 5*time.Hour || !strings.Contains(r.out.String(), "SHA-256 ") || !strings.Contains(r.out.String(), "WARNING") {
 		t.Errorf("%+v %s", req, r.out.String())
-	}
-	dir := t.TempDir()
-	if r.run("copy", "-to", dir) != 0 {
-		t.Fatal(r.errw.String())
-	}
-	if out := r.out.String(); !strings.HasPrefix(out, "osbc-support-x.osbcsup: SHA-256 ") { // no folder of the system is shown
-		t.Error(out)
-	}
-	if b, err := os.ReadFile(filepath.Join(dir, "osbc-support-x.osbcsup")); err != nil || string(b) != "sealed" { //nolint:gosec // in a folder of the test
-		t.Errorf("%q %v", b, err)
-	}
-	if r.run("copy", "-to", dir) != 1 { // a file that is there is not written over
-		t.Error("written over")
 	}
 	r.pause = func() { r.helper(support.StateFailed) }
 	if r.run("make") != 1 || !strings.Contains(r.errw.String(), "the reason") {

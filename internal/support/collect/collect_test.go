@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -26,6 +27,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/configdoc"
+	"github.com/tftsr-llc/tftsr-osbc/internal/console/spool"
 	"github.com/tftsr-llc/tftsr-osbc/internal/support"
 	"github.com/tftsr-llc/tftsr-osbc/internal/trace"
 )
@@ -909,7 +911,7 @@ func consoleOf(h *host, comment, conf string) {
 	h.put("/var/lib/osbc-console/waits.json", js(map[string]any{"format": 2, "conf": conf, "version": 6, "made": 7, "boot": "b-1", "tries": 5, "gave_up": true, "files": []any{map[string]any{"path": "/etc/osbc/tls/pbx.key"}},
 		"prior": map[string]any{"format": 2, "conf": conf, "version": 5}}))
 	h.put("/var/lib/osbc-console/admin-keys.json", js(map[string]any{"keys": []any{map[string]any{"fingerprint": "SHA256:abc", "type": "ssh-ed25519", "comment": comment, "by": "alice"}}}))
-	h.put("/var/lib/osbc-console/last-use.json", js(map[string]any{"SHA256:abc": map[string]any{"at": now, "from": "192.0.2.7"}}))
+	h.put("/var/lib/osbc-console/last-use.json", js(map[string]any{"SHA256:abc": map[string]any{"at": now, "from": "192.0.2.7"}, "SHA256:V2MoPPSKDTk0": map[string]any{"at": now, "from": "192.0.2.8"}}))
 	h.put("/etc/osbc-console/osbcadmin.keys", "ssh-ed25519 AAAA "+comment+"\n")
 	h.put("/var/lib/osbc-console/before/restore", comment)
 	h.put("/var/lib/osbc-console/captures/osbc-capture-sbc-20261223-100000.pcap", "what a caller said "+comment)
@@ -934,7 +936,7 @@ func TestABundleHoldsTheStateOfTheConsole(t *testing.T) {
 	got, st := h.made()
 	for name, want := range map[string][]string{
 		"console/state.json": {`"closed": true`, "carrier-a.crt is not as before", "use network revert", `"boot_menu_open": false`}, "console/change.json": {"/etc/osbc/tls/pbx.key", `"gave_up": true`, `"tries": 5`, `"version": 5`},
-		"console/keys.json": {"SHA256:abc", "alice"}, "console/last-use.json": {"192.0.2.7"}, "console/files.json": {"captures/osbc-capture-sbc-20261223-100000.pcap", "backups/osbc-backup-sbc"},
+		"console/keys.json": {"SHA256:abc", "alice"}, "console/last-use.json": {"SHA256:abc", "192.0.2.7", "SHA256:V2MoPPSKDTk0", "192.0.2.8"}, "console/files.json": {"captures/osbc-capture-sbc-20261223-100000.pcap", "backups/osbc-backup-sbc"},
 		"console/waiting-records.jsonl": {`"written":"2026-12-23T11:50:00Z"`, "console.show.logs", "network web-allow"}, "upgrades/web.json": {"the checks failed"},
 	} {
 		for _, w := range want {
@@ -987,5 +989,110 @@ func TestTheNewestRecordsThatWaitStay(t *testing.T) {
 	text := got["console/waiting-records.jsonl"]
 	if n := strings.Count(text, "\n"); n != maxWaiting || strings.Contains(text, "n-2-") || !strings.Contains(text, "n-3-") || !strings.Contains(text, fmt.Sprintf("n-%d-", maxWaiting+2)) {
 		t.Errorf("%d lines", n)
+	}
+}
+
+// The records have the names that the console gives them. What another name has is not read: a link, a file that is not whole, a name with something before or behind it.
+func TestOnlyRecordsAreReadAsRecords(t *testing.T) {
+	h := full(t)
+	const good = "01798000000000000000-00000000000000aa.json"
+	for _, n := range []string{good, "x" + good, good + ".part", good + "\n", "." + good, good[1:], "0" + good, "01798000000000000000-00000000000000BB.json", strings.Replace(good, "json", "jsonl", 1), strings.Replace(good, ".json", "xjson", 1),
+		"0x798000000000000000-00000000000000aa.json", "01798000000000000000-00000000000000a.json", "01798000000000000000-00000000000000ag.json"} {
+		h.put("/var/spool/osbc-console/"+n, fmt.Sprintf(`{"actor":"a","action":"console.x","target":%q,"result":"ok"}`, "named "+n))
+	}
+	if err := spool.Write(filepath.Join(h.env.Root, spool.Dir), now, audit.Event{Actor: "a", Action: "console.show", Target: "as-written", Result: "ok"}); err != nil {
+		t.Fatal(err)
+	}
+	h.ask(nil)
+	got, _ := h.made()
+	text := got["console/waiting-records.jsonl"]
+	if strings.Count(text, "\n") != 2 || !strings.Contains(text, `"named `+good+`"`) || !strings.Contains(text, "as-written") {
+		t.Errorf("%s", text)
+	}
+}
+
+// The state of the console names files and reasons in the words of programs: it is left out when not every secret is known to look for.
+func TestTheConsoleIsLeftOutWhenASecretCannotBeRead(t *testing.T) {
+	h := full(t)
+	consoleOf(h, "tel-0151-privately", "x")
+	h.put("/etc/osbc-api/api.key", "") // it is being written
+	h.ask(nil)
+	got, st := h.made()
+	for name := range got {
+		if strings.HasPrefix(name, "console/") {
+			t.Errorf("%s is in the bundle", name)
+		}
+	}
+	told := false
+	for _, p := range st.Parts {
+		told = told || p.ID == "console" && len(p.Notes) == 1 && strings.Contains(p.Notes[0], "left out: a file with secrets could not be read")
+	}
+	if !told || got["node/version.json"] == "" && got["contents.json"] == "" {
+		t.Errorf("%v", st.Parts)
+	}
+}
+
+// What the HA service keeps for its next start explains why a node waited for a person or took over: it is in the bundle, without the codes made with the key.
+func TestABundleHoldsWhatThePairRemembers(t *testing.T) {
+	h := full(t)
+	code := func(c string) string { return strings.Repeat(c, 64) }
+	at := now.Add(-time.Minute)
+	unix := strconv.FormatInt(at.Unix(), 10)
+	h.put("/run/osbc-ha/crashes", "crashes-v1 boot-1 run peer-active "+unix+"\n")
+	h.put("/run/osbc-ha/last-active", "active-v1 boot-1 "+unix+"\n")
+	h.put("/run/osbc-ha/peer-off", "peer-off-v1 boot-1 3600 hand "+code("a")+" "+code("b")+"\n")
+	h.put("/var/lib/osbc-ha/peer-heard", "pair-heard-v2 "+code("c")+" "+code("d")+" "+code("e")+" -\n")
+	h.put("/var/lib/osbc-ha/epoch", "17\n")
+	h.ask(nil)
+	got, st := h.made()
+	var m struct {
+		Epoch   int
+		Heard   *struct{ Machine, Link, Second bool }
+		PeerOff *struct {
+			Boot, How string
+			Uptime    int64 `json:"uptime_seconds"`
+		} `json:"peer_off"`
+		LastActive *struct {
+			Boot string
+			At   time.Time
+		} `json:"last_active"`
+		Crashes *struct {
+			Boot       string
+			Running    bool
+			PeerActive bool `json:"peer_active"`
+			Times      []time.Time
+		}
+	}
+	if err := json.Unmarshal([]byte(got["status/pair-memory.json"]), &m); err != nil {
+		t.Fatal(err, st.Parts)
+	}
+	if m.Epoch != 17 || m.Heard == nil || !m.Heard.Machine || !m.Heard.Link || m.Heard.Second || m.PeerOff == nil || m.PeerOff.How != "hand" || m.PeerOff.Boot != "boot-1" || m.PeerOff.Uptime != 3600 ||
+		m.LastActive == nil || !m.LastActive.At.Equal(at) || m.Crashes == nil || !m.Crashes.Running || !m.Crashes.PeerActive || len(m.Crashes.Times) != 1 || !m.Crashes.Times[0].Equal(at) {
+		t.Errorf("%s", got["status/pair-memory.json"])
+	}
+	for name, text := range got {
+		for _, c := range []string{"a", "b", "c", "d", "e"} {
+			if strings.Contains(text, strings.Repeat(c, 32)) {
+				t.Errorf("%s holds a code made with the key of the pair", name)
+			}
+		}
+	}
+
+	// a damaged file is told and not given
+	h = full(t)
+	for _, p := range []string{"/run/osbc-ha/crashes", "/run/osbc-ha/last-active", "/run/osbc-ha/peer-off", "/var/lib/osbc-ha/peer-heard", "/var/lib/osbc-ha/epoch"} {
+		h.put(p, "strange-text "+code("a")+"\n")
+	}
+	h.ask(nil)
+	got, st = h.made()
+	for name, text := range got {
+		if strings.Contains(text, "strange-text") {
+			t.Errorf("%s holds a damaged file", name)
+		}
+	}
+	for _, p := range st.Parts {
+		if p.ID == "status" && strings.Count(strings.Join(p.Notes, "\n"), "is damaged") != 5 {
+			t.Errorf("%q", p.Notes)
+		}
 	}
 }

@@ -888,10 +888,19 @@ export function pairStrip(ha, origin) {
   const sw = isObj(ha.switchover) ? ha.switchover.state : '';
   if (sw === 'in_progress') flag('warn', 'switchover in progress');
   else if (sw === 'failed') flag('bad', 'switchover failed');
+  const tk = isObj(ha.takeover) ? ha.takeover.state : '';
+  if (tk === 'offered' || tk === 'failed') flag('bad', 'waits for a person to take over by hand');
+  else if (tk === 'in_progress') flag('warn', 'takes over by hand');
   if (isObj(ha.fence) && ha.fence.configured === false) flag('warn', 'no fence');
   const t = termOf(ha);
   const text = `${nodeName(ha)}${nodeName(ha) === 'This node' ? '' : ' of 2'} · ${role === 'UNKNOWN' ? 'ROLE UNKNOWN' : role}${t === null ? '' : ` (term ${t})`} · peer: ${lowerRole(peer.role)}, ${pstate}`;
   return { mode: 'pair', level: flags.reduce((l, f) => worseOf(l, f.level), 'ok'), text, where, flags };
+}
+
+// The paths on whose addresses the two nodes have not heard each other yet, for a sentence ('' when there is none): until they have, neither node takes over by itself.
+function unprovenPaths(ha) {
+  const paths = Array.isArray(peerOf(ha).paths) ? peerOf(ha).paths.filter(isObj) : [];
+  return [['link', 'the HA link'], ['second', 'the second path']].filter(([k]) => paths.some(p => p.name === k && p.unproven === true)).map(([, w]) => w).join(' and ');
 }
 
 // The two nodes of the pair side by side, for the panel of the dashboard. `calls` is the number of calls up on this node: the service gives none for the peer.
@@ -910,6 +919,7 @@ export function nodeLines(ha, calls) {
   const pathRows = paths.length ? paths.map(p => {
     const age = ageText(p.last_heard_ms);
     const up = p.up === true ? 'up' : p.up === false ? 'down' : 'not known';
+    if (p.unproven === true && p.up !== true) return { label: `Heartbeat ${plain(p.name, 24) || 'path'}`, value: `${up}, not heard yet on the addresses set now`, level: 'bad' };
     return { label: `Heartbeat ${plain(p.name, 24) || 'path'}`, value: age === 'age not known' ? `${up}, age not known` : `${up}, last heard ${age}`, level: p.up === true ? 'ok' : p.up === false ? 'bad' : 'unknown' };
   }) : [{ label: 'Heartbeat', value: 'not reported', level: 'unknown' }];
   if (allPaths.length > paths.length) pathRows.push({ label: 'Heartbeat', value: `and ${allPaths.length - paths.length} more`, level: 'none' });
@@ -920,11 +930,12 @@ export function nodeLines(ha, calls) {
   let banner = null;
   if (sw.state === 'in_progress') banner = { level: 'warn', text: `Switchover in progress${typeof sw.since === 'string' && formatTime(sw.since) !== '—' ? ` since ${formatTime(sw.since)}` : ''}: the active role is moving to the other node.` };
   else if (sw.state === 'failed') banner = { level: 'bad', text: `Switchover failed${typeof sw.since === 'string' && formatTime(sw.since) !== '—' ? ` (started ${formatTime(sw.since)})` : ''}: look at the alarms.` };
+  else if (unprovenPaths(h0)) banner = { level: 'warn', text: `The two nodes have not heard each other on the addresses set now for ${unprovenPaths(h0)}. Until they have, neither node powers the other off or takes over by itself: if the active node dies, a person has to take over by hand. Set the same change on both nodes, and look at the cables.` };
   const f = isObj(h0.fence) ? h0.fence : null;
   let fence = 'fence: not reported';
   if (f && f.configured === true) fence = `Fence configured${plain(f.method, 40) ? `: ${plain(f.method, 40)}` : ''}.`;
   else if (f && f.configured === false) {
-    fence = h0.on_fence_failure === 'hold' ? 'No fence: on failure the standby will hold (it stays standby until an operator acts).' : h0.on_fence_failure === 'promote' ? 'No fence: on failure the standby will promote itself, without knowing the other node is down.' : 'No fence is configured; what the standby does on failure is not reported.';
+    fence = h0.on_fence_failure === 'hold' ? 'No fence: on failure the standby will hold (it stays standby until a person takes over by hand).' : h0.on_fence_failure === 'promote' ? 'No fence: on failure the standby will promote itself, without knowing the other node is down (once the two nodes have heard each other).' : 'No fence is configured; what the standby does on failure is not reported.';
   }
   const lc = isObj(h0.last_change) ? h0.last_change : null;
   const lcTime = lc && typeof lc.time === 'string' && formatTime(lc.time) !== '—' ? formatTime(lc.time) : '';
@@ -985,6 +996,36 @@ export function switchoverProgress(plan, o) {
   if (now === plan.target) return { done: true, level: 'good', text: `The pair switched over: ${plan.me} is now the ${plan.target === 'active' ? 'active node' : 'standby'}${plan.target === 'active' ? `, ${plan.other} the standby` : `, ${plan.other} the active node`}.` };
   if (sw === 'failed') return { done: true, level: 'error', text: 'The switchover did not happen: the standby did not take the role in time. The pair is as it was; look at the alarms.' };
   return { done: false, level: 'info', text: sw === 'in_progress' ? 'The switchover is in progress…' : 'Asked. Waiting for the pair to switch over…' };
+}
+
+// ---- taking over by hand: this node waits because the other one is silent, and a person says that it is powered off
+
+export const TAKEOVER_PHRASE = 'THE OTHER NODE IS POWERED OFF';
+
+// What the Maintenance page offers: null when this node does not wait for a person (the usual case).
+export function takeoverPlan(ha) {
+  if (!isObj(ha) || ha.configured !== true || !isObj(ha.takeover) || roleWord(ha.role) === 'ACTIVE') return null;
+  const me = nodeName(ha), other = otherName(ha), tk = ha.takeover;
+  return {
+    me, other, running: tk.state === 'in_progress',
+    intro: `${other} is silent, and ${me} does not take over by itself: nothing confirms that ${other} is off. If ${other} is dead, power it off, go and see that it is off, and then make ${me} the active node here.${unprovenPaths(ha) ? ` ${me} has not heard ${other} on the addresses set now for ${unprovenPaths(ha)}: a wrong address in ha.link or ha.second makes a healthy node silent, so compare them on both nodes first.` : ''}`,
+    warning: `If ${other} still runs, two nodes are active at once and calls fail, 911 CALLS TOO. A node that is only silent may still run: a cut cable looks the same from here.`,
+    last: tk.state === 'failed' ? `The last takeover did not happen: ${plain(tk.reason, 300) || 'the reason is not known'}.` : '',
+  };
+}
+
+// When the last takeover that failed ended (null: none did). It is read right before a new one is asked, so that its end is not taken for the end of the new one.
+export function takeoverFailedAt(o) {
+  const tk = isObj(o) && isObj(o.ha) && isObj(o.ha.takeover) ? o.ha.takeover : null;
+  return tk && tk.state === 'failed' && typeof tk.since === 'string' ? tk.since : null;
+}
+
+// How a takeover that was asked ends, read from the answers of /v1/overview; `before` is takeoverFailedAt from before it was asked.
+export function takeoverProgress(plan, o, before = null) {
+  const ha = isObj(o) && isObj(o.ha) && o.ha.configured === true ? o.ha : null;
+  if (ha && roleWord(ha.role) === 'ACTIVE') return { done: true, level: 'good', text: `${plan.me} is the active node now. Keep ${plan.other} off until it is repaired; when it comes back it joins as the standby.` };
+  if (ha && isObj(ha.takeover) && ha.takeover.state === 'failed' && (before === null || takeoverFailedAt(o) !== before)) return { done: true, level: 'error', text: `${plan.me} did not take over: ${plain(ha.takeover.reason, 300) || 'the reason is not known'}.` };
+  return { done: false, level: 'info', text: `Asked. ${plan.me} listens for ${plan.other} once more, and then takes over…` };
 }
 
 // What Maintenance says about a quiesce on this node: the active node of a pair is not quiesced (it carries the calls), a standby is.
@@ -1696,6 +1737,7 @@ const SECTIONS = [
   { page: 'maintenance', title: 'Take calls again', help: 'End a quiesce and accept new calls again.', heading: 'Take calls again', act: true, needs: 'maintenance.manage' },
   { page: 'maintenance', title: 'End the calls that are left', help: 'Force every call that is still up to end. Emergency calls included. Cannot be undone.', heading: 'End the calls that are left', act: true, needs: 'maintenance.manage' },
   { page: 'maintenance', title: 'Pair switchover', help: 'Hand the active role to the standby node of a pair (failover on purpose). Calls and media are not kept yet.', heading: 'Pair switchover', act: true, needs: 'maintenance.manage' },
+  { page: 'maintenance', title: 'Take over by hand', help: 'On a standby that waits because the other node is dead: say that the other node is powered off, and make this node the active one.', heading: 'Take over by hand', act: true, needs: 'maintenance.manage' },
   { page: 'maintenance', title: 'Files of the console', help: 'Download captures and encrypted backups that were made in the console of this node.', heading: 'Files of the console', needs: 'console.files' },
   { page: 'maintenance', title: 'System clock', help: 'Say that the system clock is right after a clock rollback, so that the license lock and grace are cleared.', heading: 'System clock', act: true, needs: 'license.manage' },
   { page: 'recordings', title: 'Record a call', help: 'Start recording a call that is up, by its Call-ID.', heading: 'Record a call', act: true, needs: 'recordings.manage' },
@@ -2072,6 +2114,11 @@ export function freezeNote(st) {
   if (st.frozen === true) return { frozen: true, text: `The configuration is frozen: ${why}. Changes are refused until both nodes run the same release.` };
   if (!st.lifted_until) return null;
   return { frozen: false, text: `${plain(st.lifted_by, 64) || 'An administrator'} lifted the freeze until ${formatTime(st.lifted_until)}: ${why}. A change made now can be lost if the upgrade is undone.` };
+}
+
+// ---- What the answer of a commit or a rollback says beside the version: the configuration is live, and something is left to do.
+export function commitWarning(body) {
+  return body && typeof body === 'object' && typeof body.warning === 'string' && body.warning ? `Version ${Number(body.version && body.version.n) || ''} is live. ${plain(body.warning, 1000)}` : '';
 }
 
 // ---- The support bundle (docs/SUPPORT-BUNDLE.md).

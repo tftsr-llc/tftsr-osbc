@@ -222,6 +222,14 @@ right_kind_of_image() {
         *) return 1 ;;
     esac
 }
+# What somebody sees who has not logged in: the product, not the operating system and its kernel. The version is on the screen and a serial line only, not on the network.
+names_the_product_alone() {
+    v=$(chroot "$root" rpm -q --qf '%{VERSION}' osbc) || return 1
+    grep -qx 'OSBC Session Border Controller' "$root/etc/issue" && grep -Eq "^Version +$v( \(.*\))?\$" "$root/etc/issue.d/osbc.issue" || return 1
+    [ "$(cat "$root/usr/share/osbc/ssh-banner")" = 'OSBC Session Border Controller' ] && ! grep -qF "$v" "$root/etc/issue.net" || return 1
+    # (a letter behind a backslash is a value of the system: only the host name is one that may be shown)
+    ! cat "$root/etc/issue" "$root/etc/issue.net" "$root"/etc/issue.d/* "$root/usr/share/osbc/ssh-banner" | sed 's/\\n//g' | grep -Eiq 'rocky|linux|kernel|\\'
+}
 # The shell of every account: the console for osbcadmin, none for the others (in a test image root has one).
 only_the_console() {
     grep -Eq '^osbcadmin:[^:]*:[0-9]+:[0-9]+:[^:]*:/usr/share/osbc/console-home:/usr/sbin/osbc-console$' "$root/etc/passwd" || return 1
@@ -385,6 +393,7 @@ check "the MIB modules are installed" product_mibs
 check "a release has its own enterprise number" product_enterprise_number
 check "osbc-api is left for the operator to enable" api_not_enabled
 check "the image is a release, or a test image that the caller asked for (OSBC_TEST_ACCESS)" right_kind_of_image
+check "the login names the product alone, and its version on the screen only" names_the_product_alone
 check "the first start reads the hypervisor's drive and grows the root file system" first_start_units
 check "cloud-init, which runs what a drive names, is not installed" no_cloud_init
 check "the console of the SBC runs at boot" console_ready

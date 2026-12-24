@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"regexp"
@@ -64,6 +65,11 @@ type consoleFile struct {
 	Made time.Time `json:"made"`
 }
 
+type keyUse struct {
+	Fingerprint string `json:"fingerprint"`
+	spool.Use
+}
+
 func (r *run) console() {
 	there := func(p string) bool {
 		_, err := os.Lstat(r.path(p))
@@ -96,7 +102,11 @@ func (r *run) console() {
 	}
 	uses := map[string]spool.Use{}
 	if r.fields(spool.LastUseFile, 1<<20, &uses) {
-		r.value("last-use.json", uses)
+		l := []keyUse{} // the fingerprint as a value: letters in it that look like the name of a secret would have the use of the key removed
+		for _, f := range slices.Sorted(maps.Keys(uses)) {
+			l = append(l, keyUse{f, uses[f]})
+		}
+		r.value("last-use.json", l)
 	}
 	files := []consoleFile{}
 	for _, d := range []string{spool.CaptureDir, spool.BackupDir} {

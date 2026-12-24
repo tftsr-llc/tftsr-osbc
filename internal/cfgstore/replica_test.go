@@ -74,6 +74,30 @@ func TestTheStandbyRefusesAChangeOfTheSharedPartButTakesItsOwn(t *testing.T) {
 	}
 }
 
+// The fence is the node's own part: a standby whose partner is dead can remove it (the way out when the controller of the partner wrongly says that it is on), but
+// cannot change what the site chose to do without one.
+func TestAStandbyCanRemoveItsOwnFence(t *testing.T) {
+	s, _, _, on := standbyStore(t)
+	*on = false
+	with := pairNode()
+	with.HA.Fence = &config.HAFence{Method: "ipmi", Address: "10.0.0.60", User: "fence", CredentialsFile: "/etc/osbc-ha/fence.cred", SystemGUID: "1111aaaa-bbbb-cccc-dddd-eeeeffff0001"} //nolint:gosec // a path, and the name of a user in a test
+	if _, err := commitCfg(t, s, with, 0); err != nil {
+		t.Fatal(err)
+	}
+	*on = true
+	other := pairNode()
+	other.HA.OnFenceFailure = "promote"
+	if _, err := s.SetCandidate("alice", s.CandidateRevision(), other); !errors.Is(err, ErrStandby) {
+		t.Errorf("the choice of the site was changed on the standby: %v", err)
+	}
+	if _, err := commitCfg(t, s, pairNode(), 0); err != nil {
+		t.Fatalf("the fence could not be removed on the standby: %v", err)
+	}
+	if c, ok := s.Running(); !ok || c.HA == nil || c.HA.Fence != nil || c.HA.OnFenceFailure != "hold" {
+		t.Errorf("%+v", c.HA)
+	}
+}
+
 func TestAnActiveNodeTakesEverything(t *testing.T) {
 	s, _, _, on := standbyStore(t)
 	*on = false

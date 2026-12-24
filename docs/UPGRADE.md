@@ -19,7 +19,7 @@ Read-only. It changes nothing on the host. In this order, and each step refuses 
 
 A manifest is also read without parser differences: keys must be spelled exactly as defined, none twice, valid UTF-8, no unknown field.
 
-**A test medium** (`"test": true` in the manifest) is signed with a key in a file and may carry the keys of development. `osbc-upgrade-sign manifest -test` writes the mark, the build of the ISO does it for every medium whose name ends in `-test`, and `sign -vault-key` refuses it. `verify`, `apply`, the upgrade page and the installer say TEST MEDIUM, and `osbc-api version` says `test release` on what was installed from one. A host that runs a release refuses a test medium; a host that runs a test release takes it, and takes a release too. To put one on a host that runs a release (a lab), root says so on its command line: `osbc-upgrade apply -iso DIR -test-medium` (`verify` has the same flag). The web interface cannot say it, and the signature is checked in every case.
+**A test medium** (`"test": true` in the manifest) is signed with a key in a file and may carry the keys of development. `osbc-upgrade-sign manifest -test` writes the mark, the build of the ISO does it for every medium whose name ends in `-test`, and `sign -vault-key` refuses it. `verify`, `apply`, the upgrade page and the installer say TEST MEDIUM, and `osbc-api version` says `test release` on what was installed from one. A host that runs a release refuses a test medium; a host that runs a test release takes it, and takes a release too. To put one on a host that runs a release (a lab), root says so on its command line: `osbc-upgrade apply -iso DIR -test-medium` (`verify` has the same flag). The web interface cannot say it, and the signature is checked in every case. Its package is `osbc-X.Y.Z-0.test.x86_64.rpm` (a release has `osbc-X.Y.Z-1.x86_64.rpm`), which rpm takes for older than the release X.Y.Z and for newer than the release before it; the build of the package proves that order. An upgrade refuses a medium whose mark and package do not agree. The copy of the release that runs now is not asked for that: the packages of older test media have the name of a release.
 
 ## Built: `Stage` (what the install must use)
 
@@ -65,7 +65,7 @@ Every refusal and stop is on record (`upgrade-refused reason=...`, with the mani
 
 ## Built: the package `osbc`
 
-Everything of this repository that an SBC has is one RPM, `osbc-X.Y.Z-1.x86_64`: the programs, the units, the drop-ins of the units of other packages, the settings of the host and the license texts. The image installs it in one transaction with the signalling service, the media relay and the other packages, so an image and an upgraded host hold the same files. `make osbc-rpm OSBC_VERSION=X.Y.Z OSBC_RELEASE_DATE=YYYY-MM-DD` makes it alone.
+Everything of this repository that an SBC has is one RPM, `osbc-X.Y.Z-1.x86_64`: the programs, the units, the drop-ins of the units of other packages, the settings of the host and the license texts. The image installs it in one transaction with the signalling service, the media relay and the other packages, so an image and an upgraded host hold the same files. `make osbc-rpm OSBC_VERSION=X.Y.Z OSBC_RELEASE_DATE=YYYY-MM-DD` makes it alone. The release of the package is always `-1` (of a test build `-0.test`), and an SBC refuses any other: a package that is only built again needs a new version number.
 
 - **`packaging/osbc/files.list`** says what is in it (mode, source, target), and `units-enabled` which units start at boot. A new file of `packaging/sbc` that is not in the list fails a test.
 - **The users** have fixed ids and are made before the files are put in place; one that is there is left alone.
@@ -114,7 +114,10 @@ On an SBC that is closed already, a later upgrade is not undone for one of these
 
 ## Built: the rolling upgrade of a pair (M4.8g)
 
-Each node is upgraded from **its own** mounted ISO (a node never installs from its peer), one after the other, with no switch back:
+Each node is upgraded from **its own** mounted ISO (a node never installs from its peer), one after the other, with no switch back.
+
+**Do not upgrade while the other node is dead or not heard.** See on both nodes that the other one is `online` with both paths up before you begin, and again before step 3. The active node of a pair refuses the upgrade; do not get round that by stopping its HA service or by installing the packages by hand. The upgrade starts the HA service again, and with a dead partner nobody carries the calls meanwhile. After it, a node that has no record of its pair (the first upgrade to a release that keeps one) does not take the role by itself but waits for a takeover by hand, and node 2 can wait 51 seconds and a fence longer. Repair the other node first.
+
 
 1. On the **standby**: `upgrade apply usb` in its console, or the page Upgrade. It quiesces the standby (the active node of a pair is refused, MAINTENANCE.md decision 5), installs, checks, restarts, tests health, and resumes it.
    When the output says that the session database was started again (its file is another one in the new release), or the node was started again, the calls that were up at that moment are not in it: wait until they ended before step 2, or they lose their media.

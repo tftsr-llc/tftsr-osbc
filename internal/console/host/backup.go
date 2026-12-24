@@ -183,7 +183,7 @@ func backupCreate(ctx context.Context, j *job) error {
 			return err
 		}
 		j.say("Saved as %s for a day: an administrator downloads it in the web interface, on the page Maintenance.", name)
-	} else if err := j.toUSB(ctx, name, func(w io.Writer) error { _, err := w.Write(b); return err }); err != nil {
+	} else if err := j.toUSB(ctx, name, bytes.NewReader(b), int64(len(b)), ""); err != nil {
 		return err
 	}
 	j.say("%d files are in it. Without the passphrase nobody can read it, and nobody can find the passphrase for you.", n)

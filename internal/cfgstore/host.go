@@ -21,6 +21,9 @@ func (s *Store) MayCommit(c config.Config) error {
 	if err := s.haReady(c); err != nil {
 		return err
 	}
+	if _, err := s.fenceReady(c); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.st.Pending != nil || s.st.Intent != nil {

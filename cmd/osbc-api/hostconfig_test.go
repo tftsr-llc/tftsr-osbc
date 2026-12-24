@@ -14,9 +14,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tftsr-llc/tftsr-osbc/internal/api"
 	"github.com/tftsr-llc/tftsr-osbc/internal/applyspool"
 	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/filesweb"
 	"github.com/tftsr-llc/tftsr-osbc/internal/freeze"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 )
@@ -561,5 +563,41 @@ func TestTheStateSaysThatAChangeIsNotFinished(t *testing.T) {
 	}
 	if st := state(); st.Unfinished {
 		t.Errorf("%+v", st)
+	}
+}
+
+// A fence that names this very machine is refused in the console as in the web interface, before anything is changed; when nobody says what machine this is, the person
+// and the audit log hear it.
+func TestTheConsoleRefusesAFenceOfThisNode(t *testing.T) {
+	oldUID, oldFiles := hostUIDOf, hostFiles
+	defer func() { hostUIDOf, hostFiles = oldUID, oldFiles }()
+	hostUIDOf = func(string) (int, error) { return 0, errors.New("no such user") }
+	const own, peer = "4c4c4544-0042-3510-8052-b9c04f4d3033", "4c4c4544-0042-3510-8052-b9c04f4d3044"
+	h := &uuidHelper{res: filesweb.Result{OK: true, UUID: own}}
+	hostFiles = func(string) api.FileHelper { return h }
+	run, d, ap := hostConfigDir(t)
+	seedPair(t, d, ap)
+	_, doc := run("", "export")
+	with := func(id string) string {
+		s := strings.Replace(doc, `"node_id":`, `"fence": {"method": "proxmox", "address": "10.0.0.9", "node": "pve", "vmid": 102, "user": "osbc@pve!fence", "credentials_file": "/etc/osbc-ha/pve.cred", "system_uuid": "`+id+`"}, "node_id":`, 1)
+		if s == doc {
+			t.Fatal(doc)
+		}
+		return s
+	}
+	before := ap.n
+	for _, c := range [][]string{{"import", "-host-settings", "-check"}, {"import", "-host-settings"}} {
+		if n, out := run(with(own), c...); n != 1 || !strings.Contains(out, "is this node itself") || ap.n != before {
+			t.Errorf("%v: %d %s", c, n, out)
+		}
+	}
+	if n, out := run(with(peer), "import", "-host-settings"); n != 0 || strings.Contains(out, "could not be checked") || inForce(t, d).HA.Fence == nil {
+		t.Fatal("the fence of the other node:", n, out)
+	}
+	h.err = filesweb.ErrNoAnswer
+	n, out := run(with("4c4c4544-0042-3510-8052-b9c04f4d3055"), "import", "-host-settings")
+	l := auditLines(t, d)
+	if n != 0 || strings.Count(out, "could not be checked") != 1 || !strings.Contains(l[len(l)-1], `"fence":"not_checked"`) {
+		t.Error("nobody was told that it was not checked:", n, out, l[len(l)-1])
 	}
 }

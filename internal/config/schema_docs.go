@@ -788,7 +788,7 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `"10.255.0.1"`,
 	},
 	"ha.link.peer": {
-		Help:    "The peer node's address on the HA link: in the same network as the local address, and not the network, broadcast or a router address.",
+		Help:    "The peer node's address on the HA link: in the same network as the local address, and not the network, broadcast or a router address. After a change of an address of ha.link or ha.second neither node powers the other off or takes over by itself until they have heard each other on the new addresses: make the change on both nodes, one path at a time.",
 		Example: `"10.255.0.2"`,
 	},
 	"ha.second": {
@@ -800,7 +800,7 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `"192.0.2.11"`,
 	},
 	"ha.second.peer": {
-		Help:    "The peer node's address on the management network, in the same network as the local address.",
+		Help:    "The peer node's address on the management network, in the same network as the local address. After a change, see ha.link.peer.",
 		Example: `"192.0.2.12"`,
 	},
 	"ha.vips": {
@@ -816,7 +816,7 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `"203.0.113.1"`,
 	},
 	"ha.fence": {
-		Help:    "How a node powers the peer off before it takes over (fencing), so that the two nodes are never active at once. Leave it off (not ticked) and the standby has no way to power the peer off; on_fence_failure then decides what it does when the peer goes silent: hold means it never takes over by itself (it waits and raises an alarm, and a person switches over), promote means it takes over anyway, and if only the link between the nodes failed both nodes end up active. Tick it and pick a method: ipmi for a physical server's BMC, redfish for a server's Redfish API or an emulator in front of a virtual machine, proxmox for a Proxmox VE virtual machine.",
+		Help:    "How a node powers the peer off before it takes over (fencing), so that the two nodes are never active at once. Leave it off (not ticked) and the standby has no way to power the peer off; on_fence_failure then decides what it does when the peer goes silent: hold means it never takes over by itself (it waits and raises an alarm until a person powers the other node off and takes over by hand on this one: Maintenance, Take over by hand, or ha takeover in its console), promote means it takes over anyway, and if only the link between the nodes failed both nodes end up active. Add it last, after the two nodes have been seen to hear each other: before that a node neither uses it nor takes over by itself, because a peer that was never heard may be a healthy one that is still being set up. With a fence, node 2 waits about 45 seconds longer than node 1 after a start in which it does not hear node 1, so that the two do not power each other off. Tick it and pick a method: ipmi for a physical server's BMC, redfish for a server's Redfish API or an emulator in front of a virtual machine, proxmox for a Proxmox VE virtual machine.",
 		Example: `{"method": "ipmi", "address": "192.0.2.50", "user": "fence", "credentials_file": "/etc/osbc-ha/fence.cred", "system_guid": "6d1c2b9a-3f4e-4a5b-8c7d-0123456789ab"}`,
 	},
 	"ha.fence.method": {
@@ -837,7 +837,7 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `"/etc/osbc-ha/fence.cred"`,
 	},
 	"ha.fence.system_guid": {
-		Help:    "ipmi only: the identity of the peer's BMC (ipmitool mc guid), lower case. The fence refuses to act on a BMC that reports another, so a typo or reassigned address cannot power off the wrong machine. Not a secret. Read it on the peer itself with 'Read this node's BMC GUID', or from this form with 'Read the GUID from the BMC address' (over the network, with the address, user, cipher suite and the uploaded credential file); a virtual machine whose guest cannot read its own BMC can use the network read, or redfish or proxmox.",
+		Help:    "ipmi only: the identity of the peer's BMC (ipmitool mc guid), lower case. The fence refuses to act on a BMC that reports another, so a typo or reassigned address cannot power off the wrong machine. It must not be this node's own: the node would power itself off (refused at the commit when this node can tell). Not a secret. Read it on the peer itself with 'Read this node's BMC GUID', or from this form with 'Read the GUID from the BMC address' (over the network, with the address, user, cipher suite and the uploaded credential file); a virtual machine whose guest cannot read its own BMC can use the network read, or redfish or proxmox.",
 		Example: `"6d1c2b9a-3f4e-4a5b-8c7d-0123456789ab"`,
 	},
 	"ha.fence.cipher_suite": {
@@ -853,7 +853,7 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `"System.Embedded.1"`,
 	},
 	"ha.fence.system_uuid": {
-		Help:    "redfish and proxmox: the SMBIOS system UUID of the peer, in lower case. For redfish it is the UUID property of the peer's system (/redfish/v1/Systems/<id>); for proxmox the smbios1 uuid of the peer's virtual machine. The fence refuses to power off a machine that reports another UUID, so a typo or a reassigned address cannot power off the wrong machine. Not a secret. Read it on the peer itself with 'Read this node's system UUID' in the form.",
+		Help:    "redfish and proxmox: the SMBIOS system UUID of the peer, in lower case. For redfish it is the UUID property of the peer's system (/redfish/v1/Systems/<id>); for proxmox the smbios1 uuid of the peer's virtual machine. The UUID of this node itself is refused: the node would power itself off. The fence refuses to power off a machine that reports another UUID, so a typo or a reassigned address cannot power off the wrong machine. Not a secret. Read it on the peer itself with 'Read this node's system UUID' in the form.",
 		Example: `"4c4c4544-0042-5710-8052-b4c04f4d3332"`,
 	},
 	"ha.fence.ca_file": {
@@ -869,7 +869,7 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `101`,
 	},
 	"ha.on_fence_failure": {
-		Help:    "What a standby does when it cannot fence the peer, and what it does when there is no fence at all. hold: it raises an alarm and does not take over while the peer might still be running (safe from two active nodes; with no fence the pair then never fails over by itself). With a fence it tries the fence again about every 30 seconds while the peer stays silent, and takes over once the peer is confirmed off: before you work on the other node, quiesce the standby (once the other node is silent that is refused: stop osbc-ha on the standby instead), or that node may be powered off when it is on and silent. promote: it takes over anyway, with the risk of two nodes active at once after a one-way partition. There is no default; it is a decision for each site.",
+		Help:    "What a standby does when it cannot fence the peer, and what it does when there is no fence at all. hold: it raises an alarm and does not take over while the peer might still be running (safe from two active nodes; with no fence the pair then never fails over by itself: a person powers the other node off and takes over by hand, Maintenance, Take over by hand, or ha takeover in its console). With a fence it tries the fence again about every 30 seconds while the peer stays silent, and takes over once the peer is confirmed off: before you work on the other node, quiesce the standby (once the other node is silent that is refused: use ha leave in the console of the standby instead, and ha join afterwards), or that node may be powered off when it is on and silent. promote: it takes over anyway, also when the fence was tried and the controller says that the other node is still on, with the risk of two nodes active at once. With either value a node waits for a person while the two nodes have never heard each other. There is no default; it is a decision for each site.",
 		Example: `"hold"`,
 		Choices: []string{"hold", "promote"},
 	},
@@ -878,7 +878,7 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `500`,
 	},
 	"ha.dead_ms": {
-		Help:    "How long a peer may be silent on a path before the path is lost, in milliseconds: at least five heartbeats and 100 ms, at most 60000. 0 means six heartbeats.",
+		Help:    "How long a peer may be silent on a path before the path is lost, in milliseconds: at least five heartbeats and 100 ms, at most 60000. 0 means six heartbeats. Take four heartbeats and 1000 ms or more: with less than four heartbeats and 800 ms the other node can power this one off when its HA service has only crashed and is on its way back (a warning says so).",
 		Example: `3000`,
 	},
 	"logging": {

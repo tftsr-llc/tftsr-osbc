@@ -91,7 +91,7 @@ func pathsReady(ctx context.Context, may func() (bool, error), fresh func() bool
 		case ok:
 			return nil
 		case err == nil:
-			return errors.New("with this change the HA service of this node would not hear its peer on any path that it hears it on now, and could power it off while it is healthy: change one path at a time, on both nodes, and only while the other path is up on the addresses the service uses. If the last change of a path still waits, wait until it is taken or take it back first")
+			return errors.New("with this change the HA service of this node would not hear its peer on any path that it hears it on now, and neither node would take over by itself until they hear each other again: change one path at a time, on both nodes, and only while the other path is up on the addresses the service uses. If the last change of a path still waits, wait until it is taken or take it back first")
 		case ctx.Err() != nil: // every question fails now, which says nothing of the service
 			return errors.New("the management service is ending: commit again when it is back")
 		case !now().Before(end) && errors.Is(err, ha.ErrStarting):
