@@ -109,7 +109,9 @@ If the fence or `promote` is there too early, no healthy node is lost and there 
 
 For `ha.link` and `ha.second` (this node's address, or the peer's). From the first commit until the two nodes have heard each other on the new addresses, **neither node takes over by itself**: `ha.pair.unformed` is raised on both and names the path. If the active node dies in that time, a person has to [take over by hand](#take-over-by-hand). So have both changes ready, and do not leave the pair in between.
 
-1. See on **both** nodes that the other one is `online` with both paths up, and that `ha.settings.pending` is not raised.
+**Do it in a quiet hour.** A commit that changes an address of the link restarts the signalling service of that node. On the active node (step 3) new calls are refused for a moment, and the SBC no longer knows the calls that are up: the end of such a call does not reach the other side. Measured with 10 calls up: 2 new calls refused, 9 that could not be ended.
+
+1. See on **both** nodes that the other one is `online` with both paths up, and that `ha.settings.pending` is not raised. If a node or its HA service started in the last two minutes, wait: the active node must first learn that the standby holds its configuration.
 2. Change **one** path, on the **standby** first: its own address on the link, `local` and `peer`. Commit and confirm. The HA service starts again by itself; the other path must come up again.
 3. Make the matching change on the **active** node, commit and confirm. It hands its role over (15 seconds to 2 minutes later) and starts again on the new addresses.
 4. See both paths up on both nodes, and `ha.pair.unformed` gone. From then on the pair takes over by itself again.
@@ -117,7 +119,7 @@ For `ha.link` and `ha.second` (this node's address, or the peer's). From the fir
 
 If the changed path does not come up, one of the four addresses is wrong. `ha.pair.unformed` shows the addresses each node uses: `local` of the one must be `peer` of the other. Nobody is powered off meanwhile.
 
-**The change stopped half way**: both nodes have the new address, the path stays down, and the active node raises `ha.settings.pending` (5 minutes after its commit). That happens when the standby started again, or was away, between the two commits: the configuration is replicated over the link, so the active node cannot learn that the standby holds it. When the changed path is the second one it does not happen. Nothing is lost: calls run, and no node is powered off. But nobody takes over by itself, so do not leave it. First see on both nodes that the **other** path is up and that no commit waits for its confirmation. Then:
+**The change stopped half way**: both nodes have the new address, the path stays down, and the active node raises `ha.settings.pending` (5 minutes after its commit). That happens when the standby started again shortly before the first commit, or started again or was away between the two: the configuration is replicated over the link, so the active node cannot learn that the standby holds it. When the changed path is the second one it does not happen. Nothing is lost: calls run, and no node is powered off. But nobody takes over by itself, so do not leave it. First see on both nodes that the **other** path is up and that no commit waits for its confirmation. Then:
 
 1. On the **standby**: [restart the HA service](#restart-the-ha-service).
 2. Wait until the dashboard of the **active** node shows the other node on the path that did not change: a few seconds.
