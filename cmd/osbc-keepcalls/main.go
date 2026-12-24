@@ -252,12 +252,7 @@ func (o options) confirm(ctx context.Context, st *keepcalls.Store, rpc binrpc.RP
 			defer sessions(st, plan, plan.Relay != "" && relayState(ctx) == relayGone)()
 			ended, lost, lerr := st.Look(ctx, start, keepcalls.Dump(rpc), keepcalls.End(rpc), time.Sleep)
 			if ended+lost > 0 {
-				o.correct(func(r *keepcalls.Result) {
-					r.Calls, r.Ended, r.LeftOut = max(r.Calls-ended-lost, 0), r.Ended+ended, r.LeftOut+lost
-					if lost > 0 {
-						r.Problem = keepcalls.LostAudio
-					}
-				})
+				o.correct(func(r *keepcalls.Result) { r.Looked(ended, lost) })
 			}
 			merr = errors.Join(merr, lerr)
 		}

@@ -937,7 +937,7 @@ func TestARelayThatWasStartedAgain(t *testing.T) {
 			c.set(f)
 			from := FromCopy
 			r := f.restore(plan, false, c.calls, from, c.over > 0)
-			if r.LeftOut != c.over || r.Ended != c.ended {
+			if r.LeftOut != c.over || r.Byes != c.over || r.Ended != c.ended {
 				t.Fatalf("%+v", r)
 			}
 			id, byes := f.Started(), 0
@@ -1120,5 +1120,39 @@ func TestVariablesOfNoCallAreASign(t *testing.T) {
 	calls, _, cut, err := parseSaved([]byte(one), []byte(savedVars("a")))
 	if err != nil || len(calls) != 1 || !cut {
 		t.Errorf("%d calls, cut %v, %v", len(calls), cut, err)
+	}
+}
+
+// What the second look finds is added to what the start said. A call ended with a BYE is one of those left out.
+func TestWhatTheSecondLookFindsIsAdded(t *testing.T) {
+	r := Result{Calls: 10, LeftOut: 2, Byes: 1, Problem: "damaged"}
+	r.Looked(3, 0)
+	if want := (Result{Calls: 7, LeftOut: 2, Byes: 1, Ended: 3, Problem: "damaged"}); r != want {
+		t.Errorf("%+v", r)
+	}
+	r.Looked(1, 2)
+	if want := (Result{Calls: 4, LeftOut: 4, Byes: 3, Ended: 4, Problem: "damaged; " + LostAudio}); r != want {
+		t.Errorf("%+v", r)
+	}
+	if r.Looked(0, 1); r.Byes != 4 || strings.Count(r.Problem, LostAudio) != 1 {
+		t.Errorf("%+v", r)
+	}
+}
+
+// When the tables cannot be written nothing is ended with a BYE: every call is lost without one.
+func TestCallsThatAreGivenUpAreNotEndedWithABye(t *testing.T) {
+	f := newFixture(t)
+	a, b := twoCopied(3)
+	f.put("copy", a+b, 2*time.Second)
+	f.relayErr = ErrRelayGone
+	n := 0
+	f.create = func(name string, b []byte, mode os.FileMode) error {
+		if n++; n <= 2 { // both tries to put the calls in place
+			return errors.New("no space")
+		}
+		return os.WriteFile(name, b, mode)
+	}
+	if r := f.restore(plan, false, 0, FromNothing, true); r.LeftOut != 2 || r.Byes != 0 {
+		t.Errorf("%+v", r)
 	}
 }

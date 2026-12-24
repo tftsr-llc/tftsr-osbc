@@ -80,10 +80,28 @@ type Result struct {
 	LeftOut int `json:"left_out"`
 	// Ended is the number of calls that are not brought back, or were ended after it, because their media session is gone: they ended after the copy was made.
 	Ended int `json:"ended,omitempty"`
+	// Byes is how many of LeftOut are ended with a BYE to both sides, because their audio is gone. They never come back, so nobody waits for them.
+	Byes int `json:"byes,omitempty"`
 	// Problem says why calls were lost that should not have been; empty when all went well. Unknown says that there may have been more than LeftOut: what would tell
 	// is damaged.
 	Problem string `json:"problem,omitempty"`
 	Unknown bool   `json:"unknown,omitempty"`
+}
+
+// Looked adds what the second look found: calls that had ended, and calls that are lost and ended with a BYE.
+func (r *Result) Looked(ended, lost int) {
+	r.Calls, r.Ended = max(r.Calls-ended-lost, 0), r.Ended+ended
+	if lost > 0 {
+		r.gone(lost)
+	}
+}
+
+// gone counts calls whose audio is gone.
+func (r *Result) gone(n int) {
+	r.LeftOut, r.Byes = r.LeftOut+n, r.Byes+n
+	if !strings.Contains(r.Problem, LostAudio) {
+		r.Problem = strings.TrimPrefix(r.Problem+"; ", "; ") + LostAudio
+	}
 }
 
 // place is where the dialog module files a call: its entry and its number there.
@@ -191,8 +209,7 @@ func (s *Store) Restore(ctx context.Context, p Plan, standby bool) (Result, erro
 		}
 	}
 	if len(next.Over) > 0 {
-		r.LeftOut += len(next.Over)
-		r.Problem = strings.TrimPrefix(r.Problem+"; ", "; ") + LostAudio
+		r.gone(len(next.Over))
 	}
 	r.Calls = len(next.Calls)
 	err := s.install(files, next, r.Problem != "", prev)
@@ -209,7 +226,7 @@ func (s *Store) Restore(ctx context.Context, p Plan, standby bool) (Result, erro
 	if s.install(files, next, false, prev) == nil {
 		return r, nil
 	}
-	r.LeftOut += r.Calls
+	r.LeftOut, r.Byes = r.LeftOut+r.Calls, 0
 	next.Over, next.Doubt = nil, nil
 	r.Calls, r.From, r.Problem = 0, FromNothing, "the tables of the calls could not be written: "+plain(err)
 	next.Calls, files = nil, p.build(nil)

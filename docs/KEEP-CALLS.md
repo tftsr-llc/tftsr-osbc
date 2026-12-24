@@ -56,7 +56,7 @@ takes much more shared memory for a moment than the calls take afterwards ([Memo
 4. **Before Kamailio starts, `osbc-keepcalls restore`** (`ExecStartPre`) reads what there is and writes the tables Kamailio reads. Whatever it cannot use it sets aside,
    writes empty tables and says so (alarm `signalling.calls.lost`). Kamailio reads them before it opens a port. Variables of a call that nothing asks for any more are left out.
 5. **`osbc-keepcalls confirm`** (`ExecStartPost`) waits until the service answers and looks whether each call it was given has its variables; the number that went wrong is taken off
-   the result, with the alarm, and holds back the standby of a pair. Then it empties the tables, so nothing of a call stays there that is not needed.
+   the result, with the alarm, and holds back the standby of a pair (not a call ended with a BYE, see "The media relay"). Then it empties the tables, so nothing of a call stays there that is not needed.
 
 ### The media relay
 
@@ -79,7 +79,7 @@ raises `media.relay.down`. Measured with the units of the image under systemd, o
 | The host starts; the relay starts, fails, hangs | up 4.0, 9.1 and 17.1 s after the start of systemd | |
 
 **A relay that was started again has forgotten the calls.** `restore` compares how long the relay runs with the age of what was saved. A call with audio that the relay does not list then is not taken for ended:
-it comes back once, `confirm` ends it with a BYE to both sides, and it counts as lost, with the alarm, which also holds back the standby of a pair. The same when the relay does not run. This holds after a kill,
+it comes back once, `confirm` ends it with a BYE to both sides, and it counts as lost, with the alarm. It does not hold back the standby of a pair, because it never comes back. The same when the relay does not run. This holds after a kill,
 after a commit that restarted the relay and for a call in doubt. A relay that runs and only does not answer ends no call: its audio may well go on. With 6,000
 such calls the start takes 6.8 s, the BYEs included, and all are over after 37 s when nobody answers the BYEs.
 
@@ -166,7 +166,8 @@ With calls up, once for `systemctl restart kamailio` and once for `kill -9` of i
 
 - **The active node restarts first, the standby after it.** The commit returns when the active node answers again with its calls. Only then, and only when the change does not wait for its
   confirmation, is the standby offered it. The other order would put a configuration on the standby that may still go back by itself. An upgrade keeps its own order, the standby first.
-- **When the active node lost calls in its restart, the standby is not restarted**: it holds the only copies, and gives them back by itself when the nodes find each other again. The offer waits
+- **When the active node lost calls in its restart, the standby is not restarted**: it holds the only copies, and gives them back by itself when the nodes find each other again. Calls that were lost without a BYE count here, and a loss whose number is not known.
+  Calls that were ended with a BYE to both sides because their audio is gone do not: nobody waits for them. The offer waits
   until the active node has about as many calls as before (2 or 5% may have ended), for a quarter of an hour at most. Meanwhile `signalling.calls.lost` and the state of the replication say why.
 - If the standby does not come back from its restart, nothing waits for it: the active node carries the calls, and the pair's alarms name the standby.
 - **A failover while the active node restarts for a commit:** the other node takes over with the calls and the configuration of before, and **the configuration of the node that is active wins**. It is

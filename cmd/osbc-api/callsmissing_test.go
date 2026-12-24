@@ -33,6 +33,11 @@ func TestTheStandbyWaitsWhileCallsAreMissing(t *testing.T) {
 	corrected.Restored = &keepcalls.Result{Time: at.Add(2 * time.Second), Calls: 40, LeftOut: 60, Problem: "not every call came back whole"}
 	older := up(50*time.Second, 40)
 	older.Restored = &keepcalls.Result{Time: at.Add(-time.Hour), Calls: 1, LeftOut: 99}
+	byes := func(kept, lost, byes int, problem string, unknown bool) *cfgstore.Restart {
+		return &cfgstore.Restart{At: at, Report: keepcalls.Report{Kept: kept, Lost: lost, Byes: byes, Problem: problem, Unknown: unknown}}
+	}
+	told := up(20*time.Second, 40)
+	told.Restored = &keepcalls.Result{Time: at.Add(2 * time.Second), Calls: 40, LeftOut: 60, Byes: 60, Problem: keepcalls.LostAudio}
 	for name, c := range map[string]struct {
 		now  time.Duration
 		last *cfgstore.Restart
@@ -51,6 +56,12 @@ func TestTheStandbyWaitsWhileCallsAreMissing(t *testing.T) {
 		"not for ever":                                                       {callsHoldMax, restart(40, 60, "damaged"), up(50*time.Second, 41), false},
 		"the management service was started again":                           {time.Minute, nil, again, true},
 		"the confirmation found fewer calls than the start had put in place": {time.Minute, restart(100, 0, ""), corrected, true},
+		"every lost call was ended with a BYE":                               {0, byes(40, 60, 60, keepcalls.LostAudio, false), nil, false},
+		"ended with a BYE, as the helper read it":                            {time.Minute, nil, told, false},
+		"one call was lost without a BYE":                                    {time.Second, byes(40, 60, 59, "damaged; "+keepcalls.LostAudio, false), nil, true},
+		"those with a BYE are not waited for, the others are back":           {time.Minute, byes(40, 60, 50, "damaged; "+keepcalls.LostAudio, false), up(50*time.Second, 50), false},
+		"those with a BYE are not waited for, the others are not back":       {time.Minute, byes(40, 60, 50, "damaged; "+keepcalls.LostAudio, false), up(50*time.Second, 41), true},
+		"ended with a BYE, and nobody knows how many more there were":        {time.Second, byes(40, 60, 60, "damaged; "+keepcalls.LostAudio, true), nil, true},
 		"what the helper read is older than the last restart":                {time.Minute, restart(100, 0, ""), older, false},
 	} {
 		if got := callsMissing(at.Add(c.now), c.last, c.st); (got != "") != c.held {

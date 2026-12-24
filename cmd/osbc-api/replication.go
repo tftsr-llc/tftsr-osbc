@@ -280,12 +280,16 @@ const (
 func callsMissing(now time.Time, last *cfgstore.Restart, st *sigstatus.Status) string {
 	if st != nil && st.Restored != nil && (last == nil || st.Restored.Time.After(last.At)) { // this service was started again since, or the other one was, or its start is known better by now
 		r := st.Restored
-		last = &cfgstore.Restart{At: r.Time, Report: keepcalls.Report{Kept: r.Calls, Lost: r.LeftOut, Problem: r.Problem, Unknown: r.Unknown}}
+		last = &cfgstore.Restart{At: r.Time, Report: keepcalls.Report{Kept: r.Calls, Lost: r.LeftOut, Byes: r.Byes, Problem: r.Problem, Unknown: r.Unknown}}
 	}
-	if last == nil || (last.Lost == 0 && last.Problem == "") || now.Sub(last.At) >= callsHoldMax {
+	if last == nil {
 		return ""
 	}
-	had := last.Kept + last.Lost
+	lost := last.Lost - last.Byes // a call that was ended with a BYE to both sides never comes back, and the copy of the standby is of no use
+	if (lost <= 0 && !last.Unknown && (last.Problem == "" || last.Byes > 0)) || now.Sub(last.At) >= callsHoldMax {
+		return ""
+	}
+	had := last.Kept + max(lost, 0)
 	have := "not known yet"
 	if st != nil && st.Kamailio.Active && st.Calls != nil && st.Calls.Time.Sub(last.At) >= callsBackAfter {
 		if st.Calls.Up >= had-max(2, had/20) { // calls end meanwhile: the same gap as between the counts of the nodes (replica.CallWatch)
@@ -293,7 +297,7 @@ func callsMissing(now time.Time, last *cfgstore.Restart, st *sigstatus.Status) s
 		}
 		have = strconv.Itoa(st.Calls.Up)
 	}
-	return fmt.Sprintf("the restart of the signalling service of this node lost calls (it had %d, now: %s); the standby keeps its copies and is not restarted until they are back, for %s at most", had, have, callsHoldMax)
+	return fmt.Sprintf("the restart of the signalling service of this node lost calls that may come back (it had %d, now: %s); the standby keeps its copies and is not restarted until they are back, for %s at most", had, have, callsHoldMax)
 }
 
 // adoptCalls is what the standby does with the count of dialogs the active node tells it: it is kept with the time it arrived by this node's clock (never the
