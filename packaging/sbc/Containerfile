@@ -83,6 +83,7 @@ ARG RPMS_STRICT=1
 ARG OSBC_VERSION=
 ARG OSBC_RELEASE=
 ARG OSBC_RELEASE_DATE=
+ARG OSBC_TEST_RELEASE=
 COPY packaging/rpms.list packaging/rpms.lock /tmp/osbc-rpms/
 COPY packaging/rpm-keys /tmp/osbc-rpms/rpm-keys
 COPY packaging/rpms/install.sh /tmp/osbc-rpms/install.sh
@@ -93,12 +94,16 @@ COPY docs/OSBC-ALARM-MIB.txt docs/OSBC-STATUS-MIB.txt /build/tree/docs/
 COPY packaging/sbc /build/tree/packaging/sbc
 COPY packaging/osbc /build/tree/packaging/osbc
 COPY --from=tools /out /build/tree/bin
+# The package of a test build has 0.test in its name. It is older than the package of the release with the same version, and newer than that of the version before.
 # The same sources give the same package, byte for byte: the dates in it are the release's and not the build's. The package on the ISO must be the one that is
 # installed in the image, and the two can come of two builds.
 RUN set -eu; \
     if [ -n "$OSBC_VERSION" ] && [ "$OSBC_RELEASE" != 1 ]; then echo "a build with OSBC_VERSION is a release build (OSBC_RELEASE=1): its package would not have the version of its programs" >&2; exit 1; fi; \
     version=0.0.0; release=0.dev; \
     if [ "$OSBC_RELEASE" = 1 ]; then version="$OSBC_VERSION"; release=1; fi; \
+    if [ "$OSBC_TEST_RELEASE" = 1 ]; then release=0.test; fi; \
+    older() { [ "$(rpm --eval "%{lua:print(rpm.vercmp('$1','$2'))}")" = -1 ] || { echo "rpm does not take $1 for older than $2" >&2; exit 1; }; }; \
+    older 1.2.3-0.dev 1.2.3-0.test; older 1.2.3-0.test 1.2.3-1; older 1.2.3-1 1.2.4-0.test; older 0.0.0-0.test 1.0.0-0.test; \
     printf '%s' "$version" | grep -Eqx '[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}'; \
     SOURCE_DATE_EPOCH="$(date -u -d "${OSBC_RELEASE_DATE:-2026-01-01}" +%s)"; export SOURCE_DATE_EPOCH; \
     find /build/tree -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +; \

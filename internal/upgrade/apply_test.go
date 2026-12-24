@@ -722,6 +722,7 @@ func TestCallsThatDoNotEndInTimeStopTheUpgradeBeforeAnythingIsInstalled(t *testi
 func TestTheNamesOfPackagesAreReadFromTheirFiles(t *testing.T) {
 	for in, want := range map[string]string{
 		"osbc-2.1.0-1.x86_64.rpm":                       "osbc 2.1.0-1",
+		"osbc-2.1.0-0.test.x86_64.rpm":                  "osbc 2.1.0-0.test",
 		"kamailio-6.1.5-1.el9.x86_64.rpm":               "kamailio 6.1.5-1.el9",
 		"ngcp-rtpengine-26.3.1.5-2.x86_64.rpm":          "ngcp-rtpengine 26.3.1.5-2",
 		"ngcp-rtpengine-kmod-src-26.3.1.5-2.noarch.rpm": "ngcp-rtpengine-kmod-src 26.3.1.5-2",
