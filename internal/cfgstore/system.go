@@ -24,6 +24,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/deploy"
 	"github.com/tftsr-llc/tftsr-osbc/internal/hostnet"
+	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
 	"github.com/tftsr-llc/tftsr-osbc/internal/license"
 	"github.com/tftsr-llc/tftsr-osbc/internal/msrp"
 	"github.com/tftsr-llc/tftsr-osbc/internal/render"
@@ -33,14 +34,17 @@ import (
 const (
 	checkTimeout   = 30 * time.Second
 	restartTimeout = 90 * time.Second
-	maxOutput      = 2048
+	// signallingRestartTimeout is the limit of a restart of the signalling service. Its unit waits before the stop for calls that are being set up, a minute at the
+	// most (keepcalls.UrgentWait), then writes the calls that are up, and reads them at the start (some seconds with 6000 calls). One forward and one back fit
+	// the 900 s of osbc-apply.service.
+	signallingRestartTimeout = 200 * time.Second
+	maxOutput                = 2048
 	// mediaProbeTimeout bounds the question whether the relay runs.
 	mediaProbeTimeout = 10 * time.Second
 )
 
 // restartCommand is how the SBC makes Kamailio read a new configuration. Kamailio does not reload its script while it runs, so this
-// restarts the service: calls in progress are dropped. A change that must not cost calls waits for the high-availability roadmap items
-// (a rolling change of the standby first).
+// restarts the service. The calls that are up go on (docs/KEEP-CALLS.md); its unit waits for those that are being set up.
 var restartCommand = []string{"/usr/bin/systemctl", "restart", "kamailio"}
 
 // reloadCommand makes Kamailio read its TLS profile again (the unit's ExecReload runs `kamcmd tls.reload`, with the rights the helper has not): calls in
@@ -50,7 +54,7 @@ var restartCommand = []string{"/usr/bin/systemctl", "restart", "kamailio"}
 var reloadCommand = []string{"/usr/bin/systemctl", "reload", "kamailio"}
 
 // restartMediaCommand makes the media relay read a new configuration (its interfaces are read only when it starts). The sessions it holds
-// are lost: calls in progress lose their audio (a Kamailio restart alone leaves the audio running, and loses only the signalling).
+// are lost: calls in progress lose their audio (a Kamailio restart alone leaves the audio running).
 var restartMediaCommand = []string{"/usr/bin/systemctl", "restart", "rtpengine"}
 
 // enableCommand makes a unit start at boot (the applier does it for the signalling service and, with a local relay, the media relay: the image enables neither,
@@ -174,7 +178,11 @@ type SystemApplier struct {
 	// CallsUp counts the calls that are up or being set up, for ApplyIdle. Nil, or an error: the number is not known, and ApplyIdle waits.
 	CallsUp func(context.Context) (int, error)
 
+	// RestartReport reads what a restart of the signalling service that began at the time did to the calls. Nil: it is not known.
+	RestartReport func(since time.Time) *keepcalls.Report
+
 	journalFailed atomic.Bool
+	report        atomic.Pointer[keepcalls.Report]
 }
 
 // TakeJournalRestartFailed says whether the last apply installed a change of the retention of the journal that journald did not take, and forgets it. The
@@ -205,6 +213,7 @@ func NewSystemApplier(root string) *SystemApplier {
 		I3Setup:           func(ctx context.Context) error { return run(ctx, i3SetupCommand) },
 		SIPRECSetup:       func(ctx context.Context) error { return run(ctx, siprecSetupCommand) },
 		SNMPSetup:         func(ctx context.Context) error { return run(ctx, snmpSetupCommand) },
+		RestartReport:     keepcalls.ReadReport,
 	}
 }
 
@@ -247,9 +256,9 @@ func (l *limitedWriter) Write(p []byte) (int, error) {
 // Apply makes c the configuration the SBC runs, or leaves it running what it ran. The host's network comes first; whatever fails after it puts it back.
 func (a *SystemApplier) Apply(c config.Config) error { return a.applyRun(c, &applyRun{}) }
 
-// ApplyIdle is Apply for a change that nobody at the SBC decided to end calls for. What the files say decides: a change that touches no call that is up is applied; one
-// that does is applied only when no call is up, and is otherwise a *CallsUpError, with everything as it was. The calls are counted again just before the first
-// service is touched. New calls are not refused meanwhile, so one that is set up in that very moment is lost, as with Apply.
+// ApplyIdle is Apply for a change that nobody at the SBC looks at. What the files say decides: a change that touches no service of the calls is applied; one that does is applied
+// only when no call is up, and is otherwise a *CallsUpError, with everything as it was. That includes a restart of the signalling service, which keeps the calls that are up
+// but cuts those that ring for more than a minute. The calls are counted again just before the first service is touched.
 func (a *SystemApplier) ApplyIdle(c config.Config) error { return a.applyRun(c, &applyRun{idle: true}) }
 
 // applyRun is one apply: whether it waits for the calls, and whether it left a change of the network to confirm.
@@ -404,6 +413,7 @@ const journalFile = "journal-retention-days"
 func (a *SystemApplier) applyWith(c config.Config, rt render.Runtime, r *applyRun) error {
 	var journal bool
 	a.journalFailed.Store(false)
+	a.report.Store(nil)
 	err := a.applyFiles(c, rt, r, &journal)
 	if err == nil {
 		a.enableForBoot(c)
@@ -739,9 +749,12 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, r *applyR
 		return nil
 	}
 	restartKamailio := func() error {
-		ctx, cancel := context.WithTimeout(context.Background(), restartTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), signallingRestartTimeout)
 		defer cancel()
-		return a.Restart(ctx)
+		since := time.Now()
+		err := a.Restart(ctx)
+		a.noteRestart(since)
+		return err
 	}
 	// Forward: the relay first, and Kamailio (which probes the relay as it starts) only if the relay came up.
 	var rerr error

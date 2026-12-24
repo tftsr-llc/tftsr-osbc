@@ -18,9 +18,11 @@ import (
 
 // Impact is what making a change live does to the calls that are up.
 type Impact struct {
-	// Signalling: Kamailio is restarted, because it reads its script and its tables only when it starts. It forgets the calls that are up: their audio
-	// goes on, but nothing ends them properly, and they are not in the records.
+	// Signalling: Kamailio is restarted, because it reads its script and its tables only when it starts. The calls that are up go on (docs/KEEP-CALLS.md). Those that
+	// are being set up are waited for, a minute at the most, and then cut; and a caller on TCP or TLS that takes no connection is not told when the other side hangs up.
 	Signalling bool
+	// Listener: an address or a port the SBC took signalling on is closed. A side of a call that sends there does not reach the SBC any more.
+	Listener bool
 	// Media: the media relay is restarted, and the audio of the calls that are up ends.
 	Media bool
 	// Text: the MSRP relay is restarted, and the text sessions of the calls that are up end.
@@ -37,7 +39,8 @@ type Impact struct {
 func (i Impact) Any() bool { return i != Impact{} }
 
 // EndsCalls says whether the change ends calls that are up, or can. The loss of a text session or of a recording alone is not that: the call goes on.
-func (i Impact) EndsCalls() bool { return i.Signalling || i.Media || i.Address || i.Role }
+// A restart of the signalling service alone is not that either.
+func (i Impact) EndsCalls() bool { return i.Media || i.Listener || i.Address || i.Role }
 
 // Reasons says it in plain words, for a person.
 func (i Impact) Reasons() []string {
@@ -46,7 +49,8 @@ func (i Impact) Reasons() []string {
 		on   bool
 		text string
 	}{
-		{i.Signalling, "the signalling service restarts and forgets the calls that are up"},
+		{i.Signalling, "the signalling service restarts: the calls that are up go on, those that are being set up are waited for (at most a minute) and then cut"},
+		{i.Listener, "an address or a port that takes signalling is closed: a call whose peer sends there cannot be ended by that peer"},
 		{i.Media, "the media relay restarts: the audio of the calls that are up ends"},
 		{i.Text, "the MSRP relay restarts: the text sessions of the calls that are up end"},
 		{i.Recordings, "the recording client restarts: the recordings of the calls that are up end"},
@@ -96,6 +100,7 @@ func ImpactOf(from, to config.Config) (Impact, error) {
 	}
 	x := addressImpact(from, to)
 	i.Address, i.Role = x.Address, x.Role
+	i.Listener = listenerGone(from.Listen, to.Listen)
 	return i, nil
 }
 
@@ -130,6 +135,18 @@ func planFiles(c config.Config) (render.Files, error) {
 // addressImpact is the part of the impact that is not in the files of the services.
 func addressImpact(from, to config.Config) Impact {
 	return Impact{Address: netRenderDigest(from) != netRenderDigest(to), Role: !bytes.Equal(haRuntime(from), haRuntime(to))}
+}
+
+// listenerGone says whether something the SBC listened on is not there any more.
+func listenerGone(from, to config.Listen) bool {
+	now := to.All()
+	for _, a := range from.All() {
+		if !slices.Contains(now, a) {
+			return true
+		}
+	}
+	gone := func(was, is int) bool { return was != 0 && was != is }
+	return gone(from.UDPPort, to.UDPPort) || gone(from.TCPPort, to.TCPPort) || gone(from.TLSPort, to.TLSPort)
 }
 
 // haRuntime is what the HA service reads, nil with no pair. A section it cannot be made from is not equal to any other.
@@ -190,7 +207,8 @@ func impactOfChange(changed []string, sides []*sidecar) Impact {
 	return i
 }
 
-// CallsUpError says that a change waits because calls are up. Calls is their number, or -1 when it is not known.
+// CallsUpError says that a change waits because calls are up. A change that nobody at the SBC looks at waits for a restart of the signalling service too: it keeps
+// the calls that are up, but not every caller on TCP or TLS can be reached after it. Calls is their number, or -1 when it is not known.
 type CallsUpError struct {
 	Calls int
 	Err   error // why the number is not known
@@ -198,9 +216,9 @@ type CallsUpError struct {
 
 func (e *CallsUpError) Error() string {
 	if e.Calls < 0 {
-		return fmt.Sprintf("it is not known whether calls are up, and the change would end them: %v", e.Err)
+		return fmt.Sprintf("it is not known whether calls are up, and the change could harm them: %v", e.Err)
 	}
-	return fmt.Sprintf("%d calls are up, and the change would end them", e.Calls)
+	return fmt.Sprintf("%d calls are up, and the change could harm them", e.Calls)
 }
 
 func (e *CallsUpError) Unwrap() error { return e.Err }

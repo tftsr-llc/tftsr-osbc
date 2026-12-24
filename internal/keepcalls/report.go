@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package keepcalls
+
+import (
+	"fmt"
+	"strings"
+	"time"
+)
+
+// Report is what a restart of the signalling service did to the calls (docs/KEEP-CALLS.md).
+type Report struct {
+	// Kept is the number of calls that were up and go on.
+	Kept int `json:"kept"`
+	// Lost is the number of calls that were up and could not be brought back.
+	Lost int `json:"lost"`
+	// Cut is the number of calls that were still being set up when the wait for them was over, and CutUrgent those of them that were calls to 911 or had an
+	// emergency marker.
+	Cut       int `json:"cut"`
+	CutUrgent int `json:"cut_urgent"`
+	// WaitedSeconds is how long the restart waited for the calls that were being set up.
+	WaitedSeconds float64 `json:"waited_seconds"`
+	// Problem says why calls were lost.
+	Problem string `json:"problem,omitempty"`
+}
+
+// Lines says it for a person.
+func (r Report) Lines() []string {
+	out := []string{fmt.Sprintf("the signalling service was restarted: %d calls that were up go on", r.Kept)}
+	if r.Lost > 0 || r.Problem != "" {
+		l := fmt.Sprintf("%d calls that were up could not be kept", r.Lost)
+		if r.Problem != "" {
+			l += ": " + r.Problem
+		}
+		out = append(out, l)
+	}
+	if r.Cut > 0 {
+		out = append(out, fmt.Sprintf("%d calls that were being set up were cut, %d of them emergency calls (after a wait of %.0f s)", r.Cut, r.CutUrgent, r.WaitedSeconds))
+	}
+	return out
+}
+
+// ReadReport reads what the unit's own commands wrote about the restart that began at since: the wait before the stop, and what was brought back before the start. It is nil when
+// they wrote nothing (a standby, a service that was down, the first restart after an upgrade).
+func ReadReport(since time.Time) *Report {
+	var d Drained
+	var res Result
+	drained := ReadJSON(DrainFile, &d) == nil && !d.Time.Before(since)
+	restored := ReadJSON(ResultFile, &res) == nil && !res.Time.Before(since)
+	return report(d, drained, res, restored)
+}
+
+func report(d Drained, drained bool, res Result, restored bool) *Report {
+	if !drained && !restored {
+		return nil
+	}
+	var r Report
+	if drained {
+		r.Cut, r.CutUrgent, r.WaitedSeconds = d.Cut, d.CutUrgent, d.WaitedSeconds
+	}
+	if restored {
+		r.Kept, r.Lost, r.Problem = res.Calls, res.LeftOut, clean(res.Problem)
+	}
+	return &r
+}
+
+// clean keeps a text of another user's file to one printable line.
+func clean(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if r < ' ' || r > '~' {
+			return -1
+		}
+		return r
+	}, s)
+	return s[:min(len(s), 300)]
+}

@@ -29,6 +29,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/cdr"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/hostnet"
+	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
 )
 
 // Bounds.
@@ -95,6 +96,8 @@ type Version struct {
 	// JournalRestartFailed is set on the Version that Commit and Rollback return when the apply made the configuration live but journald did not take a new log
 	// retention. It is not part of the history (it is not written), and it belongs to this result alone: no other apply can change it.
 	JournalRestartFailed bool `json:"-"`
+	// Restart is, in the same way, what the restart of the signalling service did to the calls; nil when there was none or nothing is known of it.
+	Restart *keepcalls.Report `json:"-"`
 }
 
 // Pending is a commit that waits for its confirmation.
@@ -164,7 +167,8 @@ type Store struct {
 	stagingRev      int                                 // the revision of the candidate that ApplyStaged commits (0: none)
 	cdrAdopter      func(recs []cdr.Record) error       // takes the records of calls of the active node, sealed (replica.go)
 
-	journalFailed atomic.Bool // the last apply could not make journald take a new log retention (see RetentionDetail)
+	journalFailed atomic.Bool                      // the last apply could not make journald take a new log retention (see RetentionDetail)
+	restart       atomic.Pointer[keepcalls.Report] // what the restart of the last apply did to the calls
 
 	crashAfterApply bool // tests: the process "dies" after the applier ran, before the state is saved
 	failSave        bool // tests: the state cannot be saved
@@ -816,11 +820,15 @@ func (s *Store) runningText() []byte {
 
 func (s *Store) apply(c config.Config) error {
 	s.journalFailed.Store(false)
+	s.restart.Store(nil)
 	if err := s.applier.Apply(c); err != nil {
 		return fmt.Errorf("%w: %w", ErrApply, err)
 	}
 	if r, ok := s.applier.(journalReporter); ok {
 		s.journalFailed.Store(r.TakeJournalRestartFailed())
+	}
+	if r, ok := s.applier.(restartReporter); ok {
+		s.restart.Store(r.TakeRestartReport())
 	}
 	return nil
 }
@@ -828,6 +836,11 @@ func (s *Store) apply(c config.Config) error {
 // journalReporter is what an applier offers that restarts journald for a new log retention (cfgstore.SystemApplier, and the spool client for the helper's).
 type journalReporter interface {
 	TakeJournalRestartFailed() bool
+}
+
+// restartReporter is what an applier offers that knows what its restart did to the calls (the same two).
+type restartReporter interface {
+	TakeRestartReport() *keepcalls.Report
 }
 
 // RetentionDetail is what the audit record of a change of the configuration says about the retention of the journal, when it changed: the days before and
@@ -1065,7 +1078,8 @@ func (s *Store) Commit(actor string, baseRev int, confirm time.Duration) (Versio
 	prevRender := s.st.NetRender
 	v := s.recordLocked(actor, "", digest, cand)
 	v.JournalRestartFailed = s.journalFailed.Load() // commitMu is held: this is the flag of the apply above
-	if confirm > 0 {                                // the network of this commit is confirmed by Confirm
+	v.Restart = s.restart.Load()
+	if confirm > 0 { // the network of this commit is confirmed by Confirm
 		s.st.NetRender = prevRender
 	}
 	if s.st.CandRev == baseRev { // nobody edited the candidate while it was applied
@@ -1363,6 +1377,7 @@ func (s *Store) Rollback(actor string, version int) (Version, error) {
 	}
 	v := s.recordLocked(actor, fmt.Sprintf("rollback to version %d", version), digest, c)
 	v.JournalRestartFailed = s.journalFailed.Load() // commitMu is held: this is the flag of the apply above
+	v.Restart = s.restart.Load()
 	s.st.Intent, s.applying = nil, ""
 	s.trimLocked()
 	if err := s.saveLocked(); err != nil {

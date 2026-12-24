@@ -30,6 +30,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/crl"
 	"github.com/tftsr-llc/tftsr-osbc/internal/hostnet"
+	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
 	"github.com/tftsr-llc/tftsr-osbc/internal/license"
 	"github.com/tftsr-llc/tftsr-osbc/internal/render"
 )
@@ -155,6 +156,16 @@ func (l *limiter) ApplySNMP(c config.Config) error {
 		return a.ApplySNMP(c)
 	}
 	return errors.New("this host cannot set up the SNMPv3 agent alone")
+}
+
+// TakeRestartReport passes on what the applier says of the calls.
+func (l *limiter) TakeRestartReport() *keepcalls.Report {
+	if r, ok := l.inner.(interface {
+		TakeRestartReport() *keepcalls.Report
+	}); ok {
+		return r.TakeRestartReport()
+	}
+	return nil
 }
 
 // TakeJournalRestartFailed passes on what the applier says of journald.

@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
 	"github.com/tftsr-llc/tftsr-osbc/internal/render"
 )
 
@@ -155,7 +156,17 @@ type Result struct {
 	Refused bool `json:"refused,omitempty"`
 	// JournalRestartFailed is set when the configuration is live but journald did not take a new log retention (the audit record of the change says so).
 	JournalRestartFailed bool `json:"journal_restart_failed,omitempty"`
+	// Restart is what the restart of the signalling service did to the calls, when there was one and it is known.
+	Restart *keepcalls.Report `json:"restart,omitempty"`
 }
+
+// restartReporter is what the helper's Applier offers when it knows what its restart did to the calls (cfgstore.SystemApplier).
+type restartReporter interface {
+	TakeRestartReport() *keepcalls.Report
+}
+
+// TakeRestartReport is what the answer to the last apply said of the calls, and forgets it.
+func (c *Client) TakeRestartReport() *keepcalls.Report { return c.restart.Swap(nil) }
 
 // journalReporter is what the helper's Applier offers when it restarts journald for the log retention (cfgstore.SystemApplier).
 type journalReporter interface {
@@ -191,6 +202,7 @@ type Client struct {
 	Poll    time.Duration // 200 ms when zero
 
 	journalFailed atomic.Bool
+	restart       atomic.Pointer[keepcalls.Report]
 }
 
 // Apply writes a request for c and waits for the answer. It returns the helper's error as it was given, or an error that says the helper did not
@@ -292,6 +304,7 @@ func (c *Client) do(req Request, timeout, poll time.Duration) error {
 		if ok {
 			_ = root.Remove(name)
 			c.journalFailed.Store(res.OK && res.JournalRestartFailed)
+			c.restart.Store(res.Restart)
 			if !res.OK {
 				if res.NotLicensed {
 					return &notLicensedError{text: res.Error}
@@ -463,6 +476,9 @@ func Handle(dir string, ap Applier, owner int) (Result, error) {
 			if failed := j.TakeJournalRestartFailed(); aerr == nil {
 				res.JournalRestartFailed = failed
 			}
+		}
+		if r, ok := ap.(restartReporter); ok {
+			res.Restart = r.TakeRestartReport()
 		}
 	} else {
 		aerr = perr

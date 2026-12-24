@@ -40,7 +40,7 @@ func impactCfg() config.Config {
 	return c
 }
 
-// What a change is said to do is what the applier then does: this is the evidence for "this ends calls that are up", for each kind of change.
+// What a change is said to do is what the applier then does: this is the evidence for what a person is told before a commit, for each kind of change.
 func TestTheImpactOfAChange(t *testing.T) {
 	restart := Impact{Signalling: true}
 	for name, tc := range map[string]struct {
@@ -63,6 +63,8 @@ func TestTheImpactOfAChange(t *testing.T) {
 		"a timer":            {func(c *config.Config) { c.Timers.RingSeconds = 90 }, Impact{Signalling: true, Media: true}},
 		"a flood limit":      {func(c *config.Config) { c.Security.Limits.UnknownInvitePerSec = 7 }, restart},
 		"an emergency limit": {func(c *config.Config) { c.Emergency.MaxInvitePerSec = 33 }, restart},
+		"another port":       {func(c *config.Config) { c.Listen.UDPPort = 5070 }, Impact{Signalling: true, Listener: true}},
+		"one more address":   {func(c *config.Config) { c.Listen.Addresses = []string{"192.0.2.11"} }, Impact{Signalling: true, Text: true}},
 		"the media address":  {func(c *config.Config) { c.RTPEngine.MediaAddresses = []string{"192.0.2.77"} }, Impact{Signalling: true, Media: true}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -97,7 +99,7 @@ func TestTheImpactOfTheWayBack(t *testing.T) {
 	from, to := impactCfg(), impactCfg()
 	to.Trunks[0].Host = "203.0.113.77"
 	back, err := ImpactOf(to, from)
-	if err != nil || !back.EndsCalls() {
+	if err != nil || !back.Signalling || back.EndsCalls() {
 		t.Fatalf("%+v %v", back, err)
 	}
 }
@@ -130,7 +132,7 @@ func TestReasonsArePlain(t *testing.T) {
 	if r := (Impact{}).Reasons(); len(r) != 0 {
 		t.Errorf("%v", r)
 	}
-	if r := strings.Join((Impact{Signalling: true, Media: true, Text: true, Recordings: true, Address: true, Role: true}).Reasons(), "; "); strings.Count(r, ";") != 5 {
+	if r := strings.Join((Impact{Signalling: true, Media: true, Text: true, Recordings: true, Listener: true, Address: true, Role: true}).Reasons(), "; "); strings.Count(r, ";") != 6 {
 		t.Errorf("%v", r)
 	}
 	if (Impact{Text: true}).EndsCalls() || !(Impact{Text: true}).Any() || !(Impact{Media: true}).EndsCalls() {

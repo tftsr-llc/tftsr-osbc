@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
 	"github.com/tftsr-llc/tftsr-osbc/internal/render"
 )
 
@@ -569,6 +570,33 @@ func TestAJournalRestartThatFailedComesBackWithTheAnswer(t *testing.T) {
 	}
 	if err := c.Apply(cfg(5061)); err != nil || c.TakeJournalRestartFailed() {
 		t.Errorf("an apply with no failure reports one: %v", err)
+	}
+}
+
+type countingApplier struct {
+	fakeApplier
+	report *keepcalls.Report
+}
+
+func (c *countingApplier) TakeRestartReport() *keepcalls.Report {
+	r := c.report
+	c.report = nil
+	return r
+}
+
+func TestWhatARestartDidToTheCallsComesBackWithTheAnswer(t *testing.T) {
+	dir := newSpool(t)
+	want := keepcalls.Report{Kept: 40, Cut: 2, CutUrgent: 1, WaitedSeconds: 60}
+	runHelper(t.Context(), t, dir, &countingApplier{report: &want})
+	c := &Client{Dir: dir, Timeout: 10 * time.Second, Poll: 5 * time.Millisecond}
+	if err := c.Apply(cfg(5060)); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.TakeRestartReport(); got == nil || *got != want || c.TakeRestartReport() != nil {
+		t.Errorf("%+v", got)
+	}
+	if err := c.Apply(cfg(5061)); err != nil || c.TakeRestartReport() != nil {
+		t.Errorf("an apply without a restart reports one: %v", err)
 	}
 }
 
