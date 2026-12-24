@@ -226,6 +226,62 @@ func TestAChangeOfMediaAddressRestartsTheRelayBeforeKamailio(t *testing.T) {
 	}
 }
 
+// The signalling service waits for the calls that are being set up before it stops, and they need the relay: a change of the relay's file restarts the two as one.
+func TestAChangeOfTheRelayRestartsTheTwoTogether(t *testing.T) {
+	a, st, root := newApplier(t)
+	var order []string
+	var fail []error
+	a.Restart = func(ctx context.Context) error { order = append(order, "kamailio"); return st.restart(ctx) }
+	a.RestartMedia = func(context.Context) error { order = append(order, "rtpengine"); return nil }
+	a.RestartBoth = func(context.Context) error {
+		order = append(order, "both")
+		if len(fail) == 0 {
+			return nil
+		}
+		err := fail[0]
+		fail = fail[1:]
+		return err
+	}
+	apply := func(want string, c config.Config, wantErr string) {
+		t.Helper()
+		order = nil
+		if err := a.Apply(c); (err != nil) != (wantErr != "") || err != nil && !strings.Contains(err.Error(), wantErr) {
+			t.Fatalf("%v", err)
+		}
+		if got := strings.Join(order, ","); got != want {
+			t.Errorf("restarted %s, want %s", got, want)
+		}
+	}
+	apply("both", cfg(5060), "")
+	apply("kamailio", cfg(5099), "")
+	before, _ := os.ReadFile(filepath.Join(root, "etc/rtpengine/rtpengine.conf")) //nolint:gosec // test path
+	c := cfg(5099)
+	c.RTPEngine.MediaAddresses = []string{"127.0.0.1", "192.0.2.77"}
+	fail = []error{errors.New("bad interface")}
+	apply("both,both", c, "bad interface")
+	if after, _ := os.ReadFile(filepath.Join(root, "etc/rtpengine/rtpengine.conf")); string(after) != string(before) { //nolint:gosec // test path
+		t.Error("the relay's file was not put back")
+	}
+	apply("both", c, "")
+	a.MediaDown = func(context.Context) bool { return true } // no call to wait for that has its audio: the relay on its own, as it may well not start
+	c.Trunks[0].Port = 5061
+	apply("rtpengine,kamailio", c, "")
+}
+
+// systemd stops in the reverse of the order in which it starts, and systemctl asks for the units one after the other.
+func TestTheSignallingServiceStopsBeforeTheRelay(t *testing.T) {
+	if got := strings.Join(restartBothCommand, " "); got != "/usr/bin/systemctl restart kamailio rtpengine" {
+		t.Errorf("%s", got)
+	}
+	b, err := os.ReadFile("../../packaging/sbc/osbc-hardening.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unit, _, _ := strings.Cut(string(b), "\n[Service]\n"); !strings.Contains(unit, "\n[Unit]\n") || !strings.Contains(unit, "\nAfter=rtpengine.service\n") {
+		t.Error("kamailio.service is not ordered after the relay's unit")
+	}
+}
+
 func TestARelayThatDoesNotRestartTakesTheNewFilesBackOut(t *testing.T) {
 	a, _, root := newApplier(t)
 	a.RestartMedia = func(context.Context) error { return nil }

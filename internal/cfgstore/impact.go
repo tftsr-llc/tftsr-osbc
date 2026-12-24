@@ -19,7 +19,7 @@ import (
 // Impact is what making a change live does to the calls that are up.
 type Impact struct {
 	// Signalling: Kamailio is restarted, because it reads its script and its tables only when it starts. The calls that are up go on (docs/KEEP-CALLS.md). Those that
-	// are being set up are waited for, a minute at the most, and then cut; and a caller on TCP or TLS that takes no connection is not told when the other side hangs up.
+	// are being set up are waited for (keepcalls.LongestWait) and then cut; and a caller on TCP or TLS that takes no connection is not told when the other side hangs up.
 	Signalling bool
 	// Listener: an address or a port the SBC took signalling on is closed. A side of a call that sends there does not reach the SBC any more.
 	Listener bool
@@ -49,7 +49,7 @@ func (i Impact) Reasons() []string {
 		on   bool
 		text string
 	}{
-		{i.Signalling, "the signalling service restarts: the calls that are up go on, those that are being set up are waited for (at most a minute) and then cut"},
+		{i.Signalling, "the signalling service restarts: the calls that are up go on, those that are being set up are waited for (up to 20 seconds, longer for emergency calls) and then cut"},
 		{i.Listener, "an address or a port that takes signalling is closed: a call whose peer sends there cannot be ended by that peer"},
 		{i.Media, "the media relay restarts: the audio of the calls that are up ends"},
 		{i.Text, "the MSRP relay restarts: the text sessions of the calls that are up end"},

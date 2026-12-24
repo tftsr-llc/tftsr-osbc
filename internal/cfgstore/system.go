@@ -34,10 +34,10 @@ import (
 const (
 	checkTimeout   = 30 * time.Second
 	restartTimeout = 90 * time.Second
-	// signallingRestartTimeout is the limit of a restart of the signalling service. Its unit waits before the stop for calls that are being set up, a minute at the
-	// most (keepcalls.UrgentWait), then writes the calls that are up, and reads them at the start (some seconds with 6000 calls). One forward and one back fit
-	// the 900 s of osbc-apply.service.
-	signallingRestartTimeout = 200 * time.Second
+	// signallingRestartTimeout is the limit of a restart of the signalling service. Its unit waits before the stop for calls that are being set up (at most
+	// keepcalls.LongestWait), then writes the calls that are up, and reads them at the start (some seconds with 6000 calls), for which systemd allows 90 s. One
+	// forward and one back fit the time of osbc-apply.service.
+	signallingRestartTimeout = 260 * time.Second
 	maxOutput                = 2048
 	// mediaProbeTimeout bounds the question whether the relay runs.
 	mediaProbeTimeout = 10 * time.Second
@@ -56,6 +56,11 @@ var reloadCommand = []string{"/usr/bin/systemctl", "reload", "kamailio"}
 // restartMediaCommand makes the media relay read a new configuration (its interfaces are read only when it starts). The sessions it holds
 // are lost: calls in progress lose their audio (a Kamailio restart alone leaves the audio running).
 var restartMediaCommand = []string{"/usr/bin/systemctl", "restart", "rtpengine"}
+
+// restartBothCommand restarts the two together. The unit of the signalling service is ordered after the relay's (osbc-hardening.conf), so systemd stops the signalling
+// service first, which waits for the calls that are being set up while the relay still works, then restarts the relay, and starts the signalling service whatever
+// became of the relay, also when the helper has ended by then. The signalling service must be the first one named: systemctl asks for one after the other.
+var restartBothCommand = []string{"/usr/bin/systemctl", "restart", "kamailio", "rtpengine"}
 
 // enableCommand makes a unit start at boot (the applier does it for the signalling service and, with a local relay, the media relay: the image enables neither,
 // so a node that restarted would have no signalling and no media until some later apply restarted them).
@@ -131,6 +136,9 @@ type SystemApplier struct {
 	// RestartMedia restarts the media relay; it runs, before Restart, when the relay's configuration changed or the relay is not running
 	// (MediaDown). Nil does nothing.
 	RestartMedia func(context.Context) error
+	// RestartBoth restarts the two for a new configuration of the relay: the signalling service waits for the calls that are being set up while the relay still works.
+	// Nil: the relay is restarted first, and then the signalling service.
+	RestartBoth func(context.Context) error
 	// Enable makes a unit start at boot (nil: nothing is enabled). It is called, once a configuration is live, for kamailio and, when the relay is this host's own,
 	// for rtpengine.
 	Enable func(ctx context.Context, unit string) error
@@ -199,6 +207,7 @@ func NewSystemApplier(root string) *SystemApplier {
 		Restart:      func(ctx context.Context) error { return run(ctx, restartCommand) },
 		Reload:       func(ctx context.Context) error { return run(ctx, reloadCommand) },
 		RestartMedia: func(ctx context.Context) error { return run(ctx, restartMediaCommand) },
+		RestartBoth:  func(ctx context.Context) error { return run(ctx, restartBothCommand) },
 		Enable:       func(ctx context.Context, unit string) error { return run(ctx, enableCommand(unit)) },
 		Disable:      func(ctx context.Context, unit string) error { return run(ctx, disableCommand(unit)) },
 		MediaDown:    func(ctx context.Context) bool { return run(ctx, mediaActiveCommand) != nil },
@@ -756,16 +765,31 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, r *applyR
 		a.noteRestart(since)
 		return err
 	}
+	// A new file of the relay restarts both, the signalling service waiting for its calls before the relay goes.
+	both := media && !mediaDownOnly && a.RestartBoth != nil
+	restartBoth := func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), restartTimeout+signallingRestartTimeout)
+		defer cancel()
+		since := time.Now()
+		err := a.RestartBoth(ctx)
+		a.noteRestart(since)
+		if err != nil {
+			return fmt.Errorf("the signalling service and the media relay did not both restart: %w", err)
+		}
+		return nil
+	}
 	// Forward: the relay first, and Kamailio (which probes the relay as it starts) only if the relay came up.
 	var rerr error
 	kamailioTried := false
-	if media {
+	if both {
+		rerr = restartBoth()
+	} else if media {
 		if rerr = restartMedia(); rerr != nil && mediaDownOnly {
 			fmt.Fprintln(os.Stderr, "osbc-apply:", rerr, "(the relay was down before this change; the change goes on)")
 			rerr, media = nil, false
 		}
 	}
-	if rerr == nil {
+	if rerr == nil && !both {
 		kamailioTried = true
 		rerr = restartKamailio()
 	}
@@ -785,7 +809,11 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, r *applyR
 				}
 			}
 		}
-		if media && !mediaDownOnly { // a relay whose file did not change is not restarted again
+		if both {
+			if e := restartBoth(); e != nil {
+				errs = append(errs, e)
+			}
+		} else if media && !mediaDownOnly { // a relay whose file did not change is not restarted again
 			if e := restartMedia(); e != nil {
 				errs = append(errs, e)
 			}

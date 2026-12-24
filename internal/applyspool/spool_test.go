@@ -427,8 +427,8 @@ func TestATimeoutAfterTheHelperTookTheRequestIsUncertainAndOneBeforeIsNot(t *tes
 	if !errors.As(err, &te) || !te.Uncertain() {
 		t.Errorf("the helper took it: the configuration may still go live: %v", err)
 	}
-	if DefaultTimeout < 10*time.Minute+30*time.Second {
-		t.Errorf("the client gives up before the helper's own limit (10 minutes): %s", DefaultTimeout)
+	if DefaultTimeout < 24*time.Minute+30*time.Second {
+		t.Errorf("the client gives up before the helper's own limit (24 minutes): %s", DefaultTimeout)
 	}
 }
 

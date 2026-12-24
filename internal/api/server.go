@@ -73,9 +73,9 @@ const (
 // package's, which are mapped to a status.
 type Handler func(c *Call) (any, error)
 
-// longRunningWrite is the write deadline of a LongRunning route: longer than the whole of an apply (osbc-apply.service allows 900 s: the network, the check,
-// the sidecars and the restarts, and again on the previous files), and so longer than the 16 minutes the spool waits for the answer.
-const longRunningWrite = 17 * time.Minute
+// longRunningWrite is the write deadline of a LongRunning route: longer than the whole of an apply (osbc-apply.service allows 24 minutes: the network, the check,
+// the sidecars and the restarts, and again on the previous files), and so longer than the 25 minutes the spool waits for the answer.
+const longRunningWrite = 26 * time.Minute
 
 // Route is one entry of the route table: the source of the mux's routes, of the permission checks and of the OpenAPI document.
 type Route struct {

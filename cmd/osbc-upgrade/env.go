@@ -211,11 +211,18 @@ func newEnv(o options) upgrade.Env {
 		_, _ = o.Run("systemctl", slices.Concat([]string{"reset-failed"}, restarted, []string{"rtpengine.service", "kamailio.service"})...)
 		// systemd orders the jobs of one command by the units' own dependencies, not by the order of the names: two commands make the signalling service the
 		// last to come up
-		first := append(append([]string{"restart"}, restarted...), "rtpengine.service")
-		if _, err := o.Run("systemctl", first...); err != nil {
-			return fmt.Errorf("the services did not restart: %w", err)
+		first, last := append(append([]string{"restart"}, restarted...), "rtpengine.service"), []string{"restart", "kamailio.service"}
+		// Where the unit of the signalling service is ordered after the relay's, the two go together: it waits for the calls that are being set up while the relay still
+		// works, and starts after the relay (docs/KEEP-CALLS.md).
+		if out, err := o.Run("systemctl", "show", "kamailio.service", "-p", "After"); err == nil && slices.Contains(strings.Fields(strings.TrimPrefix(string(out), "After=")), "rtpengine.service") {
+			first, last = first[:len(first)-1], append(last, "rtpengine.service")
 		}
-		if _, err := o.Run("systemctl", "restart", "kamailio.service"); err != nil {
+		if len(first) > 1 {
+			if _, err := o.Run("systemctl", first...); err != nil {
+				return fmt.Errorf("the services did not restart: %w", err)
+			}
+		}
+		if _, err := o.Run("systemctl", last...); err != nil {
 			return fmt.Errorf("the signalling service did not restart: %w", err)
 		}
 		restarted = append(restarted, "rtpengine.service", "kamailio.service")

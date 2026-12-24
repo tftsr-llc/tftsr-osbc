@@ -236,6 +236,26 @@ func TestOnlyTheServicesOfTheSBCAreRestartedAndKamailioInACommandOfItsOwnLast(t 
 	}
 }
 
+// The signalling service waits for the calls that are being set up, which need the relay.
+func TestTheRelayIsRestartedWithTheSignallingServiceThatIsOrderedAfterIt(t *testing.T) {
+	r := newEnvRig(t)
+	r.outs["systemctl list-units"] = listing
+	r.outs["systemctl show kamailio.service -p After"] = "After=network-online.target rtpengine.service basic.target\n"
+	if err := r.env(false).Restart(upgrade.Services{}); err != nil {
+		t.Fatal(err)
+	}
+	a, b := r.idx("systemctl restart osbc-api.service osbc-ha.service osbc-msrp-setup.service"), r.idx("systemctl restart kamailio.service rtpengine.service")
+	if a < 0 || b < a || strings.Contains(r.log[a], "rtpengine") {
+		t.Errorf("%v", r.log)
+	}
+	r = newEnvRig(t)
+	r.outs["systemctl show kamailio.service -p After"] = "After=rtpengine.service\n"
+	r.errs["systemctl restart kamailio.service rtpengine.service"] = errors.New("failed")
+	if err := r.env(false).Restart(upgrade.Services{}); err == nil {
+		t.Error("a restart that failed was taken")
+	}
+}
+
 func TestHealthIsTheServicesThatWereRestartedUpAndTheControlSocketAnswering(t *testing.T) {
 	r := newEnvRig(t)
 	r.outs["systemctl list-units"] = listing

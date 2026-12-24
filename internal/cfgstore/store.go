@@ -43,9 +43,9 @@ const (
 	// revert that keeps failing (and restarts the service each time, dropping the calls) is given up and the SBC stays on what it runs.
 	RevertRetry    = 30 * time.Second
 	MaxRevertTries = 3
-	// closeWait is how long Close waits for a change that is being applied: longer than the 16 minutes the service waits for the helper
-	// (applyspool.DefaultTimeout), which is longer than the helper's own 900 s.
-	closeWait = 16*time.Minute + 30*time.Second
+	// closeWait is how long Close waits for a change that is being applied: longer than the 25 minutes the service waits for the helper
+	// (applyspool.DefaultTimeout), which is longer than the helper's own 24 minutes.
+	closeWait = 25*time.Minute + 30*time.Second
 
 	maxDoc      = 16 << 20
 	maxState    = 4 << 20

@@ -45,8 +45,8 @@ const (
 	maxResult    = 64 << 10
 	sweepAge     = time.Hour
 	// DefaultTimeout is how long the service waits for the answer. It is longer than the helper's own limit (osbc-apply.service:
-	// TimeoutStartSec=900), so that a helper that is slow answers before the service gives up on it.
-	DefaultTimeout = 16 * time.Minute
+	// TimeoutStartSec=1440), so that a helper that is slow answers before the service gives up on it.
+	DefaultTimeout = 25 * time.Minute
 	// MaintTimeout is how long it waits for a quiesce or a resume: longer than the helper's own limit (osbc-maint.service).
 	MaintTimeout = 6 * time.Minute
 	// SNMPTimeout is how long it waits for the SNMPv3 agent to be set up (the set-up itself has 35 s).
