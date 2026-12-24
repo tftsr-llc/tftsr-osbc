@@ -152,6 +152,11 @@ func TestUsage(t *testing.T) {
 	if code, out, _ := e.run("", "version"); code != 0 || !strings.Contains(out, "released: 2026-12-01\n") {
 		t.Errorf("version of a release build: %d %q", code, out)
 	}
+	buildinfo.TestRelease = "1"
+	if code, out, _ := e.run("", "version"); code != 0 || !strings.Contains(out, "\ntest release: ") {
+		t.Errorf("version of a test release: %d %q", code, out)
+	}
+	buildinfo.TestRelease = ""
 	buildinfo.Version, buildinfo.ReleaseDate = "1.2.3-rc1", "2026-12-01"
 	if code, out, errs := e.run("", "version"); code == 0 || strings.Contains(out, "1.2.3-rc1") || !strings.Contains(errs, "version") {
 		t.Errorf("version of a malformed build: %d %q %q", code, out, errs)

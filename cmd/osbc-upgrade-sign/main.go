@@ -26,7 +26,7 @@ func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 func run(args []string, stdout, stderr io.Writer) int {
 	usage := func() int {
-		_, _ = fmt.Fprintln(stderr, "usage: osbc-upgrade-sign genkey -key FILE -pub FILE | manifest -iso DIR -version V -min-from V -arch A -released DATE | sign -iso DIR (-key FILE | -vault-key MOUNT/KEY [-key-version N] -pub FILE) | pubkey -vault-key MOUNT/KEY [-key-version N] -pub FILE")
+		_, _ = fmt.Fprintln(stderr, "usage: osbc-upgrade-sign genkey -key FILE -pub FILE | manifest -iso DIR -version V -min-from V -arch A -released DATE [-test] | sign -iso DIR (-key FILE | -vault-key MOUNT/KEY [-key-version N] -pub FILE) | pubkey -vault-key MOUNT/KEY [-key-version N] -pub FILE")
 		_, _ = fmt.Fprintln(stderr, "       -vault-key: the key stays in Vault; VAULT_ADDR (https) and VAULT_TOKEN are read from the environment")
 		return 2
 	}
@@ -107,16 +107,18 @@ func writeNew(path string, b []byte, mode os.FileMode) error {
 // manifest lists the repository folder of an unpacked medium with sizes and hashes and writes manifest.json (unsigned).
 func manifest(args []string, stdout io.Writer) error {
 	var iso, ver, min, arch, rel string
+	var test bool
 	if err := flags("manifest", args, func(f *flag.FlagSet) {
 		f.StringVar(&iso, "iso", "", "the unpacked medium")
 		f.StringVar(&ver, "version", "", "the version of the release")
 		f.StringVar(&min, "min-from", "", "the oldest version it upgrades from")
 		f.StringVar(&arch, "arch", "", "x86_64 or aarch64")
 		f.StringVar(&rel, "released", "", "the release date")
+		f.BoolVar(&test, "test", false, "a test medium: the release key does not sign it, and a host that runs a release does not take it")
 	}); err != nil || iso == "" {
 		return errors.New("manifest needs -iso, -version, -min-from, -arch and -released")
 	}
-	m := upgrade.Manifest{Format: 1, Product: "osbc", Version: ver, MinFrom: min, Arch: arch, Released: rel}
+	m := upgrade.Manifest{Format: 1, Product: "osbc", Version: ver, MinFrom: min, Arch: arch, Released: rel, Test: test}
 	root := filepath.Join(iso, upgrade.RepoDir)
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -189,6 +191,9 @@ func sign(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if m.Test && vkey != "" {
+		return errors.New("this is a test medium: the release key does not sign it (it can carry the keys of development)")
+	}
 	// a tree that is not the manifest's is never signed: a signature that was made exists, kept or not
 	if err := upgrade.CheckTree(iso, m); err != nil {
 		return err
@@ -226,6 +231,9 @@ func sign(args []string, stdout io.Writer) error {
 	if _, err := upgrade.Open(iso, []ed25519.PublicKey{pk}); err != nil {
 		_ = os.Remove(sigPath)
 		return err
+	}
+	if m.Test {
+		_, _ = fmt.Fprintln(stdout, "this is a test medium: a host that runs a release does not take it")
 	}
 	h := sha256.Sum256(mb)
 	_, _ = fmt.Fprintf(stdout, "signed: version %s, %s, %d packages, manifest sha256 %s, key %s\n", m.Version, m.Arch, len(m.Files), hex.EncodeToString(h[:]), upgrade.KeyID(pk))
