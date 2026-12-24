@@ -15,7 +15,7 @@ Check the ISO against its published SHA-256 **from a source you trust** before y
 
 1. Write the ISO to a DVD or a USB stick (`dd if=osbc-X.Y.Z.iso of=/dev/sdX bs=4M`), or attach it to the VM or the machine's remote console, and start from it.
 2. The installer is offered on the screen and on the first serial line (115200 baud). Press Enter on the one you want to use; the other one is then locked out.
-3. Answer the questions. Disks are listed with their serial number and what they hold; one that is in use, or that is a path to a multipath disk, cannot be chosen, and a member of a RAID array is marked. The medium itself is not in the list. Network ports are listed with their address and whether they have a link.
+3. Answer the questions. Disks are listed with their serial number and what they hold; one that is in use, or that is a path to a multipath disk, cannot be chosen, and a member of a RAID array is marked. The medium itself is not in the list. An answer counts once its question is there: what was typed or pasted before does not count, and an Enter alone in the first second behind a question asks it again: press Enter once more to leave it empty. Network ports are listed with their address and whether they have a link.
 4. Read the summary. `change` starts the questions again and `cancel` changes nothing. To go on, type `install` and then the name of the disk. **Everything on that disk is erased.**
 5. The installer checks the medium first, and that the disk is still the one you chose, before it touches the disk. When it says that the system is installed, remove the medium and press Enter.
 
@@ -24,9 +24,11 @@ If a step fails, the installer says which one and removes the partition table, s
 ## After the restart
 
 - The web interface is at `https://ADDRESS:8443`, for the administrator you named. Its certificate is signed by itself: replace it ([OPERATIONS.md](OPERATIONS.md)).
-- The console user is `osbcadmin`, with the same password as the first administrator and full `sudo`. SSH is for the same user, with the key you gave. The two passwords are separate from then on: changing one does not change the other.
+- The console user is `osbcadmin`, with the same password as the first administrator. The login gives the commands of the SBC and nothing else: there is no shell, no `sudo` and no root ([CONSOLE.md](CONSOLE.md); type `help`). SSH is for the same user, with the key you gave. The two passwords are separate from then on: changing one does not change the other.
+- Give every person their own SSH key, on the page Users and tokens: with it they open the console under their own name and role.
+- A system that is damaged beyond what the console can repair is installed again from the ISO, and its configuration comes back with `backup restore`: make a backup (`backup create`, on a USB medium) after each larger change, and keep its passphrase elsewhere.
 - The firewall rules of the configuration are in force from the first start, and a port that you did not configure stays unused.
-- The first configuration (the links, no trunks and no routes) is applied by `osbc-firstboot.service`, before the web interface starts. When it could not be applied, `journalctl -u osbc-firstboot` says why, and the next start tries again.
+- The first configuration (the links, no trunks and no routes) is applied by `osbc-firstboot.service`, before the web interface starts. When it could not be applied, `show logs first-boot` in the console says why, and the next start tries again.
 - Install the license, then the trunks and routes. A pair is formed in the web interface once both nodes are installed and licensed.
 - The signed packages of the release are kept in `/var/lib/osbc-upgrade/previous`: they are the way back of the first upgrade. The public key of the releases is in `/etc/osbc/upgrade-keys`. The ISO of a later release is also its upgrade medium ([UPGRADE.md](UPGRADE.md)).
 
@@ -43,6 +45,6 @@ If a step fails, the installer says which one and removes the partition table, s
 | `mibs/` | the SNMP MIB modules, for your monitoring system ([ALARMS.md](ALARMS.md)) |
 | `boot/` | GRUB for BIOS and UEFI, the kernel, and an initramfs with our module (`packaging/iso/dracut`) that finds the medium the machine was started from, by its label `OSBC_INSTALL` and the sum of its images |
 
-The live system lays `installer.sqfs` over `root.sqfs` and keeps every change in memory. It starts the installer and no service of the SBC, and it has no login. The build fails when a package in `repo/` is not the very one installed in the image.
+The live system lays `installer.sqfs` over `root.sqfs` and keeps every change in memory. It starts the installer and no service of the SBC, and it has no login and no shell on any terminal, also when it cannot start; its boot menu cannot be edited. The build fails when a package in `repo/` is not the very one installed in the image.
 
 The installed disk is GPT with a BIOS boot partition, an EFI partition and an xfs root. It starts on either firmware, and it finds its root file system by its UUID, so an older OSBC disk in the same machine is not started by mistake.

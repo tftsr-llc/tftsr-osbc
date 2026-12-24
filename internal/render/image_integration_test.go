@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/testimage"
 )
 
 // The configuration the relay is installed with, in the image, is the one in the repository: the RPM is built from it, and an RPM built before a change of that file
@@ -18,7 +20,7 @@ func TestTheImagesRelayConfigurationIsThePackagedOne(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := run(60*time.Second, "", nil, "docker", "run", "--rm", "--platform", "linux/amd64", image, "cat", "/etc/rtpengine/rtpengine.conf")
+	got, err := run(60*time.Second, "", nil, "docker", "run", "--rm", "--platform", "linux/amd64", testimage.SBC(), "cat", "/etc/rtpengine/rtpengine.conf")
 	if err != nil {
 		t.Fatalf("%v\n%s", err, got)
 	}
@@ -29,7 +31,7 @@ func TestTheImagesRelayConfigurationIsThePackagedOne(t *testing.T) {
 
 // The kernel does not hand the relay's ports out as ephemeral ports, on a host tuned to a wider range too.
 func TestTheImageReservesTheRelaysPortsFromTheKernel(t *testing.T) {
-	got, err := run(60*time.Second, "", nil, "docker", "run", "--rm", "--platform", "linux/amd64", image, "cat", "/usr/lib/sysctl.d/50-osbc.conf")
+	got, err := run(60*time.Second, "", nil, "docker", "run", "--rm", "--platform", "linux/amd64", testimage.SBC(), "cat", "/usr/lib/sysctl.d/50-osbc.conf")
 	if err != nil {
 		t.Fatalf("%v\n%s", err, got)
 	}

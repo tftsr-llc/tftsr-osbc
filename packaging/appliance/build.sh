@@ -18,9 +18,10 @@
 # image (run `make sbc-image` first). Environment:
 #   PRODUCT_IMAGE     the product image (default osbc-sbc:dev)
 #   CONTAINER_ENGINE  docker or podman (default docker)
-#   DISK_SIZE         the virtual size of the disk (default 8G; cloud-init grows the root file system to it at first boot)
+#   DISK_SIZE         the virtual size of the disk (default 8G; the root file system grows to it at first boot)
 #   OUT_DIR           where the outputs go (default packaging/appliance/out); a symbolic link in its path is refused
 #   IMAGE_NAME        the base name of the outputs (default osbc-appliance); one that is not made of a release ends in -test
+#   OSBC_TEST_ACCESS   1 makes a TEST IMAGE, in which root can log in over SSH: for tests alone, never for calls. The names of its outputs end in -test
 unset CDPATH
 set -eu
 
@@ -46,6 +47,16 @@ engine=${CONTAINER_ENGINE:-docker}
 size=${DISK_SIZE:-8G}
 out=${OUT_DIR:-$here/out}
 name=${IMAGE_NAME:-osbc-appliance}
+test_image=${OSBC_TEST_ACCESS:-0}
+case "$test_image" in
+    0) ;;
+    1)
+        name=$name-test
+        echo "*** TEST IMAGE: root can log in to it. It must never be released and never carry real calls. ***" >&2
+        ;;
+    *) die "OSBC_TEST_ACCESS is 0 or 1, not $test_image" ;;
+esac
+export OSBC_TEST_ACCESS="$test_image" # check-appliance.sh reads it
 
 [ "$(uname -m)" = x86_64 ] || die "the appliance is x86_64, and this host is $(uname -m)"
 for tool in "$engine" unshare losetup sfdisk mkfs.xfs mount umount chroot qemu-img setfiles blkid tar truncate udevadm rpm sha256sum \
@@ -155,7 +166,7 @@ product_tag="osbc-product-build:${image_id#sha256:}"
 # the tag must name the image that was inspected, not one another process put under the same name in the meantime
 [ "$("$engine" image inspect --format '{{.Id}}' "$product_tag")" = "$image_id" ] || die "the tag $product_tag does not name the product image $image_id"
 iidfile=$work/image.iid
-"$engine" build -q --iidfile "$iidfile" --build-arg "PRODUCT_IMAGE=$product_tag" -t "$name:dev" -f "$here/Containerfile" "$here/.." >/dev/null
+"$engine" build -q --iidfile "$iidfile" --build-arg "PRODUCT_IMAGE=$product_tag" --build-arg "OSBC_TEST_ACCESS=$test_image" -t "$name:dev" -f "$here/Containerfile" "$here/.." >/dev/null
 appliance_id=$(cat "$iidfile")
 [ -n "$appliance_id" ] || die "the build did not write an image ID"
 cid=$("$engine" create "$appliance_id")

@@ -114,6 +114,9 @@ func TestABundleIsMadeFromTheConsole(t *testing.T) {
 	if r.run("copy", "-to", dir) != 0 {
 		t.Fatal(r.errw.String())
 	}
+	if out := r.out.String(); !strings.HasPrefix(out, "osbc-support-x.osbcsup: SHA-256 ") { // no folder of the system is shown
+		t.Error(out)
+	}
 	if b, err := os.ReadFile(filepath.Join(dir, "osbc-support-x.osbcsup")); err != nil || string(b) != "sealed" { //nolint:gosec // in a folder of the test
 		t.Errorf("%q %v", b, err)
 	}

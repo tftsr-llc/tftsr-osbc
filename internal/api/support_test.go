@@ -20,6 +20,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
 	"github.com/tftsr-llc/tftsr-osbc/internal/support"
 )
 
@@ -382,9 +383,46 @@ func TestASlowDownloadEndsSomeTime(t *testing.T) {
 	}{"a line that is quick enough": {100 * time.Millisecond, true}, "each piece is in time, and all of them are not": {5 * time.Second, false}, "one that stands still": {time.Hour, false}} {
 		synctest.Test(t, func(t *testing.T) {
 			start, w := time.Now(), httptest.NewRecorder()
-			Stream{Size: size, Body: io.NopCloser(strings.NewReader(strings.Repeat("x", size)))}.send(&slowLine{ResponseWriter: w, took: c.took})
+			Stream{Size: size, Body: io.NopCloser(strings.NewReader(strings.Repeat("x", size)))}.send(&slowLine{ResponseWriter: w, took: c.took}, nil)
 			if d := time.Since(start); d > want || (w.Body.Len() == size) != c.all {
 				t.Errorf("%s: %d bytes after %v, at most %v", name, w.Body.Len(), d, want)
+			}
+		})
+	}
+}
+
+// A bundle goes out for minutes: it ends when the session does, or when the user is no administrator any more, and the next download can begin.
+func TestTheDownloadOfABundleEndsWithTheRightToIt(t *testing.T) {
+	old := streamCheck
+	streamCheck = 100 * time.Millisecond
+	t.Cleanup(func() { streamCheck = old })
+	const size = 30 << 20
+	for what, end := range map[string]func(h *harness, tok string) int{
+		"logout": func(h *harness, tok string) int { return h.do("POST", "/v1/logout", tok, nil).status },
+		"a lower role": func(h *harness, _ string) int {
+			return h.do("PATCH", "/v1/users/bob", h.login("alice"), UserPatchRequest{Role: "operator"}).status
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			r := newSupportRig(t)
+			h := r.harness
+			if got := h.do("POST", "/v1/support/bundle", h.login("alice"), SupportRequest{}); got.status != 200 {
+				t.Fatal(got.status)
+			}
+			r.finish(support.StateDone, strings.Repeat("x", size))
+			h.user("bob", auth.RoleAdmin)
+			tok := h.login("bob")
+			got := make(chan int, 1)
+			go func() { got <- len(h.do("GET", "/v1/support/bundle/download", tok, nil).body) }()
+			time.Sleep(500 * time.Millisecond)
+			if st := end(h, tok); st/100 != 2 {
+				t.Fatal(st)
+			}
+			if n := <-got; n == 0 || n >= size/2 {
+				t.Errorf("%d of %d bytes", n, size)
+			}
+			if r := h.do("GET", "/v1/support/bundle/download", h.login("alice"), nil); r.status != 200 || len(r.body) != size {
+				t.Errorf("the next one: %d, %d bytes", r.status, len(r.body))
 			}
 		})
 	}

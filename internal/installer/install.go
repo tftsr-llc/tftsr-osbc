@@ -226,10 +226,10 @@ func Install(ctx context.Context, e Env, a Answers, say func(string)) (err error
 			if err := inside("", "systemd-tmpfiles", "--create", "--prefix=/etc", "--prefix=/var"); err != nil {
 				return err
 			}
-			if err := inside("", "useradd", "--create-home", "--groups", "wheel", "--comment", "OSBC administrator", adminUser); err != nil {
+			if err := e.files(a, conf); err != nil {
 				return err
 			}
-			if err := e.files(a, conf); err != nil {
+			if err := inside("", "/usr/libexec/osbc-console-helper", "sync-keys"); err != nil {
 				return err
 			}
 			if e.KeepRelease == nil {
@@ -316,7 +316,7 @@ func (e Env) ownDisk(id string) error {
 // bootUEFI makes the EFI partition start the new system.
 func (e Env) bootUEFI(ctx context.Context, id string) error {
 	// the loader of the image looks for its settings in EFI/rocky, and a machine without a boot entry starts EFI/BOOT/BOOTX64.EFI
-	if err := write(filepath.Join(e.ESP, "EFI/rocky/grub.cfg"), "search --no-floppy --fs-uuid "+id+" --set=root\nconfigfile /boot/grub2/grub.cfg\n", 0o644); err != nil {
+	if err := write(filepath.Join(e.ESP, "EFI/rocky/grub.cfg"), "set superusers=\"nobody\"\nsearch --no-floppy --fs-uuid "+id+" --set=root\nconfigfile /boot/grub2/grub.cfg\n", 0o644); err != nil {
 		return err
 	}
 	src := filepath.Join(e.Target, "boot/efi/EFI/rocky/grubx64.efi")
@@ -369,9 +369,6 @@ func (e Env) files(a Answers, conf config.Config) error {
 	fs := []file{
 		{"/etc/hostname", a.Hostname + "\n", 0o644, ""},
 		{"/etc/NetworkManager/conf.d/90-osbc-dns.conf", "# written by the installer: the links of the SBC take no name server from the network\n[global-dns-domain-*]\nservers=" + strings.Join(a.DNS, ",") + "\n", 0o644, ""},
-		{"/etc/sudoers.d/90-" + adminUser, adminUser + " ALL=(ALL) NOPASSWD:ALL\n", 0o440, ""},
-		// cloud-init is for the virtual machine image: here it would look for a drive and set the name and the network again
-		{"/etc/cloud/cloud-init.disabled", "", 0o644, ""},
 		{"/etc/osbc-api/api.crt", crt, 0o644, "osbc:osbc"},
 		{"/etc/osbc-api/api.key", key, 0o600, "osbc:osbc"},
 		{"/etc/osbc-api/osbc-api.conf", "OSBC_API_ARGS=-listen " + listen + " -cert /etc/osbc-api/api.crt -key /etc/osbc-api/api.key -allow " + strings.Join(m.AllowedSources, ",") + "\n", 0o640, "root:osbc"},
@@ -382,7 +379,8 @@ func (e Env) files(a Answers, conf config.Config) error {
 		return err
 	}
 	if a.SSHKey != "" {
-		fs = append(fs, file{"/home/" + adminUser + "/.ssh/authorized_keys", a.SSHKey + "\n", 0o600, adminUser + ":" + adminUser})
+		// the keys of the account of the console: sshd reads the file that is made of them, in which each opens the console and nothing else (docs/CONSOLE.md)
+		fs = append(fs, file{"/etc/osbc-console/osbcadmin.keys", a.SSHKey + "\n", 0o600, ""})
 	}
 	for _, f := range fs {
 		t := filepath.Join(e.Target, f.path)
@@ -393,15 +391,6 @@ func (e Env) files(a Answers, conf config.Config) error {
 			if err := e.Chown(t, f.owner); err != nil {
 				return err
 			}
-		}
-	}
-	if a.SSHKey != "" {
-		d := filepath.Join(e.Target, "home", adminUser, ".ssh")
-		if err := os.Chmod(d, 0o700); err != nil { //nolint:gosec // a folder
-			return err
-		}
-		if err := e.Chown(d, adminUser+":"+adminUser); err != nil {
-			return err
 		}
 	}
 	// the service user takes the first configuration away when it is live

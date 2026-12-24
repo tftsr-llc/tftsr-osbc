@@ -17,9 +17,8 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/testimage"
 )
-
-const image = "osbc-sbc:dev"
 
 // netLab is a privileged container with a real NetworkManager and four NICs (veth pairs: NetworkManager treats them as ethernet).
 type netLab struct {
@@ -55,13 +54,16 @@ func newNetLab(t *testing.T) *netLab {
 		t.Fatalf("building hostnetlab: %v\n%s", err, out)
 	}
 	// the image has dbus-broker, which needs systemd; the classic daemon runs without it
-	b := exec.CommandContext(context.Background(), "docker", "build", "-q", "-t", "osbc-hostnet-lab:test", "-") //nolint:gosec // a test
-	b.Stdin = strings.NewReader("FROM " + image + "\nRUN dnf -y install dbus-daemon && dnf clean all\n")
-	if out, err := b.CombinedOutput(); err != nil {
-		t.Skipf("no lab image: %v %s", err, out)
+	b := exec.CommandContext(context.Background(), "docker", "build", "-q", "--platform", "linux/amd64", "-") //nolint:gosec // a test
+	b.Stdin = strings.NewReader("FROM " + testimage.Need(t) + "\nRUN dnf -y install dbus-daemon && dnf clean all\n")
+	var why strings.Builder
+	b.Stderr = &why
+	id, err := b.Output() // by its id: another run may give a name to an image of its own at any time
+	if err != nil {
+		testimage.Missing(t, "no lab image: %v %s", err, why.String())
 	}
 	l := &netLab{t: t, name: fmt.Sprintf("osbc-hostnet-%d", time.Now().UnixNano()%1e9), dir: dir}
-	if out, err := dockerRun(120*time.Second, "run", "-d", "--rm", "--privileged", "--name", l.name, "-v", dir+":/work", "osbc-hostnet-lab:test", "sleep", "1200"); err != nil {
+	if out, err := dockerRun(120*time.Second, "run", "-d", "--rm", "--privileged", "--name", l.name, "-v", dir+":/work", "--platform", "linux/amd64", strings.TrimSpace(string(id)), "sleep", "1200"); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	t.Cleanup(func() {

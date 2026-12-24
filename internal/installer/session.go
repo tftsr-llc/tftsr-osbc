@@ -81,7 +81,10 @@ func (s Session) once(ctx context.Context) (Answers, error) {
 		return Answers{}, err
 	}
 	s.Console.Say("")
-	return a, Install(ctx, s.Env, a, func(step string) { s.Console.Say("%s ...", step) })
+	return a, Install(ctx, s.Env, a, func(step string) {
+		s.Console.begun = true
+		s.Console.Say("%s ...", step)
+	})
 }
 
 func (s Session) done(a Answers) {
@@ -96,5 +99,5 @@ func (s Session) done(a Answers) {
 				net.JoinHostPort(p.Addr().String(), strconv.Itoa(m.HTTPSPortOrDefault())), a.Admin)
 		}
 	}
-	s.Console.Say("The user osbcadmin has the same password on this console.")
+	s.Console.Say("The user osbcadmin has the same password on this console, which takes the commands of the SBC only: type help.")
 }

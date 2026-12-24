@@ -235,21 +235,23 @@ Collector as OTLP logs (OTLP/HTTP, JSON encoding, HTTPS only, the server's certi
 The collector exports them to Elasticsearch (Kibana), Loki or anything else it has an exporter for. The service is in the image and enabled, and does nothing until
 `/etc/osbc-logfwd/logship.json` exists (the unit has `ConditionPathExists`).
 
-**Privacy.** The journal holds whatever the programs write: SIP addresses and numbers (callers and callees), usernames, IP addresses, command lines in `sudo` lines,
-and, when a program has a bug or a debug level is on, secrets. Everything at or above `min_priority` leaves the machine. Point it only at a collector you control, over
+**Privacy.** The journal holds whatever the programs write: SIP addresses and numbers (callers and callees), usernames, IP addresses, and, when a program has a bug or a debug level is on, secrets. Everything at or above `min_priority` leaves the machine. Point it only at a collector you control, over
 TLS (there is no plain HTTP option), keep the token and the collector's storage as protected as the journal itself, and lower the amount with `min_priority` and `units`.
 It is not a replacement for the audit log forwarding (OPERATIONS.md): the journal can be changed by root on this machine, a copy elsewhere is what makes it evidence.
 
 ### Setting it up
 
-```sh
-install -d -m 0750 -o root -g osbc-logfwd /etc/osbc-logfwd          # the image makes it already
-install -m 0644 collector-ca.pem /etc/osbc-logfwd/ca.pem            # only if the collector's certificate is not from a public CA
-(umask 077; printf "%s\n" "$TOKEN" > /etc/osbc-logfwd/token); chown osbc-logfwd:osbc-logfwd /etc/osbc-logfwd/token   # letters, digits and - . _ ~ + / = only
-install -m 0640 -o root -g osbc-logfwd logship.json /etc/osbc-logfwd/logship.json
-runuser -u osbc-logfwd -- osbc-logfwd check                         # reads the file and every file it names; no network
-systemctl restart osbc-logfwd
+Put `logship.json` and the files it names (the authority of the collector, the token, a client certificate) in the top folder of a USB medium (FAT), and in the
+[console](CONSOLE.md) of the SBC:
+
 ```
+logship install usb
+logship show
+show logs logfwd
+```
+
+The files are put into `/etc/osbc-logfwd` with the right owner and mode, whatever folder the document names; the settings are checked, and refused ones leave the earlier ones in
+place. The token has letters, digits and `- . _ ~ + / =` only. `logship off` ends the sending and deletes the settings and the token. Erase the medium afterwards.
 
 `/etc/osbc-logfwd/logship.json`, read with the rules of the other configuration files (a plain file, not a link, not writable by group or others, at most 64 KiB, one
 JSON document, a key it does not know is an error). The files it names follow the rules of the alarm channels ([ALARMS.md](ALARMS.md)): plain files, no links, not writable
@@ -326,7 +328,7 @@ service:
 
 The matching `logship.json`: `{"url": "https://otel.example.org:4318", "ca_file": "/etc/osbc-logfwd/ca.pem", "bearer_file": "/etc/osbc-logfwd/token", "min_priority": 5}`.
 In Loki the resource attributes `service.name` and `host.name` become labels; `systemd.unit` is promoted with Loki's `otlp_config` if you want it as a label. In Kibana, `service.name: osbc` and
-`systemd.unit` find a service. Follow-up (not in this release): the management API does not show the shipper's status yet; look at `status.json` or `journalctl -u osbc-logfwd`.
+`systemd.unit` find a service. Follow-up (not in this release): the management API does not show the shipper's status yet; look at `show logs logfwd` in the console.
 
 ## Alert rules (examples)
 

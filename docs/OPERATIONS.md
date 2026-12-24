@@ -14,7 +14,7 @@ again with the strict reader, renders and installs the Kamailio files, runs `kam
 A service that is taken over can at most ask for a valid configuration, which an administrator can do anyway; the helper applies at most one
 request every 10 s (`-min-interval`, the time of the last is in `/var/lib/osbc-apply`), so it cannot be used to keep Kamailio restarting
 in a loop, and every request is a line in the journal with the digest of its configuration and the outcome, written by a process the
-service cannot influence: compare it with the audit log (`journalctl -u osbc-apply`). Setting it up, as root:
+service cannot influence: compare it with the audit log (`show logs apply` in the [console](CONSOLE.md)). On an SBC the installer or the command `setup` does the following; it is written here for a development host, where you are root:
 
 1. `systemd-tmpfiles --create` (the directories).
 2. Put the server certificate and key where you like, **owned by osbc**, the key mode 0600 (`install -m 0600 -o osbc -g osbc`; not in
@@ -46,30 +46,15 @@ The service reads the files of `-cert` and `-key` once, when it starts. Browsers
 hold every name and address the node is reached on: the node's own, and in a pair with `ha.management_vip` that address too. Each node of a pair has its own key and its own certificate, and
 **both** certificates name the management address, because either node can answer on it. The key and the certificate are not part of the configuration and are not copied to the other node.
 
-`osbc-api cert` (as root on the node, beside the running service) fills the names in: the addresses of the management link and the management address of the running configuration, the name of the
-host, and what `-name` adds (a DNS name for the node or for the management address, say). It uses the key in `/etc/osbc-api/api.key` (`-key`), or makes one there when there is none, mode 0600 and owned by
-`osbc`. The key is never printed. The names are printed on standard error; read them before you use the result.
+The [console](CONSOLE.md) of the SBC fills the names in: the addresses of the management link and the management address of the running configuration, the name of the
+host, and what `names` adds (a DNS name for the node or for the management address, say). It uses the key that the node has. The key is never shown.
 
-1. Make a signing request, and have your authority sign it. The authority has to keep the alternative names of the request.
-   `osbc-api cert request -name sbc.example.com > /root/api.csr`
-2. Put the signed certificate (the node's first, then the intermediates) in `/root/api.crt` on the node, and check it. The check fails when the service would not start with the
-   files, a certificate of the chain is damaged, a management address is missing, the certificate is not for a server, or its date is wrong; add `-name` for the DNS names you need. A date of the chain that is
-   wrong is a warning. The check also fails when the running configuration cannot be read, because it could not look for the management address. On a new node, where nothing was committed yet, there is none to
-   compare with: give the names with `-name` (`request` and `self-signed` need it too), and the check says that only those were checked.
-   `osbc-api cert check -cert /root/api.crt`
-3. Install it and restart the service. Do not do this while a configuration is being applied or waits to be confirmed: the stop waits for a change that is being applied, and a confirmation whose time runs out while
-   the service is away is reverted when it starts. On a pair do the standby first, and the active node when the standby is right. Calls are not affected; the web interface is away for some seconds.
-   `cp -p /etc/osbc-api/api.crt /root/api.crt.old`
-   `cp -p /etc/osbc-api/api.key /root/api.key.old`
-   `install -m 0644 -o osbc -g osbc /root/api.crt /etc/osbc-api/api.crt`
-   `osbc-api cert check`
-   `systemctl restart osbc-api`
-   `systemctl status osbc-api`
-   Repeat the `-name` of step 2 in this check when the node has no configuration yet. The check now looks at the installed files, and also that the service can read them: restart only when it passes. If the service is not running after the restart, put the two old files back with `cp -p` and restart it.
-   Remove `/root/api.key.old` when all is well: it is a private key.
+1. `certificate request names sbc.example.com` shows a signing request; have your authority sign it. From your own computer, `ssh osbcadmin@SBC certificate request names sbc.example.com > api.csr` saves it. The authority has to keep the alternative names of the request.
+2. `certificate install paste` takes the signed certificate (the node's first, then the intermediates), or `certificate install usb FILE` from a USB medium; `certificate install usb FILE key FILE` takes a key too. The certificate is checked before it replaces anything: it is refused when the service would not start with it, a certificate of the chain is damaged, a management address is missing, it is not for a server, or its date is wrong. The web interface then restarts; if it does not start, the earlier certificate is put back.
+   Do not do this while a configuration is being applied or waits to be confirmed: a confirmation whose time runs out while the service is away is reverted when it starts. On a pair do the standby first, and the active node when the standby is right. Calls are not affected.
+3. `certificate check` looks at what is installed, at any time.
 
-Without an authority, `osbc-api cert self-signed > /root/api.crt` in the place of step 1 makes a certificate for the same names that lasts two years; the clients have to be told to trust it, for each node. For a new
-key, give `-key /etc/osbc-api/new.key` in steps 1 and 2; in step 3, after the two copies and together with the `install`, `mv /etc/osbc-api/new.key /etc/osbc-api/api.key`, and then the check and the restart. Before `ha.management_vip` is committed the running configuration does not have it: name it with `-name`.
+Without an authority, `certificate self-signed` makes a certificate for the same names that lasts two years, and uses it; the clients have to be told to trust it, for each node (`certificate show`). Before `ha.management_vip` is committed the running configuration does not have it: name it with `names`.
 
 When the certificate in use does not name the management address, the alarm `tls.cert.name` is raised on that node ([ALARMS.md](ALARMS.md)). The alarms
 `tls.cert.web.expiring` (30 days before) and `tls.cert.web.expired` watch the end date of the certificate the service serves: get a new one in the same steps. They end with the restart of step 3, not when the file is replaced.
@@ -85,46 +70,43 @@ What starts when a node boots, and who decides it:
 
 ## The audit log: segments, retention, pruning
 
-The active file `/var/lib/osbc/audit/audit.log` becomes a segment (`audit-<first record number>.log`) at 32 MiB; `osbc-audit verify` checks
-all of them and the chain between them. `osbc-audit segments` lists them. The service never deletes records. To free space, copy the
-oldest segments away (they stay verifiable together with the log: keep the key), stop the service, and run
-`osbc-audit prune -keep N -yes`, which keeps the N newest segments and the active file. If `GET /v1/status` shows
+The active file `/var/lib/osbc/audit/audit.log` becomes a segment (`audit-<first record number>.log`) at 32 MiB. In the [console](CONSOLE.md), `audit verify` checks
+all of them and the chain between them, and `audit segments` lists them. The service never deletes records. To free space, make sure that a
+collector has them (below), and use `audit prune N`, which keeps the N newest segments and the active file. If `GET /v1/status` shows
 `audit_rotation_failing`, free disk space or remove the file that is in the way of the next segment; nothing is lost meanwhile.
 
-An anchor (`osbc-audit head`) kept elsewhere finds a pruned log only while the record it names is still in the log or is the newest record
+An anchor (`audit anchor`) kept elsewhere finds a pruned log only while the record it names is still in the log or is the newest record
 the prune removed (the base). Take a new anchor after each prune.
 
 ## Forwarding the system logs (the journal)
 
 The audit log above is forwarded as syslog; the system logs (the systemd journal) are shipped by the optional `osbc-logfwd.service` as OTLP logs over HTTPS to an OpenTelemetry
-collector, which can export to Elasticsearch (Kibana) or Loki. It is enabled in the image and starts only when `/etc/osbc-logfwd/logship.json` exists. Setting it up, the keys, what the
-logs may contain and what happens when the collector is away: [MONITORING.md](MONITORING.md#shipping-the-journal-opentelemetry-elasticsearchkibana-loki). `systemctl status osbc-logfwd`,
-`journalctl -u osbc-logfwd` and `/var/lib/osbc-logfwd/status.json` say how it is doing; `runuser -u osbc-logfwd -- osbc-logfwd check` checks the configuration.
+collector, which can export to Elasticsearch (Kibana) or Loki. It is enabled in the image and starts only when it has settings (`logship install usb` in the [console](CONSOLE.md)). Setting it up, the keys, what the
+logs may contain and what happens when the collector is away: [MONITORING.md](MONITORING.md#shipping-the-journal-opentelemetry-elasticsearchkibana-loki). `show services`
+and `show logs logfwd` say how it is doing.
 
 ## The host's license
 
-See [LICENSING.md](LICENSING.md): `osbc-license host-id` for the license server, the file in `/etc/osbc-license/license.lic`, `osbc-license show`,
-and `journalctl -u osbc-apply` for why a license was refused.
+See [LICENSING.md](LICENSING.md): in the [console](CONSOLE.md), `license host-id` for the license server, `license install paste` or `license install usb FILE`, `license show`,
+and `show logs apply` for why a license was refused.
 
 ## Reading the journal
 
-The journal is readable by root only: on the appliance the administrator (`osbcadmin`, in the group `wheel`) reads it with `sudo journalctl` (`sudo journalctl -u osbc-apply`, `sudo journalctl -u kamailio -f`). The image removes the ACLs that the distribution gives the groups `adm` and `wheel`, and nobody is a member of `systemd-journal` (membership reads the journal): do not add users to it. How long the journal is kept is `logging.retention_days` (`docs/CONFIG.md`, default 30 days, at least 7; lowering it deletes the older entries when journald restarts, so ship the journal off the machine first, and the audit record of the change says `retention_lowered=true`); with a log drive the size limit applies as well, and the first limit reached removes the oldest entries. Sealing and the log drive: `packaging/appliance/README.md`.
+The journal is readable by root only, and nobody is root on an SBC. An administrator reads the logs of the services of the SBC in the [console](CONSOLE.md): `show logs apply`, `show logs signalling follow`, `show logs api since 2h lines 500`. Secrets are masked there. The image removes the ACLs that the distribution gives the groups `adm` and `wheel`, and nobody is a member of `systemd-journal` (membership reads the journal): do not add users to it. How long the journal is kept is `logging.retention_days` (`docs/CONFIG.md`, default 30 days, at least 7; lowering it deletes the older entries when journald restarts, so ship the journal off the machine first, and the audit record of the change says `retention_lowered=true`); with a log drive the size limit applies as well, and the first limit reached removes the oldest entries. Sealing and the log drive: `packaging/appliance/README.md`.
 
 ## Sending data to support
 
-Make an encrypted support bundle ([SUPPORT-BUNDLE.md](SUPPORT-BUNDLE.md)): page **Support bundle**, `support make` in `osbc-cli`, or `osbc-support make` as root on the SBC when `osbc-api` is down. On a pair, make one on each node. It holds telephone numbers and locations of callers, and only TFTSR support can open it.
+Make an encrypted support bundle ([SUPPORT-BUNDLE.md](SUPPORT-BUNDLE.md)): page **Support bundle**, `support make` in `osbc-cli`, or `support make` and `support export` in the [console](CONSOLE.md), also when the web interface is down. On a pair, make one on each node. It holds telephone numbers and locations of callers, and only TFTSR support can open it.
 
-When none can be made, look at `systemctl status osbc-support.path osbc-support.service` and `journalctl -u osbc-support`. It needs 1 GiB of free disk.
+When none can be made, look at `show logs support` and `show disk` in the console. It needs 1 GiB of free disk.
 
 ## Forwarding the audit log to a collector
 
-Add to `OSBC_API_ARGS` in `/etc/osbc-api/osbc-api.conf`: `-syslog-addr collector.example.org:6514 -syslog-ca /etc/osbc-api/collector-ca.pem`
-(and `-syslog-cert FILE -syslog-key FILE` for a collector that asks for a client certificate; the key mode 0600, owned by the service user `osbc`, outside
-`/etc/osbc/tls`). Every file the forwarding and the alarm channels read (CA, certificate, key, secret) must be a plain file, **not a link** and **not writable by
+In the [console](CONSOLE.md), with the files on a USB medium: `audit collector set collector.example.org 6514 ca collector-ca.pem`
+(and `certificate FILE key FILE` for a collector that asks for a client certificate). Without `ca` the authorities of the system are trusted. `audit collector off` ends it. On a development host the same is in `OSBC_API_ARGS` in `/etc/osbc-api/osbc-api.conf` (`-syslog-addr`, `-syslog-ca`, `-syslog-cert`, `-syslog-key`). Every file the forwarding and the alarm channels read (CA, certificate, key, secret) must be a plain file, **not a link** and **not writable by
 group or others** (a file that decides whom the collector is taken for must not be changed by others): to trust the system's CAs leave `-syslog-ca` out
 (`/etc/pki/tls/certs/ca-bundle.crt` is a link on RHEL: give the real file under `/etc/pki/ca-trust/extracted/pem/` if you want to name one). Where alarms go is
 set in `/etc/osbc-api/alarms.json` ([ALARMS.md](ALARMS.md)); the audit collector is also a channel, named `syslog`. The collector's certificate must be valid for the name in the address (or `-syslog-server-name`); there is no way to
-switch the check off. Restart the service. `GET /v1/status` shows `audit_forward`: `failing` means the collector cannot be reached or
-trusted, or the log did not verify; read the service's output (`journalctl -u osbc-api`) for the reason. If the position in
-`/var/lib/osbc/forward.state` is ahead of the log, someone rolled the log back or replaced it: run `osbc-audit verify` before you remove the
-file. Keep the collector's copy: it is what an anchor is for.
+switch the check off. `GET /v1/status` shows `audit_forward`: `failing` means the collector cannot be reached or
+trusted, or the log did not verify; `show logs api` gives the reason. If the position that was sent
+is ahead of the log, someone rolled the log back or replaced it: use `audit verify`, and only then `audit forward-again`, which sends the log from its start. Keep the collector's copy: it is what an anchor is for.

@@ -82,12 +82,12 @@ appliance efibootmgr
 appliance grub2-tools
 appliance dracut
 appliance selinux-policy-targeted
-appliance sudo
 appliance openssh-server
 appliance acl
-appliance cloud-init
 appliance cloud-utils-growpart
 appliance xfsprogs
+# sysctl, for the first start of a virtual machine and the lockdown of the system
+appliance procps-ng
 appliance qemu-guest-agent
 # to find a network port by its link light (ethtool -p) and to set its rings, and the keyboard layouts of the console
 appliance ethtool

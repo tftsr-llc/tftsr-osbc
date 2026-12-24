@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/testimage"
 )
 
 // fwLab is an SBC container on three networks (management, service, HA) with a client container on each, so that the rules of the network
@@ -63,7 +64,7 @@ func newFirewallLab(t *testing.T) *fwLab {
 		t.Cleanup(func() { _, _ = run(30*time.Second, "", nil, "docker", "network", "rm", name) })
 	}
 	l.sbc = "osbcfw-sbc-" + suffix
-	l.docker("run", "-d", "--rm", "--name", l.sbc, "--cap-add", "NET_ADMIN", "--network", l.nets["mgmt"], "--ip", "10.213.1.5", "-v", l.dir+":/work", image, "sleep", "900")
+	l.docker("run", "-d", "--rm", "--name", l.sbc, "--cap-add", "NET_ADMIN", "--network", l.nets["mgmt"], "--ip", "10.213.1.5", "-v", l.dir+":/work", testimage.SBC(), "sleep", "900")
 	t.Cleanup(func() { _, _ = run(30*time.Second, "", nil, "docker", "rm", "-f", l.sbc) })
 	l.docker("network", "connect", "--ip", "10.213.2.10", l.nets["svc"], l.sbc)
 	l.docker("network", "connect", "--ip", "10.213.3.10", l.nets["ha"], l.sbc)

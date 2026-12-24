@@ -1,8 +1,8 @@
 # The OSBC appliance: the product image with what a machine needs to boot it from its own disk. build.sh passes PRODUCT_IMAGE as a local tag of the
 # image ID of the product it built (packaging/sbc/Containerfile, osbc-sbc:dev; the tag is checked to name that ID), so the appliance is made from exactly that product.
 #
-# This layer adds a kernel and its initramfs, GRUB (SeaBIOS), dracut, sshd and cloud-init (the Proxmox cloud-init drive gives the
-# first-boot address and SSH key), the QEMU guest agent and xfsprogs (to grow the root file system at first boot). It changes no file
+# This layer adds a kernel and its initramfs, GRUB (SeaBIOS), dracut, sshd, a reader of the cloud-init drive of Proxmox (it gives the
+# first-boot address and SSH key, and can run nothing), the QEMU guest agent and xfsprogs (to grow the root file system at first boot). It changes no file
 # the product installs: the units, drop-ins, sysctl.d, modules-load.d and tmpfiles.d files are the ones of the product image, which
 # check-appliance.sh compares with the repository.
 ARG PRODUCT_IMAGE
@@ -46,6 +46,9 @@ RUN --mount=type=bind,from=rpms,target=/snap set -eux; \
 
 FROM ${PRODUCT_IMAGE}
 ARG RPMS_STRICT=1
+# 1 makes a TEST IMAGE, in which root can log in over SSH with the keys of osbcadmin. It is never released: it says what it is at every login and in the status, its files have
+# -test in their names, and the checks of the appliance and of the ISO refuse it without the same option.
+ARG OSBC_TEST_ACCESS=0
 COPY rpms.list rpms.lock /tmp/osbc-rpms/
 COPY rpm-keys /tmp/osbc-rpms/rpm-keys
 COPY rpms/install.sh /tmp/osbc-rpms/install.sh
@@ -107,7 +110,7 @@ RUN set -eux; \
     rm -rf /tmp/kmod
 
 # dnf upgrades must not take the kernel or GRUB out of step with the boot entry this image writes: a kernel or GRUB update is an image
-# rebuild. (The cloud-init of Proxmox must not upgrade either: the VM is set with ciupgrade 0, see README.md.)
+# rebuild.
 RUN set -eux; \
     printf 'exclude=kernel* grub2*\n' >> /etc/dnf/dnf.conf; \
     grep -qx 'exclude=kernel\* grub2\*' /etc/dnf/dnf.conf
@@ -116,8 +119,8 @@ COPY appliance/fstab-osbc-appliance /etc/fstab
 COPY appliance/networkmanager-osbc-appliance.conf /usr/lib/NetworkManager/conf.d/50-osbc-appliance.conf
 COPY appliance/sshd-00-osbc-appliance.conf /etc/ssh/sshd_config.d/00-osbc-appliance.conf
 COPY appliance/journald-osbc-appliance.conf /usr/lib/systemd/journald.conf.d/50-osbc-appliance.conf
-# The journal is for root: the vendor's tmpfiles.d/systemd.conf gives the groups adm and wheel read access to it with ACLs, which would let the administrator
-# (in wheel) read it without sudo. A file of the same name in /etc takes the place of the vendor's.
+# The journal is for root: the vendor's tmpfiles.d/systemd.conf gives the groups adm and wheel read access to it with ACLs, which would let a member
+# of them read it. A file of the same name in /etc takes the place of the vendor's.
 COPY appliance/tmpfiles-systemd-osbc-appliance.conf /etc/tmpfiles.d/systemd.conf
 # The retention of the journal (logging.retention_days): the helper that installs the configuration writes a number into /etc/osbc-journal/retention_days, a
 # directory of its own, and starts osbc-journal-retention.service, which checks it and makes the drop-in /etc/systemd/journald.conf.d/61-osbc-retention.conf
@@ -138,7 +141,11 @@ RUN chmod 0755 /usr/sbin/osbc-journal-acl && chmod 0644 /usr/lib/systemd/system/
 COPY appliance/osbc-logdisk appliance/osbc-journal-sizing appliance/osbc-journal-seal /usr/sbin/
 COPY appliance/osbc-journal-sizing.service appliance/osbc-journal-seal.service /usr/lib/systemd/system/
 RUN chmod 0755 /usr/sbin/osbc-logdisk /usr/sbin/osbc-journal-sizing /usr/sbin/osbc-journal-seal && chmod 0644 /usr/lib/systemd/system/osbc-journal-sizing.service /usr/lib/systemd/system/osbc-journal-seal.service
-COPY appliance/cloud-init-osbc-appliance.cfg /etc/cloud/cloud.cfg.d/90-osbc-appliance.cfg
+# The first start of a virtual machine: the host name, the address and the SSH key from the drive of the hypervisor, and nothing else that is on it (docs/CONSOLE.md); and the root
+# file system grows to the size of the disk. cloud-init is not installed: it runs any command such a drive names, as root.
+COPY appliance/osbc-grow-root /usr/sbin/
+COPY appliance/osbc-grow-root.service appliance/osbc-seed.service /usr/lib/systemd/system/
+RUN chmod 0755 /usr/sbin/osbc-grow-root && chmod 0644 /usr/lib/systemd/system/osbc-grow-root.service /usr/lib/systemd/system/osbc-seed.service
 
 # SELinux enforcing with the targeted policy. build.sh labels the disk with the policy's file contexts after it is written.
 RUN set -eux; \
@@ -149,14 +156,24 @@ RUN set -eux; \
 
 # Boot services. The product's own units are already enabled by packaging/sbc/Containerfile; osbc-api stays for the operator.
 RUN set -eux; \
-    systemctl enable osbc-journal-acl.service osbc-journal-seal.service osbc-journal-sizing.service sshd.service cloud-init-local.service cloud-init.service cloud-config.service cloud-final.service qemu-guest-agent.service
+    systemctl enable osbc-journal-acl.service osbc-journal-seal.service osbc-journal-sizing.service sshd.service osbc-seed.service osbc-grow-root.service qemu-guest-agent.service
 
-# No host identity, no secret: the root account is locked, the SSH host keys and the cloud-init state of a build are removed (the
+# The system is closed (docs/CONSOLE.md): osbcadmin has the console of the SBC and no shell, every other account is locked, no program has the right to become root, a boot that
+# fails opens no shell, and the boot menu cannot be edited. The same program does it on an SBC that is upgraded.
+RUN set -eux; \
+    case "${OSBC_TEST_ACCESS}" in \
+        0) ;; \
+        1) echo "root can log in: this system must never carry real calls" > /etc/osbc/TEST-IMAGE; printf '\n*** OSBC TEST IMAGE: root can log in. It must never carry real calls. ***\n\n' >> /etc/issue ;; \
+        *) echo "OSBC_TEST_ACCESS is 0 or 1" >&2; exit 1 ;; \
+    esac; \
+    /usr/libexec/osbc-console-helper lockdown image; \
+    rm -rf /run/osbc-console
+
+# No host identity, no secret: the root account is locked, the SSH host keys of a build are removed (the
 # first boot makes them), and the machine id stays empty so that the first boot makes one.
 RUN set -eux; \
     passwd -l root; \
     rm -f /etc/ssh/ssh_host_*; \
-    rm -rf /var/lib/cloud; \
     rm -f /var/lib/dbus/machine-id /var/lib/systemd/random-seed; \
     : > /etc/machine-id; \
     find /var/log -type f -delete; \

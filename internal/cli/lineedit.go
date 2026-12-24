@@ -55,7 +55,11 @@ type Editor struct {
 	Flush func()
 	// Pending gives the number of bytes the terminal has received and nobody has read; nil means none. It is asked when a line ends, so that what is
 	// queued behind a line that was ended at the start of a burst is not taken as a person's typing.
+	// Below zero: it is not known, and something may be there.
 	Pending func() int
+	// Distrust says that the next line may be the rest of what was pasted into a question: an Enter that comes in a burst does not run it, however the line came. The person is told,
+	// and presses Enter after a look. It ends with the first line that is not empty.
+	Distrust bool
 
 	plain    bool             // the terminal could not be made ready: plain lines
 	now      func() time.Time // the clock; nil means time.Now (a test moves it)
@@ -129,6 +133,15 @@ func takeTerminal(raw func() (func(), error), after func()) (func(), error) {
 
 func clearTerminal() { registerTerminal(nil) }
 
+// TakeTerminal changes the terminal with change (EchoOff, RawMode) for a time in which the process may end: RestoreTerminal puts it back then. It is refused when the end has begun.
+func TakeTerminal(change func() (func(), error)) (func(), error) {
+	back, err := takeTerminal(change, nil)
+	if err != nil {
+		return nil, err
+	}
+	return func() { back(); clearTerminal() }, nil
+}
+
 func isTerminating() bool {
 	termMu.Lock()
 	defer termMu.Unlock()
@@ -178,7 +191,10 @@ type editState struct {
 	// it started with what was left of a burst, or a hostile paste was found: it is not what a person typed, so an Enter that comes in a burst
 	// does not run it (the person presses Enter, after a pause, and sees what runs).
 	suspect bool
+	told    bool // the person knows why the line stands there (Editor.Distrust)
 }
+
+const restOfAPaste = "the rest of what was pasted"
 
 const (
 	pasteOn  = "\x1b[?2004h"
@@ -223,14 +239,19 @@ func (e *Editor) ReadLine(prompt string) (string, error) {
 	if e.plain {
 		_, _ = fmt.Fprint(e.Out, prompt)
 		line, err := ReadLine(e.In)
+		for e.Distrust && err == nil && strings.TrimSpace(line) != "" { // nothing can be left standing here for the person
+			_, _ = fmt.Fprint(e.Out, "This line may be "+restOfAPaste+": it was not run. Type it again.\n"+prompt)
+			e.Distrust = e.In.Buffered() > 0 || e.Pending != nil && e.Pending() > 0 // a number that is never known must not hold every line
+			line, err = ReadLine(e.In)
+		}
 		if err == nil && e.History != nil {
 			_ = e.History.Add(line)
 		}
 		return line, err
 	}
 	st := &editState{e: e, prompt: []rune(prompt), width: e.columns()}
-	st.suspect = e.In.Buffered() > 0 // left over from the burst of the line before: nobody typed it a key at a time
-	st.afterKey = !e.calm            // queued behind a line that ended in a burst (or before the first prompt) is part of that burst, wherever it is queued
+	st.suspect = e.In.Buffered() > 0 || e.Distrust // left over from the burst of the line before: nobody typed it a key at a time
+	st.afterKey = !e.calm                          // queued behind a line that ended in a burst (or before the first prompt) is part of that burst, wherever it is queued
 	if e.History != nil {
 		st.hist = len(e.History.items)
 	}
@@ -357,6 +378,10 @@ func (s *editState) run() (string, error) {
 				s.write("\a") // not done: a person presses it again
 			case (r == '\r' || r == '\n') && fast && s.suspect:
 				s.write("\a") // an Enter in a burst does not run a line that is not trusted: a person presses it, after a pause
+				if s.e.Distrust && !s.told && len(s.buf) > 0 {
+					s.told = true
+					s.write("\r\nThis line may be " + restOfAPaste + ". Look at it: Enter runs it, Ctrl-C drops it.\r\n")
+				}
 			case r == '\r':
 				if in.Buffered() > 0 {
 					if b, _ := in.Peek(1); len(b) == 1 && b[0] == '\n' {
@@ -478,6 +503,7 @@ func (s *editState) endPaste() {
 // cancel drops the line (Ctrl-C): ^C is shown, the prompt comes again, and nothing typed so far is run by the Enter that follows.
 func (s *editState) cancel() {
 	s.write("^C\r\n")
+	s.told = false // the next line is held too, and is another one
 	s.setBuf(nil, 0)
 	if h := s.e.History; h != nil {
 		s.hist = len(h.items)
@@ -499,6 +525,9 @@ func (s *editState) finish() (string, error) {
 		return "", ErrLineTooLong
 	}
 	line := string(s.buf)
+	if strings.TrimSpace(line) != "" {
+		s.e.Distrust = false
+	}
 	if s.e.History != nil {
 		_ = s.e.History.Add(line)
 	}

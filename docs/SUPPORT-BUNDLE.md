@@ -15,13 +15,18 @@ osbc# support download
 osbc# support delete
 ```
 
-**On the SBC itself, as root, also when `osbc-api` is down:**
+**In the [console](CONSOLE.md) of the SBC, also when the web interface is down:**
 
-```sh
-osbc-support make -hours 6 -call-id 3c26701a@203.0.113.7 -what "no sound"
-osbc-support status
-osbc-support copy -to /run/media/usb
+```text
+ssh osbcadmin@192.0.2.10
+osbc> support contents
+osbc> support make hours 6 call-id 3c26701a@203.0.113.7
+osbc> support status
+osbc> support export
+osbc> support delete
 ```
+
+`support export` copies the finished file to a USB medium (FAT32 or exFAT) and reads it there again. Without a medium, download the same bundle in the web interface or with `osbc-cli`. No file can be copied from an SBC over SSH. The console takes no sentences: write what happened in your message to support.
 
 - One bundle at a time. A new one takes the place of the one before. When a new one is refused (too little free disk), the one before it stays, and its status says beside it who asked and why there is no newer one.
 - It is deleted after 24 hours, or by hand.
@@ -40,12 +45,13 @@ Sizes are before compression. A part that reaches its limit says so in the bundl
 | `system` | disk, memory, load, and what the time service says of its sources (`time.json`) | 2 MB |
 | `alarms` | active and cleared | 8 MB |
 | `status` | maintenance, high availability with what is known of the peer, trunks and calls in progress, the last known addresses of host names (on a release that keeps them) | 8 MB |
+| `console` | what the [console](CONSOLE.md) keeps, see below | 8 MB |
 | `license` | state, limits, dates; not the license file | 1 MB |
 | `features` | state of the recording, the i3 logging, the text relay and the SNMP agent | 4 MB |
 | `config` | the configuration in use, the candidate, the list of versions and the last 20 | 48 MB |
 | `network` | addresses, routes, neighbours, sockets, firewall rules with counters | 16 MB |
 | `certificates` | the public part, at most 500 | 4 MB |
-| `upgrades` | the journal of the upgrades | 4 MB |
+| `upgrades` | the journal of the upgrades (`upgrade.txt`), and what came of the last one from the web interface (`web.json`) | 4 MB |
 | `trace` | traced calls in memory (headers, SDP without keys), at most 500 | 32 MB |
 | `calls` | call records of the time, the newest 20,000; a Call-ID is found at any time | 48 MB |
 | `audit` | the audit log of the time | 32 MB |
@@ -53,6 +59,14 @@ Sizes are before compression. A part that reaches its limit says so in the bundl
 | `journal` | SBC services 64, signalling 80, media 48, kernel 16, system 40; at most 200,000 lines of each. Logins and `sudo` are in `system.txt` | 256 MB |
 
 `contents.json`, the last file, lists the parts with their files, sizes, what was cut and what went wrong. The finished file is at most 256 MiB.
+
+**The part `console`**, because nobody can look at these files on an SBC:
+
+- `state.json`: whether the system is closed, what could not be checked, whether the boot menu can be edited, whether a restart is needed, whether `ha leave` was given, whether this is a test image, and the text of `NOT TAKEN BACK`;
+- `change.json`: a change of the network, a configuration or a restore that waits for its confirmation, is being taken back or was given up: the versions, the names of its files, the deadline and the tries. The settings of the web interface that the console keeps with it are left out, and the bundle does not hold the files;
+- `keys.json` and `last-use.json`: the SSH keys of `osbcadmin` by fingerprint and type, who added them and when, and when each key was last used and from which address. **The comment of a key is left out**, and so is the key;
+- `files.json`: name, size and time of the captures and backups that are kept for a day, never what is in them;
+- `waiting-records.jsonl`: the commands of the console that the audit log does not have yet, the newest 5,000. There are some only when the management service does not run or cannot write.
 
 **The newest lines stay.** The journal is read from its end, so that what a limit leaves out (lines, size, time, disk) is always the oldest. The bundle then says from when the file really covers and why. Where several programs write into one file (`osbc.txt`, `system.txt`), one of them may take half of it at most, so that a flood of one leaves the lines of the others; the media relay, which writes the most, is read last. The bundle says that too. It also says when the journal of the SBC itself does not go back to the time you chose, when its oldest files were deleted while they were read, when a file of it is damaged, and how many lines of an entry with more than 1 MB were left out.
 
@@ -97,7 +111,7 @@ That is a light load. A bundle on an SBC at the limit of its calls was not measu
 
 `osbc-api` (user `osbc`) leaves a request in `/var/spool/osbc-support`. Only one can wait there: of several at the same moment, from the web interface or the console, to make a bundle or to delete it, one is taken and the others are told that it is busy. `osbc-support.path` starts the root helper `osbc-support`, which checks the request again, collects, and writes the sealed file and its status to `/var/lib/osbc-support`, which `osbc-api` can read and not change. `osbc-support-clean.timer` deletes the file when its time is over, and what a crash left in the two folders. The packages are `internal/support` (format, contents, check for secrets, spool) and `internal/support/collect`; the console uses the same ones.
 
-**Audit log:** `support.make` (who asked, and for which time), `support.made` (the end, with SHA-256 and size, or the reason why there is none), `support.download` (who took it, with the same SHA-256; no download without this record), `support.delete`. The texts are not in the audit log. Who asked is kept in the spool until the end is recorded, and the helper keeps the last 50 ends in its status: an end is recorded also when `osbc-api` was restarted meanwhile or another request followed at once. After a loss of power the state says at once that the bundle was interrupted. A bundle made on the console is in the journal and the status, and not in the audit log.
+**Audit log:** `support.make` (who asked, and for which time), `support.made` (the end, with SHA-256 and size, or the reason why there is none), `support.download` (who took it, with the same SHA-256; no download without this record), `support.delete`. The texts are not in the audit log. Who asked is kept in the spool until the end is recorded, and the helper keeps the last 50 ends in its status: an end is recorded also when `osbc-api` was restarted meanwhile or another request followed at once. After a loss of power the state says at once that the bundle was interrupted. A bundle made in the console is there too, as `console.support.make`, `console.support.export` and `console.support.delete` with the name of the person; the console does not run `support make`, `support export` or `support delete` without that record. Its SHA-256 is in the status and in the journal.
 
 ## The format
 

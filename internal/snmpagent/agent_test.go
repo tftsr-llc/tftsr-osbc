@@ -354,33 +354,38 @@ func TestTheServiceAnswersItsSourcesAndTellsItsState(t *testing.T) {
 		}
 		return false
 	}
+	// until asks again until f holds: a service that starts late on a busy machine has not seen what was sent before it listened
+	until := func(f func() bool) bool {
+		for end := time.Now().Add(time.Minute); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+			if f() {
+				return true
+			}
+		}
+		return false
+	}
 	stop := run(c)
-	if !asks() {
+	if !until(asks) {
 		t.Error("the service does not answer")
 	}
 	var st Status
-	for range 100 {
+	until(func() bool {
 		st, _ = ReadStatus(filepath.Join(dir, "status.json"), time.Now())
-		if len(st.Listening) == 1 && len(st.Failed) == 1 {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+		return len(st.Listening) == 1 && len(st.Failed) == 1
+	})
 	if !slices.Equal(st.Listening, []string{"127.0.0.1"}) || len(st.Failed) != 1 || !strings.HasPrefix(st.Failed[0], "192.0.2.77: ") || st.Boots != 1 || len(st.EngineID) != 26 {
 		t.Errorf("%+v", st)
 	}
 	stop()
 	c.Sources = []string{"192.0.2.0/24"}
 	stop = run(c)
-	if asks() {
-		t.Error("a source that is not allowed is answered")
-	}
-	for range 100 {
-		if st, _ = ReadStatus(filepath.Join(dir, "status.json"), time.Now()); st.Boots == 2 && st.Refused > 0 {
-			break
+	until(func() bool {
+		if asks() {
+			t.Error("a source that is not allowed is answered")
+			return true
 		}
-		time.Sleep(20 * time.Millisecond)
-	}
+		st, _ = ReadStatus(filepath.Join(dir, "status.json"), time.Now())
+		return st.Boots == 2 && st.Refused > 0
+	})
 	if st.Boots != 2 || st.Refused == 0 {
 		t.Errorf("%+v", st)
 	}
