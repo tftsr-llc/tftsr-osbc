@@ -8,6 +8,7 @@ package main
 //	named-call:PORT     one call for the trunk that has a host name, answered at the port
 //	named-peers:HOW     a call whose two sides name themselves by a host name in their Contact ("contact") or in a Record-Route of their own ("route"); the SBC ends it.
 //	                    With "stolen" both write the host name of a trunk in their Contact, and the call goes on
+//	                    With "again" they do it in a second INVITE and its answer, and the SBC ends the call after it
 //	moved-call:PORT     a call to the trunk that has a host name; after the file "moved" is there, where its second INVITE and its BYE arrive
 //	start-calls:S       a call for 911 every 100 ms for S seconds, each INVITE repeated as over UDP, while the SBC starts: the final answers and how many reached
 //	                    the trunk at 5091
@@ -229,7 +230,14 @@ func (e *env) named911() string {
 
 // namedPeers: a call whose sides are reached, by what they say of themselves, at a host name only; the test then has the SBC end it.
 func (e *env) namedPeers(how string) string {
+	var again func(m, side string) string
 	rename := func(m, side string) string {
+		if how == "again" {
+			return m
+		}
+		return again(m, side)
+	}
+	again = func(m, side string) string {
 		name := side + ".peer.example"
 		switch how {
 		case "stolen":
@@ -260,6 +268,21 @@ func (e *env) namedPeers(how string) string {
 	}
 	if strings.EqualFold(how, "stolen") {
 		return "established"
+	}
+	if how == "again" {
+		e.caller.send(sbcPort, again(c.request("INVITE", fmt.Sprintf("sip:trunk@%s:%d", e.ip, trunkPort), "ttnp1", 2, headers(ok200, "Record-Route"), ""), "caller"))
+		inv = e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
+		if inv == "" {
+			return "FAIL no-second-invite"
+		}
+		e.trunk.send(sbcPort, again(fixLength(strings.ReplaceAll(reply(inv, "200 OK", "ttnp1", true), "TRUNKIP", e.ip)), "trunk"))
+		if e.caller.recvMatching(3*time.Second, isStatus("200")) == "" {
+			return "FAIL no-second-200"
+		}
+		e.caller.send(sbcPort, c.request("ACK", fmt.Sprintf("sip:trunk@%s:%d", e.ip, trunkPort), "ttnp1", 2, headers(ok200, "Record-Route"), ""))
+		if e.trunk.recvMatching(3*time.Second, isRequest("ACK")) == "" {
+			return "FAIL no-second-ack"
+		}
 	}
 	signal("established")
 	return e.byesFromTheSBC()

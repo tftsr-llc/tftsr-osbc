@@ -448,7 +448,7 @@ func TestTheLastKnownAddressIsUsedWhileDNSIsSilent(t *testing.T) {
 // The workers never ask: a name server on the loopback writes down every question, and the names a peer gives for itself are none of them, while the BYEs the
 // SBC makes itself reach both sides at the addresses they signal from.
 func TestAPeersOwnNameIsNeverLookedUp(t *testing.T) {
-	for _, how := range []string{"contact", "route"} {
+	for _, how := range []string{"contact", "route", "again"} {
 		t.Run(how, func(t *testing.T) {
 			skipWhenTopologyIsForced(t, "the names are read in the Contact and the Record-Route as the peers wrote them")
 			s := newSBCWith(t, "--dns", "127.0.0.1")

@@ -1309,6 +1309,9 @@ request_route {
 			# it with the peer recorded in the dialog.
 			$du = $var(peer);
 			dlg_manage();
+			if (is_method("INVITE|UPDATE")) {
+				route(PEER_AGAIN);
+			}
 			# Whatever Route headers remain were written by the sender.
 			remove_hf("Route");
 {{- if .Topology}}
@@ -3354,6 +3357,9 @@ onreply_route[MEDIA_REPLY] {
 	if ($var(ok) == 1{{if .Fork}} && ($dlg_var(fkl) == $null || $dlg_var(fkwin) != $null){{end}} && $dlg_var(trunk_dyn) == 1 && $dlg_var(trunk_ip) == $null && status != 100 && $tt != $null) {
 		$dlg_var(trunk_ip) = $si;
 	}
+	if ($var(ok) == 1 && $dlg_var(answered) == "1" && status =~ "^2" && is_method("INVITE|UPDATE")) {
+		route(PEER_AGAIN);
+	}
 	route(NORMALIZE_CL);
 {{- if .Topology}}
 	# Last: the lines that are changed here make msg_apply_changes() fail where the script asks for it (the answer kept for a retransmission, the length).
@@ -3764,6 +3770,15 @@ route[PEER_NAMES] {
 	}
 	route(PEER_NAME);
 	if ($var(pnn) == "" && $hdr(Contact) =~ "sips?:") {
+		$var(pnu) = $(hdr(Contact){nameaddr.uri});
+		route(PEER_NAME);
+	}
+}
+
+# route[PEER_AGAIN]: a side that has been authenticated says in a later INVITE or UPDATE, or in its answer to one, where it is from now on.
+route[PEER_AGAIN] {
+	if ($hdr(Contact) =~ "sips?:") {
+		$var(pna) = $si;
 		$var(pnu) = $(hdr(Contact){nameaddr.uri});
 		route(PEER_NAME);
 	}
