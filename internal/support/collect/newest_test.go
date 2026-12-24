@@ -408,7 +408,7 @@ func TestTheStateOfTheTimeServiceIsRead(t *testing.T) {
 	if k.Source != "192.0.2.123" || k.Stratum != 2 || k.Leap != "normal" || k.ReferenceTime.Unix() != now.Unix() || math.Abs(k.Correction-0.5) > 1e-6 || math.Abs(k.LastOffset+0.25) > 1e-6 || math.Abs(k.FrequencyPPM+12.5) > 1e-5 || math.Abs(k.UpdateInterval-64) > 1e-4 {
 		t.Errorf("%+v", k)
 	}
-	if len(st.Sources) != 1 || st.Sources[0].State != "selected" || st.Sources[0].Reachability != "377" || st.Sources[0].LastSample != 17 || math.Abs(st.Sources[0].Error-0.003) > 1e-6 {
+	if len(st.Sources) != 1 || st.Sources[0].State != "selected" || st.Sources[0].Reachability != "377" || st.Sources[0].LastSample != 17 || math.Abs(st.Sources[0].Measured-0.001) > 1e-6 || math.Abs(st.Sources[0].Offset-0.002) > 1e-6 || math.Abs(st.Sources[0].Error-0.003) > 1e-6 {
 		t.Errorf("%+v", st.Sources)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)

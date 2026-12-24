@@ -57,8 +57,8 @@ type timeSource struct {
 	PollLog2     int     `json:"poll_log2"`
 	Reachability string  `json:"reachability"` // octal: the last 8 answers
 	LastSample   uint32  `json:"last_sample_seconds"`
-	Offset       float64 `json:"offset"`
 	Measured     float64 `json:"measured_offset"`
+	Offset       float64 `json:"offset"` // the same, with what the clock was corrected by since
 	Error        float64 `json:"error"`
 }
 
@@ -92,7 +92,7 @@ func chronyState(ctx context.Context, addr string) (timeState, error) {
 		}
 		st.Sources = append(st.Sources, timeSource{Address: chronyAddress(b), PollLog2: int(int16(u16(b[20:]))), Stratum: int(u16(b[22:])), //nolint:gosec // a signed number
 			State: named(int(u16(b[24:])), "selected", "not selectable", "a falseticker", "jittery", "unselected", "selectable"), Mode: named(int(u16(b[26:])), "server", "peer", "reference clock"),
-			Reachability: fmt.Sprintf("%o", u16(b[30:])), LastSample: u32(b[32:]), Offset: chronyFloat(u32(b[36:])), Measured: chronyFloat(u32(b[40:])), Error: chronyFloat(u32(b[44:]))})
+			Reachability: fmt.Sprintf("%o", u16(b[30:])), LastSample: u32(b[32:]), Measured: chronyFloat(u32(b[36:])), Offset: chronyFloat(u32(b[40:])), Error: chronyFloat(u32(b[44:]))})
 	}
 	return st, nil
 }
