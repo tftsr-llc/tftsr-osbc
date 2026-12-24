@@ -142,7 +142,7 @@ A change that takes effect whole or not at all: a configuration, a backup, a cer
   | `config confirm` | yes, from a new login | no | no |
   | `network revert`, `service restart`, `ha switchover`, `ha takeover`, `time sync`, `time set`, `console key remove` | yes | yes | yes |
   | `support bundle`, `config export usb`, `backup create`, `net capture-export`, `user list`, `user reset`, `console password`, `console key add`, `upgrade verify`, `upgrade recover` | no | yes | yes |
-  | `upgrade apply`, and an upgrade in the web interface | no | yes, after the five tries (about half an hour) | yes, when no configuration waits and none is unfinished; try `network revert` first |
+  | `upgrade apply`, and an upgrade in the web interface | no | yes, after the five tries (about half an hour; up to two hours when the program that puts a configuration into force gives no answer at all) | yes, when no configuration waits and none is unfinished; try `network revert` first |
   | `config import`, `config rollback`, `network set-address`, `network web-address`, `network web-allow` | no | yes, because another configuration ends it | no: `network revert` first |
   | `backup restore` and every other change: license, certificates, the key of the pair, log disk, collector, keyboard | no | no | no |
 
