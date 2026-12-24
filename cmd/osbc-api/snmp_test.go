@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -30,8 +31,13 @@ func TestTheTrunksForTheAgent(t *testing.T) {
 	}
 	c.Trunks[3].Sources = []string{"192.0.2.77"}
 	c.Security.AllowedSources = []string{"PSAP.example.com", "sbc.example.com", "10.0.0.0/8"}
-	if named := namedHosts(func() (config.Config, bool) { return c, true })(); !reflect.DeepEqual(named, []api.NamedHost{{Key: "zwei", Host: "sbc.example.com", Trunk: true},
-		{Key: "two", Host: "sbc.example.com", Trunk: true}, {Key: "psap.example.com", Host: "psap.example.com", Trusted: true}}) {
+	c.Classification = []config.ClassificationRule{{Name: "out", Action: "reject", Sources: []string{"203.0.113.7"}}}
+	var covered []netip.Prefix // everything a call is taken from without a name
+	for _, p := range []string{"192.0.2.9/32", "192.0.2.1/32", "192.0.2.3/32", "192.0.2.77/32", "2001:db8::1/128", "10.0.0.0/8"} {
+		covered = append(covered, netip.MustParsePrefix(p))
+	}
+	if named := namedHosts(func() (config.Config, bool) { return c, true })(); !reflect.DeepEqual(named, []api.NamedHost{{Key: "zwei", Host: "sbc.example.com", Trunk: true, Listed: true, Covered: covered},
+		{Key: "two", Host: "sbc.example.com", Trunk: true, Listed: true, Covered: covered}, {Key: "psap.example.com", Host: "psap.example.com", Covered: covered}}) {
 		t.Errorf("%v", named)
 	}
 	if snmpTrunksOf(func() (config.Config, bool) { return c, false })() != nil {

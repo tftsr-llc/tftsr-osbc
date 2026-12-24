@@ -45,7 +45,7 @@ func TestTheResolverIsToldWhatTheSBCCanSendFrom(t *testing.T) {
 
 // Every trunk with a host name has the gate, whether or not a rule names it, and the refusal goes the way of the others: to the next destination first.
 func TestATrunkWithoutAnAddressIsNotSentTo(t *testing.T) {
-	const wait, gate = "if ($sht(dnsname=>trunk.example.com) == $null) {\n", "$var(dnsa) = $sht(dnsname=>trunk.example.com);\n\t\tif ($var(dnsa) =~ \"^-$\") {\n"
+	const wait, gate = "if ($sht(dnsname=>trunk.example.com) == $null) {\n", "$var(dnsa) = $sht(dnsname=>trunk.example.com);\n\t\t$var(dnsk) = \"trunk.example.com\";\n\t\tif ($var(dnsa) =~ \"^-$\") {\n"
 	c := namedTrunk("192.0.2.1")
 	c.Trunks[0].MaxCalls = 4
 	f := mustRender(t, c)
@@ -93,7 +93,7 @@ func TestTheServiceMayKeepTheAddresses(t *testing.T) {
 	for file, line := range map[string]string{
 		"osbc-tmpfiles.conf":           "\nd " + dir + " 0750 kamailio kamailio -\n",
 		"osbc-hardening.conf":          "\nReadWritePaths=/run/kamailio -" + dir + "\n",
-		"osbc-hardening-instance.conf": "\nReadWritePaths=/run/kamailio-%i -" + dir + "\n# each instance keeps the addresses of its own host names in a file of its own\nEnvironment=OSBC_DNS_INSTANCE=%i\n",
+		"osbc-hardening-instance.conf": "\nReadWritePaths=/run/kamailio-%i -" + dir + "\n# each instance keeps the addresses of its own host names in a file of its own, and gives them to the control socket kamailio_ctl in its own run directory\n# (/run/kamailio-NAME): the configuration of an instance has to name that one, it cannot write to /run/kamailio\nEnvironment=OSBC_DNS_INSTANCE=%i\n",
 	} {
 		b, err := os.ReadFile("../../packaging/sbc/" + file) //nolint:gosec // a file of this repository
 		if err != nil || !strings.Contains(string(b), line) {
@@ -117,4 +117,35 @@ func TestTheProbeOfANamedTLSTrunkGoesToTheAddressOfTheCalls(t *testing.T) {
 	c.Trunks[0].Host, c.Trunks[0].Transport, c.Trunks[0].TLSContext = "pbx.test", "tls", "carrier"
 	probe := block(t, mustRender(t, c)["routes.cfg"], "route[TLSPROBE] {")
 	inOrder(t, probe, `$sht(dnsname=>pbx.test) =~ "[.:]"`, `$uac_req(ruri) = "sip:pbx.test:`, "$var(dnsa) = $sht(dnsname=>pbx.test);", `$uac_req(ouri) = "sip:" + $var(dnsa) + ":`, "uac_req_send();", "$uac_req(ouri) = $null;")
+}
+
+// The Route of a call that keeps its service URN has the host name of the trunk, not the address it is sent to; with alternates it is the address of the attempt.
+func TestTheRouteOfALoSTCallHasTheNameOfItsTrunk(t *testing.T) {
+	r := lostFiles(t, func(c *config.Config) { c.Trunks[1].Host = "psap.example.org" })["routes.cfg"]
+	h := hostPort(config.Trunk{Host: "psap.example.org", Port: lostRenderConfig().Trunks[1].Port})
+	wantIn(t, "routes.cfg", r, `$avp(lrh) = "`+h+`";`)
+	f := lostFiles(t, func(c *config.Config) {
+		c.Trunks[1].Host = "198.51.100.66"
+		c.Trunks[1].Alternates = []config.Alternate{{Host: "198.51.100.88", Port: 5060}}
+	})
+	if strings.Contains(f["routes.cfg"], `$avp(lrh) = "198`) || !strings.Contains(f["routes.cfg"], "$(avp(lrh)[*]) = $null;") {
+		t.Error("the Route of a trunk with alternates does not name the address of the attempt")
+	}
+	inOrder(t, block(t, f["kamailio.cfg"], "branch_route[LOST_ROUTE] {"), "if ($avp(lrh) != $null) {", "<sip:$avp(lrh);", "} else {", "<sip:$dd:$dp;")
+}
+
+// The old address comes before every other destination, and a configuration without a host name has nothing of it.
+func TestTheOldAddressComesBeforeTheNextDestination(t *testing.T) {
+	c := failingOver()
+	c.Trunks[0].Host, c.Trunks[0].Sources = "trunk.example.com", []string{"203.0.113.9"}
+	f := mustRender(t, c)
+	inOrder(t, block(t, f["kamailio.cfg"], "failure_route[MEDIA_FAIL] {"), "$dlg_var(progress) == $null && ($dlg_var(dnsu) != $null)", "route(DNS_MOVE);", "t_relay()", "route(ROUTE_MOVE);")
+	for i := range c.Trunks {
+		c.Trunks[i].Host = fmt.Sprintf("203.0.113.%d", i+1)
+	}
+	for name, text := range mustRender(t, c) {
+		if strings.Contains(text, "DNS_MOVE") || strings.Contains(text, "dnsu") {
+			t.Errorf("%s", name)
+		}
+	}
 }

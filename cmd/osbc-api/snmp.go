@@ -5,7 +5,9 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/netip"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/api"
@@ -62,16 +64,31 @@ func namedHosts(running func() (config.Config, bool)) func() []api.NamedHost {
 	return func() []api.NamedHost {
 		c, _ := running()
 		var out []api.NamedHost
+		var covered []netip.Prefix
+		cover := func(s string) {
+			if p, err := netip.ParsePrefix(s); err == nil {
+				covered = append(covered, p)
+			} else if ip, err := netip.ParseAddr(s); err == nil {
+				covered = append(covered, netip.PrefixFrom(ip, ip.BitLen()))
+			}
+		}
+		for _, r := range c.Plan().Classification {
+			if r.Rule == "" { // (an explicit rule may refuse, or ask for more than the address)
+				for _, s := range slices.Concat(r.Addresses, r.Networks) {
+					cover(s)
+				}
+			}
+		}
 		trunks := map[string]bool{}
 		for _, t := range c.Trunks {
 			if h := render.HostKey(t.Host); h != "" {
 				trunks[h] = true
-				out = append(out, api.NamedHost{Key: t.Name, Host: h, Trunk: true, Trusted: len(t.StaticAddresses()) == 0})
+				out = append(out, api.NamedHost{Key: t.Name, Host: h, Trunk: true, Listed: len(t.StaticAddresses()) > 0, Covered: covered})
 			}
 		}
 		for _, h := range c.Plan().Hosts() {
 			if !trunks[h] {
-				out = append(out, api.NamedHost{Key: h, Host: h, Trusted: true})
+				out = append(out, api.NamedHost{Key: h, Host: h, Covered: covered})
 			}
 		}
 		return out

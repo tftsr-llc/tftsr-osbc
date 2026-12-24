@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/netip"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -551,8 +553,21 @@ func (t *sigTracker) tls(now time.Time, st sigstatus.Status, trunks []string) []
 type NamedHost struct {
 	Key, Host string
 	Trunk     bool
-	// Trusted says that calls from it are taken by the addresses the name resolves to, and by nothing else in the configuration.
-	Trusted bool
+	// Listed says that the trunk has sources of its own, and Covered are all addresses and networks of the configuration that calls are taken from whatever a name
+	// resolves to. Calls from any other address of the name are taken only for as long as its addresses are trusted: a list may have some of them only.
+	Listed  bool
+	Covered []netip.Prefix
+}
+
+// believed says whether calls from it are taken because of its name.
+func (h NamedHost) believed(d sigstatus.DNSName) bool {
+	if len(d.Addrs) == 0 {
+		return !h.Listed
+	}
+	return slices.ContainsFunc(d.Addrs, func(a string) bool {
+		ip, err := netip.ParseAddr(a)
+		return err == nil && !slices.ContainsFunc(h.Covered, func(p netip.Prefix) bool { return p.Contains(ip) })
+	})
 }
 
 var dnsIDs = []string{"trunk.dns", "source.dns", "dns.trust_ending", "dns.trust_ended"}
@@ -566,7 +581,7 @@ func (t *sigTracker) dns(now time.Time, st sigstatus.Status, err error, named []
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	managed = []string{"dns.stalled"}
+	managed = []string{"dns.stalled", "dns.not_kept"}
 	if len(named) == 0 || !st.Kamailio.Active || st.DNSKnown && now.Sub(st.DNSRun) <= dnsRunWithin {
 		t.dnsStall = time.Time{}
 	} else if t.dnsStall.IsZero() {
@@ -578,6 +593,9 @@ func (t *sigTracker) dns(now time.Time, st sigstatus.Status, err error, named []
 			since = "its last complete run was at " + clockText(st.DNSRun)
 		}
 		conds = append(conds, alarm.Condition{ID: "dns.stalled", Detail: since + ": calls from the addresses of host names are refused an hour after it"})
+	}
+	if len(named) > 0 && !st.DNSUnkept.IsZero() && now.Sub(st.DNSUnkept) >= dnsLastKnownFor {
+		conds = append(conds, alarm.Condition{ID: "dns.not_kept", Detail: "since " + clockText(st.DNSUnkept) + ": they are kept in memory, and trust in them goes on, until the host restarts"})
 	}
 	if !st.DNSKnown && len(named) > 0 {
 		return conds, managed
@@ -611,7 +629,11 @@ func dnsConditions(now time.Time, age time.Duration, h NamedHost, d sigstatus.DN
 	if h.Trunk {
 		id, remedy = "trunk.dns", "enter its addresses under sources of the trunk"
 	}
-	trusted := h.Trusted && !d.FromEnd.IsZero()
+	if d.Old != "" {
+		why += ", and the name moved shortly before: from " + d.Old + " to " + d.Use
+	}
+	believed := h.believed(d)
+	trusted := believed && !d.FromEnd.IsZero()
 	ended := trusted && !now.Before(d.FromEnd)
 	from := ""
 	switch {
@@ -619,12 +641,14 @@ func dnsConditions(now time.Time, age time.Duration, h NamedHost, d sigstatus.DN
 		from = "; calls from it, 911 included, are refused since " + clockText(d.FromEnd)
 	case trusted:
 		from = "; calls from it, 911 included, are refused from " + clockText(d.FromEnd) + " on: " + remedy
-	case h.Trusted:
+	case believed:
 		from = "; no address of it is known, so calls from it, 911 included, are refused: " + remedy
 	}
 	switch {
 	case h.Trunk && d.State == sigstatus.DNSNone && age >= dnsNoneFor:
 		conds = append(conds, alarm.Condition{ID: id, Key: h.Key, Detail: why + "; no address is known: calls are not sent to the trunk" + from})
+	case h.Trunk && d.Old != "" && age >= dnsLastKnownFor:
+		conds = append(conds, alarm.Condition{ID: id, Key: h.Key, Detail: why + "; calls go to " + d.Use + ", and to " + d.Old + " when that does not answer, until a name server answers" + from})
 	case h.Trunk && age >= dnsLastKnownFor:
 		conds = append(conds, alarm.Condition{ID: id, Key: h.Key, Detail: why + "; calls go to its last known address until " + clockText(d.SendEnd) + from})
 	case !h.Trunk && age >= dnsLastKnownFor:

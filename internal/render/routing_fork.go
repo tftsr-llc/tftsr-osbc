@@ -5,6 +5,7 @@ package render
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
@@ -29,16 +30,25 @@ func forkRoutes(c config.Config) string {
 	b.WriteString("\n# route[FORK_BRANCHES]: the destinations after the first one of a parallel rule ($var(rn1) to $var(rn3)) each get a branch of the INVITE. A destination\n")
 	b.WriteString("# that would refuse the call (a call limit, a call rate, no verified certificate) gets none. The first destination's setup is put back after them.\n")
 	b.WriteString("route[FORK_BRANCHES] {\n")
+	old := ""
+	if named(c) {
+		// what each branch does when its trunk does not answer at the address its name moved to shortly before DNS fell silent
+		old = "\troute(DNS_OLD);\n\tif ($var(dnsh) =~ \".\") {\n\t\t$avp(fkor) = $ru;\n\t\t$avp(fkou) = $var(dnsu);\n\t\t$avp(fkot) = $var(trunkid);\n\t}\n"
+		b.WriteString(old)
+	}
 	b.WriteString("\t$var(fk_ru) = $ru;\n\t$var(fk_du) = $du;\n\t$var(fk_id) = $var(trunkid);\n\t$var(fk_dyn) = $var(trunkdyn);\n\t$var(fkl) = $var(trunkid);\n\t$var(fkdu) = $du;\n")
 	for _, n := range []string{"rn1", "rn2", "rn3"} {
 		b.WriteString("\tif ($var(" + n + ") =~ \".\") {\n")
 		b.WriteString("\t\t$var(ovrt) = $var(" + n + ");\n\t\t$ru = $var(oru);\n\t\troute(DISPATCH_ALT);\n")
-		b.WriteString("\t\tif ($var(ovfno) == 0) {\n\t\t\tappend_branch(\"$ru\");\n\t\t\t$var(fkl) = $var(fkl) + \",\" + $var(trunkid);\n\t\t\t$var(fkdu) = $var(fkdu) + \",\" + $du;\n\t\t}\n")
+		b.WriteString("\t\tif ($var(ovfno) == 0) {\n\t\t\tappend_branch(\"$ru\");\n\t\t\t$var(fkl) = $var(fkl) + \",\" + $var(trunkid);\n\t\t\t$var(fkdu) = $var(fkdu) + \",\" + $du;\n" + old + "\t\t}\n")
 		b.WriteString("\t}\n")
 	}
 	b.WriteString("\t$ru = $var(fk_ru);\n\t$du = $var(fk_du);\n\t$var(trunkid) = $var(fk_id);\n\t$var(trunkdyn) = $var(fk_dyn);\n")
 	// the branches in the order they were made: a reply says which it is by its number
 	b.WriteString("\tif ($var(fkl) =~ \",\") {\n\t\t$dlg_var(fkl) = $var(fkl);\n\t\t$dlg_var(fkdu) = $var(fkdu);\n\t\t$var(sk) = \"fork_started\";\n\t\troute(STAT_INC);\n")
+	if old != "" {
+		b.WriteString("\t\t$dlg_var(dnsu) = $null;\n\t\t$dlg_var(dnsh) = $null;\n\t\tif ($avp(fkou) != $null) {\n\t\t\t$dlg_var(fkold) = \"1\";\n\t\t\tt_set_fr(" + noProgFR(c) + ", 3000);\n\t\t}\n")
+	}
 	if c.I3Logging != nil {
 		// the record of the call says "parallel" for the addresses it is sent to after the first
 		b.WriteString("\t\tif ($dlg_var(i3tok) != $null) {\n\t\t\t$sht(i3done=>\"f|\" + $dlg_var(i3tok)) = 1;\n\t\t}\n")
@@ -46,6 +56,48 @@ func forkRoutes(c config.Config) string {
 	b.WriteString("\t}\n}\n")
 	return b.String()
 }
+
+// forkOldRoute is route[FORK_OLD]: no destination of a parallel rule took the call, and some of them are known by an address from before their name moved. Those are
+// rung together, as the first ones were; the branches count on from the first ones.
+func forkOldRoute(c config.Config) string {
+	if !forkOn(c) || !named(c) {
+		return ""
+	}
+	return `
+# route[FORK_OLD]: in failure_route[MEDIA_FAIL], a branch for each old address that route[FORK_BRANCHES] kept, the last one as the destination of the message itself.
+route[FORK_OLD] {
+	$dlg_var(fkold) = $null;
+	$var(fkn) = 0;
+	$var(fkl) = "";
+	$var(fkdu) = "";
+	while ($avp(fkou) != $null && $var(fkn) < 4) {
+		$var(fkn) = $var(fkn) + 1;
+		$ru = $avp(fkor);
+		$du = $avp(fkou);
+		$var(fkt) = $avp(fkot);
+		$avp(fkor) = $null;
+		$avp(fkou) = $null;
+		$avp(fkot) = $null;
+		if ($avp(fkou) != $null) {
+			append_branch("$ru");
+			$var(fkl) = $var(fkl) + "," + $var(fkt);
+			$var(fkdu) = $var(fkdu) + "," + $du;
+		} else {
+			# (the branch of the message itself is the first one tm makes)
+			$var(fkl) = "," + $var(fkt) + $var(fkl);
+			$var(fkdu) = "," + $du + $var(fkdu);
+		}
+	}
+	$dlg_var(fkl) = $dlg_var(fkl) + $var(fkl);
+	$dlg_var(fkdu) = $dlg_var(fkdu) + $var(fkdu);
+	$var(sk) = "dns_old_address";
+	route(STAT_INC);
+}
+`
+}
+
+// noProgFR is the time of a destination that may be left for another one: how long it has to say more than 100 ("0": the default of tm).
+func noProgFR(c config.Config) string { return strconv.Itoa(c.Timers.NoProgress() * 1000) }
 
 // forkMembers are the trunks that any parallel rule names, sorted.
 func forkMembers(c config.Config) []config.Trunk {

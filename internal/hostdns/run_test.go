@@ -33,6 +33,8 @@ type world struct {
 	calls []string
 	said  []string
 	rpc   error
+	old   map[string]string
+	copy  string // the path of the copy in memory
 }
 
 const start = 1_800_000_000
@@ -49,11 +51,11 @@ func newWorld(t *testing.T) *world {
 }
 
 func (w *world) empty() {
-	w.trust, w.send, w.cache = map[string]int64{}, map[string]string{}, map[string]string{}
+	w.trust, w.send, w.cache, w.old = map[string]int64{}, map[string]string{}, map[string]string{}, map[string]string{}
 }
 
 func (w *world) runner() *Runner {
-	return &Runner{Config: w.c, State: filepath.Join(w.dir, "sub", "addresses.json"), Now: func() Clock { return w.clock }, Say: func(s string) { w.said = append(w.said, s) },
+	return &Runner{Config: w.c, State: filepath.Join(w.dir, "sub", "addresses.json"), Copy: w.copy, Now: func() Clock { return w.clock }, Say: func(s string) { w.said = append(w.said, s) },
 		Lookup: func(_ context.Context, name string, family int) Result {
 			f := strings.Fields(w.dns[name+" "+strconv.Itoa(family)])
 			if len(f) == 0 {
@@ -82,8 +84,16 @@ func (w *world) runner() *Runner {
 				}
 				w.trust[args[1].(string)] = w.clock.Wall + n
 			case "htable.sets":
-				w.send[args[1].(string)] = args[2].(string)
+				if args[0] == TableOld {
+					w.old[args[1].(string)] = args[2].(string)
+				} else {
+					w.send[args[1].(string)] = args[2].(string)
+				}
 			case "htable.delete":
+				if args[0] == TableOld {
+					delete(w.old, args[1].(string))
+					return nil, nil
+				}
 				if _, ok := w.trust[args[1].(string)]; !ok {
 					return nil, &binrpc.Fault{Code: 500, Reason: "no such key"}
 				}
@@ -101,11 +111,14 @@ func (w *world) runner() *Runner {
 
 func (w *world) run() string { w.calls = nil; return w.runner().Run(context.Background()) }
 
-// pass lets so many seconds go by with a run every 30, or every 120 when they are many.
+// pass lets so many seconds go by with a run every 30, or every 120 or 600 when they are many.
 func (w *world) pass(seconds int64) {
 	step := int64(30)
 	if seconds > 600 {
 		step = 120
+	}
+	if seconds > 48*hour {
+		step = 600
 	}
 	for s := int64(0); s < seconds; s += step {
 		d := min(step, seconds-s)
@@ -132,14 +145,17 @@ func (w *world) restart() []string {
 	w.t.Helper()
 	w.empty()
 	lines, err := w.runner().Known()
-	if err != nil {
+	if err != nil && len(lines) == 0 {
 		w.t.Fatal(err)
 	}
 	for _, l := range lines {
 		f := strings.Split(l, "|")
-		if f[0] == "s" {
+		switch f[0] {
+		case "s":
 			w.send[f[1]] = f[2]
-		} else {
+		case "o":
+			w.old[f[1]] = f[2]
+		default:
 			n, _ := strconv.ParseInt(f[2], 10, 64)
 			if n < 1 || n > Lapse {
 				w.t.Errorf("%q", l)
@@ -152,6 +168,9 @@ func (w *world) restart() []string {
 
 func (w *world) reboot(boot string, off int64) {
 	w.clock = Clock{boot, 20, w.clock.Wall + off}
+	if w.copy != "" {
+		_ = os.Remove(w.copy) // the memory of the host
+	}
 	w.restart()
 }
 
@@ -194,11 +213,15 @@ func TestSilenceTrustsTheLastKnownAddressForADay(t *testing.T) {
 func TestAnAnswerEndsTheTrustWithinTheHour(t *testing.T) {
 	for what, says := range map[string]string{"gone": "gone", "moved": "answered " + ip2} {
 		t.Run(what, func(t *testing.T) {
-			to := ip1
+			to, stood := ip1, func(w *world) {
+				w.dns["c.example 4"] = says
+				w.pass(stands) // that it is gone counts only then
+			}
 			if what == "moved" {
-				to = ip2
+				to, stood = ip2, func(*world) {}
 			}
 			w := aged(t)
+			stood(w)
 			w.dns["c.example 4"] = says
 			w.pass(hour - 60)
 			w.want("within the hour", true, ip1, to)
@@ -207,6 +230,7 @@ func TestAnAnswerEndsTheTrustWithinTheHour(t *testing.T) {
 
 			// the verdict stays when the name server falls silent after it
 			w = aged(t)
+			stood(w)
 			w.dns["c.example 4"] = says
 			w.pass(600)
 			w.dns["c.example 4"] = "silent"
@@ -323,22 +347,56 @@ func TestAClockThatJumpsTakesNothingAwayAndGivesNothing(t *testing.T) {
 		w.pass(30)
 		w.want(fmt.Sprintf("jump of %d and back, after the day", jump), false, ip1, ip1)
 	}
-	// a host that starts with a wrong time and has it put right a little later
-	for _, wrong := range []int64{10 * days, -10 * days} {
+	// a host that starts with a time that is too early and has it put right a little later, or some hours later (its time server is behind the same dead link)
+	for _, late := range []int64{60, 5 * hour} {
 		w := aged(t)
 		w.dns["c.example 4"] = "silent"
-		w.reboot("b", 600+wrong)
-		w.pass(60)
-		w.clock.Wall -= wrong
+		w.reboot("b", 600-10*days)
+		w.pass(late)
+		w.clock.Wall += 10 * days
 		w.pass(30)
-		w.want(fmt.Sprintf("started %d wrong", wrong), true, ip1, ip1)
-		w.pass(23 * hour)
-		w.want(fmt.Sprintf("started %d wrong, hour 23", wrong), true, ip1, ip1)
+		w.want("started early", true, ip1, ip1)
+		w.pass(23*hour - late)
+		w.want("started early, hour 23", true, ip1, ip1)
 		w.pass(hour)
-		w.want(fmt.Sprintf("started %d wrong, after the day", wrong), false, ip1, ip1)
+		w.want("started early, after the day", false, ip1, ip1)
 	}
-	// moved, and then the time of day goes back: the entry of the table would live on
+	// switched off for 30 hours with a clock that says one: the correction ends the trust, in the first hours
 	w := aged(t)
+	w.dns["c.example 4"] = "silent"
+	w.reboot("b", hour)
+	w.pass(5 * hour)
+	w.want("off for one hour, says the clock", true, ip1, ip1)
+	w.clock.Wall += 29 * hour
+	w.pass(30)
+	w.want("it was 30", false, ip1, ip1)
+	// later a jump is the clock's own business
+	w = aged(t)
+	w.dns["c.example 4"] = "silent"
+	w.reboot("b", hour)
+	w.pass(7 * hour)
+	w.clock.Wall += 29 * hour
+	w.pass(30)
+	w.want("a jump in the eighth hour", true, ip1, ip1)
+	// a trust that has ended is not begun again by a clock that is put back: only an answer does it. Calls go on to the address.
+	w = aged(t)
+	w.dns["c.example 4"] = "silent"
+	w.reboot("b", 30*hour)
+	w.pass(60)
+	w.want("off for 30 hours", false, ip1, ip1)
+	w.clock.Wall -= 30 * hour
+	w.pass(60)
+	w.want("put back", false, ip1, ip1)
+	w.restart()
+	w.want("put back, and a restart", false, ip1, ip1)
+	w.reboot("c", 60)
+	w.pass(60)
+	w.want("put back, and another boot", false, ip1, ip1)
+	w.dns["c.example 4"] = "answered " + ip1
+	w.pass(30)
+	w.want("an answer", true, ip1, ip1)
+	// moved, and then the time of day goes back: the entry of the table would live on
+	w = aged(t)
 	w.dns["c.example 4"] = "answered " + ip2
 	w.pass(60)
 	w.clock.Wall -= days
@@ -367,7 +425,7 @@ func TestEachFamilyIsJudgedForItself(t *testing.T) {
 	}
 	w.dns["c.example 4"] = "gone"
 	w.dns["c.example 6"] = "answered " + six
-	w.pass(30)
+	w.pass(30 + stands)
 	w.want("IPv6 alone", true, six, "["+six+"]")
 	// a name without IPv6 whose server drops those questions works
 	w = aged(t)
@@ -402,6 +460,10 @@ func TestTheEndsAreTimesOfDayThatDoNotMove(t *testing.T) {
 	}
 	w.dns["c.example 4"] = "gone"
 	w.pass(30)
+	if m := w.name(); m.Verdict != Silent || m.FromEnd != n.FromEnd {
+		t.Errorf("a server says that it is gone, for the first time: %+v", m)
+	}
+	w.pass(stands)
 	if m := w.name(); m.Verdict != Gone || m.FromEnd > w.clock.Wall+Lapse {
 		t.Errorf("gone: %+v at %d", m, w.clock.Wall)
 	}
@@ -440,9 +502,16 @@ func TestAddressesNoDNSMayGiveAreNotUsed(t *testing.T) {
 		t.Errorf("trusted: %v", w.trust)
 	}
 	w.dns["c.example 4"] = "answered 127.0.0.1"
-	if out := w.run(); out != "incomplete" || w.name().Verdict != Gone {
+	if out := w.run(); out != "incomplete" || w.name().Verdict != Silent {
 		t.Errorf("%s %+v", out, w.name())
 	}
+	// a filter that answers 0.0.0.0 for a blocked name has not said where the carrier is
+	w = aged(t)
+	w.dns["c.example 4"] = "answered 0.0.0.0"
+	w.pass(23 * hour)
+	w.want("blocked for 23 hours", true, ip1, ip1)
+	w = newWorld(t)
+	w.c.Own = []netip.Addr{netip.MustParseAddr("192.0.2.1")}
 	// what the host's own file says is not DNS
 	w.dns["c.example 4"] = "answered hosts 127.0.0.1"
 	w.run()
@@ -543,7 +612,7 @@ func TestASignallingServiceThatDoesNotAnswerEndsTheRun(t *testing.T) {
 	}
 }
 
-func TestAStateThatCannotBeReadOrWritten(t *testing.T) {
+func TestAStateThatCannotBeRead(t *testing.T) {
 	w := aged(t)
 	path := w.runner().State
 	for _, b := range []string{"", "{", `{"version":2,"names":{}}`, `{"version":1}`, `{"version":1,"names":{"c.example":null}}`, `{"version":1,"names":{"c.example":{"addrs":[{"ip":""}]}}}`} {
@@ -554,27 +623,335 @@ func TestAStateThatCannotBeReadOrWritten(t *testing.T) {
 			t.Errorf("%q: %s", b, out)
 		}
 		w.want(b, true, ip1, ip1)
+		if kept, err := os.ReadFile(path + ".bad"); err != nil || string(kept) != b { //nolint:gosec // a file of the test
+			t.Errorf("%q: beside it %q %v", b, kept, err)
+		}
 	}
 	if fi, err := os.Stat(path); err != nil || fi.Mode().Perm()&0o007 != 0 {
 		t.Errorf("%v %v", fi, err)
 	}
-	if err := errors.Join(os.RemoveAll(filepath.Dir(path)), os.WriteFile(filepath.Dir(path), nil, 0o600)); err != nil {
+}
+
+// One entry that is damaged takes nothing from the other names, in the middle of an outage and over a restart.
+func TestADamagedEntryIsLeftOut(t *testing.T) {
+	w := aged(t)
+	w.dns["c.example 4"] = "silent"
+	w.pass(60)
+	path := w.runner().State
+	b, err := os.ReadFile(path) //nolint:gosec // a file of the test
+	if err != nil {
 		t.Fatal(err)
 	}
+	for _, bad := range []string{`null`, `7`, `{}`, `{"verdict":"silent","use":"x"}`, `{"verdict":"silent","addrs":[{"ip":""}]}`, `{"verdict":"silent","old":{"ip":""}}`, `{"verdict":"silent","none":{"4":null}}`} {
+		text := strings.Replace(string(b), `"names":{`, `"names":{"bad.example":`+bad+`,`, 1)
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil { //nolint:gosec // a file of the test
+			t.Fatal(err)
+		}
+		w.said = nil
+		w.empty()
+		lines, err := w.runner().Known()
+		if err == nil || !strings.Contains(err.Error(), "bad.example") || len(lines) != 2 {
+			t.Errorf("%s: %q %v", bad, lines, err)
+		}
+		w.run()
+		w.want(bad, true, ip1, ip1)
+		if kept, err := os.ReadFile(path + ".bad"); err != nil || string(kept) != text || len(w.said) != 1 { //nolint:gosec // a file of the test
+			t.Errorf("%s: %v %q", bad, err, w.said)
+		}
+	}
+}
+
+// block makes the directory of a file one that nobody can write to, root included: it is a file.
+func block(t *testing.T, path string) (free func()) {
+	t.Helper()
+	dir := filepath.Dir(path)
+	if err := errors.Join(os.Rename(dir, dir+".away"), os.WriteFile(dir, nil, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		if err := errors.Join(os.Remove(dir), os.Rename(dir+".away", dir)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// With a disk that cannot be written every run would begin with the state of hours ago, and the first silence would end every trust.
+func TestADiskThatCannotBeWrittenTakesNoTrustAway(t *testing.T) {
+	for _, how := range []string{"cannot be opened", "is read-only"} {
+		t.Run(how, func(t *testing.T) {
+			w := aged(t)
+			w.copy = filepath.Join(w.dir, "run", "osbc-dns.json")
+			w.pass(30)
+			disk := w.runner().State
+			old, err := os.ReadFile(disk) //nolint:gosec // a file of the test
+			if err != nil {
+				t.Fatal(err)
+			}
+			free := block(t, disk)
+			look := func(seconds int64) {
+				if how == "cannot be opened" {
+					w.pass(seconds)
+					return
+				}
+				// the old file can be read, and not replaced
+				for range seconds / 120 {
+					free()
+					if err := os.WriteFile(disk, old, 0o600); err != nil { //nolint:gosec // a file of the test
+						t.Fatal(err)
+					}
+					r := w.runner()
+					r.Lookup = func(ctx context.Context, name string, family int) Result {
+						if fi, err := os.Stat(filepath.Dir(disk)); err == nil && fi.IsDir() {
+							free = block(t, disk)
+						}
+						return w.runner().Lookup(ctx, name, family)
+					}
+					w.clock.Uptime, w.clock.Wall = w.clock.Uptime+120, w.clock.Wall+120
+					r.Run(context.Background())
+				}
+			}
+			w.said = nil
+			look(30 * hour)
+			at := w.clock.Wall
+			w.dns["c.example 4"] = "silent"
+			look(23 * hour)
+			w.want("silent for 23 hours", true, ip1, ip1)
+			w.restart()
+			w.want("and a restart of the service", true, ip1, ip1)
+			f, _ := Newest(disk, w.copy)
+			if f.Unkept == 0 || f.Unkept > at-29*hour || f.Done != w.clock.Wall {
+				t.Errorf("unkept since %d, done %d, now %d", f.Unkept, f.Done, w.clock.Wall)
+			}
+			if n := len(slices.DeleteFunc(slices.Clone(w.said), func(s string) bool { return !strings.Contains(s, "cannot be kept on the disk") })); n != 1 {
+				t.Errorf("said %d times", n)
+			}
+			look(hour + 240)
+			w.want("a day", false, ip1, ip1)
+			free()
+			w.run()
+			if f, err := Read(disk); err != nil || f.Unkept != 0 {
+				t.Errorf("the disk is back: %+v %v", f, err)
+			}
+		})
+	}
+	w := aged(t)
+	w.copy = filepath.Join(w.dir, "run", "osbc-dns.json")
+	w.run()
+	block(t, w.runner().State)
+	block(t, w.copy)
 	if out := w.run(); out != "failed" {
 		t.Error(out)
 	}
-	w.want("with no file", true, ip1, ip1)
+	w.want("with no file at all", true, ip1, ip1)
 }
 
-func TestANameThatLeftTheConfigurationIsForgotten(t *testing.T) {
+func TestANameThatLeftTheConfigurationIsKeptForAWeek(t *testing.T) {
 	w := aged(t)
+	both := w.c
 	w.c = Config{Trust: []string{"d.example"}, Families: []int{4}}
 	w.dns["d.example 4"] = "answered " + ip2
 	w.pass(30)
+	w.dns["c.example 4"] = "silent"
+	if lines := w.restart(); len(lines) != 1 || !strings.Contains(lines[0], ip2) {
+		t.Errorf("loaded: %q", lines)
+	}
+	w.pass(6 * 24 * hour)
+	if len(w.send) != 0 || w.trusted(ip1) {
+		t.Errorf("published: %v %v", w.send, w.trust)
+	}
+	if w.name() == nil {
+		t.Fatal("forgotten after six days")
+	}
+	w.c = both
+	w.run()
+	w.want("back in the configuration", false, ip1, ip1)
+	w.c = Config{Trust: []string{"d.example"}, Families: []int{4}}
+	w.pass(24*hour + 60)
 	if w.name() != nil {
 		t.Errorf("%+v", w.name())
 	}
+	// the names of a thousand mistakes do not grow the file without an end
+	f := &File{Version: 1, Names: map[string]*Name{}}
+	for i := range maxRemoved + 5 {
+		f.Names[fmt.Sprintf("x%d.example", i)] = &Name{Addrs: []Addr{{Good: int64(1000 + i)}}}
+	}
+	s := &session{Runner: w.runner(), f: f, now: 5000}
+	s.removed()
+	if len(f.Names) != maxRemoved || f.Names["x4.example"] != nil || f.Names["x5.example"] == nil {
+		t.Errorf("%d names", len(f.Names))
+	}
+}
+
+// One wrong answer that a name is gone, or a zone that is being loaded, ends no trust.
+func TestThatANameIsGoneCountsWhenItHasStood(t *testing.T) {
+	w := aged(t)
+	w.dns["c.example 4"] = "gone"
+	w.pass(30)
+	w.dns["c.example 4"] = "silent"
+	w.pass(22 * hour)
+	w.want("one answer that it is gone, and silence", true, ip1, ip1)
+	w.dns["c.example 4"] = "gone"
+	w.pass(30)
+	w.want("and one more, hours later", true, ip1, ip1)
+	w.pass(30)
+	if w.name().Verdict != Silent {
+		t.Errorf("%+v", w.name())
+	}
+	w = aged(t)
+	for range 100 {
+		w.dns["c.example 4"] = "gone"
+		w.pass(240)
+		if v := w.name().Verdict; v != Silent {
+			t.Fatalf("the minutes of two outages were added up: %s", v)
+		}
+		w.dns["c.example 4"] = "answered " + ip1
+		w.pass(30)
+	}
+	w.want("a server that knows it now and then", true, ip1, ip1)
+	// a family that a name gives up is no outage of the name
+	w = aged(t)
+	w.c.Families = []int{4, 6}
+	w.dns["c.example 6"] = "answered 2001:db8::1"
+	w.pass(30)
+	w.dns["c.example 6"] = "gone"
+	if out := w.run(); out != "ok" || w.name().Verdict != Answered {
+		t.Errorf("%s %+v", out, w.name())
+	}
+}
+
+func (w *world) wantOld(what, old string) {
+	w.t.Helper()
+	if w.old["c.example"] != old {
+		w.t.Errorf("%s: the second address is %q, want %q", what, w.old["c.example"], old)
+	}
+	left := int64(0)
+	if n := w.name(); n.OldEnd != 0 {
+		left = n.OldEnd - w.clock.Wall
+	}
+	if (left > 0) != (old != "") {
+		w.t.Errorf("%s: %d seconds are left, says the file", what, left)
+	}
+}
+
+// Nobody can tell a carrier that moved shortly before an outage from a forged answer: both addresses are tried until DNS answers again.
+func TestTheOldAddressIsTheSecondOneWhenANameMovedShortlyBeforeTheOutage(t *testing.T) {
+	w := aged(t)
+	w.dns["c.example 4"] = "answered " + ip2
+	w.pass(30)
+	w.wantOld("moved, and DNS answers", "")
+	w.pass(50 * 60)
+	w.dns["c.example 4"] = "silent"
+	w.pass(30)
+	w.wantOld("silent within the hour", ip1)
+	w.want("the new one is first", true, ip1, ip2)
+	if len(w.said) != 1 || !strings.Contains(w.said[0], ip2) || !strings.Contains(w.said[0], ip1) {
+		t.Errorf("said %q", w.said)
+	}
+	w.restart()
+	if w.old["c.example"] != ip1 {
+		t.Errorf("after a restart: %v", w.old)
+	}
+	w.pass(hour)
+	w.want("the old one sends no calls after its hour", false, ip1, ip2)
+	w.wantOld("but gets them", ip1)
+	w.reboot("b", 2*24*hour)
+	w.run()
+	w.wantOld("after a reboot", ip1)
+	w.pass(4*24*hour + 20*hour)
+	w.wantOld("before its week is over", ip1)
+	w.pass(3 * hour)
+	w.wantOld("after its week", "")
+	w.want("the new one has a little more", false, ip1, NoAddress)
+
+	w = aged(t)
+	w.dns["c.example 4"] = "answered " + ip2
+	w.pass(30)
+	w.dns["c.example 4"] = "silent"
+	w.pass(300)
+	w.wantOld("silent", ip1)
+	w.dns["c.example 4"] = "answered " + ip2
+	w.pass(30)
+	w.wantOld("DNS answers again", "")
+	w.pass(hour)
+	w.dns["c.example 4"] = "silent"
+	w.pass(300)
+	w.wantOld("silent more than an hour after the change", "")
+
+	// forged, and forged again: the old one is the carrier's
+	w = aged(t)
+	w.dns["c.example 4"] = "answered 203.0.113.66"
+	w.pass(60)
+	w.dns["c.example 4"] = "answered 203.0.113.67"
+	w.pass(60)
+	w.dns["c.example 4"] = "silent"
+	w.pass(30)
+	w.wantOld("forged twice", ip1)
+	w.want("forged twice", true, ip1, "203.0.113.67")
+	// forged and put right: nothing is sent to the forged one
+	w = aged(t)
+	w.dns["c.example 4"] = "answered 203.0.113.66"
+	w.pass(60)
+	w.dns["c.example 4"] = "answered " + ip1
+	w.pass(30)
+	w.dns["c.example 4"] = "silent"
+	w.pass(30)
+	w.wantOld("forged and put right", "")
+	w.want("forged and put right", true, ip1, ip1)
+	// an address that is still in the answers has not been left
+	w = newWorld(t)
+	w.dns["c.example 4"] = "answered " + ip1 + " " + ip2
+	w.pass(30)
+	w.dns["c.example 4"] = "answered " + ip2 + " " + ip1
+	w.pass(400)
+	w.dns["c.example 4"] = "silent"
+	w.pass(30)
+	w.wantOld("two addresses in another order", "")
+}
+
+// Times in the file that lie in the future (a file from a copied disk, a clock that was wrong) give no address more than its time.
+func TestTimesInTheFutureGiveNoMoreTime(t *testing.T) {
+	w := aged(t)
+	w.dns["c.example 4"] = "answered " + ip2
+	w.pass(60)
+	w.dns["c.example 4"] = "silent"
+	w.pass(30)
+	path := w.runner().State
+	f, err := Read(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const far = 1000 * 24 * hour
+	n := f.Names["c.example"]
+	n.Taken, n.Old.Good, n.Old.At = n.Taken+far, n.Old.Good+far, n.Old.At+far
+	for i := range n.Addrs {
+		n.Addrs[i].Good, n.Addrs[i].Until = n.Addrs[i].Good+far, n.Addrs[i].Until+far
+	}
+	if err := f.write(path); err != nil {
+		t.Fatal(err)
+	}
+	w.restart()
+	w.want("loaded", true, ip2, ip2)
+	w.pass(hour + 120)
+	w.want("the old one", false, ip1, ip2)
+	w.pass(24 * hour)
+	w.want("a day", false, ip2, ip2)
+	w.pass(6 * 24 * hour)
+	w.want("a week", false, ip2, NoAddress)
+	w.wantOld("a week", "")
+	// and a file that was written while the clock of the host was years ahead
+	w = aged(t)
+	w.dns["c.example 4"] = "silent"
+	path = w.runner().State
+	if f, err = Read(path); err != nil {
+		t.Fatal(err)
+	}
+	f.Wall += far
+	if err := f.write(path); err != nil {
+		t.Fatal(err)
+	}
+	w.reboot("b", 60)
+	w.pass(24*hour + 300)
+	w.want("a file from the future", false, ip1, ip1)
 }
 
 // A run that a stopped service left behind writes at the same time as the first run of the next one: the file is always whole.

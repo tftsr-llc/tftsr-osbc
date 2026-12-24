@@ -73,6 +73,7 @@ var Catalogue = []Def{
 	{"source.dns", Major, "The host name of an allowed source does not resolve: calls from it are taken from its last known addresses, for a day at most"},
 	{"dns.trust_ending", Critical, "Within 6 hours calls from a trunk or an allowed source, 911 included, will be refused: its host name does not resolve, and the last known addresses are not trusted for longer"},
 	{"dns.trust_ended", Critical, "Calls from a trunk or an allowed source, 911 included, are refused: its host name has not resolved for too long"},
+	{"dns.not_kept", Major, "The last known addresses of the host names cannot be written to the disk: after a restart of the host in an outage of DNS there are none, or old ones"},
 	{"dns.stalled", Critical, "The resolver of the host names has not finished a run for more than 5 minutes: calls from their addresses are refused an hour after its last one"},
 	{"signalling.down", Critical, "The signalling service is not running"},
 	{"maintenance.quiesced", Critical, "The SBC is quiesced and refuses new calls"},

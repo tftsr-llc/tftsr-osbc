@@ -24,6 +24,8 @@ import (
 //   - Kamailio's resolver has no name server (dns_servers_no=0): a name that is not in the cache fails at once;
 //   - a lookup that fails takes nothing away: the last known address is used for hostdns.Keep, and is kept in a file, so that a restart during an outage of DNS
 //     has it too, before the first packet is read;
+//   - when a name moved within the hour before the servers fell silent, nobody can tell a carrier that moved from a forged answer: a call that the new address does
+//     not take goes to the old one (table dnsold, route[DNS_OLD]);
 //   - a call for a trunk whose name has no address goes to the next destination, or gets a 503 (dnsGate).
 
 const (
@@ -117,7 +119,7 @@ func dnsGate(c config.Config, t config.Trunk) string {
 	const refuse = "\t\t\tsl_send_reply(\"503\", \"Service Unavailable\");\n\t\t\texit;\n\t\t}\n"
 	next := overflowSnippet(c, t, "\t\t\t")
 	return fmt.Sprintf("\t\tif ($sht(dnsname=>%[1]s) == $null) {\n%[2]s"+dnsWait+refuse+
-		"\t\t$var(dnsa) = $sht(dnsname=>%[1]s);\n\t\tif ($var(dnsa) =~ \"^%[3]s$\") {\n%[2]s\t\t\troute(DNS_NONE);\n"+refuse, name, next, hostdns.NoAddress)
+		"\t\t$var(dnsa) = $sht(dnsname=>%[1]s);\n\t\t$var(dnsk) = \"%[1]s\";\n\t\tif ($var(dnsa) =~ \"^%[3]s$\") {\n%[2]s\t\t\troute(DNS_NONE);\n"+refuse, name, next, hostdns.NoAddress)
 }
 
 // dnsWait is not in the setup of a trunk in a failure route: there the caller has its transaction, and the call goes on or fails.
@@ -129,6 +131,81 @@ func trunkURI(t config.Trunk) string {
 		return fmt.Sprintf("\"sip:%s;transport=%s\"", hostPort(t), t.Transport)
 	}
 	return fmt.Sprintf("\"sip:\" + $var(dnsa) + \":%d;transport=%s\"", t.Port, t.Transport)
+}
+
+// named says whether a trunk has a host name, and namedTLS whether one of TLS has.
+func named(c config.Config) bool {
+	return slices.ContainsFunc(c.Trunks, func(t config.Trunk) bool { return HostKey(t.Host) != "" })
+}
+
+func namedTLS(c config.Config) bool {
+	return slices.ContainsFunc(tlsTrunks(c), func(t config.Trunk) bool { return HostKey(t.Host) != "" })
+}
+
+// dnsOldRoutes find the second address of a call to a trunk with a host name, and move the call there, or nothing without such a trunk.
+func dnsOldRoutes(c config.Config) string {
+	if !named(c) {
+		return ""
+	}
+	tls := ""
+	if namedTLS(c) {
+		tls = `	# (a TLS trunk is called only where its certificate was seen, at either address)
+	if ($var(dnsh) != "" && $dP =~ "^tls$") {
+		$var(tk) = $var(trunkid) + "|" + $var(dnsh);
+		if ($sht(tlsok=>$var(tk)) == $null) {
+			$var(dnsh) = "";
+		}
+	}
+`
+	}
+	out := `
+# route[DNS_OLD]: $var(dnsh) is the address (as in a URI) that a call which has just been set up for the trunk $var(trunkid) goes to when the one in $du does not
+# take it, and $var(dnsu) its URI; both are empty when there is none. $var(dnsk) is the trunk's host name.
+route[DNS_OLD] {
+	$var(dnsh) = "";
+	$var(dnsu) = "";
+	if (!($var(dnsk) =~ ".") || $sht(dnsold=>$var(dnsk)) == $null) {
+		return;
+	}
+	$var(dnsh) = $sht(dnsold=>$var(dnsk));
+` + tls + `	if ($var(dnsh) =~ ".") {
+		$var(dnsu) = "sip:" + $var(dnsh) + ":" + $dp + ";transport=" + $dP;
+	}
+}
+
+# route[DNS_MOVE]: the call goes to the old address of its trunk. It keeps its place in the call counts, its media session and all that was set up for the trunk.
+route[DNS_MOVE] {
+	$dlg_var(dnsat) = $dlg_var(dnsh);
+	$du = $dlg_var(dnsu);
+	$dlg_var(dnsu) = $null;
+	$dlg_var(dnsh) = $null;
+	$dlg_var(to_trunk) = $du;
+	# (the address the trunk's requests come from is learned from the first answer: a refusal of the new address was none of the call)
+	$dlg_var(trunk_ip) = $null;
+	$var(sk) = "dns_old_address";
+	route(STAT_INC);
+	route(LOG_OK_R);
+	if ($var(logok) == 1) {
+		xlog("L_WARN", "call $ci: trunk $dlg_var(trunk_id) does not answer at the address its name moved to shortly before DNS fell silent, trying the one before, $du\n");
+	}
+}
+`
+	if namedTLS(c) {
+		out += `
+# route[DNS_TLS]: the trunk $var(trunkid) has shown no certificate at the address in $var(dnsa). When it has shown one at the address before, the call goes there.
+route[DNS_TLS] {
+	if ($sht(dnsold=>$var(dnsk)) == $null) {
+		return;
+	}
+	$var(tk) = $var(trunkid) + "|" + $sht(dnsold=>$var(dnsk));
+	if ($sht(tlsok=>$var(tk)) != $null) {
+		$var(dnsa) = $sht(dnsold=>$var(dnsk));
+		$var(dnsk) = "";
+	}
+}
+`
+	}
+	return out
 }
 
 // dnsRoutes are the routes of the resolver's timer and of the refusal, or nothing without host names.
@@ -167,7 +244,7 @@ route[DNS_TICK] {
 }
 
 # route[DNS_KNOWN]: at the start, before any packet is read, the last known addresses are taken from the file of the resolver, one a line: s, the name,
-# the address as it is written in a URI, the address, a or aaaa and the seconds for a name calls go to; t, the address and the seconds for one that may send calls
+# the address as it is written in a URI, the address, a or aaaa and the seconds for a name calls go to; o, the name and the address before it moved; t, the address and the seconds for one that may send calls
 # (between them a "|"). Line n is in the avp n. (Two loops: a loop of
 # this script ends after 100 rounds.)
 route[DNS_KNOWN] {
@@ -189,6 +266,8 @@ route[DNS_KNOWN] {
 			if ($var(dkl) =~ "^t[|]") {
 				$sht(dnstrusted=>$var(dkn)) = 1;
 				$shtex(dnstrusted=>$var(dkn)) = $(var(dkl){s.select,2,|}{s.int});
+			} else if ($var(dkl) =~ "^o[|]") {
+				$sht(dnsold=>$var(dkn)) = $(var(dkl){s.select,2,|});
 			} else if ($var(dkl) =~ "^s[|]") {
 				$sht(dnsname=>$var(dkn)) = $(var(dkl){s.select,2,|});
 				jsonrpc_exec('{"jsonrpc":"2.0","id":1,"method":"dns.add_$(var(dkl){s.select,4,|})","params":["$var(dkn)",$(var(dkl){s.select,5,|}),"$(var(dkl){s.select,3,|})",0]}');

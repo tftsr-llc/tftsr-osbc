@@ -212,18 +212,24 @@ func TestWhatAnAnswerSays(t *testing.T) {
 	}
 }
 
+// The name of a trunk is a full name: the search list is for names without a dot, whatever ndots says.
 func TestTheNextServerIsAskedAndTheSearchListIsFollowed(t *testing.T) {
 	dead, _ := server(t, map[string]reply{"x.example a": {drop: true}, "y.example a": {rcode: 5}, "pbx.corp.example a": {drop: true}, "dotted.name.corp.example a": {drop: true}})
 	alive, _ := server(t, map[string]reply{"x.example a": {answers: []rec{ip4("198.51.100.7")}}, "y.example a": {answers: []rec{ip4("198.51.100.8")}},
 		"pbx.corp.example a": {answers: []rec{ip4("198.51.100.9")}}, "dotted.name.corp.example a": {answers: []rec{ip4("198.51.100.10")}}})
-	r := resolver("", "search lan corp.example\noptions ndots:1 timeout:1 attempts:9\n", t, dead, alive)
+	r := resolver("", "search lan corp.example\noptions ndots:3 timeout:1 attempts:9\n", t, dead, alive)
 	if r.tries != maxTry {
 		t.Errorf("tries %d", r.tries)
 	}
-	for name, want := range map[string]string{"x.example": "answered 198.51.100.7", "y.example": "answered 198.51.100.8", "pbx": "answered 198.51.100.9", "dotted.name": "answered 198.51.100.10"} {
+	for name, want := range map[string]string{"x.example": "answered 198.51.100.7", "y.example": "answered 198.51.100.8", "pbx": "answered 198.51.100.9", "dotted.name": "gone"} {
 		if got := show(r.Lookup(context.Background(), name, 4)); got != want {
 			t.Errorf("%s: %s, want %s", name, got, want)
 		}
+	}
+	// (with ndots, and without)
+	r = resolver("", "search corp.example\n", t, alive)
+	if got := show(r.Lookup(context.Background(), "dotted.name", 4)); got != "gone" {
+		t.Errorf("a full name was looked for in the search list: %s", got)
 	}
 	// silence about the name itself does not turn into the answer for a longer name of the search list
 	quiet, _ := server(t, map[string]reply{"dotted.name a": {drop: true}, "dotted.name.corp.example a": {answers: []rec{ip4("203.0.113.66")}}})
@@ -235,7 +241,7 @@ func TestTheNextServerIsAskedAndTheSearchListIsFollowed(t *testing.T) {
 
 func TestResolvConfIsRead(t *testing.T) {
 	r := resolver("", "# x\nnameserver 192.0.2.1\nnameserver fe80::1%eth0\nnameserver 192.0.2.2\nnameserver 192.0.2.3\ndomain a.example\nsearch b.example. c.example\noptions use-vc timeout:30 ndots:3 rotate\n", t)
-	if strings.Join(r.servers, " ") != "192.0.2.1:53 [fe80::1%eth0]:53 192.0.2.2:53" || strings.Join(r.search, " ") != "b.example c.example" || !r.tcp || r.ndots != 3 {
+	if strings.Join(r.servers, " ") != "192.0.2.1:53 [fe80::1%eth0]:53 192.0.2.2:53" || strings.Join(r.search, " ") != "b.example c.example" || !r.tcp {
 		t.Errorf("%+v", r)
 	}
 	if r = resolver("", "", t); strings.Join(r.servers, " ") != "127.0.0.1:53" {
@@ -262,4 +268,37 @@ func FuzzAnswer(f *testing.F) {
 	}
 	f.Add(reply{answers: []rec{ip4("198.51.100.7"), {typ: typeCNAME, data: []byte{0xc0, 12}}}}.message(q))
 	f.Fuzz(func(_ *testing.T, b []byte) { _, _, _, _ = answer(b, q, "x.example", typeA) })
+}
+
+// Whoever wants to forge an answer without seeing the question has to guess its number.
+func TestTheNumberOfAQuestionIsRandom(t *testing.T) {
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0") //nolint:noctx // a test
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = pc.Close() }()
+	ids := make(chan uint16, 64)
+	go func() {
+		b := make([]byte, 512)
+		for {
+			n, from, err := pc.ReadFrom(b)
+			if err != nil {
+				return
+			}
+			ids <- binary.BigEndian.Uint16(b)
+			b[2], b[3] = 0x81, 0x83 // no such name
+			_, _ = pc.WriteTo(b[:n], from)
+		}
+	}()
+	r := resolver("", "", t, pc.LocalAddr().String())
+	steps, last := map[uint16]bool{}, uint16(0)
+	const asked = 20
+	for range asked {
+		r.Lookup(context.Background(), "x.example", 4)
+		id := <-ids
+		steps[id-last], last = true, id
+	}
+	if len(steps) < asked-3 { // the same step twice is chance; a counter has one step
+		t.Errorf("%d different steps between the numbers of %d questions", len(steps), asked)
+	}
 }

@@ -8,8 +8,11 @@ package main
 //	named-call:PORT     one call for the trunk that has a host name, answered at the port
 //	named-peers:HOW     a call whose two sides name themselves by a host name in their Contact ("contact") or in a Record-Route of their own ("route"); the SBC ends it.
 //	                    With "stolen" both write the host name of a trunk in their Contact, and the call goes on
-//	                    With "again" they do it in a second INVITE and its answer, and the SBC ends the call after it
+//	                    With "again" they do it in a later INVITE of each
+//	                    With "renamed" they have a first name in the first INVITE and its answer, and another one in a later INVITE of each; "answered": the trunk in its answer to one only
 //	moved-call:PORT     a call to the trunk that has a host name; after the file "moved" is there, where its second INVITE and its BYE arrive
+//	old-address:N,O[,911]  one call for the trunk that has a host name, whose new address (the loopback) does N and whose old one (this container's) does O: "ok" (the
+//	                    caller ends the call), "okbye" (the trunk does), "silent", "ring" (180 and nothing more) or a status code. A third trunk answers 486.
 //	start-calls:S       a call for 911 every 100 ms for S seconds, each INVITE repeated as over UDP, while the SBC starts: the final answers and how many reached
 //	                    the trunk at 5091
 //	named-911           one call for 911: where it goes and how it ends
@@ -168,6 +171,84 @@ func (e *env) movedCall(port int) string {
 	return out + " bye=" + w
 }
 
+// oldAddress says where the INVITE went, in order, how the call ended and where the BYE went.
+func (e *env) oldAddress(arg string) string {
+	how := strings.Split(arg+",", ",")
+	number := "15551234567"
+	if how[2] != "" {
+		number = how[2]
+	}
+	names := []string{"new", "old", "next"}
+	at := map[string]*peer{"next": e.trunk}
+	for i, a := range []string{"127.0.0.1", e.ip} {
+		p, err := listen(a, e.ip, 5091)
+		if err != nil {
+			return "ERROR " + err.Error()
+		}
+		at[names[i]] = p
+	}
+	id := fmt.Sprintf("oa%d", time.Now().UnixNano())
+	c := &call{id: id, fromTag: "f" + id, ip: e.ip}
+	e.caller.send(sbcPort, c.request("INVITE", fmt.Sprintf("sip:%s@%s:%d", number, e.ip, sbcPort), "", 1, nil, ""))
+	var went []string
+	final, took := "", "" // the final answer, and who gave a 200
+	uris := map[string]bool{}
+	for end := time.Now().Add(14 * time.Second); time.Now().Before(end) && final == ""; {
+		for i, n := range names {
+			inv := at[n].recvMatching(10*time.Millisecond, forCall(id, isRequest("INVITE")))
+			if inv == "" || strings.Contains(strings.Join(went, ","), n) {
+				continue
+			}
+			went = append(went, n)
+			uris[strings.Fields(inv)[1]] = true
+			does := "486"
+			if n != "next" {
+				does = how[i]
+			}
+			switch does {
+			case "silent":
+			case "ring":
+				at[n].send(sbcPort, reply(inv, "180 Ringing", "t"+n, false))
+			case "ok", "okbye":
+				took = n
+				at[n].send(sbcPort, fixLength(strings.ReplaceAll(reply(inv, "200 OK", "t"+n, true), "TRUNKIP", e.ip)))
+			default:
+				at[n].send(sbcPort, reply(inv, does+" Refused", "t"+n, false))
+			}
+		}
+		final = e.caller.recvMatching(10*time.Millisecond, finalFor(id))
+	}
+	out := fmt.Sprintf("went=%s uris=%d final=%s", strings.Join(went, ","), len(uris), status(final))
+	if took == "" || !isStatus("200")(final) {
+		return out
+	}
+	target, routes := fmt.Sprintf("sip:trunk@%s:5091", e.ip), headers(final, "Record-Route")
+	e.caller.send(sbcPort, c.request("ACK", target, "t"+took, 1, routes, ""))
+	if at[took].recvMatching(2*time.Second, forCall(id, isRequest("ACK"))) == "" {
+		return out + " no-ack"
+	}
+	if how[1] == "okbye" {
+		at[took].send(sbcPort, fmt.Sprintf("BYE sip:caller@%s:%d SIP/2.0\r\nVia: SIP/2.0/UDP %s:5091;branch=z9hG4bKb%s;rport\r\nMax-Forwards: 70\r\n%sFrom: %s\r\nTo: <sip:caller@%s>;tag=f%s\r\nCall-ID: %s\r\nCSeq: 9 BYE\r\nContent-Length: 0\r\n\r\n",
+			e.ip, callerPort, e.ip, id, "Route: "+strings.Join(routes, ", ")+"\r\n", headers(final, "To")[0], e.ip, id, headers(final, "Call-ID")[0]))
+		bye := e.caller.recvMatching(3*time.Second, forCall(id, isRequest("BYE")))
+		if bye == "" {
+			return out + " bye=lost " + status(at[took].recvMatching(time.Second, forCall(id, func(m string) bool { return strings.HasPrefix(m, "SIP/2.0 ") })))
+		}
+		e.caller.send(sbcPort, reply(bye, "200 OK", "", false))
+		return out + " bye=caller"
+	}
+	e.caller.send(sbcPort, c.request("BYE", target, "t"+took, 2, routes, ""))
+	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); {
+		for _, n := range names {
+			if bye := at[n].recvMatching(10*time.Millisecond, forCall(id, isRequest("BYE"))); bye != "" {
+				at[n].send(sbcPort, reply(bye, "200 OK", "", false))
+				return out + " bye=" + n
+			}
+		}
+	}
+	return out + " bye=none"
+}
+
 // startCalls calls 911 while the SBC starts. The trunk answers nothing but a 486, so a call that reached it ends with that.
 func (e *env) startCalls(d time.Duration) string {
 	p, err := listen(e.ip, e.ip, 5091)
@@ -231,14 +312,19 @@ func (e *env) named911() string {
 // namedPeers: a call whose sides are reached, by what they say of themselves, at a host name only; the test then has the SBC end it.
 func (e *env) namedPeers(how string) string {
 	var again func(m, side string) string
+	first := ""
 	rename := func(m, side string) string {
 		if how == "again" {
 			return m
 		}
+		if how == "renamed" || how == "answered" {
+			first = "first-"
+			defer func() { first = "" }()
+		}
 		return again(m, side)
 	}
 	again = func(m, side string) string {
-		name := side + ".peer.example"
+		name := first + side + ".peer.example"
 		switch how {
 		case "stolen":
 			name = "trunk.example.com"
@@ -247,7 +333,11 @@ func (e *env) namedPeers(how string) string {
 		}
 		port := map[string]int{"caller": callerPort, "trunk": trunkPort}[side]
 		if how == "route" {
-			return strings.Replace(m, "Contact: ", fmt.Sprintf("Record-Route: <sip:%s:%d;lr>\r\nContact: ", name, port), 1)
+			before := "Contact: "
+			if side == "trunk" {
+				before = "Record-Route: " // a proxy puts its own above the ones that are there
+			}
+			return strings.Replace(m, before, fmt.Sprintf("Record-Route: <sip:%s:%d;lr>\r\n%s", name, port, before), 1)
 		}
 		return strings.Replace(m, fmt.Sprintf("Contact: <sip:%s@%s:", side, e.ip), fmt.Sprintf("Contact: <sip:%s@%s:", side, name), 1)
 	}
@@ -257,6 +347,7 @@ func (e *env) namedPeers(how string) string {
 	if inv == "" {
 		return "FAIL no-invite"
 	}
+	route := strings.Join(headers(inv, "Record-Route"), ", ")
 	e.trunk.send(sbcPort, rename(fixLength(strings.ReplaceAll(reply(inv, "200 OK", "ttnp1", true), "TRUNKIP", e.ip)), "trunk"))
 	ok200 := e.caller.recvMatching(3*time.Second, isStatus("200"))
 	if ok200 == "" {
@@ -269,19 +360,42 @@ func (e *env) namedPeers(how string) string {
 	if strings.EqualFold(how, "stolen") {
 		return "established"
 	}
-	if how == "again" {
+	if how != "contact" && how != "route" {
 		e.caller.send(sbcPort, again(c.request("INVITE", fmt.Sprintf("sip:trunk@%s:%d", e.ip, trunkPort), "ttnp1", 2, headers(ok200, "Record-Route"), ""), "caller"))
 		inv = e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
 		if inv == "" {
 			return "FAIL no-second-invite"
 		}
+		// (the dialog of the SBC takes no Contact from an answer to a later INVITE, only from the INVITE of a side itself)
+		first = "answer-"
 		e.trunk.send(sbcPort, again(fixLength(strings.ReplaceAll(reply(inv, "200 OK", "ttnp1", true), "TRUNKIP", e.ip)), "trunk"))
+		first = ""
 		if e.caller.recvMatching(3*time.Second, isStatus("200")) == "" {
 			return "FAIL no-second-200"
 		}
 		e.caller.send(sbcPort, c.request("ACK", fmt.Sprintf("sip:trunk@%s:%d", e.ip, trunkPort), "ttnp1", 2, headers(ok200, "Record-Route"), ""))
 		if e.trunk.recvMatching(3*time.Second, isRequest("ACK")) == "" {
 			return "FAIL no-second-ack"
+		}
+		if how == "answered" { // the trunk says its new name in the answer only
+			signal("established")
+			return e.byesFromTheSBC()
+		}
+		req := fmt.Sprintf("INVITE sip:caller@%s:%d SIP/2.0\r\nVia: SIP/2.0/UDP %s:%d;rport;branch=z9hG4bKnp1re\r\nMax-Forwards: 70\r\nRoute: %s\r\nFrom: <sip:callee@%s>;tag=ttnp1\r\n"+
+			"To: <sip:caller@%s>;tag=%s\r\nCall-ID: %s@probe\r\nCSeq: 50 INVITE\r\nContact: <sip:trunk@%s:%d>\r\nContent-Type: application/sdp\r\nContent-Length: 0\r\n\r\n%s",
+			e.ip, callerPort, e.ip, trunkPort, route, e.ip, e.ip, c.fromTag, c.id, e.ip, trunkPort, sdp(e.ip, 41000))
+		e.trunk.send(sbcPort, fixLength(again(req, "trunk")))
+		inv = e.caller.recvMatching(3*time.Second, isRequest("INVITE"))
+		if inv == "" {
+			return "FAIL no-third-invite"
+		}
+		e.caller.send(sbcPort, again(fixLength(strings.ReplaceAll(reply(inv, "200 OK", "", true), "TRUNKIP", e.ip)), "caller"))
+		if e.trunk.recvMatching(3*time.Second, isStatus("200")) == "" {
+			return "FAIL no-third-200"
+		}
+		e.trunk.send(sbcPort, strings.Replace(strings.Replace(req[:strings.Index(req, "Content-Type")]+"Content-Length: 0\r\n\r\n", "INVITE", "ACK", 2), "np1re", "np1ack", 1))
+		if e.caller.recvMatching(3*time.Second, isRequest("ACK")) == "" {
+			return "FAIL no-third-ack"
 		}
 	}
 	signal("established")
@@ -323,6 +437,8 @@ func (e *env) silentScenario(name string) (string, bool) {
 		return e.silentDNS(n), true
 	case "named-call":
 		return e.namedCall(n), true
+	case "old-address":
+		return e.oldAddress(rest), true
 	case "moved-call":
 		return e.movedCall(n), true
 	case "start-calls":

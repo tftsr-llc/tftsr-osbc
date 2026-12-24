@@ -100,9 +100,9 @@ func collectCmds() map[string]string {
 
 // What the resolver found of the host names; a configuration without host names has no such file, and that is not the same as an empty one.
 func TestTheHostNamesAreRead(t *testing.T) {
-	was := DNSFile
-	defer func() { DNSFile = was }()
-	DNSFile = filepath.Join(t.TempDir(), "addresses.json")
+	was, wasCopy := DNSFile, DNSCopy
+	defer func() { DNSFile, DNSCopy = was, wasCopy }()
+	DNSFile, DNSCopy = filepath.Join(t.TempDir(), "addresses.json"), filepath.Join(t.TempDir(), "copy.json")
 	if st := Collect(fakeRun(collectCmds(), nil), time.Now()); st.DNSKnown || st.DNS != nil {
 		t.Errorf("%+v", st)
 	}
@@ -114,6 +114,17 @@ func TestTheHostNamesAreRead(t *testing.T) {
 	want := map[string]DNSName{"ok.example": {State: DNSResolved}, "gone.example": {State: DNSNone, Gone: true},
 		"silent.example": {State: DNSLastKnown, SendEnd: time.Unix(1800600000, 0).UTC(), FromEnd: time.Unix(1800080000, 0).UTC()}}
 	if !st.DNSKnown || !reflect.DeepEqual(st.DNS, want) || st.DNSRun.Unix() != 1800000000 {
+		t.Errorf("%+v", st)
+	}
+	// the disk cannot be written: the copy in memory is the newer one. A damaged entry takes nothing from the others. One name moved shortly before.
+	const newer = `{"version":1,"seq":9,"done":1800000900,"unkept":1800000300,"names":{"bad.example":7,"ok.example":{"verdict":"silent","use":"192.0.2.2","addrs":[{"ip":"192.0.2.2","state":"in"},{"ip":"192.0.2.1","state":"moved"}],"old":{"ip":"192.0.2.1"},"old_end":1800600000},"long.example":{"verdict":"silent","use":"192.0.2.2","old":{"ip":"192.0.2.1"}}}}`
+	if err := os.WriteFile(DNSCopy, []byte(newer), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st = Collect(fakeRun(collectCmds(), nil), time.Now())
+	want = map[string]DNSName{"ok.example": {State: DNSLastKnown, Addrs: []string{"192.0.2.2"}, Use: "192.0.2.2", Old: "192.0.2.1"},
+		"long.example": {State: DNSLastKnown}} // (it moved long ago)
+	if !reflect.DeepEqual(st.DNS, want) || st.DNSRun.Unix() != 1800000900 || st.DNSUnkept.Unix() != 1800000300 {
 		t.Errorf("%+v", st)
 	}
 }

@@ -18,12 +18,12 @@ import (
 )
 
 const (
-	usage = "usage: osbc-dns known|run FILE   (FILE is the generated osbc-dns.json)"
-	// whatever hangs, the timer process gets its answer: it is the only one, and a run that never ended would be the last
-	limit      = 150 * time.Second
-	rpcLimit   = 3 * time.Second
-	controlSoc = "unix:/run/kamailio/kamailio_ctl"
+	usage    = "usage: osbc-dns known|run FILE   (FILE is the generated osbc-dns.json)"
+	rpcLimit = 3 * time.Second
 )
+
+// Whatever hangs, the timer process gets its answer: it is the only one, and a run that never ended would be the last.
+var limit = 150 * time.Second
 
 func main() { os.Exit(run(os.Args[1:])) }
 
@@ -42,12 +42,12 @@ func run(args []string) int {
 		return 1
 	}
 	c.Own = append(c.Own, own()...)
-	r := &hostdns.Runner{Config: c, State: statePath(os.Getenv("OSBC_DNS_INSTANCE")), RPC: binrpc.Socket(controlSoc, rpcLimit), Now: hostdns.Now, Say: say}
+	at := pathsOf(os.Getenv("OSBC_DNS_INSTANCE"))
+	r := &hostdns.Runner{Config: c, State: at.state, Copy: at.memory, RPC: binrpc.Socket(at.socket, rpcLimit), Now: hostdns.Now, Say: say}
 	if args[0] == "known" {
 		lines, err := r.Known()
 		if err != nil {
-			say("the last known addresses cannot be read: " + err.Error())
-			return 1
+			say("the last known addresses cannot be read: " + err.Error()) // those of the other names are given all the same
 		}
 		for _, l := range lines {
 			fmt.Println(l)
@@ -59,13 +59,18 @@ func run(args []string) int {
 	return 0
 }
 
-// statePath is the file of the addresses. An instance of the template unit (kamailio@NAME) has its own: two services that write one file would each take the
-// other's names out of it.
-func statePath(instance string) string {
+type paths struct{ state, memory, socket string }
+
+// pathsOf are the files of the addresses and the control socket of the service. An instance of the template unit (kamailio@NAME) has its own: two services that write
+// one file would each take the other's names out of it, and the addresses found for an instance belong into the tables of the instance.
+func pathsOf(instance string) paths {
+	p := paths{hostdns.StatePath, hostdns.RunPath, "unix:/run/kamailio/kamailio_ctl"}
 	if instance == "" {
-		return hostdns.StatePath
+		return p
 	}
-	return filepath.Join(filepath.Dir(hostdns.StatePath), "instance-"+filepath.Base("/"+instance), filepath.Base(hostdns.StatePath))
+	name := filepath.Base("/" + instance)
+	in := func(path string) string { return filepath.Join("/run/kamailio-"+name, filepath.Base(path)) }
+	return paths{filepath.Join(filepath.Dir(p.state), "instance-"+name, filepath.Base(p.state)), in(p.memory), "unix:" + in(p.socket)}
 }
 
 // own are the addresses this host has now, a virtual one of a pair included.

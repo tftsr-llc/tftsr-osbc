@@ -113,6 +113,7 @@ The signalling service's own counters arrive in `osbc_signalling_events_total{ki
 | `route_failover` | a routing rule's destination did not answer, or answered a `failover_on` reply, and the call went to the next one |
 | `route_failover_unavailable` | a move was needed and no destination left could take the call |
 | `route_failover_unavailable_emergency` | the same, for an emergency call (alarm `emergency.refused`) |
+| `dns_old_address` | a trunk did not take the call at the address its name moved to shortly before DNS fell silent, and the call went to the address before |
 | `lost_overflow_cac` | the trunk LoST chose was full, and the call went to `default_trunk` |
 | `lost_overflow_setup` | the chosen trunk (and its alternate addresses) answered 408, 500, 503 or 504, or did not answer, and the call went to `default_trunk` |
 | `lost_overflow_unavailable` | an overflow was needed and was not possible: the default trunk was full, or its media settings differ from the chosen trunk's |

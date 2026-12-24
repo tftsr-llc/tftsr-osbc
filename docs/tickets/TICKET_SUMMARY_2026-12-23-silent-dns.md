@@ -4,42 +4,54 @@
 
 A trunk may have a host name. The signalling service looked that name up itself, in the process that handled the call. When the name server did not answer, each such call held a process for ten seconds, and sixteen calls held them all: the SBC then answered nobody, calls to 911 and to trunks with an address included, for as long as calls for the name kept coming. Measured: 20 calls for a name, a silent server; `OPTIONS` and every other call waited 10 seconds, and the calls ended with 478.
 
-The review of the first version found more: calls to 911 refused in the first moments of every start, a call that lost its trunk when the trunk's address changed, a clock that could delete an address for good, and helpers with no time limit in the only timer process. The owner decided that calls **from** the last known address of a carrier are taken for 24 hours while DNS is silent, with an alarm.
+The review of the first version found more: calls to 911 refused in the first moments of every start, a call that lost its trunk when the trunk's address changed, a clock that could delete an address for good, and helpers with no time limit in the only timer process. The owner decided that calls **from** the last known address of a carrier are taken for 24 hours while DNS is silent, with an alarm. For a name that got another address within the hour before the outage the owner decided: calls **to** it go to the new address first, then to the old one, until DNS answers again.
 
 ## Acceptance Criteria
 
 - No process that handles a packet asks a name server, whatever name a trunk, a peer or a feed has.
 - `OPTIONS` and a call to a trunk with an address are answered within a second while 20 calls go to a name nobody resolves.
 - A trunk whose name resolved once is called at its last known address while DNS is silent, over a restart too, for 7 days.
-- Calls from the last known address are taken for 24 hours while the name servers are silent, and for 1 hour when they answer that the name or the address is gone. A restart, a clock that is changed, or a resolver that hangs makes neither longer.
+- Calls from the last known address are taken for 24 hours while the name servers are silent, and for 1 hour when they answer that the address is gone, or have answered for 5 minutes that the name is. A restart, a clock that is changed, or a resolver that hangs makes neither longer.
 - No call is refused because the SBC has just started and has not looked a name up yet.
 - A trunk whose name has no known address is passed over; with no other destination the caller gets 503 at once.
 - A call that is up stays at the address it was sent to when the name moves.
+- When a name moved within the hour before DNS fell silent, a call that the new address does not take (408, 503, no answer, no connection) goes to the old one in the same call, 911 included, before any other destination. It counts once, its record and its BYE have the address that took it, and the TLS check holds for both.
+- The `Route` of a call to 911 that is routed by location names the trunk by its host name.
+- A disk that cannot be written, a damaged entry of the state or a name taken out by mistake ends no trust and loses no address.
 - The Request-URI, the `To`, the TLS server name and the check of the certificate stay on the name.
 - The operator sees which trunk or source is affected, until when its calls are taken, and what to do.
 
 ## Work Implemented
 
 - **The program `osbc-dns`** (`cmd/osbc-dns`, `internal/hostdns`) replaces the generated shell script. It asks the name servers itself, because `getent` gives one and the same exit code for a name that does not exist and for a server that is silent. It reads `/etc/hosts` and `/etc/resolv.conf`, goes to TCP after a truncated answer, uses a random id and port, and checks each answer against its question. Each step has a time limit, and a run ends after 150 seconds whatever hangs.
-- **The state per name, family and address**: answered, silent, gone or moved, with the time of the last good answer, in `/var/lib/osbc-dns/addresses.json`. The clock is the uptime of the host; the time of day counts only between two boots. An entry of the table of trusted addresses never gets more than an hour, so a resolver that hangs ends every trust within an hour. The 24 hours need an address that was seen for an hour.
+- **The state per name, family and address**: answered, silent, gone or moved, with the time of the last good answer, in `/var/lib/osbc-dns/addresses.json` and in `/run/kamailio/osbc-dns.json`; the newer copy counts, so a disk that cannot be written does not take a run back to old times. The clock is the uptime of the host; the time of day counts only between two boots. An entry of the table of trusted addresses never gets more than an hour, so a resolver that hangs ends every trust within an hour. The 24 hours need an address that was seen for an hour. "Does not exist" counts after 5 minutes, and an answer with nothing but refused addresses counts as none. A trust that has ended is begun by an answer only. A damaged entry is left out, and the file kept as `.bad`; a name that leaves the configuration is remembered for 7 days.
+- **The address before a move**: `route[DNS_OLD]` gives a call its second address, and `failure_route[MEDIA_FAIL]` moves the call there ahead of the destinations of its rule. Also when nothing can be sent to the new address at all, for a parallel rule (the old addresses are rung together), and after a restart in the outage. A TLS trunk has its certificate checked at both addresses, each with an entry of its own. Counter `dns_old_address`.
+- **The `Route` of a LoST call** has the host name of the trunk; it was built from the destination, which is an address since the first version of this change.
+- **The search list** of `/etc/resolv.conf` is for names without a dot only.
 - **The start**: the service reads the known addresses before the first packet, each name is published as soon as it resolves, and a name that was not looked up yet is told apart from one without an address. The caller over UDP gets no answer and repeats its INVITE (5 seconds at most, then 503); over TCP and TLS it gets 503 with `Retry-After: 1`. A call with another destination goes there.
 - **Calls that are up** go to the address the call was sent to, also for the winner of a parallel rule. The probe of a TLS trunk goes to the same address.
-- **The peers' own names**: a name in a later INVITE or UPDATE, or in its answer, is learned too, so the BYE the SBC makes finds its way. The names of the configuration are in a table from the start, and no peer can take one.
+- **The peers' own names**: a name in a later INVITE is learned too, so the BYE the SBC makes finds its way (the dialog takes a new `Contact` from an INVITE only, never from an answer or an UPDATE). The names of the configuration are in a table from the start, and no peer can take one. Each side of a call has one name; the last one goes when it brings another, unless another call has it too.
 - Loopback, link-local, multicast, broadcast and unspecified addresses and the SBC's own are refused as answers of DNS.
-- **Alarms**: `trunk.dns` and `source.dns`, `dns.trust_ending` (6 hours before), `dns.trust_ended`, `dns.stalled`. The texts give clock times.
+- **Alarms**: `trunk.dns` and `source.dns`, `dns.trust_ending` (6 hours before), `dns.trust_ended`, `dns.not_kept`, `dns.stalled`. The texts give clock times, and both addresses of a name that moved shortly before. A trunk whose `sources` lack an address of its name has them too.
 - **Warning** `media_relay_by_name` for a media relay given by a host name.
-- An instance of the template unit has a directory of its own. The package, the image and the check of the appliance have the program.
+- An instance of the template unit has a directory and a control socket of its own. The package, the image and the check of the appliance have the program.
 - Manuals: CONFIG, ALARMS, OPERATIONS (When DNS does not answer), MONITORING, CDR, CAPTURE, EMERGENCY, TESTING.
 
 ## Known limits
 
 - A BYE that the SBC makes itself (the longest duration, a call that is ended by hand) to a trunk whose `Contact` has the trunk's own configured host name goes to the address the name has at that time, not to the address of the call.
-- The call record shows the address a call to a trunk with a host name was sent to (`dst`), where it showed the name.
+- For the same reason that BYE goes to the new address when the call was taken by the address before a move.
+- The new address of a name that moved shortly before the outage is tried first even when it was forged: such a call is offered to it. This is the owner's decision; an operator who knows better enters the address.
 - A media relay given by a host name is still looked up by the signalling service. The check of the configuration warns of it.
 - A forwarder that answers "does not exist" when its own upstream is down counts as an answer: calls from the carrier are refused after 1 hour. Enter `sources` for each carrier.
 
+### For the release notes
+
+- The `dst` of a call record is now the address a call was sent to, also for a trunk with a host name, where it was the name. A program that groups records by `dst` must use the trunk (`egress_trunk`) instead.
+- A trunk's host name with a dot is a full name: it is no longer looked up with the search list of `/etc/resolv.conf`.
+
 ## Testing Needed
 
-- Done: unit tests of each row of the owner's rule in a simulated outage (restarts, clock changes, silence after gone and after moved, a new address at hour 23), of the answers of a name server, of the alarms and of the configuration; tests on the real signalling service with a silent name server: a call at hour 23 and at hour 25, calls through a start, a name that moves in a call, a name a peer claims. The tests of the start, of the claimed name, of the moved name and of the later Contact fail when their part of the change is taken out.
+- Done: unit tests of each row of the owner's rule in a simulated outage (restarts, clock changes, silence after gone and after moved, a new address at hour 23), of the answers of a name server, of the alarms and of the configuration; of the disk that cannot be written, a damaged entry, times in the future, a run that hangs, and the random number of a question; tests on the real signalling service with a silent name server: a call at hour 23 and at hour 25, calls through a start, a name that moves in a call, a name a peer claims; the address before a move with every kind of failure, over UDP and TLS and in a parallel rule, and the `Route` of a LoST call to a trunk by name. The tests of the start, of the claimed name, of the moved name and of the later Contact fail when their part of the change is taken out. So do those of the `Route`, of the second address (its place in the call, the answer of a parallel rule, the check of the certificate) and of the one name for each side. The record of each call has the address that took it.
 - Measured with the shell script of the first version: 1,000 names nobody answers for took 77 seconds in the review, not the time given before. The program takes 16 seconds.
 - Open: the whole integration suite on an image built from this change; the file and the alarms on an appliance, and a takeover of a pair in an outage; a TLS trunk of a real carrier by name.

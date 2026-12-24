@@ -60,6 +60,8 @@ type Status struct {
 	DNSKnown bool               `json:"dns_known,omitempty"`
 	DNS      map[string]DNSName `json:"dns,omitempty"`
 	DNSRun   time.Time          `json:"dns_run,omitzero"`
+	// DNSUnkept is since when the resolver's file cannot be written to the disk: what it knows is lost with the next start of the host.
+	DNSUnkept time.Time `json:"dns_unkept,omitzero"`
 	// Maintenance is the refusal the running service gives while quiesced, 0 when it takes calls; nil when it is not known.
 	Maintenance *int `json:"maintenance,omitempty"`
 	// Dialogs says when the call IDs of the dialogs were last listed (and how many there were): the listing is what keeps the relay's sessions from
@@ -257,14 +259,15 @@ func Collect(run Run, now time.Time) Status {
 		}
 		sort.Strings(st.TLSOK)
 	}
-	if f, err := hostdns.Read(DNSFile); err == nil {
-		st.DNSKnown, st.DNS, st.DNSRun = true, dnsNames(f), clockTime(f.Done)
+	// the newer copy, and what can be read of it when an entry is damaged
+	if f, _ := hostdns.Newest(DNSFile, DNSCopy); f.Done != 0 || len(f.Names) > 0 {
+		st.DNSKnown, st.DNS, st.DNSRun, st.DNSUnkept = true, dnsNames(f), clockTime(f.Done), clockTime(f.Unkept)
 	}
 	return st
 }
 
-// DNSFile is the resolver's file (a test points it elsewhere).
-var DNSFile = hostdns.StatePath
+// DNSFile and DNSCopy are the resolver's file and its copy in memory (a test points them elsewhere).
+var DNSFile, DNSCopy = hostdns.StatePath, hostdns.RunPath
 
 // What the resolver says of a host name (osbc-dns).
 const (
@@ -281,6 +284,11 @@ type DNSName struct {
 	// SendEnd is until when calls go to the last known address, FromEnd until when calls from the last known addresses are taken (zero: none was ever known).
 	SendEnd time.Time `json:"send_end,omitzero"`
 	FromEnd time.Time `json:"from_end,omitzero"`
+	// Addrs are the last known addresses. Use is the one calls go to, and Old the one before, where a call goes that Use does not take: both are there only when
+	// the name moved shortly before the servers fell silent.
+	Addrs []string `json:"addrs,omitempty"`
+	Use   string   `json:"use,omitempty"`
+	Old   string   `json:"old,omitempty"`
 }
 
 func dnsNames(f *hostdns.File) map[string]DNSName {
@@ -292,6 +300,16 @@ func dnsNames(f *hostdns.File) map[string]DNSName {
 			d.State = DNSResolved
 		case n.Use.IsValid():
 			d.State = DNSLastKnown
+		}
+		if d.State != DNSResolved {
+			for _, a := range n.Addrs {
+				if a.State != hostdns.Moved {
+					d.Addrs = append(d.Addrs, a.IP.String())
+				}
+			}
+		}
+		if d.State == DNSLastKnown && n.Old != nil && n.OldEnd != 0 {
+			d.Use, d.Old = n.Use.String(), n.Old.IP.String()
 		}
 		out[name] = d
 	}

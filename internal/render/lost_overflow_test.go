@@ -3,6 +3,7 @@
 package render
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 	"testing"
@@ -287,6 +288,9 @@ func TestTheReplyRouteIsUnchangedWithoutLoST(t *testing.T) {
 	c := emergencyConfig()
 	c.Trunks[0].Host = "203.0.113.5"
 	c.Trunks[0].Alternates = []config.Alternate{{Host: "203.0.113.6", Port: 5060}}
+	for i := range c.Trunks { // (a trunk with a host name adds the address before it moved)
+		c.Trunks[i].Host = fmt.Sprintf("203.0.113.%d", 5+10*i)
+	}
 	f, err := KamailioFor(c, nenaLicense())
 	if err != nil {
 		t.Fatal(err)

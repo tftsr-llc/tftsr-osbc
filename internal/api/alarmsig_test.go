@@ -4,6 +4,7 @@ package api
 
 import (
 	"errors"
+	"net/netip"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -220,18 +221,21 @@ func TestTheAlarmsOfAHostNameThatDoesNotResolve(t *testing.T) {
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	begin := now
 	var tr sigTracker
-	named := []NamedHost{{Key: "one", Host: "one.example.com", Trunk: true, Trusted: true}, {Key: "fixed", Host: "fixed.example.com", Trunk: true},
-		{Key: "never", Host: "never.example.com", Trunk: true, Trusted: true}, {Key: "psap.example.com", Host: "psap.example.com", Trusted: true}}
+	covered := []netip.Prefix{netip.MustParsePrefix("192.0.2.1/32"), netip.MustParsePrefix("198.51.100.0/24")}
+	named := []NamedHost{{Key: "one", Host: "one.example.com", Trunk: true, Covered: covered}, {Key: "fixed", Host: "fixed.example.com", Trunk: true, Listed: true, Covered: covered},
+		{Key: "never", Host: "never.example.com", Trunk: true}, {Key: "psap.example.com", Host: "psap.example.com"}}
 	st := up()
 	st.DNSKnown = true
 	outage := sigstatus.DNSName{State: sigstatus.DNSLastKnown, SendEnd: now.Add(7 * 24 * time.Hour), FromEnd: now.Add(24 * time.Hour)}
-	st.DNS = map[string]sigstatus.DNSName{"one.example.com": outage, "fixed.example.com": outage, "never.example.com": {State: sigstatus.DNSNone, Gone: true}, "psap.example.com": outage}
+	fixed := outage
+	fixed.Addrs, outage.Addrs = []string{"192.0.2.1", "198.51.100.7"}, []string{"192.0.2.1", "203.0.113.7"} // the list has one of the two
+	st.DNS = map[string]sigstatus.DNSName{"one.example.com": outage, "fixed.example.com": fixed, "never.example.com": {State: sigstatus.DNSNone, Gone: true}, "psap.example.com": outage}
 	look := func(after time.Duration, want string) []alarm.Condition {
 		t.Helper()
 		now = begin.Add(after)
 		st.DNSRun = now
 		c, m := tr.dns(now, st, nil, named)
-		if ids(c) != want || len(m) != 5 {
+		if ids(c) != want || len(m) != 6 {
 			t.Errorf("after %v: %s, managed %v; want %q", after, ids(c), m, want)
 		}
 		return c
@@ -282,8 +286,51 @@ func TestTheAlarmsOfAHostNameThatDoesNotResolve(t *testing.T) {
 	if _, m := tr.dns(now, st, sigstatus.ErrStale, named); len(m) != 0 {
 		t.Errorf("managed %v without a status", m)
 	}
-	if c, m := tr.dns(now, st, nil, nil); len(c) != 0 || len(m) != 5 {
+	if c, m := tr.dns(now, st, nil, nil); len(c) != 0 || len(m) != 6 {
 		t.Errorf("a leftover alarm could never clear: %v", m)
+	}
+}
+
+// A trunk whose own list has some of the addresses of its name only: the calls from the others end with the trust.
+func TestAListOfSourcesThatIsNotWholeDoesNotHideTheEndOfTheTrust(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	h := NamedHost{Key: "one", Host: "one.example.com", Trunk: true, Listed: true, Covered: []netip.Prefix{netip.MustParsePrefix("192.0.2.1/32")}}
+	for _, c := range []struct {
+		addrs string
+		end   time.Duration
+		want  string
+	}{
+		{"192.0.2.1 192.0.2.2", time.Hour, "dns.trust_ending/one,trunk.dns/one"}, {"192.0.2.1 192.0.2.2", -time.Hour, "dns.trust_ended/one,trunk.dns/one"},
+		{"192.0.2.1", time.Hour, "trunk.dns/one"}, {"", time.Hour, "trunk.dns/one"},
+	} {
+		got := dnsConditions(now, time.Hour, h, sigstatus.DNSName{State: sigstatus.DNSLastKnown, SendEnd: now.Add(time.Hour), FromEnd: now.Add(c.end), Addrs: strings.Fields(c.addrs)})
+		if ids(got) != c.want {
+			t.Errorf("%+v: %s", c, ids(got))
+		}
+	}
+}
+
+// The name moved shortly before the outage: the alarm has both addresses, so that whoever reads it can ask the carrier which one is right.
+func TestTheAlarmOfANameThatMovedBeforeTheOutageHasBothAddresses(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	d := sigstatus.DNSName{State: sigstatus.DNSLastKnown, SendEnd: now.Add(time.Hour), FromEnd: now.Add(9 * time.Hour), Addrs: []string{"192.0.2.2"}, Use: "192.0.2.2", Old: "192.0.2.1"}
+	c := dnsConditions(now, time.Hour, NamedHost{Key: "one", Host: "one.example.com", Trunk: true}, d)
+	const want = "no name server answers for one.example.com, and the name moved shortly before: from 192.0.2.1 to 192.0.2.2; calls go to 192.0.2.2, and to 192.0.2.1 when that does not answer, until a name server answers; calls from it"
+	if len(c) != 1 || !strings.HasPrefix(c[0].Detail, want) {
+		t.Errorf("%+v", c)
+	}
+}
+
+func TestADiskThatDoesNotKeepTheAddressesIsAnAlarm(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	var tr sigTracker
+	st := up()
+	st.DNSKnown, st.DNSRun = true, now
+	for since, want := range map[time.Duration]string{time.Minute: "", 6 * time.Minute: "dns.not_kept"} {
+		st.DNSUnkept = now.Add(-since)
+		if c, _ := tr.dns(now, st, nil, []NamedHost{{Key: "one", Host: "one.example.com", Trunk: true}}); ids(c) != want {
+			t.Errorf("%v: %s", since, ids(c))
+		}
 	}
 }
 

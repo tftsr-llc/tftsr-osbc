@@ -7,9 +7,11 @@ package render
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -284,7 +286,7 @@ func TestAnEmergencyCallThroughAStart(t *testing.T) {
 	for _, file := range []bool{true, false} {
 		s.stopKamailio()
 		if !file {
-			if out, err := s.exec("rm", "-f", hostdns.StatePath); err != nil {
+			if out, err := s.exec("rm", "-f", hostdns.StatePath, hostdns.RunPath); err != nil {
 				t.Fatalf("%v\n%s", err, out)
 			}
 		}
@@ -302,7 +304,7 @@ func TestAnEmergencyCallThroughAStart(t *testing.T) {
 	// a name nobody answers for: each caller gets its refusal in time, before the lookup has ended too
 	s.hosts()
 	s.stopKamailio()
-	if out, err := s.exec("rm", "-f", hostdns.StatePath); err != nil {
+	if out, err := s.exec("rm", "-f", hostdns.StatePath, hostdns.RunPath); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	_ = os.Remove(filepath.Join(s.dir, "probe-result"))
@@ -446,7 +448,7 @@ func TestTheLastKnownAddressIsUsedWhileDNSIsSilent(t *testing.T) {
 // The workers never ask: a name server on the loopback writes down every question, and the names a peer gives for itself are none of them, while the BYEs the
 // SBC makes itself reach both sides at the addresses they signal from.
 func TestAPeersOwnNameIsNeverLookedUp(t *testing.T) {
-	for _, how := range []string{"contact", "route", "again"} {
+	for _, how := range []string{"contact", "route", "again", "renamed", "shared", "answered"} {
 		t.Run(how, func(t *testing.T) {
 			skipWhenTopologyIsForced(t, "the names are read in the Contact and the Record-Route as the peers wrote them")
 			s := newSBCWith(t, "--dns", "127.0.0.1")
@@ -455,12 +457,30 @@ func TestAPeersOwnNameIsNeverLookedUp(t *testing.T) {
 			}
 			s.waitFor("dns-asked", 10*time.Second)
 			s.boot(namedOne(), nil, nil)
+			names := []string{"caller.peer.example", "trunk.peer.example"}
+			if how == "answered" {
+				names[1] = "first-trunk.peer.example" // the dialog, and so the BYE, stays with the name of the trunk's first answer
+			}
+			if how == "shared" {
+				// another call has the caller's first name: this one gives up its own names only
+				names = append(names, "first-caller.peer.example")
+				s.kamcmd("htable.sets", "dnspeer", "first-caller.peer.example", s.ip)
+				s.kamcmd("htable.sets", "dnspeerby", "first-caller.peer.example", "another")
+				how = "renamed"
+			}
 			result := s.probeAsync("named-peers:" + how)
 			s.waitFor("established", 15*time.Second)
 			start := time.Now()
 			d := dialogID.FindStringSubmatch(s.kamcmd("dlg.list"))
 			if d == nil {
 				t.Fatal("no dialog")
+			}
+			// each side has one name, or a peer could fill the tables with a new one in every INVITE of a call
+			if out := s.kamcmd("htable.dump", "dnspeer"); strings.Count(out, ".peer.example") != len(names) || slices.ContainsFunc(names, func(n string) bool { return !strings.Contains(out, "name: "+n+"\n") }) {
+				t.Errorf("the names of the two sides:\n%s", out)
+			}
+			if out := s.kamcmd("dns.lookup", "a", "first-caller.peer.example"); len(names) == 2 && strings.Contains(out, s.ip) {
+				t.Errorf("a name that was given up is still in the cache:\n%s", out)
 			}
 			s.kamcmd("dlg.end_dlg", d[1], d[2])
 			if got := result(); got != "trunk=BYE caller=BYE" {
@@ -481,5 +501,201 @@ func TestAPeersOwnNameIsNeverLookedUp(t *testing.T) {
 				t.Errorf("a peer's name was looked up:\n%s", asked)
 			}
 		})
+	}
+}
+
+// movedShortlyBefore brings the names from this container's address to the loopback, and then DNS falls silent. The times of the file stay as they are: it all
+// happens within the hour.
+func (s *sbc) movedShortlyBefore(names ...string) {
+	s.t.Helper()
+	at := func(ip string) {
+		var lines []string
+		for _, n := range names {
+			lines = append(lines, ip+" "+n)
+		}
+		s.hosts(lines...)
+	}
+	until := func(what string, is func(n *hostdns.Name) bool) {
+		for end := time.Now().Add(80 * time.Second); ; time.Sleep(300 * time.Millisecond) {
+			f, done := s.dnsState(), 0
+			for _, n := range names {
+				if e := f.Names[n]; e != nil && is(e) {
+					done++
+				}
+			}
+			if done == len(names) {
+				return
+			}
+			if time.Now().After(end) {
+				s.t.Fatalf("never %s: %+v", what, f.Names)
+			}
+		}
+	}
+	at(s.ip)
+	until("resolved", func(n *hostdns.Name) bool { return n.Verdict == hostdns.Answered && n.Use.String() == s.ip })
+	at("127.0.0.1")
+	until("moved", func(n *hostdns.Name) bool { return n.Use.String() == "127.0.0.1" })
+	s.hosts()
+	until("silent", func(n *hostdns.Name) bool { return n.OldEnd != 0 })
+}
+
+// Nobody can tell a carrier that moved from a forged answer: until DNS answers again a call goes to the new address, and to the one before when that does not take it.
+func TestACallGoesToTheOldAddressWhenTheNewOneDoesNotTakeIt(t *testing.T) {
+	s := newSBCWith(t, "--dns", silentNameServer)
+	s.noLabCapture = true
+	s.boot(namedOne(func(c *config.Config) {
+		c.Trunks[1].MaxCalls = 1 // the call counts once, and its place is free after it
+		c.Routing = []config.RoutingRule{{Name: "us", Prefix: "1555", To: []string{"one", "carrier-a"}}, {Name: "sos", Prefix: "911", To: []string{"one", "carrier-a"}}}
+	}), func(f Files) {
+		weaken(t, f, "route[CDR_SFX] {\n", "route[CDR_SFX] {\n\txlog(\"L_INFO\", \"RECORD $var(cdr_out) $var(cdr_du) end\\n\");\n")
+	}, nil)
+	s.movedShortlyBefore("trunk.example.com")
+	for _, c := range []struct{ how, want string }{
+		{"ok,ok", "went=new uris=1 final=200 bye=new"},
+		{"silent,ok", "went=new,old uris=1 final=200 bye=old"},
+		{"503,okbye", "went=new,old uris=1 final=200 bye=caller"},
+		{"408,ok", "went=new,old uris=1 final=200 bye=old"},
+		{"503,ok,911", "went=new,old uris=1 final=200 bye=old"},
+		{"silent,okbye,911", "went=new,old uris=1 final=200 bye=caller"},
+		{"503,503,911", "went=new,old,next uris=2 final=486"},
+		{"silent,silent", "went=new,old,next uris=2 final=486"},
+		{"404,ok", "went=new uris=1 final=404"},
+		{"603,ok,911", "went=new uris=1 final=603"},
+	} {
+		if got := s.probe("old-address:" + c.how); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.how, got, c.want)
+		}
+	}
+	if n := s.stat("dns_old_address"); n != 7 {
+		t.Errorf("dns_old_address = %d, want 7", n)
+	}
+	// the record of each call has the address that took it, or refused it last
+	log, err := os.ReadFile(filepath.Join(s.dir, "kamailio.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	records := map[string]int{}
+	for _, m := range regexp.MustCompile(`RECORD (\S+) sip:([^:]+)`).FindAllStringSubmatch(string(log), -1) {
+		records[m[1]+" "+m[2]]++
+	}
+	if want := map[string]int{"one 127.0.0.1": 3, "one " + s.ip: 5, "carrier-a " + s.ip: 2}; !maps.Equal(records, want) {
+		t.Errorf("the records: %v, want %v", records, want)
+	}
+	// the same after a restart in the outage, before any lookup has ended
+	s.stopKamailio()
+	s.startKamailio(false)
+	if got := s.probe("old-address:503,ok,911"); got != "went=new,old uris=1 final=200 bye=old" {
+		t.Errorf("after a restart: %q", got)
+	}
+	// DNS answers again: the name has one address
+	s.hosts("127.0.0.1 trunk.example.com")
+	s.waitDNS("trunk.example.com", "1")
+	if got := s.probe("old-address:503,ok"); got != "went=new,next uris=2 final=486" {
+		t.Errorf("DNS answers: %q", got)
+	}
+}
+
+// A call that rings at the new address stays there, for as long as it rings.
+func TestACallThatRangDoesNotGoToTheOldAddress(t *testing.T) {
+	s := newSBCWith(t, "--dns", silentNameServer)
+	s.noLabCapture = true
+	s.boot(namedOne(), nil, nil)
+	s.movedShortlyBefore("trunk.example.com")
+	if got := s.probe("old-address:ring,ok"); !strings.HasPrefix(got, "went=new uris=1 final=") || strings.Contains(got, "final=4") || strings.Contains(got, "final=5") {
+		t.Errorf("%q", got)
+	}
+}
+
+// The new address cannot be reached at all: nothing is sent, so no answer and no timer moves the call on.
+func TestANewAddressWithoutARouteIsOneThatDoesNotAnswer(t *testing.T) {
+	s := newSBCWith(t, "--dns", silentNameServer, "--cap-add", "NET_ADMIN")
+	s.noLabCapture = true
+	s.boot(namedOne(func(c *config.Config) {
+		c.Routing = append(c.Routing, config.RoutingRule{Name: "sos", Prefix: "911", To: []string{"one"}})
+	}), nil, nil)
+	s.movedShortlyBefore("trunk.example.com")
+	s.kamcmd("htable.sets", "dnsname", "trunk.example.com", "198.51.100.77")
+	if out, err := s.exec("ip", "route", "add", "unreachable", "198.51.100.77"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	for _, how := range []string{"silent,ok", "silent,okbye,911"} {
+		if got := s.probe("old-address:" + how); !strings.HasPrefix(got, "went=old uris=1 final=200 bye=") || strings.Contains(got, "lost") || strings.Contains(got, "none") {
+			t.Errorf("%s: %q", how, got)
+		}
+	}
+}
+
+// A TLS trunk is called only where its certificate was seen, at the old address too: with nobody at the new one the calls go to the old one, and with a
+// certificate of another name there they go nowhere.
+func TestTheOldAddressOfATLSTrunkNeedsItsCertificate(t *testing.T) {
+	for host, good := range map[string]bool{"pbx.test": true, "other.test": false} {
+		t.Run(host, func(t *testing.T) {
+			s := newSBCWith(t, "--dns", silentNameServer)
+			s.boot(func(c *config.Config) {
+				trunkConfig("")(c)
+				c.Trunks[0].Host = host
+				c.Security.AllowedSources = []string{c.Listen.Address}
+			}, nil, prepPKI(t))
+			s.movedShortlyBefore(host)
+			got := s.probe("tls-trunk")
+			if good {
+				// both addresses have the certificate, and the new one leaves the INVITE without an answer
+				if got := s.probe("tls-old"); got != "went=new,old final=486" {
+					t.Errorf("both: %q", got)
+				}
+				time.Sleep(35 * time.Second) // what was seen of the certificates ends after 30 s
+				if got := s.probe("tls-old-other"); !strings.HasPrefix(got, "went=new final=") || strings.Contains(got, "486") {
+					t.Errorf("another certificate at the old address: %q", got)
+				}
+			}
+			if good != (strings.Contains(got, "invite=true") && strings.Contains(got, "sni=pbx.test")) || !good && !strings.Contains(got, "caller=SIP/2.0_503") {
+				t.Errorf("%q", got)
+			}
+		})
+	}
+}
+
+// Trunks with names in a parallel rule: the requests of the call go to the address of the one that answered, and the call counts are its own. When none of them
+// takes the call, the old addresses of those whose name moved are rung together.
+func TestAParallelRuleOfTrunksWithNames(t *testing.T) {
+	s := newSBCWith(t, "--dns", silentNameServer)
+	s.noLabCapture = true
+	names := []string{"one.example.com", "two.example.com", "three.example.com"}
+	s.boot(forking(func(c *config.Config) {
+		for i, n := range []string{"one", "two", "three"} {
+			trunkNamed(c, n).Host = names[i]
+			trunkNamed(c, n).MaxCalls = 1
+		}
+	}), nil, nil)
+	s.hosts(s.ip+" "+names[0], s.ip+" "+names[1], s.ip+" "+names[2])
+	for _, n := range names {
+		s.waitDNS(n, "1")
+	}
+	const whole = "seen=one,two,three answered=true anchored=true ended=true cancelled="
+	calls := func(what string, want map[string]string) {
+		for answers, w := range want {
+			if got := s.probe("fork:" + answers); got != w {
+				t.Errorf("%s, %s: got %q, want %q", what, answers, got, w)
+			}
+		}
+	}
+	calls("resolved", map[string]string{"ring,ok,silent": whole + "one", "silent,ring,ok": whole + "two", "ok,late,late": whole + "two,three"})
+	s.movedShortlyBefore(names...) // nobody listens on the loopback: every INVITE that arrives was sent to an old address
+	started := s.stat("dns_old_address")
+	calls("moved", map[string]string{"ring,ok,silent": whole + "one", "silent,ring,ok": whole + "two", "ok,late,late": whole + "two,three", "486,486,486": "seen=one,two,three final=486 cancelled=-"})
+	if n := s.stat("dns_old_address") - started; n != 4 {
+		t.Errorf("dns_old_address = %d, want 4", n)
+	}
+}
+
+// The Route of a call to 911 that keeps its service URN names the trunk as the operator wrote it: a proxy of the ESInet compares it with its own name.
+func TestTheRouteOfALoSTCallNamesTheTrunk(t *testing.T) {
+	s := startLoST(t, 16, "", nil, func(c *config.Config) { c.Trunks[1].Host = "psap-b.example.org" })
+	s.hosts(s.ip + " psap-b.example.org")
+	s.waitDNS("psap-b.example.org", "1")
+	got := s.probe("lost-call:urn:geo=10")
+	wantCall(t, "geo", got, "psap-b")
+	if field(got, "ruri") != "urn:service:sos" || !strings.Contains(got, "route=<sip:psap-b.example.org:5081;transport=udp;lr>") {
+		t.Errorf("%q", got)
 	}
 }

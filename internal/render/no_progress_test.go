@@ -74,7 +74,7 @@ func TestTheFailureRouteMovesACallThatHadOnly100(t *testing.T) {
 func TestAMovedAlternateAddressIsGivenTheRingTime(t *testing.T) {
 	fail := block(t, mustRender(t, withNoProgress(withAlternate(routedByRules()), 8))["kamailio.cfg"], "failure_route[MEDIA_FAIL] {")
 	inOrder(t, fail, "ds_next_dst()", "t_set_fr(300000, 3000);")
-	if strings.Contains(fail, "t_set_fr(8000, 3000);") {
+	if _, moved, _ := strings.Cut(fail, "ds_next_dst()"); strings.Contains(moved, "t_set_fr(8000, 3000);") {
 		t.Errorf("a moved alternate address is given the no-progress time again")
 	}
 }
@@ -106,9 +106,9 @@ func TestOnlyAnAcceptedProvisionalReplyRestoresTheRingTime(t *testing.T) {
 }
 
 // Every move starts the ring time again, so the early dialog and the call slot must outlast the most the moves can add: the destinations of a rule, each
-// with the limit, and each of the alternates of a trunk with its 3 s.
+// with the limit, a second time for the address before a name moved, and each of the alternates of a trunk with its 3 s.
 func TestTheEarlyDialogAndTheSlotOutlastTheMoves(t *testing.T) {
-	const extra = config.MaxEmergencyChain * (20 + config.MaxAlternates*3) // seconds, at the most the setting allows
+	const extra = config.MaxEmergencyChain * (20 + 20 + config.MaxAlternates*3) // seconds, at the most the setting allows
 	kam := mustRender(t, withNoProgress(failingOver(), 20))["kamailio.cfg"]
 	for _, want := range []string{
 		`modparam("dialog", "early_timeout", ` + strconv.Itoa(300+60+extra) + `)`,

@@ -55,7 +55,6 @@ type Resolver struct {
 	hosts   map[string][]netip.Addr
 	servers []string
 	search  []string
-	ndots   int
 	wait    time.Duration
 	tries   int
 	tcp     bool
@@ -63,7 +62,7 @@ type Resolver struct {
 
 // NewResolver reads the two files. A resolv.conf that is not there means the name server of this host, as for every other program.
 func NewResolver(hostsFile, resolvConf string) *Resolver {
-	r := &Resolver{hosts: map[string][]netip.Addr{}, ndots: 1, wait: defaultWait, tries: defaultTry}
+	r := &Resolver{hosts: map[string][]netip.Addr{}, wait: defaultWait, tries: defaultTry}
 	if b, err := os.ReadFile(hostsFile); err == nil { //nolint:gosec // a system file named by the program
 		for l := range bytes.Lines(b) {
 			f := strings.Fields(strings.SplitN(string(l), "#", 2)[0])
@@ -120,8 +119,6 @@ func (r *Resolver) conf(b []byte) {
 				case k == "use-vc":
 					r.tcp = true
 				case err != nil || n < 0:
-				case k == "ndots":
-					r.ndots = min(n, 15)
 				case k == "timeout" && n > 0:
 					r.wait = min(time.Duration(n)*time.Second, maxWait)
 				case k == "attempts" && n > 0:
@@ -147,13 +144,15 @@ func (r *Resolver) Lookup(ctx context.Context, name string, family int) Result {
 		}
 		return Result{Answered, out[:min(len(out), maxAddrs)], true}
 	}
-	asIs, searched := []string{name}, []string{}
-	for _, d := range r.search {
-		searched = append(searched, name+"."+d)
-	}
-	names := append(asIs, searched...)
-	if strings.Count(name, ".") < r.ndots {
-		names = append(searched, name)
+	names := []string{name}
+	// The name of a trunk is a full name: with a dot in it the search list is not used, whatever ndots says. A name server that answers "carrier.example has no
+	// address" must not send the calls to a carrier.example.customer.example that a wildcard record knows.
+	if !strings.Contains(name, ".") {
+		names = nil
+		for _, d := range r.search {
+			names = append(names, name+"."+d)
+		}
+		names = append(names, name)
 	}
 	for _, n := range names {
 		// a name nobody answered for ends the search: a name of the search list that exists is another name, not this one
