@@ -517,6 +517,7 @@ func (w *world) heal() {
 // contradicted or a site that chose "promote" took over after a fence that failed, no statement counts against a controller that says "on", and once all is put
 // right there is one.
 func TestWhateverHappensToAPairTheRulesHold(t *testing.T) {
+	t.Parallel() // a simulation of its own: minutes on a slow machine
 	seeds := int64(150)
 	if testing.Short() {
 		seeds = 30

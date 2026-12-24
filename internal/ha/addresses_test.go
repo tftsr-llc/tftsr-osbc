@@ -345,7 +345,9 @@ func TestAnOldRecordThatStaysIsAnAlarmInEveryRole(t *testing.T) {
 			r.life.p.Role, r.life.p.Term = Active, 3
 		}
 		r.run(10 * time.Second)
-		must(t, os.Chmod(dir, 0o500)) //nolint:gosec // a folder nobody can write to
+		// nobody can write into the folder or delete from it, root neither: a file is in its place
+		must(t, os.Rename(dir, dir+".away"))
+		must(t, os.WriteFile(dir, nil, 0o600))
 		r.life.p.Moves = true
 		r.run(2 * time.Second)
 		for _, seen := range []bool{true, false} {
@@ -355,7 +357,8 @@ func TestAnOldRecordThatStaysIsAnAlarmInEveryRole(t *testing.T) {
 			r.life.p = Peer{}
 			r.run(5 * time.Second)
 		}
-		must(t, os.Chmod(dir, 0o700)) //nolint:gosec // a folder
+		must(t, os.Remove(dir))
+		must(t, os.Rename(dir+".away", dir))
 		r.run(15 * time.Second)
 		if d := r.detail("ha.pair.unformed"); strings.Contains(d, "do not restart") || OpenPairRecord(p, key, ownAddresses()).Formed() {
 			t.Errorf("role %v: %q", role, d)
@@ -543,6 +546,7 @@ func TestANodeThatComesBackOnOtherAddressesAfterACrashSaysSo(t *testing.T) {
 // When neither node is active, both paths go and both gateways come back at about the same time, a node does not take the role on the word of a peer that did not know
 // yet that this node has its gateway: the peer may be doing the same.
 func TestTwoNodesDoNotBothTakeTheRoleWhenThePathsGo(t *testing.T) {
+	t.Parallel() // a simulation of its own: minutes on a slow machine
 	n := int64(200)
 	if testing.Short() {
 		n = 60

@@ -54,6 +54,7 @@ func TestTheWordOfThePeerStopsAnOrderThatIsNotGivenYet(t *testing.T) {
 // The active node is silent, is powered off, and comes back on other addresses while the power off takes effect: it goes off all the same, and the other node goes by
 // that. The controller is asked once more, and no second order is given.
 func TestAPowerOffThatIsConfirmedCountsAlsoWhenThePeerSpokeMeanwhile(t *testing.T) {
+	t.Parallel() // a simulation of its own: minutes on a slow machine
 	for _, policy := range []FencePolicy{HoldOnFenceFailure, PromoteOnFenceFailure} {
 		for _, addr := range [][2]int{{0, 0}, {1, 0}, {0, 1}, {1, 1}} {
 			for at := time.Duration(0); at <= 14*time.Second; at += 500 * time.Millisecond {
@@ -283,6 +284,7 @@ func TestAStartOnOtherAddressesIsWrittenDownBeforeTheFirstStep(t *testing.T) {
 // Node 1 is active. The gateways of both go and come back, and in these seconds both paths go: a node that handed over and one that has its gateway again must not both
 // have the role. With a fence there is one in the end.
 func TestAHandOverWithGatewaysLostOnBothLeavesOneActiveNode(t *testing.T) {
+	t.Parallel() // a simulation of its own: minutes on a slow machine
 	seeds := int64(200)
 	if testing.Short() {
 		seeds = 60
@@ -334,6 +336,7 @@ func gatewaysLostOnBoth(t *testing.T, seeds int64, fence bool) (two, none int) {
 
 // A planned stop of the active node, also right after the gateway of the standby went and came back: the standby takes the role, or fences the silent node.
 func TestAPlannedStopLeavesOneActiveNodeWhateverTheGatewayOfTheStandbyDid(t *testing.T) {
+	t.Parallel()                               // a simulation of its own: minutes on a slow machine
 	for before := -4; before <= 24; before++ { // in ticks: how long before the stop the gateway came back (below 0: after it)
 		for seed := range int64(4) {
 			w := aPair(t, seed)

@@ -295,6 +295,7 @@ func (c powerFailure) run(t *testing.T, seed int64) (on, active int) {
 
 // The two nodes start in the same moments and do not hear each other, and a power off takes effect only after a while.
 func TestAfterAPowerFailureTheTwoNodesDoNotPowerEachOtherOff(t *testing.T) {
+	t.Parallel() // a simulation of its own: minutes on a slow machine
 	s := time.Second
 	heard := fenceTotalTime - simDead // node 1 listens for the dead time first when its gateway was away, and its fence has less time left
 	both := func(d time.Duration) [2]time.Duration { return [2]time.Duration{d, d} }
