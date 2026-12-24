@@ -113,7 +113,10 @@ func (n *Node) crashAlarm(now time.Time) string {
 		return ""
 	}
 	many := "once"
-	if len(t) > 1 {
+	switch {
+	case len(t) >= maxCrashTimes: // the note keeps no more
+		many = fmt.Sprintf("at least %d times", len(t))
+	case len(t) > 1:
 		many = fmt.Sprintf("%d times", len(t))
 	}
 	return fmt.Sprintf("the HA service of node %d ended without being stopped, %s within %s (the last time it was back at %s)", n.ID, many, crashAlarmFor, t[len(t)-1].UTC().Format(time.TimeOnly+" UTC"))

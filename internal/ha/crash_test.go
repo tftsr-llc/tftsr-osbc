@@ -402,6 +402,15 @@ func TestACrashIsAnAlarm(t *testing.T) {
 	if r.al.has("ha.service.crashed") {
 		t.Error("it stays for ever")
 	}
+	many := make(fixedCrashes, maxCrashTimes) // the note keeps no more
+	for i := range many {
+		many[i] = time.Unix(1000, 0)
+	}
+	r = crashedRig(t, 2, many, seenStandby())
+	_ = r.step(500 * time.Millisecond)
+	if d := r.al.detail("ha.service.crashed"); !strings.Contains(d, "at least 20 times") {
+		t.Errorf("the alarm of a loop: %q", d)
+	}
 }
 
 type fixedCrashes []time.Time
