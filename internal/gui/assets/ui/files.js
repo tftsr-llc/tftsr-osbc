@@ -9,12 +9,12 @@ const FILE_NAME = /^osbc-(capture|backup)-[a-z0-9-]+\.(pcap|osbc)$/;
 export function consoleFilesPanel(ctx) {
   const box = h('div');
   const msg = h('div');
-  const my = ctx.state.epoch;
+  const gone = () => !box.isConnected; // the page was left, or drawn again. The number of the view does not say it: it goes up when the page with this panel is put up
   const fetchFile = async (name, all) => {
     all.forEach(b => { b.disabled = true; });
     msg.replaceChildren(notice('notice', 'The file is being fetched. The SBC sends it slowly, so that calls are not disturbed.'));
     const r = await ctx.api('GET', '/v1/console/files/{name}', { name }, undefined, undefined, 'file');
-    if (my !== ctx.state.epoch) return;
+    if (gone()) return;
     all.forEach(b => { b.disabled = false; });
     if (r.status !== 200 || !r.body) { msg.replaceChildren(notice('error', r.status === 200 ? 'The download was cut off. Try again.' : errorText(r.status, r.body))); return; }
     msg.replaceChildren();
@@ -22,7 +22,7 @@ export function consoleFilesPanel(ctx) {
   };
   const load = async () => {
     const r = await ctx.api('GET', '/v1/console/files', {});
-    if (my !== ctx.state.epoch) return;
+    if (gone()) return;
     if (r.status === 404) { box.replaceChildren(h('p', { class: 'help' }, 'This SBC has no console that makes files.')); return; }
     if (r.status !== 200 || !r.body) { box.replaceChildren(notice('error', errorText(r.status, r.body))); return; }
     const all = [];

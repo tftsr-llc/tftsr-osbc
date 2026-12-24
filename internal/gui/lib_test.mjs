@@ -1940,3 +1940,35 @@ test('the dialog of the SSH keys keeps the focus when what had it goes, so that 
     Object.assign(globalThis, before);
   }
 });
+
+// A page builds its panels first and is put up then, which counts as a new view (mount in app.js). The answer that a panel waits for is one of the page all the same.
+test('the panels of the console show what the service answers after the page was put up, and nothing once the page is left', async () => {
+  const page = smallPage();
+  const before = { Node: globalThis.Node, document: globalThis.document };
+  Object.assign(globalThis, { Node: page.Node, document: page.document });
+  try {
+    const { sshKeysPanel, adminKeysPanel } = await import('./assets/ui/keys.js');
+    const { consoleFilesPanel } = await import('./assets/ui/files.js');
+    const settled = () => new Promise(resolve => { setImmediate(resolve); });
+    const panels = {
+      'the keys of osbcadmin': [ctx => adminKeysPanel(ctx), { keys: [{ comment: 'laptop-7', fingerprint: 'SHA256:x' }] }, 'laptop-7'],
+      'the own keys on the page Account': [ctx => sshKeysPanel(ctx, 'vera', () => {}), { max: 5, keys: [{ name: 'laptop-7', fingerprint: 'SHA256:x' }] }, 'laptop-7'],
+      'the files of the console': [ctx => consoleFilesPanel(ctx), { files: [{ name: 'osbc-capture-a-1.pcap', kind: 'capture', size: 1 }] }, 'osbc-capture-a-1.pcap'],
+    };
+    for (const [name, [make, body, want]] of Object.entries(panels)) {
+      for (const left of [false, true]) {
+        const main = page.document.createElement('main');
+        page.document.body.replaceChildren(main);
+        const state = { epoch: 1, me: { name: 'vera' } };
+        const panel = make({ state, api: async () => ({ status: 200, body }) });
+        state.epoch++;
+        main.append(panel);
+        if (left) { state.epoch++; page.document.body.replaceChildren(); }
+        await settled();
+        assert.equal(panel.textContent.includes(want), !left, `${name}, page left: ${left}`);
+      }
+    }
+  } finally {
+    Object.assign(globalThis, before);
+  }
+});
