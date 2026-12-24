@@ -52,6 +52,9 @@ osbc# login alice                (asks for the password without showing it)
 | `show audit [COUNT]` / `show audit verify` | the newest audit records / check the whole log | `audit.read` |
 | `user create NAME ROLE`, `user role NAME ROLE`, `user reset NAME`, `user delete NAME` | manage users (the first password is asked twice) | `users.manage` |
 | `token create NAME ROLE HOURS`, `token revoke ID` | API tokens | `users.manage` |
+| `support list` / `support show` | what an encrypted support bundle holds / the one of this node, with its SHA-256 ([SUPPORT-BUNDLE.md](SUPPORT-BUNDLE.md)) | `support.manage` |
+| `support make [HOURS] [call-id ID] [note TEXT]` | make one (the last 2 hours unless `HOURS` says otherwise, at most 168) and wait for it | `support.manage` |
+| `support download [FILE]` / `support delete` | write it to a **new** file of mode 0600 and compare its SHA-256 / delete it | `support.manage` |
 | `password` | change your own password (the session is renewed) | any |
 | `configure` | enter the configuration mode | `config.read` |
 

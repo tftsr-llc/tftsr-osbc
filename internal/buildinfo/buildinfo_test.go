@@ -96,6 +96,7 @@ func TestTheImageBuildCarriesAndProvesTheVersionAndTheReleaseDate(t *testing.T) 
 	for _, want := range []string{
 		"ARG OSBC_VERSION", "ARG OSBC_RELEASE_DATE", "ARG OSBC_RELEASE=", "internal/buildinfo.Version=", "internal/buildinfo.ReleaseDate=",
 		`grep -qxF "osbc-api $OSBC_VERSION"`, `grep -qxF "released: $OSBC_RELEASE_DATE"`, `"$OSBC_RELEASE" = 1`, `"$OSBC_RELEASE" != 1`,
+		"internal/buildinfo.TestRelease=1", `grep -q "^test release: "`,
 	} {
 		if !strings.Contains(cf, want) {
 			t.Errorf("packaging/sbc/Containerfile lacks %q", want)

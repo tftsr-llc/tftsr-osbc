@@ -56,7 +56,7 @@ Fixed roles first (custom roles later), each a set of permissions; a route names
 | --- | --- |
 | `viewer` | read the running configuration, the status, the counters, and the call history with the numbers masked (`cdr.read`) |
 | `operator` | viewer, and edit the candidate configuration (not commit it); see which calls are recorded (`recordings.read`); see the call history with the numbers in full and export it (`cdr.export`); start a SIP trace and read it (`trace.manage`) |
-| `admin` | operator, commit and roll back the configuration, manage users and tokens, set up single sign-on (`sso.manage`), read the audit log, quiesce the SBC (`maintenance.manage`), start and end the recording of a call (`recordings.manage`), everything of the call history (`cdr.read`, `cdr.export`) |
+| `admin` | operator, commit and roll back the configuration, manage users and tokens, set up single sign-on (`sso.manage`), read the audit log, quiesce the SBC (`maintenance.manage`), start and end the recording of a call (`recordings.manage`), make and download the encrypted support bundle (`support.manage`), everything of the call history (`cdr.read`, `cdr.export`) |
 | `auditor` | read the audit log and verify it, and see whether the SBC is quiesced; nothing else |
 
 An administrator cannot remove the last administrator, cannot raise a user above their own role, and cannot read another user's tokens.
@@ -221,6 +221,10 @@ gives each role exactly the permissions it names, and the document and the table
 | `POST /v1/trace` | `trace.manage` | start one: `{"filter": "number" or "call_id" or "trunk", "value": "...", "minutes": 1 to 60}`; 409 `running`, 422 `invalid`; audited |
 | `DELETE /v1/trace` | `trace.manage` | end it and forget what it kept; 204; audited |
 | `GET /v1/trace/calls/{id}` | `trace.manage` | the messages of one call, without keys, location and other bodies; 404 `not_found`, 429 `rate_limited`; audited |
+| `GET /v1/support/bundle` | `support.manage` (admin) | the support bundle of this node: its state, what a bundle holds, what is never in it, which node this is; see [SUPPORT-BUNDLE.md](SUPPORT-BUNDLE.md); 404 `not_available` |
+| `POST /v1/support/bundle` | `support.manage` | make one: `{"from", "to", "call_id", "what", "when", "expected"}`, all optional (the last 2 hours; at most 7 days); 409 `busy`, 422 `invalid`; audited, and its end too (`support.made`, with the SHA-256) |
+| `DELETE /v1/support/bundle` | `support.manage` | delete it; audited |
+| `GET /v1/support/bundle/download` | `support.manage` | the file (`application/octet-stream`), at most 10 MB a second; 404 `not_found`; 409 `busy` while another download runs; 429 `rate_limited`, counted like changes; audited with the SHA-256, and refused when the audit record cannot be written |
 | `GET /v1/alarms` | `status.read` | the active alarms (the most severe first) and the newest cleared ones (`?history=N`, 0 to 500, default 20); the status carries a count by severity (`alarms`); see [ALARMS.md](ALARMS.md) |
 | `POST /v1/alarms/{seq}/ack` | `alarms.ack` (operator, admin) | says that the caller has seen an active alarm (204; 404 for one that is not active); audited |
 | `GET /v1/mibs` | `status.read` | the SNMP MIB modules of the SBC: name, file name, title, the root the SBC uses (`enterprise`), and `registered` (false while that root is the documentation number, which no release has) |

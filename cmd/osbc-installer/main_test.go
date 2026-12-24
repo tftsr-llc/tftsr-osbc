@@ -54,6 +54,21 @@ func testMedium(t *testing.T) (dir, keys string) {
 	return dir, keys
 }
 
+func TestTheMarkOfATestMediumIsRead(t *testing.T) {
+	d, _ := testMedium(t)
+	if testMark(d) {
+		t.Error("a release is called a test")
+	}
+	b, err := os.ReadFile(filepath.Join(d, "manifest.json")) //nolint:gosec // a test file
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(d, "manifest.json"), strings.Replace(string(b), "{", `{"test":true,`, 1))
+	if !testMark(d) {
+		t.Error("a test medium is not named")
+	}
+}
+
 func TestADamagedOrUnsignedMediumIsRefused(t *testing.T) {
 	d, k := testMedium(t)
 	if err := checkMedium(d, k); err != nil {

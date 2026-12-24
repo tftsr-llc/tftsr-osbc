@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { configWarnings, commitWarning, takeoverPlan, takeoverProgress, takeoverFailedAt, TAKEOVER_PHRASE, accountsNotice, addsAPair, freezeNote, LIFT_PHRASE, traceLadder, traceProblem, traceStatus, traceLeftOut, cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl, schemaKey, fileField, uploadTarget, uploadedText, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState, peerStateLevel, pairStrip, nodeLines, pairEvents, quiesceStatus, ageText, listedPath, fenceKeys, pruneFence, FENCE_METHODS, hostIdentity, switchoverPlan, switchoverProgress, quiesceHelp, recordingsPlace, recordingsWhy, tokenise, fuzzyScore, buildIndex, search, pathToTarget, deepestPresent, SEARCH_MAX, bmcNetworkRead, referenceField, referenceNames, referenceOptions, peerQuiescePlan, cdrCause, CDR_CAUSES, cdrDirection, cdrDuration, cdrQuery, cdrExportName, cdrTrunkOf, cursorPush, cursorPop, cdrRows, cdrNote, CDR_RANGES } from './assets/ui/lib.js';
+import { configWarnings, commitWarning, takeoverPlan, takeoverProgress, takeoverFailedAt, TAKEOVER_PHRASE, accountsNotice, addsAPair, freezeNote, LIFT_PHRASE, traceLadder, traceProblem, traceStatus, traceLeftOut, cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl, schemaKey, fileField, uploadTarget, uploadedText, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState, peerStateLevel, pairStrip, nodeLines, pairEvents, quiesceStatus, ageText, listedPath, fenceKeys, pruneFence, FENCE_METHODS, hostIdentity, switchoverPlan, switchoverProgress, quiesceHelp, recordingsPlace, recordingsWhy, tokenise, fuzzyScore, buildIndex, search, pathToTarget, deepestPresent, SEARCH_MAX, bmcNetworkRead, referenceField, referenceNames, referenceOptions, peerQuiescePlan, cdrCause, CDR_CAUSES, cdrDirection, cdrDuration, cdrQuery, cdrExportName, cdrTrunkOf, cursorPush, cursorPop, cdrRows, cdrNote, CDR_RANGES, supportRequest, supportBusy, supportStatus, supportRefused, supportNode, supportNotes } from './assets/ui/lib.js';
 import { niceTicks, scaleLinear, yDomain, linePath, downsample, nearestIndex, formatValue, timeTicks, timeLabel, seriesStats, cleanHistory, seriesStyle, markerPath, HISTORY_RANGES, pickRange, chartMode, HISTORY_UNITS, demoNotice, demoLineX, demoLabelX, DEMO_LABEL, measuredOnly } from './assets/ui/lib.js';
 import { grafanaOrigin, grafanaBase, grafanaFrameUrl, grafanaTheme, cleanDashboards, pickDashboard, scrapeJob, hostForScrape, METRICS_TABS, GRAFANA_SETUP, grafanaSameOrigin, frameSrcOk } from './assets/ui/lib.js';
 
@@ -456,6 +456,9 @@ test('what the helper did is said in words, and what it printed is plain text', 
   assert.match(upgradeStatusText({ state: 'done' }), /done/i);
   assert.match(upgradeStatusText({ state: 'failed', detail: 'the signature does not verify' }), /signature/);
   assert.equal(upgradeStatusText(null), 'The state of the upgrade is not known.');
+  for (const state of ['verified', 'done', 'failed']) assert.match(upgradeStatusText({ state, test: true }), /test medium/i);
+  assert.ok(!/test medium/i.test(upgradeStatusText({ state: 'verified' })));
+  assert.match(upgradeStatusText({ state: 'failed', test: true }), /osbc-upgrade/);
   assert.ok(!/‮/.test(upgradeStatusText({ state: 'failed', detail: 'a‮b' })));
   assert.match(upgradeStatusText({ state: 'bogus' }), /not known/);
 });
@@ -1923,4 +1926,37 @@ test('a change that puts the node into a pair is seen in the diff', () => {
   assert.equal(addsAPair('-  "ha": {\n+  "ha": {\n'), false, 'moved');
   assert.equal(addsAPair('+      "ha": {\n'), false, 'not the section');
   for (const bad of [undefined, null, 5, '']) assert.equal(addsAPair(bad), false);
+});
+
+test('the form of a support bundle becomes a request, or says what is wrong', () => {
+  const now = Date.parse('2026-12-23T12:00:00Z');
+  assert.deepEqual(supportRequest({ hours: '2', until: '', call_id: ' a@b ', what: ' no sound ', when: '', expected: '' }, now), { body: { from: '2026-12-23T10:00:00.000Z', to: '2026-12-23T12:00:00.000Z', call_id: 'a@b', what: 'no sound' } });
+  assert.equal(supportRequest({ hours: '24', until: '2026-12-22T12:00:00Z' }, now).body.from, '2026-12-21T12:00:00.000Z');
+  assert.match(supportRequest({ hours: '3' }, now).error, /how much time/);
+  assert.match(supportRequest({ hours: '2', until: 'x' }, now).error, /not a date/);
+  assert.match(supportRequest({ hours: '2', until: '2026-12-24T12:00:00Z' }, now).error, /future/);
+  assert.match(supportRequest({ hours: '2', call_id: 'a b' }, now).error, /Call-ID/);
+  assert.match(supportRequest({ hours: '2', what: 'x'.repeat(4001) }, now).error, /4000/);
+});
+
+test('the state of a support bundle in words', () => {
+  const parts = [{ id: 'journal', title: 'Journal' }];
+  assert.equal(supportStatus(null), '');
+  assert.match(supportStatus({ state: 'none' }), /no bundle/);
+  assert.match(supportStatus({ state: 'waiting', detail: 'the helper has not begun' }), /not begun/);
+  assert.match(supportStatus({ state: 'running', part: 'journal' }, parts), /Journal/);
+  assert.match(supportStatus({ state: 'done', size: 2048, from: '2026-12-23T10:00:00Z', to: '2026-12-23T12:00:00Z', expires: '2026-12-24T12:00:00Z' }), /2\.0 KiB.*deleted at 2026-12-24/);
+  assert.match(supportStatus({ state: 'failed', detail: 'the disk' }), /the disk/);
+  assert.equal(supportRefused({}), '');
+  assert.match(supportRefused({ refused: { by: 'alice', at: '2026-12-23T10:00:00Z', detail: 'less than 1 GB' } }), /alice at 2026-12-23.*less than 1 GB\. The one before it stays/);
+  assert.equal(supportBusy({ state: 'running' }), true);
+  assert.equal(supportBusy({ state: 'done' }), false);
+  assert.match(supportNode({ host: 'sbc-1', node_id: 1, peer: '10.0.0.6' }), /sbc-1, node 1 .*other node too \(10\.0\.0\.6\)/);
+  assert.match(supportNode({ host: 'sbc-1' }), /this SBC \(sbc-1\)/);
+  assert.deepEqual(supportNotes({ parts: [{ id: 'journal', removed: 2, notes: ['x\u0007y'] }, { id: 'z' }] }, parts), ['Journal: 2 places were cut, because they held a secret or looked like one', 'Journal: x y']);
+  assert.deepEqual(supportNotes(null, null), []);
+});
+
+test('only who may make a support bundle sees its page', () => {
+  assert.deepEqual(pagesFor(['support.manage']).map(p => p.id), ['support', 'account']);
 });

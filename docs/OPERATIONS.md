@@ -201,6 +201,12 @@ and `journalctl -u osbc-apply` for why a license was refused.
 
 The journal is readable by root only: on the appliance the administrator (`osbcadmin`, in the group `wheel`) reads it with `sudo journalctl` (`sudo journalctl -u osbc-apply`, `sudo journalctl -u kamailio -f`). The image removes the ACLs that the distribution gives the groups `adm` and `wheel`, and nobody is a member of `systemd-journal` (membership reads the journal): do not add users to it. How long the journal is kept is `logging.retention_days` (`docs/CONFIG.md`, default 30 days, at least 7; lowering it deletes the older entries when journald restarts, so ship the journal off the machine first, and the audit record of the change says `retention_lowered=true`); with a log drive the size limit applies as well, and the first limit reached removes the oldest entries. Sealing and the log drive: `packaging/appliance/README.md`.
 
+## Sending data to support
+
+Make an encrypted support bundle ([SUPPORT-BUNDLE.md](SUPPORT-BUNDLE.md)): page **Support bundle**, `support make` in `osbc-cli`, or `osbc-support make` as root on the SBC when `osbc-api` is down. On a pair, make one on each node. It holds telephone numbers and locations of callers, and only TFTSR support can open it.
+
+When none can be made, look at `systemctl status osbc-support.path osbc-support.service` and `journalctl -u osbc-support`. It needs 1 GiB of free disk.
+
 ## Forwarding the audit log to a collector
 
 Add to `OSBC_API_ARGS` in `/etc/osbc-api/osbc-api.conf`: `-syslog-addr collector.example.org:6514 -syslog-ca /etc/osbc-api/collector-ca.pem`

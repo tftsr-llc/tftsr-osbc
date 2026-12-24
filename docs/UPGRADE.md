@@ -19,6 +19,8 @@ Read-only. It changes nothing on the host. In this order, and each step refuses 
 
 A manifest is also read without parser differences: keys must be spelled exactly as defined, none twice, valid UTF-8, no unknown field.
 
+**A test medium** (`"test": true` in the manifest) is signed with a key in a file and may carry the keys of development. `osbc-upgrade-sign manifest -test` writes the mark, the build of the ISO does it for every medium whose name ends in `-test`, and `sign -vault-key` refuses it. `verify`, `apply`, the upgrade page and the installer say TEST MEDIUM, and `osbc-api version` says `test release` on what was installed from one. A host that runs a release refuses a test medium; a host that runs a test release takes it, and takes a release too. To put one on a host that runs a release (a lab), root says so on its command line: `osbc-upgrade apply -iso DIR -test-medium` (`verify` has the same flag). The web interface cannot say it, and the signature is checked in every case.
+
 ## Built: `Stage` (what the install must use)
 
 A medium can change under the reader (a virtual CD or USB stick served from elsewhere), so a package that was verified must not be read from the medium again. `upgrade.Stage(root, keys, dest)` verifies the medium and copies every package into a new folder (mode 0700, must not exist) while hashing it in the same pass; the copy is the bytes that were hashed, and a medium that fails leaves nothing behind. The install slice gives `dnf` that folder only (no network), and never reads or runs anything of the medium that the signed manifest does not list. It also refuses a medium that is not mounted read-only with `nodev,nosuid,noexec`, and should write an audit record (manifest hash, version, which key matched, result).
