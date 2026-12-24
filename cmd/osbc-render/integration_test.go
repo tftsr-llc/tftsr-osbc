@@ -12,9 +12,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 )
 
 // What osbc-render installs must be what the real Kamailio loads: run the command into a temporary root and
@@ -44,7 +47,7 @@ func TestInstalledFilesPassTheRealKamailioCheck(t *testing.T) {
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "docker", "run", "--rm", "--network=none", "--cap-drop=ALL", "--read-only", //nolint:gosec // constants and a test temp dir
 		"-v", filepath.Join(root, "etc/kamailio")+":/etc/kamailio:ro", image,
-		"kamailio", "-c", "-f", "/etc/kamailio/kamailio.cfg").CombinedOutput()
+		"kamailio", "-M", strconv.Itoa(config.CheckMemoryMB), "-c", "-f", "/etc/kamailio/kamailio.cfg").CombinedOutput()
 	if err != nil {
 		t.Fatalf("kamailio -c rejected the installed files: %v\n%s", err, out)
 	}
