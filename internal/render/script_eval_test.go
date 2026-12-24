@@ -34,13 +34,36 @@ const (
 	runExit
 )
 
+// remembered is a regular expression that keeps what each text gave: the calls of one script read the same lines again and again, and with the race
+// detector the matching took nearly all of the time.
+type remembered struct {
+	re   *regexp.Regexp
+	seen map[string][]string
+}
+
+func remember(re string) *remembered {
+	return &remembered{re: regexp.MustCompile(re), seen: map[string][]string{}}
+}
+
+func (m *remembered) FindStringSubmatch(s string) []string {
+	got, ok := m.seen[s]
+	if !ok {
+		if len(m.seen) >= 20000 { // the lines of old scripts
+			clear(m.seen)
+		}
+		got = m.re.FindStringSubmatch(s)
+		m.seen[s] = got
+	}
+	return got
+}
+
 var (
-	routeCall = regexp.MustCompile(`^route\(([A-Z0-9_]+)\);$`)
-	setLine   = regexp.MustCompile(`^\$var\(([a-z0-9_]+)\) = (.+);$`)
-	replyCall = regexp.MustCompile(`^sl_send_reply\("([0-9]+)", "[^"]*"\);$`)
-	ifLine    = regexp.MustCompile(`^if \((.*)\) \{$`)
-	flagSet   = regexp.MustCompile(`^setflag\(([0-9]+)\);$`)
-	userLine  = regexp.MustCompile(`^\$rU = (.+);$`)
+	routeCall = remember(`^route\(([A-Z0-9_]+)\);$`)
+	setLine   = remember(`^\$var\(([a-z0-9_]+)\) = (.+);$`)
+	replyCall = remember(`^sl_send_reply\("([0-9]+)", "[^"]*"\);$`)
+	ifLine    = remember(`^if \((.*)\) \{$`)
+	flagSet   = remember(`^setflag\(([0-9]+)\);$`)
+	userLine  = remember(`^\$rU = (.+);$`)
 )
 
 func (r *scriptRun) route(name string) runEnd {
@@ -131,10 +154,10 @@ func (r *scriptRun) run(lines []string) runEnd {
 }
 
 var (
-	plainVar  = regexp.MustCompile(`^\$var\(([a-z0-9_]+)\)$`)
-	substrVar = regexp.MustCompile(`^\$\(var\(([a-z0-9_]+)\)\{s\.substr,([0-9]+),([0-9]+|\$var\([a-z0-9_]+\))\}\)$`)
-	lenVar    = regexp.MustCompile(`^\$\(var\(([a-z0-9_]+)\)\{s\.len\}\)$`)
-	tableVar  = regexp.MustCompile(`^\$sht\(([a-z]+)=>(.+)\)$`)
+	plainVar  = remember(`^\$var\(([a-z0-9_]+)\)$`)
+	substrVar = remember(`^\$\(var\(([a-z0-9_]+)\)\{s\.substr,([0-9]+),([0-9]+|\$var\([a-z0-9_]+\))\}\)$`)
+	lenVar    = remember(`^\$\(var\(([a-z0-9_]+)\)\{s\.len\}\)$`)
+	tableVar  = remember(`^\$sht\(([a-z]+)=>(.+)\)$`)
 )
 
 // read is the value of an expression, and false for $null.
@@ -249,9 +272,9 @@ func (c *condition) and() bool {
 }
 
 var (
-	flagTest   = regexp.MustCompile(`^isflagset\(([0-9]+)\)`)
-	subnetTest = regexp.MustCompile(`^is_in_subnet\(\$si, "([^"]+)"\)`)
-	comparison = regexp.MustCompile(`^(\$[A-Za-z]+(?:\([^()]*(?:\([^()]*\))?[^()]*\))?|\$\([^()]*(?:\([^()]*\))?[^()]*\)) (==|!=|=~|>=|<=) ("[^"]*"|[0-9]+|\$null)`)
+	flagTest   = remember(`^isflagset\(([0-9]+)\)`)
+	subnetTest = remember(`^is_in_subnet\(\$si, "([^"]+)"\)`)
+	comparison = remember(`^(\$[A-Za-z]+(?:\([^()]*(?:\([^()]*\))?[^()]*\))?|\$\([^()]*(?:\([^()]*\))?[^()]*\)) (==|!=|=~|>=|<=) ("[^"]*"|[0-9]+|\$null)`)
 )
 
 var patterns = map[string]*regexp.Regexp{} // compiled once
