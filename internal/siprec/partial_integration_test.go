@@ -142,6 +142,45 @@ func TestARecordingServerThatTakesNoneOfTheCodecsIsAFailedTry(t *testing.T) {
 	}
 }
 
+// The relay takes an answer with another transport than the offer's, or with a direction that receives nothing, says ok and sends nothing that can be used; one that
+// declines a stream it refuses. Each is a failed try, by both ways of copying.
+func TestAnAnswerThatGetsNoAudioIsAFailedTry(t *testing.T) {
+	if !rig(t) {
+		return
+	}
+	ng, _, _ := node(t, 0)
+	kept := "0 PCMU/8000"
+	for _, way := range []string{"subscribe", "legs"} {
+		c := newCodecCall(t, ng, "nothing-"+way, "0", "", false)
+		c.talk(5)
+		c.intact(t)
+		before := ports(t)
+		for name, change := range map[string]*strings.Replacer{
+			"SRTP":               strings.NewReplacer("RTP/AVP", "RTP/SAVP", "a=recvonly\r\n", "a=recvonly\r\n"+sdesKey),
+			"DTLS":               strings.NewReplacer("RTP/AVP", "UDP/TLS/RTP/SAVP", "a=recvonly\r\n", "a=setup:active\r\na=fingerprint:sha-256 "+strings.Repeat("AA:", 31)+"AA\r\n"),
+			"inactive":           strings.NewReplacer("recvonly", "inactive"),
+			"sendonly":           strings.NewReplacer("recvonly", "sendonly"),
+			"inactive session":   strings.NewReplacer("t=0 0\r\n", "t=0 0\r\na=inactive\r\n", "a=recvonly", "a=sendrecv"),
+			"inactive, one side": strings.NewReplacer("a=recvonly\r\na=label:2", "a=inactive\r\na=label:2"),
+		} {
+			addr, _ := recorderAnswering(t, udp(t), udp(t), "0", change.Replace)
+			svc, media := plainService(ng, addr)
+			if way == "legs" {
+				media.Pair = true
+				media.Codecs = func(context.Context, string) (CallCodecs, error) { return CallCodecs{Caller: kept, Callee: kept}, nil }
+			}
+			if st, _ := svc.Start(context.Background(), c.request()); st.Recording || st.why == nil || svc.Stats().Unrecorded != 1 {
+				t.Errorf("%s, %s: %+v", way, name, st)
+			}
+			c.talk(5)
+			c.intact(t)
+			if n := ports(t); n != before {
+				t.Errorf("%s, %s: %d ports, %d before", way, name, n, before)
+			}
+		}
+	}
+}
+
 // The call uses a codec that the recording server did not take: what it gets it need not be able to play, so the call counts as one that is not recorded. By both
 // ways of copying.
 func TestACallInACodecTheRecordingServerDidNotTakeIsSeen(t *testing.T) {

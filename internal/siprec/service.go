@@ -37,6 +37,8 @@ type Status struct {
 	Servers   []string  `json:"servers"`
 	Since     time.Time `json:"since"`
 	Emergency bool      `json:"emergency,omitempty"`
+	// UnheardCodec is the codec the call uses when no recording server took it (Service.CheckHeard): the recording stands, and may have no sound.
+	UnheardCodec string `json:"unheard_codec,omitempty"`
 
 	why error // of an emergency call that goes on with no recording: why
 }
@@ -96,7 +98,7 @@ func (s *Service) Stats() Stats {
 	st.Ports, st.PortsMax, st.PortsFull = s.Ports.Held(), s.Ports.Max(), s.Ports.Room(true) != nil
 	st.PortsUnknown = s.Ports.Unknown()
 	for _, e := range s.recs {
-		if e.unheard != "" {
+		if e.status.UnheardCodec != "" {
 			st.Unheard++
 			if e.status.Emergency {
 				st.UnheardEmergency++
@@ -111,8 +113,6 @@ type entry struct {
 	recs   []Recording
 	ready  chan struct{} // closed when the dial has finished
 	gone   chan struct{} // closed when the entry leaves the table
-	// unheard is the codec of the call that no recording server took ("": none is known).
-	unheard string
 }
 
 // lostSignaller is a recording that can say its server ended the session.

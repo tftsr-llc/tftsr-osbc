@@ -41,11 +41,18 @@ The metadata is RFC 7865 `complete` data: the session with its start time, both 
 
 ## The codecs the server takes
 
-A recording server may take only some of the codecs it is offered (RFC 3264, section 6.1), and need not take the digits (`telephone-event`). **It must take at least one audio codec of each stream that it does not decline**, with the number it was offered with; one that takes none, or declines all audio, is a failed try.
+A recording server may take only some of the codecs it is offered (RFC 3264, section 6.1), and need not take the digits (`telephone-event`). **It must take at least one audio codec of each stream**, with the number it was offered with. These answers are a failed try (the next server is asked; the call counts as not recorded when none is left):
+
+- none of the codecs of a stream;
+- a stream that is declined (port 0), the video of a call too: the relay takes no such answer;
+- SRTP or DTLS for audio that was offered as plain RTP: the relay would say ok and send nothing the server can use. The audio of a side with SRTP may be offered as SRTP; there the server may take SRTP with a key of its own, or plain RTP, and gets it decrypted;
+- a direction that does not receive (`a=inactive`, `a=sendonly`) for audio, by the stream's own line or the session's: the relay would say ok and send nothing.
+
+What a server gets that takes only some of the codecs:
 
 - **The relay sends it the packets of the call as they are, whatever it took**: every codec, and the digits, with the numbers of the offer. A server must pass over a payload type that it did not take. Nothing is transcoded (the relay is built without it), so a codec that was not taken costs no processor time, and the packets can stay in the kernel's forwarding.
 - RTPEngine by itself refuses an answer that lacks a codec of the offer ("Failed to process subscription answer"), and the call was then not recorded. So the client gives it the server's answer with the codec lines of the offer; the address, the ports, the direction and all else are the server's own (`internal/siprec/heard.go`). The flag `allow transcoding` would do the same with the relay as it is built now, and would make it transcode in silence the day it is built with transcoding.
-- **A call that uses a codec the server did not take** (from the start, or after a change in mid-call, by a re-INVITE or without a word) is recorded as packets that the server may not be able to play. Every 10 seconds the client asks the relay about the calls where that can be. Such a call counts in `siprec.calls.not_recorded`, the status has it in `unheard`, and the journal names it once. The recording goes on: the call may go back. With `parallel`, one server that took the codec is enough.
+- **A call that uses a codec the server did not take** (from the start, or after a change in mid-call, by a re-INVITE or without a word) is recorded as packets that the server may not be able to play. Every 10 seconds the client asks the relay about the calls where that can be. Such a call counts in `siprec.calls.not_recorded`, the status has it in `unheard`, `GET /v1/recordings` shows the codec in `unheard_codec` (`recording` stays `true`), and the journal names it once. The recording goes on: the call may go back. With `parallel`, one server that took the codec is enough.
 - The relay names the codec it has seen **most** of on a stream. A call that changes to a codec that was not taken is therefore noticed only when it has used it for longer than the one before: after ten minutes in PCMU, ten minutes later. **A recording server should take every codec that the trunks may use**; `allowed_codecs` of the trunk keeps a call to those that it takes.
 
 ## Tries and media ports

@@ -53,7 +53,16 @@ func TestWhatARecordingServerTakesOfTheCodecs(t *testing.T) {
 		{"only the digits", "m=audio 30000 RTP/AVP 101\r\n", nil, false},
 		{"none", "m=audio 30000 RTP/AVP 18\r\n", nil, false},
 		{"the number for another codec", "m=audio 30000 RTP/AVP 96\r\na=rtpmap:96 opus/48000/2\r\n", nil, false},
-		{"one side is declined", "m=audio 0 RTP/AVP 0\r\n", []string{"PCMU/8000", "PCMA/8000", "AMR/8000", "AMR/8000"}, true},
+		{"one side is declined", "m=audio 0 RTP/AVP 0\r\n", nil, false},
+		{"SRTP", "m=audio 30000 RTP/SAVP 0\r\na=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:x\r\n", nil, false},
+		{"SRTP in all but the name", "m=audio 30000 RTP/AVP 0\r\na=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:x\r\n", nil, false},
+		{"DTLS", "m=audio 30000 UDP/TLS/RTP/SAVP 0\r\na=fingerprint:sha-256 AA\r\n", nil, false},
+		{"DTLS in all but the name", "m=audio 30000 RTP/AVP 0\r\na=fingerprint:sha-256 AA\r\n", nil, false},
+		{"a transport that is none of RTP", "m=audio 30000 udptl 0\r\n", nil, false},
+		{"the feedback profile", "m=audio 30000 RTP/AVPF 0\r\na=recvonly\r\n", []string{"PCMA/8000", "AMR/8000", "AMR/8000"}, true},
+		{"inactive", "m=audio 30000 RTP/AVP 0\r\na=inactive\r\n", nil, false},
+		{"sends only", "m=audio 30000 RTP/AVP 0\r\na=sendonly\r\n", nil, false},
+		{"both ways", "m=audio 30000 RTP/AVP 0\r\na=sendrecv\r\n", []string{"PCMA/8000", "AMR/8000", "AMR/8000"}, true},
 		{"another kind of media", "m=video 30000 RTP/AVP 0\r\n", nil, false},
 		{"a line that is cut off", "m=audio 30000\r\n", nil, false},
 	} {
@@ -61,20 +70,32 @@ func TestWhatARecordingServerTakesOfTheCodecs(t *testing.T) {
 		if (err == nil) != x.ok || x.ok && !slices.Equal(missed[0], x.missed) {
 			t.Errorf("%s: %q, %v", x.name, missed, err)
 		}
-		if x.ok && !strings.Contains(whole, " RTP/AVP 0 8 96 97 101\r\n") {
+		if x.ok && !strings.Contains(whole, " 0 8 96 97 101\r\n") {
 			t.Errorf("%s: given\n%s", x.name, whole)
 		}
 	}
-	if _, _, err := wholeAnswer(codecOffer, codecHead+"m=audio 0 RTP/AVP 0\r\nm=audio 0 RTP/AVP 8\r\n"); err == nil {
-		t.Error("a server that declines both sides is taken for one that records")
+	// what the session says counts for a stream that says nothing itself
+	first := "m=audio 30000 RTP/AVP 0\r\n"
+	for head, want := range map[string]struct{ silent, says bool }{"a=inactive\r\n": {false, true}, "a=sendonly\r\n": {false, true}, "a=recvonly\r\n": {true, true}, "a=fingerprint:sha-256 AA\r\n": {false, false}} {
+		_, _, err := wholeAnswer(codecOffer, codecHead+head+first+second)
+		_, _, err2 := wholeAnswer(codecOffer, codecHead+head+first+"a=recvonly\r\n"+second+"a=recvonly\r\n")
+		if (err == nil) != want.silent || (err2 == nil) != want.says {
+			t.Errorf("%q for the session: %v, %v", head, err, err2)
+		}
+	}
+	if _, _, err := wholeAnswer(codecOffer, codecHead+"a=inactive\r\n"+first+"a=sendrecv\r\n"+second+"a=recvonly\r\n"); err == nil {
+		t.Error("a stream that the relay sends nothing to is taken for one that is recorded")
 	}
 	if _, _, err := wholeAnswer(codecOffer, codecHead+second); err == nil {
 		t.Error("an answer with a section too few was taken")
 	}
-	// no audio is offered, or a video that the server does not want beside it: not the client's to judge
+	// a video beside the audio: what is taken of it is not judged, and the relay takes no answer that declines it
 	video := "m=video 20004 RTP/AVP 102 103\r\na=rtpmap:102 H264/90000\r\n"
-	if whole, missed, err := wholeAnswer(codecOffer+video, codecHead+"m=audio 30000 RTP/AVP 0\r\n"+second+"m=video 0 RTP/AVP 102\r\n"); err != nil || len(missed) != 2 || !strings.Contains(whole, "m=video 0 RTP/AVP 102 103\r\n") {
+	if whole, missed, err := wholeAnswer(codecOffer+video, codecHead+first+second+"m=video 30004 RTP/AVP 102\r\na=inactive\r\n"); err != nil || len(missed) != 2 || !strings.Contains(whole, "m=video 30004 RTP/AVP 102 103\r\n") {
 		t.Errorf("%v %q\n%s", err, missed, whole)
+	}
+	if _, _, err := wholeAnswer(codecOffer+video, codecHead+first+second+"m=video 0 RTP/AVP 102\r\n"); err == nil {
+		t.Error("an answer that the relay refuses was taken")
 	}
 }
 
@@ -145,6 +166,11 @@ func TestACallThatIsNotHeardIsCountedAndSaidOnce(t *testing.T) {
 	check := func(codecs map[string]string, err error, calls, emergency int) {
 		t.Helper()
 		svc.CheckHeard(context.Background(), func(context.Context) (map[string]string, error) { return codecs, err })
+		for _, st := range svc.Active() {
+			if (st.UnheardCodec == "PCMA/8000" || st.UnheardCodec == "PCMA/8000x") != (calls == 1) || !st.Recording {
+				t.Errorf("listed as %+v", st)
+			}
+		}
 		if st := svc.Stats(); st.Unheard != calls || st.UnheardEmergency != emergency {
 			t.Errorf("%+v", st)
 		}

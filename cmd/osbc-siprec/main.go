@@ -35,6 +35,8 @@ var (
 	sweepEvery = 10 * time.Second
 	// watchEvery is how often the list of calls marked for recording is read: a marked call is recorded within this time of its answer.
 	watchEvery = 2 * time.Second
+	// newDialer makes the dialer to the recording servers (none may be at a loopback address, where the ones of the tests are).
+	newDialer = siprec.NewDialer
 )
 
 // portTables are the kernel's tables of UDP sockets, by the process's own folder: the unit hides the rest of /proc (ProcSubset=pid).
@@ -88,7 +90,7 @@ func realMain(ctx context.Context, args []string, _, stderr io.Writer) int {
 		return u.Used, err
 	}}
 	media := &siprec.Subscriber{Client: &relay.Client{Addr: cfg.NG}, Pair: cfg.Pair, Ports: ports}
-	dialer, err := siprec.NewDialer(cfg, media, logger.Printf)
+	dialer, err := newDialer(cfg, media, logger.Printf)
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "osbc-siprec:", err)
 		return 2

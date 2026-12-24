@@ -68,6 +68,12 @@ func recorderServer(t *testing.T, media1, media2 *net.UDPConn) (addr string, inv
 // recorderTaking is recorderServer with the formats the server takes ("0 8"). Empty: the first that is offered.
 func recorderTaking(t *testing.T, media1, media2 *net.UDPConn, formats string) (addr string, invites func() []string) {
 	t.Helper()
+	return recorderAnswering(t, media1, media2, formats, nil)
+}
+
+// recorderAnswering is recorderTaking with a change of the SDP it answers with (nil: none).
+func recorderAnswering(t *testing.T, media1, media2 *net.UDPConn, formats string, change func(sdp string) string) (addr string, invites func() []string) {
+	t.Helper()
 	pc := udp(t)
 	var (
 		mu  sync.Mutex
@@ -122,6 +128,9 @@ func recorderTaking(t *testing.T, media1, media2 *net.UDPConn, formats string) (
 				body = "v=0\r\no=- 2 2 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\n" +
 					"m=audio " + strconv.Itoa(port(media1)) + " RTP/AVP " + format + "\r\na=recvonly\r\na=label:1\r\n" +
 					"m=audio " + strconv.Itoa(port(media2)) + " RTP/AVP " + format + "\r\na=recvonly\r\na=label:2\r\n"
+				if change != nil {
+					body = change(body)
+				}
 			}
 			if !strings.Contains(to, "tag=") {
 				to += ";tag=rec1"
