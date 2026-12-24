@@ -107,7 +107,7 @@ func TestAPeerThatWasNeverHeardIsNotPoweredOffAndTheAlarmSaysWhy(t *testing.T) {
 				t.Fatalf("node %d: %d power offs, %d questions, %v", id, b.offs, b.asked, r.n.State().Role)
 			}
 			d := r.detail("ha.pair.unformed")
-			for _, want := range []string{"there is no record", "does not power node", "osbc-ha takeover", "Take over by hand"} {
+			for _, want := range []string{"there is no record", "does not power node", "ha takeover in its console", "Take over by hand"} {
 				if !strings.Contains(d, want) {
 					t.Errorf("node %d: the alarm does not say %q: %q", id, want, d)
 				}
@@ -134,7 +134,7 @@ func TestWithNoFenceANodeThatNeverHeardItsPeerWaitsForAPerson(t *testing.T) {
 				t.Fatalf("node %d took the role beside a peer that it never heard", id)
 			}
 			d := r.detail("ha.pair.unformed")
-			for _, want := range []string{"does not take over by itself", "not installed yet", "osbc-ha takeover", "Take over by hand"} {
+			for _, want := range []string{"does not take over by itself", "not installed yet", "ha takeover in its console", "Take over by hand"} {
 				if !strings.Contains(d, want) {
 					t.Errorf("node %d: the alarm does not say %q: %q", id, want, d)
 				}
@@ -224,7 +224,7 @@ func TestAPersonTakesOverWithNoFenceOrADeadController(t *testing.T) {
 			if r.n.State().Role != Standby || r.n.Pair().Takeover == nil {
 				t.Fatalf("%s: %v %+v", name, r.n.State().Role, r.n.Pair())
 			}
-			if d := r.detail("ha.fence.hold") + r.detail("ha.pair.unformed"); !strings.Contains(d, "osbc-ha takeover") {
+			if d := r.detail("ha.fence.hold") + r.detail("ha.pair.unformed"); !strings.Contains(d, "ha takeover in its console") {
 				t.Errorf("%s: no alarm names the way out: %q", name, d)
 			}
 			must(t, r.n.RequestTakeover())

@@ -39,7 +39,7 @@ func TestTheTakeoverOnTheHost(t *testing.T) {
 		"no service":           {args: []string{"-confirm", ha.TakeoverPhrase}, err: errors.New("no such file"), code: 1, asked: 1, want: "is osbc-ha.service active?"},
 		"the other was heard":  {args: []string{"-confirm", ha.TakeoverPhrase}, then: []ha.NodeStatus{{Role: "standby", Pair: waiting}, {Role: "standby", Pair: failed}}, code: 1, asked: 1, want: "node 1 was heard"},
 		"one failed before":    {args: []string{"-confirm", ha.TakeoverPhrase}, then: []ha.NodeStatus{{Role: "standby", Pair: old}, {Role: "standby", Pair: waiting}, {Role: "active"}}, asked: 1, want: "active node now"},
-		"nothing comes of it":  {args: []string{"-confirm", ha.TakeoverPhrase}, then: []ha.NodeStatus{{Role: "standby", Pair: waiting}}, code: 1, asked: 1, want: "journalctl -u osbc-ha"},
+		"nothing comes of it":  {args: []string{"-confirm", ha.TakeoverPhrase}, then: []ha.NodeStatus{{Role: "standby", Pair: waiting}}, code: 1, asked: 1, want: "console: show logs ha"},
 		"an argument too many": {args: []string{"now"}, code: 2, want: "usage"},
 	} {
 		now, asked := start, 0

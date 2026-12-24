@@ -66,7 +66,7 @@ func (s *Server) haSwitchover(c *Call) (any, error) {
 	}
 	s.deps.Logf("api: switchover: %v", err) // what the host said stays in the log
 	if standby {
-		return nil, errf(http.StatusServiceUnavailable, "unavailable", "the active node did not answer the request. If it is dead, power it off, make sure that it is, and take over by hand on this node (Maintenance, Take over by hand; POST /v1/ha/takeover; or osbc-ha takeover as root on this host)")
+		return nil, errf(http.StatusServiceUnavailable, "unavailable", "the active node did not answer the request. If it is dead, power it off, make sure that it is, and take over by hand on this node (Maintenance, Take over by hand; POST /v1/ha/takeover; or ha takeover in the console of this node)")
 	}
 	return nil, errf(http.StatusServiceUnavailable, "unavailable", "the HA service did not take the request")
 }
@@ -97,5 +97,5 @@ func (s *Server) haTakeover(c *Call) (any, error) {
 		return nil, errf(http.StatusConflict, "refused", "%s", refused.Reason)
 	}
 	s.deps.Logf("api: takeover: %v", err)
-	return nil, errf(http.StatusServiceUnavailable, "unavailable", "the HA service did not take the request: try again, or run osbc-ha takeover as root on this host")
+	return nil, errf(http.StatusServiceUnavailable, "unavailable", "the HA service did not take the request: try again, or run ha takeover in the console of this node (on a host without the console: osbc-ha takeover as root)")
 }

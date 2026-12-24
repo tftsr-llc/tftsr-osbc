@@ -203,7 +203,7 @@ func (n *Node) Leaving(other bool) { n.leaving = other }
 
 // byHand is the way out in an alarm of a node that waits for a person.
 func (n *Node) byHand() string {
-	return fmt.Sprintf("If node %d is dead, power it off, make sure that it is, and take over by hand on this node: Maintenance, Take over by hand, at this node's own management address, or `osbc-ha takeover` as root on this host", n.PeerID)
+	return fmt.Sprintf("If node %d is dead, power it off, make sure that it is, and take over by hand on this node: Maintenance, Take over by hand, at this node's own management address, or ha takeover in its console (on a host without the console: osbc-ha takeover as root)", n.PeerID)
 }
 
 // unformedAlarm is why the guard holds this node, or would when the peer goes silent now, with the way out (empty: it does not).

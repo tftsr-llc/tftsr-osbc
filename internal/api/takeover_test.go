@@ -56,7 +56,7 @@ func TestATakeoverThatIsRefusedOrCannotBeAskedSaysWhatToDo(t *testing.T) {
 		t.Errorf("%d %s", res.status, res.body)
 	}
 	err = errors.New("dial unix /run/osbc-ha-sync/control.sock: no such file")
-	if res := h.do("POST", "/v1/ha/takeover", tok, takeoverBody); res.status != 503 || strings.Contains(string(res.body), "/run/") || !strings.Contains(string(res.body), "osbc-ha takeover") {
+	if res := h.do("POST", "/v1/ha/takeover", tok, takeoverBody); res.status != 503 || strings.Contains(string(res.body), "/run/") || !strings.Contains(string(res.body), "ha takeover in the console") {
 		t.Errorf("%d %s", res.status, res.body)
 	}
 	h2 := newHarness(t)
