@@ -383,9 +383,28 @@ func serviceRestart(ctx context.Context, j *job) error {
 	if err := j.Run(ctx, Proc{Prog: "systemctl", Args: []string{"restart", s.Unit}, Out: j.out, Limit: 20 * time.Minute}); err != nil {
 		return fmt.Errorf("the service did not start: see show logs %s", s.Name)
 	}
-	j.say("%s is restarted", s.Name)
-	return nil
+	// systemd is content with a unit that it leaves out because its condition is not met, and with a service that ends right after its start
+	j.pause(ctx, restartWait)
+	out, err := j.output(ctx, "systemctl", "show", "--property=ActiveState,ConditionResult", s.Unit)
+	u := map[string]string{}
+	for _, l := range strings.Split(out, "\n") {
+		k, v, _ := strings.Cut(strings.TrimSpace(l), "=")
+		u[k] = v
+	}
+	switch state := u["ActiveState"]; {
+	case err != nil || state == "":
+		return errors.New("the service was restarted, but whether it runs is not known: see show services")
+	case state == "active" || state == "reloading":
+		j.say("%s is restarted", s.Name)
+		return nil
+	case u["ConditionResult"] == "no":
+		return fmt.Errorf("%s is not in use on this SBC: it is not set up, and was not started", s.Name)
+	}
+	return fmt.Errorf("the service did not start: see show logs %s", s.Name)
 }
+
+// restartWait is the time in which a service that cannot run has ended again.
+const restartWait = 3 * time.Second
 
 func maintenanceStatus(_ context.Context, j *job) error {
 	rec, err := maint.ReadRecord(j.path(filepath.Join(maint.DefaultStateDir, maint.RecordFile)))

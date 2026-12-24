@@ -144,7 +144,7 @@ func TestAWebInterfaceThatDoesNotAnswerTakesTheChangeBack(t *testing.T) {
 	}
 	// it ended at once: nobody waits two minutes for it
 	m = newMachine(t)
-	m.APIWait = time.Hour
+	m.apiWait = time.Hour
 	m.store(t, nil)
 	more := m.say
 	m.say = func(p Proc) (string, error) {
@@ -417,7 +417,7 @@ func TestThePassphraseOfABackup(t *testing.T) {
 	if err := os.Remove(l[0]); err != nil {
 		t.Fatal(err)
 	}
-	m.Rounds = 0 // as on an SBC
+	m.rounds = 0 // as on an SBC
 	if out, code := m.ask(t, console.Request{Words: []string{"backup", "create"}, Secret: phrase}); code != 0 {
 		t.Fatal(out)
 	}

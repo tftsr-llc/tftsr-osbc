@@ -903,7 +903,7 @@ func TestTheConfigurationDoesNotGoBackWithoutItsCertificates(t *testing.T) {
 	if out, code := m.restoreOverSSH(t, name); code != 0 {
 		t.Fatal(out)
 	}
-	m.Cut = func(op, p string) error {
+	m.powerAt = func(op, p string) error {
 		if op == "rename" && strings.HasSuffix(p, "/sip.key") {
 			return errors.New("the disk does not write")
 		}
@@ -913,7 +913,7 @@ func TestTheConfigurationDoesNotGoBackWithoutItsCertificates(t *testing.T) {
 	if err := m.Waits(t.Context(), io.Discard); err == nil || !m.state.Pending {
 		t.Error(err)
 	}
-	m.Cut = func(string, string) error { return nil }
+	m.powerAt = func(string, string) error { return nil }
 	m.certsFit(t, "after the try")
 	m.later(time.Hour)
 	if err := m.Waits(t.Context(), io.Discard); err != nil {
@@ -1214,7 +1214,7 @@ func TestACertificateIsInstalledWithAJournal(t *testing.T) {
 func TestTheEndOfAJournalIsOnTheDiskFirst(t *testing.T) {
 	m, name := backedUp(t, nil)
 	var ops []string
-	m.Cut = func(op, path string) error {
+	m.powerAt = func(op, path string) error {
 		ops = append(ops, op+" "+filepath.Base(path))
 		return nil
 	}
@@ -1255,7 +1255,7 @@ func TestEveryCutEndsWhole(t *testing.T) {
 	off := errors.New("no power")
 	// cut makes the power go before change n of what do does (0: it does not go), and says which changes there were until then
 	cut := func(m *machine, n int, do func()) (went bool, ops []string) {
-		say, calm := m.say, m.Cut
+		say, calm := m.say, m.powerAt
 		at := func(what string) error {
 			if went {
 				return off
@@ -1267,7 +1267,7 @@ func TestEveryCutEndsWhole(t *testing.T) {
 			}
 			return nil
 		}
-		m.Cut = func(op, p string) error { return at(op + " " + strings.TrimPrefix(p, m.dir)) }
+		m.powerAt = func(op, p string) error { return at(op + " " + strings.TrimPrefix(p, m.dir)) }
 		m.say = func(p Proc) (string, error) {
 			if p.Prog == "osbc-api" && p.Args[0] == "config" && p.Args[1] != "export" {
 				if err := at(strings.Join(p.Args, " ")); err != nil {
@@ -1277,7 +1277,7 @@ func TestEveryCutEndsWhole(t *testing.T) {
 			return say(p)
 		}
 		do()
-		m.Cut, m.say = calm, say
+		m.powerAt, m.say = calm, say
 		if went {
 			m.load(t)
 		}
@@ -1296,7 +1296,7 @@ func TestEveryCutEndsWhole(t *testing.T) {
 			_ = os.Remove(m.path(none))
 			m.put(t, had, "ANOTHER")
 			m.state.Files = []string{had}
-			m.Cut = func(string, string) error { return nil } // nothing waits for the disk
+			m.powerAt = func(string, string) error { return nil } // nothing waits for the disk
 			refuse, say := false, m.say
 			m.say = func(p Proc) (string, error) {
 				if refuse && (slices.Contains(p.Args, "back") || slices.Contains(p.Args, "rollback")) {
@@ -1470,4 +1470,88 @@ func TestARollbackIsNoWayAroundTheCertificates(t *testing.T) {
 		t.Error(out)
 	}
 	m.certsFit(t, "after the rollback")
+}
+
+// A name on the disk whose content is not there yet is an empty certificate, or a damaged journal, after a loss of power: each file that is written is on the disk before it gets
+// its name, and a file on a medium before it is said to be written.
+func TestEveryFileIsOnTheDiskBeforeItHasItsName(t *testing.T) {
+	m, name := backedUp(t, nil)
+	var synced []os.FileInfo
+	var renamed string
+	seen := map[string]bool{}
+	has := func(p string) bool { // this very file, with this content, was given to the disk
+		fi, err := os.Lstat(p)
+		return err == nil && slices.ContainsFunc(synced, func(s os.FileInfo) bool {
+			return os.SameFile(s, fi) && s.Size() == fi.Size() && s.ModTime().Equal(fi.ModTime())
+		})
+	}
+	look := func() { // the change before this one was the rename
+		if renamed != "" {
+			seen[strings.TrimPrefix(renamed, m.dir)] = true
+			if there(renamed) && !has(renamed) {
+				t.Errorf("%s has its name before it is on the disk", renamed)
+			}
+			renamed = ""
+		}
+	}
+	m.powerAt = func(op, p string) error {
+		look()
+		switch op {
+		case "rename":
+			renamed = p
+		case "sync":
+			if fi, err := os.Lstat(p); err == nil && fi.Mode().IsRegular() {
+				synced = append(synced, fi)
+			}
+		}
+		return nil
+	}
+	if out, code := m.restore(t, name); code != 0 {
+		t.Fatal(out)
+	}
+	look()
+	for _, p := range []string{waitFile, "/etc/osbc/tls/sip.key", "/etc/osbc/tls/new.key", "/etc/osbc-ha/key", licenseFile} {
+		if !seen[p] {
+			t.Errorf("%s was not written: %v", p, seen)
+		}
+	}
+
+	// the medium
+	_ = os.Remove(m.path(mediumDir + "/" + name))
+	synced = nil
+	if out, code := m.ask(t, console.Request{Words: []string{"backup", "create"}, Secret: phrase}); code != 0 {
+		t.Fatal(out)
+	}
+	if !has(m.path(mediumDir + "/" + name)) {
+		t.Error("the backup is said to be written and is not on the medium")
+	}
+
+	// a disk that does not take a file: it does not get its name, and the medium does not keep a part of it
+	m.powerAt = func(op, p string) error {
+		if fi, err := os.Lstat(p); op == "sync" && err == nil && fi.Mode().IsRegular() {
+			return errors.New("the disk does not write")
+		}
+		return nil
+	}
+	if err := m.writeFile("/etc/osbc/tls/sip.key", []byte("HALF"), 0o600, ""); err == nil || m.get(t, "/etc/osbc/tls/sip.key") == "HALF" {
+		t.Error("a file that is not on the disk has its name", err)
+	}
+	_ = os.Remove(m.path(mediumDir + "/" + name))
+	if out, code := m.ask(t, console.Request{Words: []string{"backup", "create"}, Secret: phrase}); code == 0 || m.exists(mediumDir+"/"+name) {
+		t.Error(out)
+	}
+
+	// on an SBC the disk is asked
+	m.powerAt = nil
+	f, err := os.Open(m.path("/etc/osbc/tls/sip.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.sync(f); err != nil {
+		t.Error(err)
+	}
+	_ = f.Close()
+	if m.sync(f) == nil {
+		t.Error("the disk is not asked")
+	}
 }

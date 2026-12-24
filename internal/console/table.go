@@ -89,7 +89,7 @@ var Table = []*Command{
 	{Name: "show media", Help: "the USB media and discs the SBC sees", Perm: adminOnly},
 	{Name: "show notices", Params: ps(o("of", "notice"), o("file", "notice")), Help: "the licenses and notices of the open source software in this product, and where its source is offered", Perm: anyone},
 
-	{Name: "service restart", Params: ps(p("service", "restarts")), Help: "restart a service", Perm: adminOnly, Warning: "The service restarts now."},
+	{Name: "service restart", Params: ps(p("service", "restarts")), Help: "restart a service, and say whether it runs afterwards", Perm: adminOnly, Warning: "The service restarts now."},
 
 	{Name: "maintenance status", Help: "whether the SBC takes calls", Perm: auth.PermMaintenanceRead},
 	{Name: "maintenance quiesce", Params: ps(o("answer", "code")), Help: "refuse new calls and let the ones that are up go on (drain)", Perm: auth.PermMaintenance, Warning: "THIS SBC WILL REFUSE EVERY NEW CALL, 911 CALLS TOO, until maintenance resume."},

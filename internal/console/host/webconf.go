@@ -131,7 +131,7 @@ func (e *Env) startAPI(ctx context.Context, how, conf string, out io.Writer) err
 	if err := e.Run(ctx, Proc{Prog: "systemctl", Args: []string{how, apiUnit}, Out: out, Limit: 20 * time.Minute}); err != nil {
 		return err
 	}
-	wait := e.APIWait
+	wait := e.apiWait
 	if wait == 0 {
 		wait = apiWait
 	}

@@ -425,7 +425,7 @@ func TestEveryCutOfARepairEndsWhole(t *testing.T) {
 					}
 					return nil
 				}
-				m.Cut = func(op, p string) error { return at(op + " " + strings.TrimPrefix(p, m.dir)) }
+				m.powerAt = func(op, p string) error { return at(op + " " + strings.TrimPrefix(p, m.dir)) }
 				m.say = func(p Proc) (string, error) {
 					if p.Prog == "osbc-api" && p.Args[0] == "config" && p.Args[1] != "state" && !slices.Contains(p.Args, "-check") {
 						if err := at(strings.Join(p.Args, " ")); err != nil {
@@ -435,7 +435,7 @@ func TestEveryCutOfARepairEndsWhole(t *testing.T) {
 					return say(p)
 				}
 				out, _ := m.screen(t, line)
-				m.Cut, m.say = func(string, string) error { return nil }, say
+				m.powerAt, m.say = func(string, string) error { return nil }, say
 				if !went {
 					m.certsFit(t, "without a cut")
 					if m.exists(waitFile) || n < 5 {

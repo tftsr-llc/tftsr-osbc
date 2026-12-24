@@ -7,9 +7,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
 	"net"
 	"os"
+	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -66,7 +71,7 @@ func TestACommandEndsWithTheRightToIt(t *testing.T) {
 		m := newMachine(t)
 		m.lockedUsers()
 		m.is(person("vera", auth.RoleAdmin, line, fp))
-		m.WatchEvery = 5 * time.Millisecond
+		m.watchEvery = 5 * time.Millisecond
 		started, over := make(chan struct{}), make(chan struct{})
 		m.Run = func(ctx context.Context, _ Proc) error {
 			close(started)
@@ -86,14 +91,14 @@ func TestAReaderWhoStandsStillHoldsNothingUp(t *testing.T) {
 	m := newMachine(t)
 	line, fp := sshKeyOf(t)
 	m.is(person("vera", auth.RoleViewer, line, fp))
-	m.ReplyWait = 50 * time.Millisecond
+	m.replyIn = 50 * time.Millisecond
 	m.put(t, noticesDir+"/x/BIG", strings.Repeat(strings.Repeat("x", 4000)+"\n", maxQueue/4000+50))
 	_, served := m.begin(t, console.Request{Words: strings.Fields("show notices of x file BIG"), Key: fp})
 	within(t, served, "a viewer who does not read keeps a helper")
 
 	// a command that changes the SBC ends at once, also one that says more than fits
 	m = newMachine(t)
-	m.ReplyWait = time.Hour
+	m.replyIn = time.Hour
 	done := make(chan struct{})
 	m.Run = func(_ context.Context, p Proc) error {
 		for range 2 * maxQueue / 1000 {
@@ -228,8 +233,51 @@ func TestWhatNeedsItsRecord(t *testing.T) {
 }
 
 func TestTheEnvironmentOfAnSBCIsWhole(t *testing.T) {
-	if e := NewEnv(); e.Cut != nil || e.Rounds != 0 || e.Pause != nil || e.APIWait != 0 || e.WatchEvery != 0 || e.ReplyWait != 0 {
-		t.Error("what makes the tests fast is in the console")
+	names, e := []string{"powerAt", "rounds", "pauseFor", "apiWait", "watchEvery", "replyIn"}, reflect.ValueOf(NewEnv()).Elem()
+	for _, n := range names { // no other package can set one of them: their names are small
+		if f := e.FieldByName(n); !f.IsValid() || !f.IsZero() {
+			t.Errorf("%s, which makes the tests fast, is in the console", n)
+		}
+	}
+	// and nothing in this package does
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	looked := 0
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		looked++
+		set := token.NewFileSet()
+		f, err := parser.ParseFile(set, name, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wrong := func(x ast.Node, how string) { t.Errorf("%s: %s", set.Position(x.Pos()), how) }
+		ast.Inspect(f, func(x ast.Node) bool {
+			switch x := x.(type) {
+			case *ast.AssignStmt:
+				for _, l := range x.Lhs {
+					if s, ok := l.(*ast.SelectorExpr); ok && slices.Contains(names, s.Sel.Name) {
+						wrong(l, s.Sel.Name+" is set, which only the tests may do")
+					}
+				}
+			case *ast.UnaryExpr:
+				if s, ok := x.X.(*ast.SelectorExpr); ok && x.Op == token.AND && slices.Contains(names, s.Sel.Name) {
+					wrong(x, "the address of "+s.Sel.Name+" is taken")
+				}
+			case *ast.KeyValueExpr:
+				if k, ok := x.Key.(*ast.Ident); ok && slices.Contains(names, k.Name) {
+					wrong(x, k.Name+" is set, which only the tests may do")
+				}
+			}
+			return true
+		})
+	}
+	if looked < 10 {
+		t.Error("only", looked, "files")
 	}
 }
 

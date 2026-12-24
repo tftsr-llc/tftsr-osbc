@@ -46,7 +46,7 @@ Keys are ed25519, ECDSA, RSA from 3072 bits, or one of these on a security key (
 | `show disk` | the room on the disks | everybody |  |
 | `show media` | the USB media and discs the SBC sees | admin |  |
 | `show notices [of NOTICE] [file NOTICE]` | the licenses and notices of the open source software in this product, and where its source is offered | everybody |  |
-| `service restart SERVICE` | restart a service | admin | yes |
+| `service restart SERVICE` | restart a service, and say whether it runs afterwards | admin | yes |
 | `maintenance status` | whether the SBC takes calls | everybody |  |
 | `maintenance quiesce [answer CODE]` | refuse new calls and let the ones that are up go on (drain) | admin | yes |
 | `maintenance resume` | take calls again | admin |  |

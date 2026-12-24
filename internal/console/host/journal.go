@@ -201,8 +201,8 @@ func (e *Env) syncDirs(files []wasFile) {
 }
 
 func (e *Env) syncDir(dir string) {
-	if e.Cut != nil { // of a test: there is no disk behind it
-		_ = e.Cut("sync", dir)
+	if e.powerAt != nil { // of a test: there is no disk behind it
+		_ = e.powerAt("sync", dir)
 		return
 	}
 	if d, err := os.Open(dir); err == nil { //nolint:gosec // folders of this package
@@ -213,17 +213,17 @@ func (e *Env) syncDir(dir string) {
 
 // sync gives a file to the disk. In a test there is none behind it, and a slow one makes the tests slow.
 func (e *Env) sync(f *os.File) error {
-	if e.Cut != nil {
-		return nil
+	if e.powerAt != nil {
+		return e.powerAt("sync", f.Name())
 	}
 	return f.Sync()
 }
 
 func (e *Env) cut(op, path string) error {
-	if e.Cut == nil {
+	if e.powerAt == nil {
 		return nil
 	}
-	return e.Cut(op, path)
+	return e.powerAt(op, path)
 }
 
 // remove takes a file away; one that is not there is no error.
@@ -635,8 +635,8 @@ func (j *job) stoppedOnPurpose() bool {
 }
 
 func (e *Env) pause(ctx context.Context, d time.Duration) {
-	if e.Pause != nil {
-		d = *e.Pause
+	if e.pauseFor != nil {
+		d = *e.pauseFor
 	}
 	select {
 	case <-ctx.Done():

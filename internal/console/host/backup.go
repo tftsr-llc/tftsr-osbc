@@ -169,7 +169,7 @@ func backupCreate(ctx context.Context, j *job) error {
 	if err := errors.Join(t.Close(), z.Close()); err != nil {
 		return err
 	}
-	rounds := j.Rounds
+	rounds := j.rounds
 	if rounds == 0 {
 		rounds = backupRounds
 	}

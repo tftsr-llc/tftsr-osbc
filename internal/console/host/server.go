@@ -459,7 +459,7 @@ func (e *Env) lastUse(fingerprint, source string) {
 
 // watch ends a command that runs for long when its user loses the right to it.
 func (e *Env) watch(ctx context.Context, key string, installer bool, c *console.Command, cancel func()) {
-	every := e.WatchEvery
+	every := e.watchEvery
 	if every == 0 {
 		every = 5 * time.Second
 	}
@@ -486,8 +486,8 @@ func (e *Env) note(ev audit.Event) {
 }
 
 func (e *Env) replyWait() time.Duration {
-	if e.ReplyWait != 0 {
-		return e.ReplyWait
+	if e.replyIn != 0 {
+		return e.replyIn
 	}
 	return replyWait
 }

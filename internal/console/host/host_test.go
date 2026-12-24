@@ -67,8 +67,8 @@ func newMachine(t *testing.T) *machine {
 		Users:    func() ([]auth.ConsoleUser, error) { return m.users, nil },
 	}
 	m.state = confState{Version: 7, Addresses: []string{"10.0.0.5"}, Port: 8443, Allow: []string{"10.0.0.0/24"}}
-	m.Session, m.APIWait, m.Pause = "12", 20*time.Millisecond, new(time.Duration)
-	m.Rounds, m.Cut = 10, func(string, string) error { return nil } // a passphrase and a disk that take no time
+	m.Session, m.apiWait, m.pauseFor = "12", 20*time.Millisecond, new(time.Duration)
+	m.rounds, m.powerAt = 10, func(string, string) error { return nil } // a passphrase and a disk that take no time
 	m.Answers = func(_ context.Context, address string) error {
 		if m.api != nil {
 			return m.api(address)
@@ -102,9 +102,12 @@ func newMachine(t *testing.T) *machine {
 		if m.say != nil {
 			s, err := m.say(p)
 			_, _ = io.WriteString(p.Out, s)
-			if err != nil {
+			if err != nil || s != "" {
 				return err
 			}
+		}
+		if p.Prog == "systemctl" && slices.Contains(p.Args, "--property=ActiveState,ConditionResult") { // a service that was restarted runs
+			_, _ = io.WriteString(p.Out, "ActiveState=active\nConditionResult=yes\n")
 		}
 		return ctx.Err()
 	}
@@ -332,6 +335,40 @@ func TestWithoutItsRecordNothingIsChanged(t *testing.T) {
 	}
 	if _, code := m.line(t, "service restart signalling"); code != 0 {
 		t.Fatal("the signalling cannot be restarted")
+	}
+}
+
+// systemd says that all is well when it does not start a unit because its condition is not met, and when a service ends right after its start.
+func TestAServiceThatDidNotStartIsNotRestarted(t *testing.T) {
+	for _, c := range []struct {
+		state string
+		err   error
+		code  int
+		says  string
+	}{
+		{"ActiveState=active\nConditionResult=yes\n", nil, exitOK, "snmp is restarted"},
+		{"ConditionResult=yes\nActiveState=reloading\n", nil, exitOK, "snmp is restarted"},
+		{"ActiveState=inactive\nConditionResult=no\n", nil, exitFailed, "not in use"},
+		{"ActiveState=failed\nConditionResult=yes\n", nil, exitFailed, "did not start: see show logs snmp"},
+		{"ActiveState=activating\nConditionResult=yes\n", nil, exitFailed, "did not start: see show logs snmp"},
+		{"ActiveState=inactive\nConditionResult=yes\n", nil, exitFailed, "did not start: see show logs snmp"},
+		{"\n", nil, exitFailed, "not known"},
+		{"", errExit, exitFailed, "not known"},
+	} {
+		m := newMachine(t)
+		m.say = func(p Proc) (string, error) {
+			if p.Prog == "systemctl" && p.Args[0] == "show" {
+				if p.Args[len(p.Args)-1] != "osbc-snmp.service" || len(m.ran("systemctl")) != 2 {
+					t.Errorf("%q is asked, after %d", p.Args, len(m.ran("systemctl")))
+				}
+				return c.state, c.err
+			}
+			return "", nil
+		}
+		out, code := m.line(t, "service restart snmp")
+		if code != c.code || !strings.Contains(out, c.says) || code != exitOK && strings.Contains(out, "is restarted") {
+			t.Errorf("%q: %d %s", c.state, code, out)
+		}
 	}
 }
 
@@ -974,7 +1011,7 @@ func TestAKeyThatIsWithTwoStaysTheOneOfOsbcadmin(t *testing.T) {
 // A key of osbcadmin that was removed ends what is open with it, as for a user.
 func TestAKeyOfOsbcadminThatWasRemovedEndsItsLogin(t *testing.T) {
 	m := newMachine(t)
-	m.WatchEvery = 5 * time.Millisecond
+	m.watchEvery = 5 * time.Millisecond
 	line, fp := sshKeyOf(t)
 	k, err := sshkey.Parse(line)
 	if err != nil {

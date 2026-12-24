@@ -118,7 +118,8 @@ Commands of branches that merge later have their place in the table: `ha takeove
   | `system.close.unchecked` | major | not all of a closed system could be checked or closed again |
   | `config.takeback.failed` | major | a change of the console could not be taken back as a whole |
 
-- **SNMP** (merged from main): the console restarts and shows the service `snmp`, and a backup has the password files of `/etc/osbc-snmp-keys`. The user `osbc-console` has the number 264, because 263 is the one of `osbc-snmp`.
+- **`service restart`** asks afterwards whether the service runs. It says when the service is not in use on this SBC, or did not start; both count as a failure.
+- **SNMP** (merged from main): the console restarts and shows the service `snmp`, and a backup has the password files of `/etc/osbc-snmp-keys`. The user `osbc-console` has the number 264, because 263 is the one of `osbc-snmp`. Nothing changes the number on a machine built from this branch before the merge: there is none, and nothing was released.
 - **Merge notes**:
   - Left for branches that merge later: `support bundle` (its action says that this release has none), the action behind `ha takeover`.
   - With `fix/ha-first-fence` (contact of the pair is proven again after a change of its addresses): `peer.paths[].unproven` belongs into the HA status of the console, in the words that the dashboard has for it.
@@ -127,7 +128,7 @@ Commands of branches that merge later have their place in the table: `ha takeove
 
 Done here: unit tests of every part, among them attempts to break out (metacharacters, options, control characters, NUL, very long lines, command strings of ssh, environment, links, hostile media, answers with terminal codes, forged records, keys with options), formatting, vet, lint, shellcheck. **Nothing was run on a real system yet.** To do:
 
-1. Before each release: `OSBC_EVERY_CUT=1 go test -run TestEveryCutEndsWhole ./internal/console/host`. It makes a loss of power at every place of a restore and at every place of its way back. The normal run makes all of the first and one in nine of the second, and always those where the configuration goes back.
+1. Before each release, by `make release-check`, which the workflow of a release tag runs: `OSBC_EVERY_CUT=1 go test -run TestEveryCutEndsWhole ./internal/console/host`. It makes a loss of power at every place of a restore and at every place of its way back. The normal run makes all of the first and one in nine of the second, and always those where the configuration goes back.
 2. Build the image and the ISO, `check-appliance.sh` on both; the same for a test image, and that each release check refuses it.
 3. In a VM, BIOS and UEFI: login on the screen, the serial line and SSH; `ssh host COMMAND`, `scp`, `sftp`, `-L`, `-R`, `-D`, `-A`, `-X`, `-w`; SELinux enforcing with no denial (the console as a login shell and the helper are the parts to watch).
 4. The boot: edit the menu, a damaged root file system, a unit that fails, Ctrl-Alt-Del, SysRq, `init=/bin/bash`.

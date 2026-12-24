@@ -72,19 +72,22 @@ type Env struct {
 	SetClock func(t time.Time) error
 	// Session is the login the request comes from, as the kernel numbers it ("": not known).
 	Session string
-	// Answers says whether the web interface answers at an address (nil: it is asked), and APIWait how long it has for it (0: two minutes).
+	// Answers says whether the web interface answers at an address (nil: it is asked).
 	Answers func(ctx context.Context, address string) error
-	APIWait time.Duration
-	// Pause replaces the waits between two tries (nil: they are as long as they have to be).
-	Pause *time.Duration
-	// Cut is where the tests let the power go, before each change of a file (nil: on an SBC).
-	Cut func(op, path string) error
-	// Rounds is the work of the passphrase of a backup that is made (0: backupRounds). Only the tests have less.
-	Rounds int
 	// Free is the room on the disk of a folder (nil: it is asked).
 	Free func(dir string) (uint64, error)
-	// WatchEvery is how often the right to a command that runs is looked at, and ReplyWait how long a reader may take nothing (0: 5 and 30 seconds).
-	WatchEvery, ReplyWait time.Duration
+
+	// The rest is for the tests of this package alone, and has no value on an SBC (TestTheEnvironmentOfAnSBCIsWhole).
+
+	// powerAt is where the tests let the power go, before each change of a file. With it nothing waits for the disk.
+	powerAt func(op, path string) error
+	// rounds is the work of the passphrase of a backup that is made (0: backupRounds).
+	rounds int
+	// pauseFor replaces the waits between two tries.
+	pauseFor *time.Duration
+	// apiWait is how long the web interface has to answer (0: two minutes), watchEvery how often the right to a command that runs is looked at, and replyIn how long a reader may
+	// take nothing (0: 5 and 30 seconds).
+	apiWait, watchEvery, replyIn time.Duration
 }
 
 // NewEnv is the Env of a real SBC.
