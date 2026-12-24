@@ -85,7 +85,7 @@ func run(args []string, stdout, stderr io.Writer, newRelay func(addr string) rel
 	}
 	if *mediaDir != "" {
 		defer func() {
-			if err := watchMedia(*mediaDir, rl, now); err != nil {
+			if err := watchMedia(*mediaDir, rl, now, stderr); err != nil {
 				out(stderr, "osbc-reaper: the sources of media were not looked at:", err)
 			}
 		}()
@@ -131,7 +131,7 @@ func run(args []string, stdout, stderr io.Writer, newRelay func(addr string) rel
 const mediaBudget = 10 * time.Second
 
 // watchMedia looks where the media comes from, with the state of the last run, and publishes the report.
-func watchMedia(dir string, rl relay.Relay, now func() time.Time) error {
+func watchMedia(dir string, rl relay.Relay, now func() time.Time, stderr io.Writer) error {
 	asker, ok := rl.(relay.MediaAsker)
 	if !ok {
 		return nil
@@ -162,5 +162,8 @@ func watchMedia(dir string, rl relay.Relay, now func() time.Time) error {
 	if err := os.Rename(file+".new", file); err != nil {
 		return err
 	}
-	return sigstatus.PublishMedia(filepath.Join(dir, filepath.Base(sigstatus.MediaFile)), sigstatus.MediaInfo{Version: 1, Time: st.Time, Incomplete: st.Incomplete, Unexpected: st.Unexpected.Report(), Changed: st.Changed.Report()})
+	if st.Incomplete {
+		_, _ = fmt.Fprintf(stderr, "osbc-reaper: not every call was judged for the sources of its media: the time ran out, or more than %d calls were in doubt (emergency calls come first)\n", relay.MediaDoubts)
+	}
+	return sigstatus.PublishMedia(filepath.Join(dir, filepath.Base(sigstatus.MediaFile)), sigstatus.MediaInfo{Version: 1, Time: st.Time, Incomplete: st.Incomplete, Unexpected: st.Unexpected.Report(), Changed: st.Changed.Of(false).Report(), ChangedEmergency: st.Changed.Of(true).Report()})
 }

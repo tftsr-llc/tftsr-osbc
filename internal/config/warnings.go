@@ -32,6 +32,10 @@ const (
 	WarnMediaPortsOpen = "media_ports_open"
 	// WarnMediaLearnedOpen: media_source learned with ports that are open to everybody.
 	WarnMediaLearnedOpen = "media_learned_open"
+	// WarnMediaEmergency: media_source signalled or follow on the side of a call that can be an emergency call.
+	WarnMediaEmergency = "media_source_emergency"
+	// WarnMediaUnused: media_networks are written, and the ports of a media address nobody uses stay open.
+	WarnMediaUnused = "media_address_unused"
 )
 
 // Warning is something that is legal in the configuration but worth a person's eye. Everyone who may see the state of the SBC sees it, so it is made of the names

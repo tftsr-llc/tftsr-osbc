@@ -41,3 +41,29 @@ func TestTheWatchOverTheMediaIsPublishedAndRead(t *testing.T) {
 		t.Error("a file others can write was taken")
 	}
 }
+
+// The report reaches the status, and with it the alarms and the metrics; an old one does not, nor any on a host without the relay.
+func TestTheStatusCarriesTheReportOnTheSourcesOfMedia(t *testing.T) {
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	old := MediaFile
+	MediaFile = filepath.Join(t.TempDir(), "media.json")
+	defer func() { MediaFile = old }()
+	cmds := collectCmds()
+	if st := Collect(fakeRun(cmds, nil), now); st.Media != nil {
+		t.Errorf("no report: %+v", st.Media)
+	}
+	in := MediaInfo{Version: 1, Time: now, Incomplete: true, Unexpected: relay.MediaReport{Total: 2}, ChangedEmergency: relay.MediaReport{Total: 1, Now: 1, Names: []string{"a (emergency)"}}}
+	if err := PublishMedia(MediaFile, in); err != nil {
+		t.Fatal(err)
+	}
+	if st := Collect(fakeRun(cmds, nil), now); st.Media == nil || st.Media.Unexpected.Total != 2 || st.Media.ChangedEmergency.Now != 1 || !st.Media.Incomplete {
+		t.Errorf("%+v", st.Media)
+	}
+	if st := Collect(fakeRun(cmds, nil), now.Add(MaxMediaAge+time.Minute)); st.Media != nil {
+		t.Errorf("an old report: %+v", st.Media)
+	}
+	cmds["systemctl show rtpengine -p LoadState,ActiveState,NRestarts"] = "LoadState=not-found\nActiveState=inactive\nNRestarts=0\n"
+	if st := Collect(fakeRun(cmds, nil), now); st.Media != nil {
+		t.Errorf("no relay here: %+v", st.Media)
+	}
+}

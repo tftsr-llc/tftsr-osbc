@@ -124,7 +124,7 @@ func (e *env) mediaSource(number string) string {
 	id := fmt.Sprintf("ms%d", time.Now().UnixNano())
 	c := &call{id: id, fromTag: "f" + id, ip: ip, sdpBody: caller.sdp("sendrecv")}
 	sip.send(sbcPort, c.request("INVITE", fmt.Sprintf("sip:%s@%s:%d", number, e.ip, sbcPort), "", 1, nil, ""))
-	inv := e.trunk.recvMatching(4*time.Second, forCall(id, isRequest("INVITE")))
+	inv := e.trunk.recvMatching(10*time.Second, forCall(id, isRequest("INVITE"))) // another trunk may be tried first
 	if inv == "" {
 		return "ERROR the trunk got no INVITE: " + status(sip.recvMatching(2*time.Second, finalFor(id)))
 	}

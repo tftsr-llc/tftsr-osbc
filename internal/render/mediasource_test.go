@@ -109,3 +109,17 @@ func TestTheMediaPortsOpenToTheKnownNetworksWhenAllAreKnown(t *testing.T) {
 		t.Errorf("with a trunk of unknown networks: %q, want %q", got, before)
 	}
 }
+
+// A call that moves on to another trunk takes its words: those of the first would silence a trunk they do not fit.
+func TestACallThatMovesOnTakesTheWordsOfItsNewTrunk(t *testing.T) {
+	c := base()
+	one, two := c.Trunks[0], c.Trunks[0]
+	two.Name, two.Host, two.MediaSource = "second", "203.0.113.99", config.MediaSourceSignalled
+	c.Trunks, c.Routes = []config.Trunk{one, two}, nil
+	c.Routing = []config.RoutingRule{{Name: "us", Prefix: "1555", To: []string{one.Name, two.Name}}}
+	files := mustRender(t, c)
+	move := between(files["kamailio.cfg"]+files["routes.cfg"], "route[ROUTE_MOVE] {", "\n}\n")
+	if !strings.Contains(move, "$dlg_var(tsrc) = $var(tsrc);") {
+		t.Errorf("the move keeps the words of the first trunk:\n%s", move)
+	}
+}

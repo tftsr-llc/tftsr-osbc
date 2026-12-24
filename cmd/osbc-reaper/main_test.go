@@ -5,6 +5,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -221,16 +223,29 @@ func TestTheReaperClosesItsConnectionToTheRelayAtTheEndOfARun(t *testing.T) {
 // mediaRelay is a relay in whose call "live" two sources send at once.
 type mediaRelay struct {
 	*fakeRelay
-	n int64
+	n     int64
+	moved bool // the relay sends elsewhere than before, and it is an emergency call
+	slow  int  // so many more calls in doubt
+}
+
+func (m *mediaRelay) List(ctx context.Context) ([]string, error) {
+	ids, err := m.fakeRelay.List(ctx)
+	for i := range m.slow {
+		ids = append(ids, fmt.Sprintf("doubt%d", i))
+	}
+	return ids, err
 }
 
 func (m *mediaRelay) MediaOf(_ context.Context, id string) (relay.MediaCall, error) {
 	m.n += 50
 	s := relay.MediaStream{Far: "a", Packets: m.n * 2, Sources: map[string]int64{"1": m.n}}
-	if id == "live" {
+	if id == "live" || strings.HasPrefix(id, "doubt") {
 		s.Sources["2"] = m.n
 	}
-	return relay.MediaCall{Streams: map[string]relay.MediaStream{"t/1": s}}, nil
+	if m.moved {
+		s.Far, s.Signalled, s.Fixed = "b", "a", true
+	}
+	return relay.MediaCall{Emergency: m.moved && id == "live", Streams: map[string]relay.MediaStream{"t/1": s}}, nil
 }
 
 // The watch over the sources of media does not depend on the listing of the dialogs, which only the release needs.
@@ -261,6 +276,20 @@ func TestTheSourcesOfMediaAreWatchedWithOrWithoutTheDialogs(t *testing.T) {
 	if r, err = sigstatus.ReadMedia(file, now); err != nil || r.Unexpected.Total != 1 {
 		t.Errorf("the state of the last run was not used: %+v %v", r, err)
 	}
+	// the far address of an emergency call that changed is told apart from the others, and that a look was not complete is written to the journal
+	old := relay.MediaStream{Far: "a", Signalled: "a", Fixed: true}
+	prev := relay.MediaState{Time: now, Seen: map[string]relay.MediaCall{"live": {Streams: map[string]relay.MediaStream{"t/1": old}}}}
+	b, _ := json.Marshal(prev)
+	if err := os.WriteFile(filepath.Join(args[len(args)-1], "state.json"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m.moved, m.slow = true, relay.MediaDoubts
+	se.Reset()
+	do()
+	if r, err = sigstatus.ReadMedia(file, now); err != nil || r.ChangedEmergency.Now != 1 || r.Changed.Now != 0 || !r.Incomplete || !strings.Contains(se.String(), "not every call") {
+		t.Errorf("%+v %v %q", r, err, se.String())
+	}
+	m.slow = 0
 	// a directory that is not there is told, and keeps nothing from being released
 	args[len(args)-1] = filepath.Join(t.TempDir(), "none")
 	se.Reset()

@@ -250,7 +250,8 @@ func byRulesRoute(c config.Config, plan config.Plan) string {
 }
 
 // mediaCallerRoute is route[MEDIA_CALLER], or nothing when no side of any call has a choice of media_source: the words for the media of the caller. A trunk is known by
-// its address, whatever rule let its call in; everybody else gets the choice of the security section.
+// its address, whatever rule let its call in; everybody else gets the choice of the security section. Not an address a host name resolved to: which name is not
+// known here, it may be that of a trunk with another choice, and a wrong one silences the caller, so the relay is told nothing.
 func mediaCallerRoute(c config.Config, plan config.Plan) string {
 	if !c.UsesMediaSource() {
 		return ""
@@ -260,6 +261,7 @@ func mediaCallerRoute(c config.Config, plan config.Plan) string {
 		trunks[t.Name] = t
 	}
 	other := config.MediaSourceFlags(c.Security.MediaSource)
+	byName := other != "" && len(plan.Hosts()) > 0
 	var b strings.Builder
 	fmt.Fprintf(&b, "\n# $var(csrc) is what the relay is told about the media of the caller (media_source).\nroute[MEDIA_CALLER] {\n\t$var(csrc) = \"%s\";\n", other)
 	for _, r := range plan.Classification {
@@ -267,9 +269,12 @@ func mediaCallerRoute(c config.Config, plan config.Plan) string {
 		if r.Rule != "" || !ok || len(r.Addresses) == 0 {
 			continue
 		}
-		if words := c.CallerMediaFlags(t); words != other {
+		if words := c.CallerMediaFlags(t); words != other || byName { // the written addresses first: the name can resolve to them too
 			fmt.Fprintf(&b, "\tif (%s) {\n\t\t$var(csrc) = \"%s\";\n\t\treturn;\n\t}\n", fromTrunk(r), words)
 		}
+	}
+	if byName {
+		b.WriteString("\tif ($sht(dnstrusted=>$si) != $null) {\n\t\t$var(csrc) = \"\";\n\t\treturn;\n\t}\n")
 	}
 	b.WriteString("}\n")
 	return b.String()

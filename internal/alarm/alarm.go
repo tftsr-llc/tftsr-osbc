@@ -103,6 +103,7 @@ var Catalogue = []Def{
 	{"media.ports.critical", Critical, "90% or more of the media relay's ports are in use: new calls, emergency calls too, are about to be refused"},
 	{"media.source.unexpected", Major, "Audio of a call comes from more than one source at the same time, or from an address the side is not allowed to send from: a stranger may be sending into the call, or a party sends in a way its media_source does not fit"},
 	{"media.source.changed", Warning, "The far media address of a call changed and nothing was signalled: a party that roams or a carrier that moved its media, or somebody who took over the audio"},
+	{"media.source.changed.emergency", Major, "The far media address of an emergency call changed and nothing was signalled: somebody may have taken over the audio, and the caller may no longer hear the other side"},
 	{"media.reaper.stalled", Major, "The dialogs of the signalling service have not been listed for some minutes, so no media relay session without a dialog is released"},
 	{"signalling.counters.unknown", Major, "The signalling service is running but its counters cannot be read, so refused calls and TLS trunks are not watched"},
 	{"signalling.status.unknown", Major, "The state of the signalling service is not known: its status is missing or out of date"},

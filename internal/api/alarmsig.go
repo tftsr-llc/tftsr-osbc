@@ -35,7 +35,7 @@ const (
 
 // signallingIDs are the alarms decided from the published status. They are managed only while that status is current: when it is not, what
 // they say is not known, and an alarm that was raised stays until a current status says it is over.
-var signallingIDs = []string{"signalling.down", "signalling.restarting", "media.relay.down", "emergency.refused", "invite.refused", "invite.ratelimited", "signalling.counters.unknown", "signalling.status.unknown", "signalling.memory.high", "signalling.memory.critical", "media.ports.high", "media.ports.critical", "media.reaper.stalled", "tls.cert.expiring", "tls.cert.expired", "tls.cert.notyet", "tls.cert.unreadable", "tls.cert.pair", "lost.unreachable", "lost.default_routing", "lost.unmapped_uri", "capture.feed_unreachable", "capture.feed_dropping", "msrp.text.declined", "media.source.unexpected", "media.source.changed"}
+var signallingIDs = []string{"signalling.down", "signalling.restarting", "media.relay.down", "emergency.refused", "invite.refused", "invite.ratelimited", "signalling.counters.unknown", "signalling.status.unknown", "signalling.memory.high", "signalling.memory.critical", "media.ports.high", "media.ports.critical", "media.reaper.stalled", "tls.cert.expiring", "tls.cert.expired", "tls.cert.notyet", "tls.cert.unreadable", "tls.cert.pair", "lost.unreachable", "lost.default_routing", "lost.unmapped_uri", "capture.feed_unreachable", "capture.feed_dropping", "msrp.text.declined", "media.source.unexpected", "media.source.changed", "media.source.changed.emergency"}
 
 // The use of the relay's ports from which the alarms are raised.
 const (
@@ -378,9 +378,10 @@ func (t *sigTracker) conditions(now time.Time, st sigstatus.Status, err error, t
 		}
 	}
 	if m := st.Media; m != nil { // the watch holds each call for a while itself, and a report that is not there is neither an alarm nor an end of one
-		managed = append(managed, "media.source.unexpected", "media.source.changed")
+		managed = append(managed, "media.source.unexpected", "media.source.changed", "media.source.changed.emergency")
 		conds = append(conds, mediaCond("media.source.unexpected", m.Unexpected)...)
 		conds = append(conds, mediaCond("media.source.changed", m.Changed)...)
+		conds = append(conds, mediaCond("media.source.changed.emergency", m.ChangedEmergency)...)
 	}
 	if st.Kamailio.Active && !st.CountersOK {
 		conds = append(conds, alarm.Condition{ID: "signalling.counters.unknown", Detail: "the control socket gave no counters"})

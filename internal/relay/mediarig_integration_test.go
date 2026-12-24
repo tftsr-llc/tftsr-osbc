@@ -186,7 +186,7 @@ type party struct {
 	t    *testing.T
 	conn *net.UDPConn
 	mark byte // what its audio is made of
-	ssrc byte
+	ssrc uint32
 	seq  int
 	out  *srtpSide // its own key: what it sends
 	in   *srtpSide // the relay's key: what it is sent
@@ -204,24 +204,33 @@ func listenAt(t *testing.T, addr string) *net.UDPConn {
 
 func newParty(t *testing.T, addr string, mark byte) *party {
 	t.Helper()
-	return &party{t: t, conn: listenAt(t, addr), mark: mark, ssrc: mark}
+	return &party{t: t, conn: listenAt(t, addr), mark: mark, ssrc: uint32(mark)}
 }
 
 func (p *party) port() int { return p.conn.LocalAddr().(*net.UDPAddr).Port }
 
-func (p *party) sendTo(port int) {
+// packet is the n-th packet the party sends.
+func (p *party) packet(n int) []byte {
 	b := make([]byte, 172)
 	b[0] = 0x80
-	binary.BigEndian.PutUint16(b[2:], uint16(p.seq))     //nolint:gosec // a sequence number wraps
-	binary.BigEndian.PutUint32(b[4:], uint32(p.seq*160)) //nolint:gosec // as above
-	b[11] = p.ssrc
+	binary.BigEndian.PutUint16(b[2:], uint16(n))     //nolint:gosec // a sequence number wraps
+	binary.BigEndian.PutUint32(b[4:], uint32(n*160)) //nolint:gosec // as above
+	binary.BigEndian.PutUint32(b[8:], p.ssrc)
 	for i := 12; i < len(b); i++ {
 		b[i] = p.mark
 	}
-	p.seq++
 	if p.out != nil {
 		b = p.out.seal(b)
 	}
+	return b
+}
+
+func (p *party) sendTo(port int) {
+	p.send(p.packet(p.seq), port)
+	p.seq++
+}
+
+func (p *party) send(b []byte, port int) {
 	_, _ = p.conn.WriteToUDP(b, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port})
 }
 
@@ -272,6 +281,7 @@ type mediaCall struct {
 	t              *testing.T
 	ng             *Client
 	id, guard      string
+	label          string // the caller's label at the relay
 	answerGuard    string // the words of the callee's side, in its answers
 	caller, callee *party
 	forCaller      int // where the caller sends
@@ -349,11 +359,16 @@ func (c *mediaCall) offer(attr string) {
 	host, port := c.callerAt()
 	key := ""
 	words := c.guard
+	more := map[string]any{"from-tag": "ft"}
+	if c.label != "" {
+		more["label"] = c.label
+	}
 	if c.caller.out != nil {
 		key = rigKey
 		words += " transport-protocol=RTP/AVP"
 	}
-	c.forCallee = audioPort(c.t, c.ask("offer", words, map[string]any{"from-tag": "ft", "sdp": c.sdp(host, port, key, attr)}))
+	more["sdp"] = c.sdp(host, port, key, attr)
+	c.forCallee = audioPort(c.t, c.ask("offer", words, more))
 }
 
 func (c *mediaCall) answer(attr string) {

@@ -187,3 +187,151 @@ func TestAWarningWhenLearnedIsUsedWithOpenPorts(t *testing.T) {
 		t.Errorf("limited: %v", w)
 	}
 }
+
+const linkA, linkB = "192.0.2.11", "198.51.100.11" // the media addresses of linksAB
+
+// linksAB is an SBC with two links, each with a listener and a media address of its own, and one trunk on the first.
+func linksAB() Config {
+	c := oneTrunk()
+	c.Listen = Listen{Address: "192.0.2.10", Addresses: []string{"198.51.100.10"}, UDPPort: 5060, TCPPort: 5060}
+	c.RTPEngine.MediaAddresses = []string{linkA, linkB}
+	c.Interfaces = []Interface{
+		{Name: "eno1", Kind: "ethernet", Role: "service", Addresses: []string{"192.0.2.10/24", linkA + "/24"}},
+		{Name: "eno2", Kind: "ethernet", Role: "service", Addresses: []string{"198.51.100.10/24", linkB + "/24"}},
+		{Name: "eno9", Kind: "ethernet", Role: "management", Addresses: []string{"10.0.0.5/24"}, AllowedSources: []string{"10.0.0.0/24"}, HTTPSPort: 8443, SSHPort: 22},
+	}
+	c.Security.AllowedSources, c.Classification = nil, nil
+	c.Trunks[0].Host, c.Trunks[0].Sources, c.Trunks[0].LocalAddress, c.Trunks[0].MediaAddress = "203.0.113.5", nil, "", ""
+	return c
+}
+
+func usersOf(c Config) [2]int {
+	_, a := c.MediaPeers(linkA)
+	_, b := c.MediaPeers(linkB)
+	return [2]int{len(a), len(b)}
+}
+
+// Whoever can have media at an address and has no networks must be found: the address would be limited, and his calls silent.
+func TestEveryoneWhoCanUseAMediaAddressIsFound(t *testing.T) {
+	for _, k := range []struct {
+		name string
+		set  func(*Config)
+		want [2]int
+	}{
+		{"a trunk on the first link", func(*Config) {}, [2]int{1, 0}},
+		{"a trunk on the second link", func(c *Config) { c.Trunks[0].LocalAddress = "198.51.100.10" }, [2]int{0, 1}},
+		// its own side is at the one, a call that comes from it at the address of the listener
+		{"a trunk with a media address of its own", func(c *Config) { c.Trunks[0].MediaAddress = linkB }, [2]int{1, 1}},
+		{"a trunk with a host name calls in on any link", func(c *Config) { c.Trunks[0].Host = "sip.carrier.example" }, [2]int{1, 1}},
+		{"and with sources too", func(c *Config) {
+			c.Trunks[0].Host, c.Trunks[0].Sources, c.Trunks[0].LocalAddress = "sip.carrier.example", []string{"203.0.113.5"}, "198.51.100.10"
+		}, [2]int{1, 1}},
+		{"the allowed list", func(c *Config) { c.Trunks, c.Security.AllowedSources = nil, []string{"192.0.2.0/24"} }, [2]int{1, 1}},
+		{"a rule that admits", func(c *Config) {
+			c.Trunks, c.Classification = nil, []ClassificationRule{{Name: "x", Action: ClassAllow, Sources: []string{"192.0.2.0/24"}}}
+		}, [2]int{1, 1}},
+		{"a rule for one listener", func(c *Config) {
+			c.Trunks, c.Classification = nil, []ClassificationRule{{Name: "x", Action: ClassAllow, Sources: []string{"192.0.2.0/24"}, LocalAddress: "198.51.100.10"}}
+		}, [2]int{0, 1}},
+		{"a rule that refuses", func(c *Config) {
+			c.Trunks, c.Classification = nil, []ClassificationRule{{Name: "x", Action: ClassReject, Sources: []string{"192.0.2.0/24"}}}
+		}, [2]int{0, 0}},
+	} {
+		c := linksAB()
+		k.set(&c)
+		if got := usersOf(c); got != k.want {
+			t.Errorf("%s: %v, want %v", k.name, got, k.want)
+		}
+	}
+}
+
+// A list that has nothing of the family of the address says nothing about it: the address stays open.
+func TestNetworksOfAnotherFamilyDoNotLimitAnAddress(t *testing.T) {
+	c := linksAB()
+	c.Listen.Addresses, c.RTPEngine.MediaAddresses[1] = []string{"2001:db8::10"}, "2001:db8::11"
+	c.Interfaces[1].Addresses = []string{"2001:db8::10/64", "2001:db8::11/64"}
+	c.Security.AllowedSources, c.Security.MediaNetworks = []string{"192.0.2.0/24"}, []string{"203.0.113.0/24"}
+	if nets, open := c.MediaPeers("2001:db8::11"); len(nets) != 0 || len(open) != 1 {
+		t.Errorf("%v, open for %v", nets, open)
+	}
+	c.Security.MediaNetworks = append(c.Security.MediaNetworks, "2001:db8:7::/48")
+	if nets, open := c.MediaPeers("2001:db8::11"); !slices.Equal(nets, []string{"2001:db8:7::/48"}) || len(open) != 0 {
+		t.Errorf("%v, open for %v", nets, open)
+	}
+}
+
+// Trunks that send from the same address cannot be told apart when they are on the same listener, and can be when they are not.
+func TestTrunksThatShareAnAddressAndDisagreeAreTakenFromAnywhere(t *testing.T) {
+	c := linksAB()
+	two := c.Trunks[0]
+	two.Name, two.Port = "second", 5090
+	c.Trunks[0].MediaSource = MediaSourceSignalled
+	c.Trunks = append(c.Trunks, two)
+	for _, tr := range c.Trunks {
+		if got := c.CallerMediaFlags(tr); got != "" {
+			t.Errorf("the same listener, %s: %q", tr.Name, got)
+		}
+	}
+	c.Trunks[1].LocalAddress = "198.51.100.10"
+	if a, b := c.CallerMediaFlags(c.Trunks[0]), c.CallerMediaFlags(c.Trunks[1]); a != MediaSourceFlags(MediaSourceSignalled) || b != "" {
+		t.Errorf("different listeners: %q %q", a, b)
+	}
+	c.Trunks[1].LocalAddress, c.Trunks[1].MediaSource = "", MediaSourceSignalled
+	if got := c.CallerMediaFlags(c.Trunks[1]); got != MediaSourceFlags(MediaSourceSignalled) {
+		t.Errorf("they agree: %q", got)
+	}
+}
+
+func TestAWarningWhenAStrictTrunkCarriesEmergencyCalls(t *testing.T) {
+	for _, v := range []string{MediaSourceSignalled, MediaSourceFollow} {
+		c := linksAB()
+		c.Trunks[0].MediaSource = v
+		c.Routes = []Route{{Name: "sos", Prefix: "911", Trunk: c.Trunks[0].Name}}
+		w, ok := warningOf(c, WarnMediaEmergency)
+		if !ok || w.Level != LevelWarning || !strings.Contains(w.Text, "trunk "+c.Trunks[0].Name) {
+			t.Errorf("%s: %v %v", v, ok, w)
+		}
+		c.Trunks[0].MediaSource, c.Security.MediaSource = "", v
+		if _, ok := warningOf(c, WarnMediaEmergency); ok {
+			t.Errorf("%s: a choice for callers there are none of", v)
+		}
+		c.Security.AllowedSources = []string{"192.0.2.0/24"}
+		if w, ok = warningOf(c, WarnMediaEmergency); !ok || !strings.Contains(w.Text, "no trunk") {
+			t.Errorf("%s: the other callers can dial 911: %v %v", v, ok, w)
+		}
+	}
+	c := linksAB()
+	if w, ok := warningOf(c, WarnMediaEmergency); ok {
+		t.Errorf("any: %v", w)
+	}
+	// a trunk no emergency call goes to: a call keeps its media address when it moves on, and this one has another
+	far := c.Trunks[0]
+	far.Name, far.Host, far.MediaAddress, far.MediaSource = "far", "203.0.113.50", linkB, MediaSourceSignalled
+	c.Trunks, c.Emergency = append(c.Trunks, far), nil
+	if w, ok := warningOf(c, WarnMediaEmergency); ok {
+		t.Errorf("far is not in the way of 911: %v", w)
+	}
+	c.Routing = []RoutingRule{{Name: "sos", Prefix: "911", To: []string{"far"}, FromTrunks: []string{c.Trunks[0].Name}}}
+	if _, ok := warningOf(c, WarnMediaEmergency); !ok {
+		t.Error("a rule sends 911 to far")
+	}
+	c.Routing, c.Emergency = nil, &Emergency{Numbers: []string{"911"}}
+	if _, ok := warningOf(c, WarnMediaEmergency); !ok {
+		t.Error("far may mark its calls as emergency calls")
+	}
+}
+
+func TestANoteForAMediaAddressNobodyUses(t *testing.T) {
+	c := linksAB()
+	if w, ok := warningOf(c, WarnMediaUnused); ok {
+		t.Errorf("nobody asked for a limit: %v", w)
+	}
+	c.Trunks[0].MediaNetworks = []string{"203.0.113.0/24"}
+	if w, ok := warningOf(c, WarnMediaUnused); !ok || w.Level != LevelNote || strings.Contains(w.String(), linkB) {
+		t.Errorf("%v %v", ok, w)
+	}
+	c.Trunks[0].Host = "sip.carrier.example"
+	if w, ok := warningOf(c, WarnMediaUnused); ok {
+		t.Errorf("both are used: %v", w)
+	}
+}

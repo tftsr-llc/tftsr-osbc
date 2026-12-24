@@ -3,6 +3,7 @@
 package config
 
 import (
+	"net"
 	"net/netip"
 	"slices"
 	"strings"
@@ -130,6 +131,20 @@ func (c Config) otherCallersAt(media string) bool {
 	})
 }
 
+// mediaAt says whether the trunk can have media at one of the relay's addresses: its own side of a call at the trunk's media address, and a call that comes from it
+// at the media address of the listener it came in on. That is the trunk's own listener for an address that is written; an address its host name resolved to is
+// trusted on every listener (route[SRC_TRUSTED]).
+func (c Config) mediaAt(t Trunk, media string) bool {
+	if t.MediaOf(c) == media {
+		return true
+	}
+	listeners := []string{t.Local(c.Listen)}
+	if net.ParseIP(t.Host) == nil {
+		listeners = c.Listen.All()
+	}
+	return slices.ContainsFunc(listeners, func(l string) bool { return c.MediaAddressFor(l) == media })
+}
+
 // MediaPeers are the networks the media at one of the relay's addresses may come from, sorted, none inside another, and what keeps that from being known: trunks
 // and callers that use the address and have no networks. Only when open is empty are the networks all of them; both are empty for an address nobody uses.
 func (c Config) MediaPeers(media string) (networks, open []string) {
@@ -148,11 +163,7 @@ func (c Config) MediaPeers(media string) (networks, open []string) {
 		return some
 	}
 	for _, t := range c.Trunks {
-		// the trunk's side of a call that goes to it, and of one that comes from it (that is at the media address of the listener it came in on)
-		if t.MediaOf(c) != media && c.MediaAddressFor(t.Local(c.Listen)) != media {
-			continue
-		}
-		if !add(t.MediaNetworks) {
+		if c.mediaAt(t, media) && !add(t.MediaNetworks) {
 			open = append(open, "trunk "+t.Name)
 		}
 	}
@@ -178,14 +189,28 @@ func (c Config) MediaPeers(media string) (networks, open []string) {
 	return networks, open
 }
 
-// mediaWarnings tell where media_networks do not limit the ports although somebody wrote them, and where learned can fix on a stranger.
+// carriesEmergency says whether a call to an emergency number can be on the trunk: one that comes in from it and is marked, or one that is sent to it.
+func (c Config) carriesEmergency(t Trunk) bool {
+	if c.Emergency != nil {
+		return true
+	}
+	numbers := c.emergencyNumbers()
+	return slices.ContainsFunc(numbers, func(n string) bool {
+		return slices.Contains(c.routedTo(n), t.Name) || slices.Contains(c.chain(nil, n), t.Name)
+	}) || slices.ContainsFunc(c.Routing, func(r RoutingRule) bool { return r.NamesEmergency(numbers) && slices.Contains(r.To, t.Name) })
+}
+
+// mediaWarnings tell where media_networks do not limit the ports although somebody wrote them, where learned can fix on a stranger, and where a choice can cost
+// an emergency call its audio.
 func (c Config) mediaWarnings() []Warning {
 	var out []Warning
 	asked := len(c.Security.MediaNetworks) > 0 || slices.ContainsFunc(c.Trunks, func(t Trunk) bool { return len(t.MediaNetworks) > 0 })
 	exposed := map[string]bool{} // media addresses that are open to everybody
 	var why []string
+	unused := false
 	for _, m := range c.Realms() {
-		_, open := c.MediaPeers(m)
+		nets, open := c.MediaPeers(m)
+		unused = unused || len(nets)+len(open) == 0
 		exposed[m] = len(open) > 0
 		for _, o := range open {
 			if !slices.Contains(why, o) {
@@ -198,11 +223,40 @@ func (c Config) mediaWarnings() []Warning {
 			Text: "Some media ports stay open to every address although media_networks are written, because these use the same media address and have none: " + strings.Join(shorten(why), ", ") + ".",
 			Do:   "Write media_networks for them too, when the networks their media comes from are known (for the callers that are no trunk: security.media_networks). Otherwise leave it: a network that is missing silences a call."})
 	}
-	var learned []string
+	if asked && unused {
+		out = append(out, Warning{Code: WarnMediaUnused, Level: LevelNote,
+			Text: "A media address of the relay is used by no trunk and no caller, so nothing is known about who may send to it: its media ports stay open to every address.",
+			Do:   "Take the address out of rtpengine.media_addresses when nothing else, such as recording, needs it."})
+	}
+	var learned, silencing, followed []string
 	for _, t := range c.Trunks {
-		if t.MediaSource == MediaSourceLearned && (exposed[t.MediaOf(c)] || exposed[c.MediaAddressFor(t.Local(c.Listen))]) {
-			learned = append(learned, "trunk "+t.Name)
+		who := "trunk " + t.Name
+		switch {
+		case t.MediaSource == MediaSourceLearned && slices.ContainsFunc(c.Realms(), func(m string) bool { return exposed[m] && c.mediaAt(t, m) }):
+			learned = append(learned, who)
+		case t.MediaSource == MediaSourceSignalled && c.carriesEmergency(t):
+			silencing = append(silencing, who)
+		case t.MediaSource == MediaSourceFollow && c.carriesEmergency(t):
+			followed = append(followed, who)
 		}
+	}
+	if slices.ContainsFunc(c.Realms(), c.otherCallersAt) { // anybody who may call can dial an emergency number
+		switch c.Security.MediaSource {
+		case MediaSourceSignalled:
+			silencing = append(silencing, "the callers that are no trunk")
+		case MediaSourceFollow:
+			followed = append(followed, "the callers that are no trunk")
+		}
+	}
+	if len(silencing) > 0 {
+		out = append(out, Warning{Code: WarnMediaEmergency, Level: LevelWarning,
+			Text: "media_source signalled is set for " + strings.Join(shorten(silencing), ", ") + ", which can carry emergency calls: a party behind NAT, or one that sends from another address or port than it signals, has no audio in either direction, on an emergency call too.",
+			Do:   "Use any, and media_networks against strangers, unless it is confirmed and tested that every party sends from exactly the address and port it signals."})
+	}
+	if len(followed) > 0 {
+		out = append(out, Warning{Code: WarnMediaEmergency, Level: LevelWarning,
+			Text: "media_source follow is set for " + strings.Join(shorten(followed), ", ") + ", which can carry emergency calls: whoever reaches the media port is sent the audio of the call while he sends to it.",
+			Do:   "Use any unless the party changes its media address without a re-INVITE, and write media_networks."})
 	}
 	if c.Security.MediaSource == MediaSourceLearned && slices.ContainsFunc(c.Realms(), func(m string) bool { return exposed[m] && c.otherCallersAt(m) }) {
 		learned = append(learned, "the callers that are no trunk")

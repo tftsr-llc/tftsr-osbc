@@ -15,22 +15,26 @@ A stricter relay is not safe for every peer: a party behind NAT, one that sends 
 - The media ports are open to the known networks only when the networks of everybody who uses the media address are known; otherwise they stay open and a note says for whom.
 - An alarm and a counter tell of audio from an unexpected source and of a far address that changed, with the calls it concerns, once for each call, at a cost the relay can bear with 6000 calls.
 - RTCP is covered by the firewall and by the relay's check.
+- Nobody the script lets in is left out by the firewall: a trunk with a host name counts on every listener, as the script trusts it there.
+- An emergency call is looked at first by the watch, however many other calls there are, and its alarm is major.
 
 ## Work Implemented
 
-- Configuration: `media_source` (`any`, `learned`, `signalled`, `follow`) and `media_networks` for a trunk and in `security` (`internal/config/mediasource.go`), with validation, help texts, the notes `media_ports_open` and `media_learned_open`, and the
+- Configuration: `media_source` (`any`, `learned`, `signalled`, `follow`) and `media_networks` for a trunk and in `security` (`internal/config/mediasource.go`), with validation, help texts, the notes `media_ports_open` and `media_address_unused`, the warnings `media_learned_open` and `media_source_emergency`, and the
   export format (documents made before still import). The trunks of a parallel rule must have the same `media_source`. `security.media_source` other than `any` needs the addresses of every trunk.
 - Script (`internal/render/kamailio.go`, `routing.go`): the words for the relay are kept for each side of the dialog and go with every offer and answer of that side. A configuration without a choice renders the same script as before.
+  A caller known only by the address a host name resolved to gets no choice.
 - Firewall (`internal/render/firewall.go`): the media ports of an address are limited to the known networks when all are known.
 - The watch (`internal/relay/mediawatch.go`, `cmd/osbc-reaper`, `internal/sigstatus/media.go`): once a minute `list` and one `query` for each call, a second look at calls in doubt, a report in `/run/osbc-reaper`, the alarms
-  `media.source.unexpected` (major) and `media.source.changed` (warning) and the metrics `osbc_media_source_unexpected_total` and `osbc_media_source_changed_total`.
+  `media.source.unexpected` (major), `media.source.changed` (warning) and `media.source.changed.emergency` (major) and the metrics `osbc_media_source_unexpected_total`, `osbc_media_source_changed_total` and
+  `osbc_media_source_watch_incomplete`. A call is in doubt only when a second source sent since the last look; packets of all sources but the largest are added up; each call is counted once.
 - Tests: the relay with every choice and kind of peer, plain and SRTP, with RTCP and after a takeover (`internal/relay/mediasource_integration_test.go`); whole calls through the script, emergency calls too (`internal/render/mediasource_integration_test.go`);
-  the firewall seen from outside.
+  the firewall seen from outside; the script compared with the firewall for 576 configurations of two links (`internal/render/mediapeers_test.go`).
 - Documentation: `docs/NETWORK.md` (what each choice gives and costs), `CONFIG.md`, `ALARMS.md`, `MONITORING.md`, `ROADMAP.md`.
 
 ### For the release notes
 
-- Nothing changes until `media_source` or `media_networks` is set. Two new alarms may appear.
+- Nothing changes until `media_source` or `media_networks` is set. Three new alarms may appear.
 - An older release refuses a configuration export that holds the new fields.
 
 ## Testing Needed
@@ -39,4 +43,5 @@ A stricter relay is not safe for every peer: a party behind NAT, one that sends 
 - A pair: a call with a choice taken over by the other node through the whole SBC (the relay's part and the copy of the dialog are tested apart).
 - With carriers: whether each sends from the address and port it signals, and from which networks, before any choice other than `any`.
 - The relay with kernel forwarding: every test here ran with forwarding in user space. By its source the module drops what a strict side refuses and counts each stream apart, but that was read, not run.
+- `follow` with a carrier or a peer that needs it: at the relay a party that was not behind NAT hears only about half of the packets after it moves.
 - The decision about a stricter default for new trunks.

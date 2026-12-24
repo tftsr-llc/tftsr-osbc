@@ -6,7 +6,7 @@
 # no authentication, so this is the only thing it may do with it: ask, and release sessions.
 #
 # In the same run it asks where the media of each call comes from and publishes what it saw to /run/osbc-reaper/media.json, for the alarms
-# media.source.unexpected and media.source.changed (docs/ALARMS.md).
+# media.source.unexpected, media.source.changed and media.source.changed.emergency (docs/ALARMS.md).
 
 [Unit]
 Description=OSBC release of media relay sessions that have no dialog

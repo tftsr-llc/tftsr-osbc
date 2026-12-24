@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
 	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
@@ -35,7 +36,16 @@ func TestTheAlarmsAboutTheSourcesOfMedia(t *testing.T) {
 	if got, ok = condOf(c, "media.source.changed"); !ok || !strings.HasPrefix(got.Detail, "1 call since 12:00:00Z: d") || ids(c) != "media.source.changed" {
 		t.Errorf("%q, %q", ids(c), got.Detail)
 	}
-	for _, id := range []string{"media.source.unexpected", "media.source.changed"} {
+	// who took over the audio of an emergency call is no matter for a warning
+	st.Media.ChangedEmergency = relay.MediaReport{Total: 1, Now: 1, Since: now, Names: []string{"e (emergency)"}}
+	c, managed = tr.conditions(now, st, nil, nil)
+	if got, ok = condOf(c, "media.source.changed.emergency"); !ok || got.Detail != "1 call since 12:00:00Z: e (emergency)" || !slices.Contains(managed, got.ID) {
+		t.Errorf("%q, managed %v", got.Detail, managed)
+	}
+	if d, ok := alarm.Lookup("media.source.changed.emergency"); !ok || d.Severity != alarm.Major {
+		t.Errorf("%+v", d)
+	}
+	for _, id := range []string{"media.source.unexpected", "media.source.changed", "media.source.changed.emergency"} {
 		if !hasID(signallingIDs, id) {
 			t.Errorf("%s is not among the alarms of the status", id)
 		}

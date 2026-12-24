@@ -368,6 +368,8 @@ func (s *Server) collectMetrics(now time.Time) *prom {
 				p.sample("osbc_media_source_unexpected_total", m.Unexpected.Total)
 				p.family("osbc_media_source_changed_total", "counter", "Calls whose far media address changed although nothing was signalled; restarts from zero with the host.")
 				p.sample("osbc_media_source_changed_total", m.Changed.Total)
+				p.family("osbc_media_source_watch_incomplete", "gauge", "1 when the last look at the sources of media did not judge every call (no time left, or too many calls in doubt), 0 when it did.")
+				p.sample("osbc_media_source_watch_incomplete", b2i(m.Incomplete))
 			}
 			if st.CountersOK {
 				p.family("osbc_signalling_events_total", "counter", "Counters of the signalling service (refused calls and the like), by kind; they restart from zero with the service.")

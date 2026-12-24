@@ -63,9 +63,13 @@ func (c *mediaCall) both() string {
 
 // intrude has a stranger at addr send while the callee talks, and the caller too when callerToo is set; then the parties talk on.
 func (c *mediaCall) intrude(addr string, callerToo bool) string {
+	return c.intrudeFor(40, addr, callerToo)
+}
+
+func (c *mediaCall) intrudeFor(n int, addr string, callerToo bool) string {
 	s := newParty(c.t, addr, strangerMark)
-	a, b, o := c.listen(func() { c.talk(40, callerToo, true, s) }, s)
-	return outcome(a, b, o, 40) + " " + c.both()
+	a, b, o := c.listen(func() { c.talk(n, callerToo, true, s) }, s)
+	return outcome(a, b, o, n) + " " + c.both()
 }
 
 // move gives the caller another socket.
@@ -146,6 +150,76 @@ func mediaCases() []mediaCase {
 			return c.intrude("127.0.0.9", false)
 		},
 			want: [4]string{"si ce", "si ce", "c ce", "si ce"}, srtp: "c ce"},
+		// when he goes on until the relay has fixed what it learned (3 s) it is not over with him: only the next description gives the party its audio back
+		{name: "stranger for 4 s after a re-INVITE, then another re-INVITE", run: func(c *mediaCall) string {
+			c.settle()
+			c.invite("sendrecv", "sendrecv")
+			got := c.intrudeFor(800, "127.0.0.9", false)
+			c.invite("sendrecv", "sendrecv")
+			return got + " " + c.both()
+		},
+			want: [4]string{"si e ce", "si - ce", "c ce ce", "si ce ce"}, srtp: "c ce ce"},
+	}
+}
+
+// SRTP keeps out who does not know the key, and nobody who sees the traffic and sends the party's own packets again from another address: they carry a good key,
+// and the relay learns the address from them. He is sent the audio (encrypted: only this test can open it), and the party is not.
+func TestRepeatedPacketsOfAnEncryptedParty(t *testing.T) {
+	if !mediaRig(t) {
+		return
+	}
+	ng, _, _ := rigRelay(t, 0)
+	var wg sync.WaitGroup
+	for mi, mode := range mediaModes {
+		for when, want := range map[string][4]string{
+			"in mid-call":       {"ce ce", "c ce", "c ce", "* ce"},
+			"after a re-INVITE": {"es e", "es -", "c ce", "es ce"},
+		} {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				c := newMediaCall(t, ng, "again-"+mode+"-"+when, config.MediaSourceFlags(mode), true, nil)
+				c.settle()
+				if when != "in mid-call" {
+					c.invite("sendrecv", "sendrecv")
+				}
+				s := newParty(t, "127.0.0.9", strangerMark)
+				s.in = c.caller.in
+				a, b, o := c.listen(func() {
+					for i := range 800 {
+						s.send(c.caller.packet(i%c.caller.seq), c.forCaller)
+						c.callee.sendTo(c.forCallee)
+						time.Sleep(step)
+					}
+				}, s)
+				if got := outcome(a, b, o, 800) + " " + c.both(); !asWanted(got, want[mi]) {
+					t.Errorf("%s, media_source %s: %q, want %q", when, mode, got, want[mi])
+				}
+			}()
+		}
+	}
+	wg.Wait()
+}
+
+// follow is weaker than its name: a party that sent from its signalled address first and then moves is sent about every other packet. The relay goes back to the
+// signalled address after each packet from the new one, because it once heard from there. A party behind a translation never sent from there, and gets everything.
+func TestFollowLosesPacketsOfAPartyThatMovesAway(t *testing.T) {
+	if !mediaRig(t) {
+		return
+	}
+	ng, _, _ := rigRelay(t, 0)
+	for _, nat := range []bool{false, true} {
+		c := newMediaCall(t, ng, fmt.Sprintf("follow-%v", nat), config.MediaSourceFlags(config.MediaSourceFollow), false, func(c *mediaCall) {
+			if nat {
+				c.signalled = behindNAT
+			}
+		})
+		c.settle()
+		c.move("127.0.0.8")
+		heard, _, _ := c.listen(func() { c.talk(150, true, true) })
+		if n := heard[calleeMark]; (nat && n < 130) || (!nat && (n < 45 || n > 105)) {
+			t.Errorf("behind a translation %v: heard %d of 150", nat, n)
+		}
 	}
 }
 
@@ -289,7 +363,7 @@ func rtcpPair(t *testing.T, addr string, mark byte) (rtp, rtcp *party) {
 			continue
 		}
 		t.Cleanup(func() { _ = c.Close() })
-		return rtp, &party{t: t, conn: c, mark: mark, ssrc: mark}
+		return rtp, &party{t: t, conn: c, mark: mark, ssrc: uint32(mark)}
 	}
 	t.Fatal("no two ports in a row")
 	return nil, nil
@@ -345,34 +419,72 @@ func TestMediaSourceOfRTCP(t *testing.T) {
 	}
 }
 
-// The watch with the real relay: it tells a second sender and an address that changed, and nothing about calls that are in order.
+// The watch with the real relay: it tells a second sender and an address that changed, and nothing about calls that are in order. Two kinds of stranger it does not
+// see (docs/NETWORK.md says so): one who copies the party's number (SSRC), and one in the place of a party that has been silent from the start.
 func TestTheWatchOverTheSourcesOfMedia(t *testing.T) {
 	if !mediaRig(t) {
 		return
 	}
 	ng, _, _ := rigRelay(t, 0)
 	calls := map[string]*mediaCall{}
-	for id, mode := range map[string]string{"good": "", "nat": "", "intruded": "", "refused": config.MediaSourceSignalled, "roams": config.MediaSourceFollow, "moves": ""} {
+	for id, mode := range map[string]string{"good": "", "nat": "", "intruded": "", "copied": "", "rotating": "", "first": "", "sos": "", "refused": config.MediaSourceSignalled,
+		"roams": config.MediaSourceFollow, "moves": ""} {
 		calls[id] = newMediaCall(t, ng, id, config.MediaSourceFlags(mode), false, func(c *mediaCall) {
-			if id == "nat" {
+			switch id {
+			case "nat", "roams": // the relay sends steadily to a party that follow follows only when it never sent from where it signalled
 				c.signalled = behindNAT
+			case "sos":
+				c.label = EmergencyLabel
 			}
 		})
 	}
-	stranger := newParty(t, "127.0.0.9", strangerMark)
-	talk := func(d time.Duration, strangers bool) {
-		for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
-			for id, c := range calls {
+	strangers := map[string]*party{}
+	for _, id := range []string{"intruded", "copied", "rotating", "first", "sos", "refused"} {
+		strangers[id] = newParty(t, "127.0.0.9", strangerMark)
+	}
+	strangers["copied"].ssrc = callerMark
+	silent := map[string]bool{"first": true}
+	intrude := false
+	send := func() {
+		for id, c := range calls {
+			if !silent[id] {
 				c.caller.sendTo(c.forCaller)
-				c.callee.sendTo(c.forCallee)
-				if strangers && (id == "intruded" || id == "refused") {
-					stranger.sendTo(c.forCaller)
+			}
+			c.callee.sendTo(c.forCallee)
+			if s := strangers[id]; s != nil && intrude {
+				if id == "rotating" {
+					s.ssrc++
 				}
+				s.sendTo(c.forCaller)
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	// talk goes on until the relay says that it is so for the caller's side of the call: how long that takes depends on the machine
+	talk := func(id, what string, is func(MediaStream) bool) {
+		t.Helper()
+		for end := time.Now().Add(time.Minute); ; {
+			for range 10 {
+				send()
+			}
+			m, err := ng.MediaOf(context.Background(), id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if is(m.Streams["ft/1"]) {
+				return
+			}
+			if time.Now().After(end) {
+				t.Fatalf("%s: the relay did not get as far as %q: %+v", id, what, m)
 			}
 		}
 	}
-	look := func(prev MediaState, strangers bool) MediaState {
-		st, err := WatchMedia(context.Background(), ng, prev, time.Now, func(_ context.Context, d time.Duration) { talk(d, strangers) })
+	look := func(prev MediaState) MediaState {
+		st, err := WatchMedia(context.Background(), ng, prev, time.Now, func(_ context.Context, d time.Duration) {
+			for end := time.Now().Add(d); time.Now().Before(end); {
+				send()
+			}
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -386,20 +498,38 @@ func TestTheWatchOverTheSourcesOfMedia(t *testing.T) {
 		slices.Sort(out)
 		return strings.Join(out, " ")
 	}
-	talk(4*time.Second, false)
-	st := look(MediaState{}, false)
+	fixed := func(s MediaStream) bool { return s.Fixed }
+	at := func(host string) func(MediaStream) bool {
+		return func(s MediaStream) bool { return s.Fixed && strings.HasPrefix(s.Far, host+":") }
+	}
+	for id := range calls {
+		if id != "first" && id != "refused" { // nothing is learned there
+			talk(id, "fixed", fixed)
+		}
+	}
+	st := look(MediaState{})
 	if names(st.Unexpected)+names(st.Changed) != "" {
 		t.Fatalf("calls in order: %+v %+v", st.Unexpected, st.Changed)
 	}
 	calls["roams"].move("127.0.0.8")
 	calls["moves"].move("127.0.0.8")
 	calls["moves"].invite("sendrecv", "sendrecv")
-	talk(4*time.Second, true)
-	st = look(st, true)
-	if got := names(st.Unexpected); got != "intruded refused" {
-		t.Errorf("a stranger sends into intruded and refused: %q", got)
+	calls["sos"].invite("sendrecv", "sendrecv")
+	intrude, silent["sos"] = true, true
+	talk("roams", "moved", at("127.0.0.8"))
+	talk("moves", "moved", at("127.0.0.8"))
+	talk("sos", "taken over", at("127.0.0.9"))
+	talk("first", "taken over", at("127.0.0.9"))
+	refused := st.Seen["refused"].Streams["ft/1"].Errors
+	talk("refused", "refused", func(s MediaStream) bool { return s.Errors-refused >= mediaRefused })
+	st = look(st)
+	if got := names(st.Unexpected); got != "intruded refused rotating" {
+		t.Errorf("a stranger sends into intruded, refused and rotating: %q", got)
 	}
-	if got := names(st.Changed); got != "roams" {
-		t.Errorf("the address of roams changed: %q", got)
+	if got := names(st.Changed); got != "roams sos" {
+		t.Errorf("the address of roams and sos changed: %q", got)
+	}
+	if got := names(st.Changed.Of(true)); got != "sos" {
+		t.Errorf("the emergency call is sos: %q", got)
 	}
 }
