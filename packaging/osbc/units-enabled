@@ -10,6 +10,7 @@ osbc-sigstatus.timer
 osbc-firewall.service
 osbc-hostnet-boot.service
 osbc-reaper.timer
+osbc-keepcalls.service
 osbc-crl-fetch.timer
 osbc-crl-fetch.path
 osbc-crl-install.timer

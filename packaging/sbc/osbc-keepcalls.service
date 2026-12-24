@@ -1,0 +1,50 @@
+# Installed as /usr/lib/systemd/system/osbc-keepcalls.service. Makes a copy of the calls that are up every few seconds, in the folder in memory the signalling service
+# keeps its calls in (docs/KEEP-CALLS.md): when that service is killed it writes nothing, and its next start takes the copy. It also says how many calls there are, for
+# the warning before a commit (/run/kamailio/osbc-calls-now.json: numbers only).
+#
+# It runs as the user of the signalling service, whose folder it is (mode 0700: the copy holds data of callers and the keys of SRTP), and has no network.
+
+[Unit]
+Description=OSBC copy of the calls that are up
+After=kamailio.service
+
+[Service]
+Type=simple
+User=kamailio
+Group=kamailio
+ExecStart=/usr/sbin/osbc-keepcalls watch
+Restart=always
+RestartSec=5
+RuntimeDirectory=osbc-calls
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+ReadWritePaths=/run/kamailio
+UMask=0027
+# the copy is never to end in a core file
+LimitCORE=0
+
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+IPAddressDeny=any
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

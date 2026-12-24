@@ -10,6 +10,7 @@
 0755 bin/osbc-cli /usr/sbin/osbc-cli
 0755 bin/osbc-sigstatus /usr/sbin/osbc-sigstatus
 0755 bin/osbc-reaper /usr/sbin/osbc-reaper
+0755 bin/osbc-keepcalls /usr/sbin/osbc-keepcalls
 0755 bin/osbc-crl /usr/sbin/osbc-crl
 0755 bin/osbc-ha /usr/sbin/osbc-ha
 0755 bin/osbc-maint /usr/sbin/osbc-maint
@@ -50,6 +51,7 @@
 0644 packaging/sbc/osbc-firstboot.service /usr/lib/systemd/system/osbc-firstboot.service
 0644 packaging/sbc/osbc-reaper.service /usr/lib/systemd/system/osbc-reaper.service
 0644 packaging/sbc/osbc-reaper.timer /usr/lib/systemd/system/osbc-reaper.timer
+0644 packaging/sbc/osbc-keepcalls.service /usr/lib/systemd/system/osbc-keepcalls.service
 0644 packaging/sbc/osbc-crl-fetch.service /usr/lib/systemd/system/osbc-crl-fetch.service
 0644 packaging/sbc/osbc-crl-fetch.timer /usr/lib/systemd/system/osbc-crl-fetch.timer
 0644 packaging/sbc/osbc-crl-fetch.path /usr/lib/systemd/system/osbc-crl-fetch.path
