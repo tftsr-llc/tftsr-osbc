@@ -843,6 +843,42 @@ type restartReporter interface {
 	TakeRestartReport() *keepcalls.Report
 }
 
+// Impact says what making the candidate the running configuration does to the calls, or making an earlier version it again (version 0 is the candidate). With no
+// running configuration there is no call.
+func (s *Store) Impact(version int) (Impact, error) {
+	s.mu.Lock()
+	digest := ""
+	if version == 0 && s.cand == nil {
+		s.mu.Unlock()
+		return Impact{}, ErrNoCandidate
+	}
+	for _, v := range s.st.Versions {
+		if v.N == version {
+			digest = v.Digest
+		}
+	}
+	var to config.Config
+	if version == 0 {
+		to = *s.cand
+	}
+	run := s.run
+	s.mu.Unlock()
+	if version != 0 {
+		if digest == "" {
+			return Impact{}, ErrNotFound
+		}
+		c, err := s.readDoc(digest)
+		if err != nil {
+			return Impact{}, err
+		}
+		to = c
+	}
+	if run == nil {
+		return Impact{}, nil
+	}
+	return ImpactOf(*run, to)
+}
+
 // RetentionDetail is what the audit record of a change of the configuration says about the retention of the journal, when it changed: the days before and
 // after, whether it was lowered (lowering deletes the older entries when journald restarts, and the sealing of the journal cannot show that they were
 // deleted), and whether journald did not take it. Nothing when it did not change.

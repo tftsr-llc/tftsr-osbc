@@ -23,6 +23,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/binrpc"
+	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
 )
 
 // DefaultFile is where the helper publishes.
@@ -60,6 +61,10 @@ type Status struct {
 	// Dialogs says when the call IDs of the dialogs were last listed (and how many there were): the listing is what keeps the relay's sessions from
 	// being released, so a listing that stops being made is something to alarm on. Nil when the last attempt failed or Kamailio is not running.
 	Dialogs *DialogsInfo `json:"dialogs,omitempty"`
+	// Calls is how many calls there are, as the copy of the calls was last made (osbc-keepcalls watch); nil when none was made in the last minute.
+	Calls *keepcalls.Now `json:"calls,omitempty"`
+	// Restored is what the last start of the signalling service brought back of the calls that were up before it; nil when nothing says it.
+	Restored *keepcalls.Result `json:"restored,omitempty"`
 	// Certs are the end dates of the certificates the TLS configuration names; CertsKnown says the configuration was there to be read (without TLS there is
 	// nothing to watch, and no alarm about it to clear).
 	CertsKnown bool       `json:"certs_known"`
@@ -238,6 +243,7 @@ func Collect(run Run, now time.Time) Status {
 	if !st.Kamailio.Active {
 		return st // nothing to ask a service that is not running
 	}
+	st.Calls, st.Restored = keptCalls(now)
 	if stats, err := table(run, "stats"); err == nil {
 		st.CountersOK, st.Counters = true, stats
 	}
@@ -253,6 +259,26 @@ func Collect(run Run, now time.Time) Status {
 		sort.Strings(st.TLSOK)
 	}
 	return st
+}
+
+// CallsNow and CallsRestored are what osbc-keepcalls publishes (variables so that the tests can point them elsewhere), and maxCallsAge is how old the number of the calls may be.
+var (
+	CallsNow      = keepcalls.NowFile
+	CallsRestored = keepcalls.ResultFile
+)
+
+const maxCallsAge = time.Minute
+
+func keptCalls(now time.Time) (*keepcalls.Now, *keepcalls.Result) {
+	n, r := &keepcalls.Now{}, &keepcalls.Result{}
+	if err := keepcalls.ReadJSON(CallsNow, n); err != nil || now.Sub(n.Time) > maxCallsAge || n.Time.After(now.Add(maxCallsAge)) {
+		n = nil
+	}
+	if err := keepcalls.ReadJSON(CallsRestored, r); err != nil || r.Time.After(now.Add(maxCallsAge)) {
+		return n, nil
+	}
+	r.Problem = keepcalls.Clean(r.Problem)
+	return n, r
 }
 
 // shmem reads `kamcmd stats.get_statistics shmem:` (the memory in use, fragmentation included, against the total), or nil when it cannot be read or makes no sense.

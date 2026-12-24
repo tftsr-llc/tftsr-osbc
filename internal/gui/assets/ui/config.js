@@ -4,7 +4,7 @@
 import { h, warningNotices, table, download } from './dom.js';
 import { mibButtons } from './mibs.js';
 import { PREFILL_EXAMPLES } from './preview.js';
-import { addsAPair, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, errorText, formatTime, startValue, newItem, placeholderOf, isOpen, toggleOpen, plain, bytesToBase64, schemaKey, fileField, uploadTarget, uploadedText, certStatus, hiddenField, fieldVisible, listedPath, pruneFence, hostIdentity, parentChoices, nicChoices, referenceField, referenceNames, referenceOptions, bmcNetworkRead, freezeNote, LIFT_PHRASE } from './lib.js';
+import { addsAPair, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, errorText, formatTime, startValue, newItem, placeholderOf, isOpen, toggleOpen, plain, bytesToBase64, schemaKey, fileField, uploadTarget, uploadedText, certStatus, hiddenField, fieldVisible, listedPath, pruneFence, hostIdentity, parentChoices, nicChoices, referenceField, referenceNames, referenceOptions, bmcNetworkRead, freezeNote, LIFT_PHRASE, impactLines, textLines } from './lib.js';
 
 const TABS = [['edit', 'Edit'], ['review', 'Review and commit'], ['history', 'History'], ['transfer', 'Export and import']];
 
@@ -481,6 +481,7 @@ async function reviewTab(ctx, box, banner) {
   if (addsAPair(d.body.diff)) box.append(notice('notice warn', 'This puts the node into a pair. The users, passwords and API tokens of a pair are one set, the active node\'s: if this node becomes the standby, its own are replaced when the two nodes connect, and users that only it has are set aside. Make sure that you can sign in with an administrator of the node that will be active.'));
   if (page.dirty) box.append(notice('notice warn', 'The form holds changes that are not saved. This is the saved candidate: save first if you want those changes in it.'));
   if (!d.body.changed || !can(ctx.state, 'config.commit')) return;
+  const impact = h('div');
   const secs = h('input', { type: 'text', id: 'cs', inputmode: 'numeric', autocomplete: 'off', placeholder: 'for example 120' });
   const msg = h('div');
   const confirmPanel = h('div', { class: 'notice warn' });
@@ -499,17 +500,26 @@ async function reviewTab(ctx, box, banner) {
         msg.replaceChildren(notice('notice', 'Committing: the configuration is checked and the services restarted. This can take a minute.'));
         const r = await ctx.api('POST', '/v1/config/commit', {}, body);
         doIt.disabled = false;
-        if (r.status === 200 && r.body) { page.draft = null; page.tab = 'history'; ctx.redraw(); } else msg.replaceChildren(notice('error', errorText(r.status, r.body)));
+        if (r.status === 200 && r.body) { page.draft = null; page.tab = 'history'; page.calls = textLines(r.body.calls_text); ctx.redraw(); } else msg.replaceChildren(notice('error', errorText(r.status, r.body)));
       },
     },
   }, 'Commit now');
-  confirmPanel.append(h('p', null, 'Committing restarts the signalling service: calls in progress are dropped. ', 'If you give a time, the SBC goes back to the earlier configuration by itself unless you confirm in that time.'), doIt, ' ', h('button', { type: 'button', class: 'secondary', on: { click: () => { confirmPanel.hidden = true; } } }, 'Cancel'));
-  const start = h('button', { type: 'button', on: { click: () => { confirmPanel.hidden = false; } } }, 'Commit…');
+  confirmPanel.append(impact, h('p', null, 'If you give a time, the SBC goes back to the earlier configuration by itself unless you confirm in that time.'), doIt, ' ', h('button', { type: 'button', class: 'secondary', on: { click: () => { confirmPanel.hidden = true; } } }, 'Cancel'));
+  const start = h('button', { type: 'button', on: { click: () => { showImpact(ctx, impact, {}); confirmPanel.hidden = false; } } }, 'Commit…');
   box.append(h('div', { class: 'field' }, label('Go back by itself after this many seconds unless confirmed (optional)', 'cs'), secs), start, confirmPanel, msg);
+}
+
+// What the change does to the calls, and how many there are at this moment: asked when the person is about to decide.
+async function showImpact(ctx, box, query) {
+  box.replaceChildren(h('p', null, 'Asking what this does to the calls…'));
+  const r = await ctx.api('GET', '/v1/config/impact', {}, undefined, query);
+  box.replaceChildren(...impactLines(r.status, r.body).map(l => h('p', null, l)));
 }
 
 async function historyTab(ctx, box, banner, versions) {
   box.append(banner);
+  if (page.calls && page.calls.length) box.append(h('div', { class: 'notice', role: 'status' }, page.calls.map(l => h('p', null, l))));
+  page.calls = null;
   const list = listOf(versions.versions);
   const canRoll = can(ctx.state, 'config.commit');
   const msg = h('div');
@@ -528,11 +538,13 @@ function rollButton(ctx, n, msg) {
             click: async () => {
               go.disabled = true;
               const r = await ctx.api('POST', '/v1/config/rollback', {}, { version: n });
-              if (r.status === 200) { page.draft = null; ctx.redraw(); } else { go.disabled = false; msg.replaceChildren(notice('error', errorText(r.status, r.body))); }
+              if (r.status === 200) { page.draft = null; page.calls = textLines(r.body && r.body.calls_text); ctx.redraw(); } else { go.disabled = false; msg.replaceChildren(notice('error', errorText(r.status, r.body))); }
             },
           },
         }, `Roll back to version ${n} now`);
-        msg.replaceChildren(h('div', { class: 'notice warn' }, h('p', null, `Rolling back to version ${n} restarts the signalling service: calls in progress are dropped.${page.dirty ? ' Changes in the form that are not saved are lost.' : ''}`), go, ' ', h('button', { type: 'button', class: 'secondary', on: { click: () => msg.replaceChildren() } }, 'Cancel')));
+        const impact = h('div');
+        showImpact(ctx, impact, { version: String(n) });
+        msg.replaceChildren(h('div', { class: 'notice warn' }, h('p', null, `Version ${n} becomes the running configuration again.${page.dirty ? ' Changes in the form that are not saved are lost.' : ''}`), impact, go, ' ', h('button', { type: 'button', class: 'secondary', on: { click: () => msg.replaceChildren() } }, 'Cancel')));
       },
     },
   }, 'Roll back…');

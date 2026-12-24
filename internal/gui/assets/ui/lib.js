@@ -59,6 +59,17 @@ export function listOf(v) {
   return Array.isArray(v) ? v : [];
 }
 
+// Lines of plain text the server wrote for a person.
+export function textLines(v) {
+  return listOf(v).map(l => plain(l, 1000)).filter(l => l !== '');
+}
+
+// What a commit or a rollback does to the calls (GET /v1/config/impact). It is never empty: when the server cannot say it, that is said, and the person decides.
+export function impactLines(status, body) {
+  const lines = status === 200 && isObj(body) ? textLines(body.text) : [];
+  return lines.length ? lines : ['What this does to the calls is not known: it can restart the signalling service.'];
+}
+
 // The warnings the server gives of a configuration, as they are shown: those that ask for a change first, then the notes. A level that is not known is a warning.
 export function configWarnings(v) {
   const all = listOf(v).filter(isObj).map(w => {

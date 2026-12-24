@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
+	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
 
@@ -31,7 +32,7 @@ func up() sigstatus.Status {
 	return sigstatus.Status{Version: 1, Kamailio: sigstatus.Service{Present: true, Active: true, State: "active"}, Relay: sigstatus.Service{Present: true, Active: true, State: "active"},
 		CountersOK: true, Counters: map[string]int64{},
 		// listed far into the future: the tests below move the clock about, and are not about the listing of the dialogs
-		Dialogs: &sigstatus.DialogsInfo{Time: time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)}}
+		Dialogs: &sigstatus.DialogsInfo{Time: time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)}, Calls: &keepcalls.Now{}}
 }
 
 func TestADownServiceAndAMissingStatusAreAlarms(t *testing.T) {

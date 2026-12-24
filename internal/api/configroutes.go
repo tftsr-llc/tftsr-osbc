@@ -5,6 +5,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/configdoc"
+	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
 	"github.com/tftsr-llc/tftsr-osbc/internal/render"
 )
 
@@ -73,6 +75,33 @@ type CommitResponse struct {
 	Version   cfgstore.Version `json:"version"`
 	ConfirmBy *time.Time       `json:"confirm_by,omitempty"`
 	Warnings  []config.Warning `json:"warnings"`
+	// Restart is what the restart of the signalling service did to the calls; absent when there was none, or when nothing is known of it.
+	Restart *keepcalls.Report `json:"restart,omitempty"`
+	// CallsText says the same in words.
+	CallsText []string `json:"calls_text,omitempty"`
+}
+
+// commitResponse is the answer about a version that runs now.
+func (c *Call) commitResponse(v cfgstore.Version, run config.Config) CommitResponse {
+	r := CommitResponse{Version: v, Warnings: c.warningsOf(run), Restart: v.Restart}
+	if v.Restart != nil {
+		r.CallsText = v.Restart.Lines()
+		c.Note("calls_kept", strconv.Itoa(v.Restart.Kept))
+		c.Note("calls_lost", strconv.Itoa(v.Restart.Lost))
+		c.Note("calls_cut", strconv.Itoa(v.Restart.Cut))
+	}
+	return r
+}
+
+// ImpactResponse is what a commit of the candidate, or a rollback, does to the calls. It is for the person who decides: nothing is refused because of it.
+type ImpactResponse struct {
+	// Restarts says that the signalling service restarts, EndsCalls that calls that are up end or can end.
+	Restarts  bool `json:"restarts_signalling"`
+	EndsCalls bool `json:"ends_calls"`
+	// Calls is how many calls there are; absent when that is not known.
+	Calls *keepcalls.Now `json:"calls,omitempty"`
+	// Text says it in words, with the number of the calls.
+	Text []string `json:"text"`
 }
 
 // RollbackRequest names the version to go back to.
@@ -199,7 +228,9 @@ func ConfigRoutes(cs *cfgstore.Store) []Route {
 			Auth: AuthPermission, Permission: auth.PermConfigEdit, Audited: true, Handler: h.discard},
 		{Method: http.MethodGet, Path: "/v1/config/diff", OperationID: "config.diff", Summary: "What a commit would change: the candidate against the running configuration",
 			Auth: AuthPermission, Permission: auth.PermConfigRead, Response: DiffResponse{}, Handler: h.diff},
-		{Method: http.MethodPost, Path: "/v1/config/commit", OperationID: "config.commit", Summary: "Make the candidate the running configuration (restarts the signalling service, which drops the calls in progress)",
+		{Method: http.MethodGet, Path: "/v1/config/impact", OperationID: "config.impact", Summary: "What a commit of the candidate, or a rollback (query version=N), does to the calls, and how many there are now",
+			Auth: AuthPermission, Permission: auth.PermConfigRead, Response: ImpactResponse{}, Handler: h.impact},
+		{Method: http.MethodPost, Path: "/v1/config/commit", OperationID: "config.commit", Summary: "Make the candidate the running configuration (most changes restart the signalling service: see config.impact)",
 			Auth: AuthPermission, Permission: auth.PermConfigCommit, Request: CommitRequest{}, Response: CommitResponse{}, Audited: true, LongRunning: true, Handler: h.commit},
 		{Method: http.MethodPost, Path: "/v1/config/confirm", OperationID: "config.confirm", Summary: "Keep a commit that waits for its confirmation",
 			Auth: AuthPermission, Permission: auth.PermConfigCommit, Audited: true, Handler: h.confirm},
@@ -362,6 +393,47 @@ func (h *configHandlers) diff(c *Call) (any, error) {
 	return DiffResponse{Changed: d != "", Diff: d, Revision: rev, Warnings: c.warningsOf(cand)}, nil
 }
 
+func (h *configHandlers) impact(c *Call) (any, error) {
+	version := 0
+	if q := c.R.URL.Query().Get("version"); q != "" {
+		n, err := strconv.Atoi(q)
+		if err != nil || n < 1 {
+			return nil, errf(http.StatusBadRequest, "invalid", "version is the number of a version")
+		}
+		version = n
+	}
+	i, err := h.cs.Impact(version)
+	if err != nil {
+		return nil, err
+	}
+	resp := ImpactResponse{Restarts: i.Signalling, EndsCalls: i.EndsCalls()}
+	if c.srv.deps.Signalling != nil {
+		if st, err := c.srv.deps.Signalling(); err == nil {
+			resp.Calls = st.Calls
+		}
+	}
+	resp.Text = impactText(i, resp.Calls)
+	return resp, nil
+}
+
+func impactText(i cfgstore.Impact, n *keepcalls.Now) []string {
+	if !i.Any() {
+		return []string{"No service that carries calls is restarted."}
+	}
+	out := i.Reasons()
+	for k, s := range out {
+		out[k] = strings.ToUpper(s[:1]) + s[1:] + "."
+	}
+	if n == nil {
+		return append(out, "How many calls there are now is not known.")
+	}
+	out = append(out, fmt.Sprintf("Now: %d calls are up, %d are being set up (%d of them emergency calls), as of %s.", n.Up, n.SetUp, n.Urgent, n.Time.UTC().Format("15:04:05Z")))
+	if i.Signalling && n.OneWay > 0 {
+		out = append(out, fmt.Sprintf("%d of those that are up have a caller on TCP or TLS that may not be told when the other side hangs up after the restart.", n.OneWay))
+	}
+	return out
+}
+
 // changedLines counts the lines a diff adds or removes.
 func changedLines(d string) int {
 	n := 0
@@ -420,7 +492,7 @@ func (h *configHandlers) commit(c *Call) (any, error) {
 		return nil, err
 	}
 	run, _ := h.cs.Running()
-	resp := CommitResponse{Version: v, Warnings: c.warningsOf(run)}
+	resp := c.commitResponse(v, run)
 	if p, ok := h.cs.Pending(); ok {
 		resp.ConfirmBy = &p.Deadline
 	}
@@ -452,7 +524,7 @@ func (h *configHandlers) rollback(c *Call) (any, error) {
 		return nil, err
 	}
 	run, _ := h.cs.Running()
-	return CommitResponse{Version: v, Warnings: c.warningsOf(run)}, nil
+	return c.commitResponse(v, run), nil
 }
 
 func (h *configHandlers) versions(*Call) (any, error) {

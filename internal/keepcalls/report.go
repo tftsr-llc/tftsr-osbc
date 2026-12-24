@@ -59,13 +59,13 @@ func report(d Drained, drained bool, res Result, restored bool) *Report {
 		r.Cut, r.CutUrgent, r.WaitedSeconds = d.Cut, d.CutUrgent, d.WaitedSeconds
 	}
 	if restored {
-		r.Kept, r.Lost, r.Problem = res.Calls, res.LeftOut, clean(res.Problem)
+		r.Kept, r.Lost, r.Problem = res.Calls, res.LeftOut, Clean(res.Problem)
 	}
 	return &r
 }
 
-// clean keeps a text of another user's file to one printable line.
-func clean(s string) string {
+// Clean keeps a text of another user's file to one printable line.
+func Clean(s string) string {
 	s = strings.Map(func(r rune) rune {
 		if r < ' ' || r > '~' {
 			return -1

@@ -27,6 +27,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
 	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
 )
 
 const pw = "correct horse battery"
@@ -46,6 +47,8 @@ func (r *recorder) Apply(c config.Config) error {
 	r.applied = append(r.applied, c)
 	return nil
 }
+
+func (r *recorder) TakeRestartReport() *keepcalls.Report { return &keepcalls.Report{Kept: 7} }
 
 func (r *recorder) n() int {
 	r.mu.Lock()
@@ -295,7 +298,7 @@ func TestEditingTheCandidateDiffingAndCommitting(t *testing.T) {
 	}
 	out.Reset()
 	run(t, s, "commit")
-	if !strings.Contains(out.String(), "committed as version 1") || !strings.Contains(out.String(), "calls in progress were dropped") {
+	if !strings.Contains(out.String(), "committed as version 1") || !strings.Contains(out.String(), "7 calls that were up go on") {
 		t.Errorf("%q", out)
 	}
 	if e.rec.n() != 1 || e.rec.applied[0].Trunks[0].Host != "203.0.113.5" {
@@ -664,7 +667,7 @@ func TestAnInteractiveCommitAndRollbackAskFirstAndTheDiffIsShown(t *testing.T) {
 	s.In = bufio.NewReader(strings.NewReader("no\n"))
 	out.Reset()
 	fails(t, s, "commit", "cancelled")
-	if e.rec.n() != 0 || !strings.Contains(out.String(), "drops the calls in progress") || !strings.Contains(out.String(), "carrier-a") {
+	if e.rec.n() != 0 || !strings.Contains(out.String(), "No service that carries calls is restarted.") || !strings.Contains(out.String(), "carrier-a") {
 		t.Errorf("the question names the consequence and shows the diff: %q (%d applies)", out, e.rec.n())
 	}
 	s.In = bufio.NewReader(strings.NewReader("yes\n"))

@@ -34,7 +34,7 @@ const (
 
 // signallingIDs are the alarms decided from the published status. They are managed only while that status is current: when it is not, what
 // they say is not known, and an alarm that was raised stays until a current status says it is over.
-var signallingIDs = []string{"signalling.down", "signalling.restarting", "media.relay.down", "emergency.refused", "invite.refused", "invite.ratelimited", "signalling.counters.unknown", "signalling.status.unknown", "signalling.memory.high", "signalling.memory.critical", "media.ports.high", "media.ports.critical", "media.reaper.stalled", "tls.cert.expiring", "tls.cert.expired", "tls.cert.notyet", "tls.cert.unreadable", "tls.cert.pair", "lost.unreachable", "lost.default_routing", "lost.unmapped_uri", "capture.feed_unreachable", "capture.feed_dropping", "msrp.text.declined"}
+var signallingIDs = []string{"signalling.down", "signalling.restarting", "media.relay.down", "emergency.refused", "invite.refused", "invite.ratelimited", "signalling.counters.unknown", "signalling.status.unknown", "signalling.memory.high", "signalling.memory.critical", "media.ports.high", "media.ports.critical", "media.reaper.stalled", "signalling.calls.lost", "signalling.calls.uncopied", "tls.cert.expiring", "tls.cert.expired", "tls.cert.notyet", "tls.cert.unreadable", "tls.cert.pair", "lost.unreachable", "lost.default_routing", "lost.unmapped_uri", "capture.feed_unreachable", "capture.feed_dropping", "msrp.text.declined"}
 
 // The use of the relay's ports from which the alarms are raised.
 const (
@@ -47,6 +47,8 @@ const (
 
 	certStartGrace      = 2 * time.Minute     // a certificate that starts this far ahead or less is valid: the issuer's clock and this one differ a little
 	certWarnBefore      = 30 * 24 * time.Hour // a certificate that ends within this is an alarm
+	callsLostHold       = time.Hour           // calls a restart lost keep their alarm this long after it
+	uncopiedAfter       = 5 * time.Minute     // no copy of the calls for this long is an alarm
 	dialogsStalledAfter = 5 * time.Minute     // no listing of the dialogs for this long is an alarm
 )
 
@@ -142,16 +144,17 @@ type sigTracker struct {
 	emergDetail string
 	refus       run
 	rate        run
-	capDown     run    // capture feeds that went down
-	capDrop     run    // capture feeds that drop copies
-	textDecl    run    // calls carried without their text
-	lostRoute   run    // calls that went to the default trunk because LoST could not answer
-	lostUnmap   run    // mappings that name no configured trunk
-	lostBad     int    // consecutive polls on which the sidecar was unreachable
-	lostGood    int    // consecutive polls on which it was not (while the alarm is raised)
-	lostRaised  bool   // lost.unreachable
-	lostSeen    bool   // the status had a LoST block (or an alarm of LoST was kept): its alarms are managed
-	lostWhy     string // the detail of lost.unreachable
+	capDown     run       // capture feeds that went down
+	capDrop     run       // capture feeds that drop copies
+	copiedAt    time.Time // the last look that found a copy of the calls (or no service to copy them from)
+	textDecl    run       // calls carried without their text
+	lostRoute   run       // calls that went to the default trunk because LoST could not answer
+	lostUnmap   run       // mappings that name no configured trunk
+	lostBad     int       // consecutive polls on which the sidecar was unreachable
+	lostGood    int       // consecutive polls on which it was not (while the alarm is raised)
+	lostRaised  bool      // lost.unreachable
+	lostSeen    bool      // the status had a LoST block (or an alarm of LoST was kept): its alarms are managed
+	lostWhy     string    // the detail of lost.unreachable
 	missingFrom map[string]time.Time
 	shmemLevel  int       // 0: no alarm, 1: high, 2: critical (and high)
 	portsLevel  int       // 0: no alarm, 1: high, 2: critical (and high)
@@ -270,6 +273,16 @@ func (t *sigTracker) conditions(now time.Time, st sigstatus.Status, err error, t
 		}
 	} else {
 		t.listedAt = time.Time{}
+	}
+	managed = append(managed, "signalling.calls.lost", "signalling.calls.uncopied")
+	if r := st.Restored; r != nil && r.Problem != "" && now.Sub(r.Time) < callsLostHold {
+		conds = append(conds, alarm.Condition{ID: "signalling.calls.lost", Detail: fmt.Sprintf("%d calls were left out and %d were kept at the start of %s: %s", r.LeftOut, r.Calls, r.Time.UTC().Format("15:04:05Z"), r.Problem)})
+	}
+	if st.Calls != nil || !st.Kamailio.Active || t.copiedAt.IsZero() {
+		t.copiedAt = now
+	}
+	if now.Sub(t.copiedAt) >= uncopiedAfter {
+		conds = append(conds, alarm.Condition{ID: "signalling.calls.uncopied", Detail: "osbc-keepcalls.service has made no copy for some minutes"})
 	}
 	if st.CertsKnown { // the certificates the TLS configuration names: what ends soon, what has ended, what cannot be read
 		managed = append(managed, "tls.cert.expiring", "tls.cert.expired", "tls.cert.notyet", "tls.cert.unreadable", "tls.cert.pair")

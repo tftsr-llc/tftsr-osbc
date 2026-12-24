@@ -440,7 +440,7 @@ func consequence(c command) string {
 	}
 	switch strings.Join(c.words, " ") {
 	case "commit", "rollback":
-		return "restarts the signalling service and drops the calls in progress"
+		return "can restart the signalling service, which cuts the calls that are being set up"
 	case "discard", "load running":
 		return "drops the edits"
 	case "config import":
