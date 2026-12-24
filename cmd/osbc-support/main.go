@@ -39,7 +39,7 @@ import (
 // the programs it runs, by absolute path: nothing is found through PATH
 var programs = map[string]string{
 	"systemctl": "/usr/bin/systemctl", "journalctl": "/usr/bin/journalctl", "ip": "/usr/sbin/ip", "ss": "/usr/sbin/ss", "nft": "/usr/sbin/nft",
-	"df": "/usr/bin/df", "ps": "/usr/bin/ps", "rpm": "/usr/bin/rpm", "chronyc": "/usr/bin/chronyc",
+	"df": "/usr/bin/df", "ps": "/usr/bin/ps", "rpm": "/usr/bin/rpm",
 }
 
 const usageText = `usage: osbc-support list | make | status | copy -to DIR | delete
@@ -71,6 +71,7 @@ func (t tool) run(args []string) int {
 	c := support.Client{Now: t.now}
 	fs.StringVar(&c.Spool, "spool", support.DefaultSpool, "")
 	fs.StringVar(&c.State, "state", support.DefaultState, "")
+	fs.StringVar(&c.Run, "running", support.DefaultRun, "")
 	owner, by, to, hours := fs.String("owner", "osbc", ""), fs.String("by", "root on the console", ""), fs.String("to", "", ""), fs.Int("hours", int(support.DefaultWindow/time.Hour), "")
 	r := support.Request{Action: support.ActionMake}
 	fs.StringVar(&r.CallID, "call-id", "", "")
@@ -130,7 +131,7 @@ func (t tool) serve(c support.Client, owner string) error {
 	if err != nil {
 		return err
 	}
-	env := collect.Env{Root: "/", Owner: uid, Version: buildinfo.Version, Key: key, Now: t.now, Run: runProgram, Trace: trace.NewClient(trace.SocketPath), Free: freeBytes,
+	env := collect.Env{Root: "/", Owner: uid, Version: buildinfo.Version, Key: key, Now: t.now, Run: runProgram, Trace: trace.NewClient(trace.SocketPath), TimeService: "127.0.0.1:323", Free: freeBytes,
 		Logf: func(f string, a ...any) { t.say(f, a...) }}
 	if err := collect.Handle(context.Background(), c.Spool, c.State, env); err != nil && !errors.Is(err, collect.ErrNoRequest) {
 		return err
@@ -201,6 +202,12 @@ func (t tool) make(c support.Client, r support.Request, hours int) error {
 		if err != nil {
 			return err
 		}
+		if e, ok := st.EndOf(id); ok && e.State == support.StateFailed {
+			if st.State == support.StateDone {
+				return fmt.Errorf("%s. The bundle that is here stays", e.Detail)
+			}
+			return errors.New(e.Detail)
+		}
 		switch {
 		case st.State == support.StateWaiting && st.Detail != "":
 			return errors.New(st.Detail)
@@ -210,8 +217,6 @@ func (t tool) make(c support.Client, r support.Request, hours int) error {
 		case st.State == support.StateDone && st.ID == id:
 			t.status(st)
 			return nil
-		case st.State == support.StateFailed && st.ID == id:
-			return errors.New(st.Detail)
 		case st.State == support.StateNone, (st.State == support.StateDone || st.State == support.StateFailed) && st.ID != id:
 			// for a moment that is so also when the helper has just taken the request and not said so yet
 			if gone++; gone > 10 {
@@ -231,6 +236,9 @@ func (t tool) status(st support.Status) {
 		t.say("%s: %d bytes", st.Name, st.Size)
 		t.say("SHA-256 %s", st.SHA256)
 		t.say("made by %s, of %s to %s; it is deleted at %s", st.By, st.From.Format(time.RFC3339), st.To.Format(time.RFC3339), st.Expires.Format(time.RFC3339))
+		if e := st.Refused(); e != nil {
+			t.say("a newer one, asked for by %s at %s, was not made: %s", e.By, e.At.Format(time.RFC3339), e.Detail)
+		}
 		if st.TestKey {
 			t.say("WARNING: this is a development build: its bundles can be opened by anybody.")
 		}

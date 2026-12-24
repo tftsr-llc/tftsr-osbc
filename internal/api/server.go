@@ -379,6 +379,7 @@ type Server struct {
 	inflight sync.WaitGroup
 
 	bundle   sync.Mutex // held while a support bundle is downloaded
+	teller   teller     // records the ends of the support bundles
 	mu       sync.Mutex
 	pre      budget // refusals before authentication
 	logins   budget // failed logins
@@ -506,6 +507,9 @@ func New(d Deps) (*Server, error) {
 		return nil, err
 	}
 	s.doc = doc
+	if d.Support != nil { // the bundles that were asked for before this service was restarted
+		s.tellBundles(d.Support)
+	}
 	return s, nil
 }
 

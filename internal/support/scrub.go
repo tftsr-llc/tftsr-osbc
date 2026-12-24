@@ -28,24 +28,65 @@ const Removed = "[removed]"
 
 const (
 	minSecret = 4         // a shorter one cannot be looked for: it would be found everywhere
-	maxLine   = 256 << 10 // a longer line is cut
-	maxKeyGap = 400       // in how many lines after the beginning of a private key its text is looked for, when its end does not come
+	MaxLine   = 256 << 10 // a longer line is cut
+	MaxKeyGap = 400       // in how many lines after the beginning of a private key its text is looked for, when its end does not come
 )
 
 // Secrets are the values that are looked for.
 type Secrets struct {
 	seen  map[string]bool
+	weak  map[string]bool // the secrets that are cut only where a name says that one follows
 	by4   map[[4]byte][][]byte
 	first [1 << 16]bool // the first two bytes: most places in a text are settled with it
-	Short int           // how many were too short to look for
+	Weak  int           // how many are too short or too ordinary to look for everywhere
 	n     int
 }
 
 // Len is how many values are looked for, each in several forms.
 func (s *Secrets) Len() int { return s.n }
 
-// Add adds a value and the forms it can be written in.
+// Add adds a value that is known to be a secret by where it stands, and the forms it can be written in. A short one, a small number and an ordinary word would be found
+// everywhere: such a one is cut only where a name says that a secret follows.
 func (s *Secrets) Add(v []byte) { s.add(bytes.TrimSpace(v)) }
+
+// ordinary are words that a person can have for a password, and that stand in every log.
+var ordinary = map[string]bool{"true": true, "false": true, "yes": true, "no": true, "on": true, "off": true, "none": true, "null": true, "nil": true, "auto": true, "default": true, "enabled": true, "disabled": true,
+	"enable": true, "disable": true, "required": true, "optional": true, "allowed": true, "denied": true, "unknown": true, "active": true, "standby": true, "password": true, "passwd": true, "secret": true, "token": true, "admin": true,
+	"root": true, "user": true, "test": true, "public": true, "private": true, "osbc": true, "kamailio": true, "rtpengine": true, "valkey": true, "redis": true}
+
+func digits(v []byte) bool {
+	return len(bytes.Trim(v, "0123456789.,:-")) == 0
+}
+
+func isOrdinary(v []byte) bool {
+	return len(v) < minSecret || len(v) < 6 && digits(v) || ordinary[strings.ToLower(string(v))]
+}
+
+// guess adds a value that stands behind a name in the settings of a program, without quotes. It can be a word of the settings themselves: it is looked for everywhere only
+// when it looks like a secret.
+func (s *Secrets) guess(v []byte) {
+	if v = bytes.TrimSpace(v); len(v) == 0 || v[0] == '/' { // a place
+		return
+	}
+	if len(v) < 6 || digits(v) || !random(v) && !bytes.ContainsAny(v, "-.!%&#@$*~") {
+		s.addWeak(v)
+		return
+	}
+	s.add(v)
+}
+
+func (s *Secrets) addWeak(v []byte) {
+	if s.weak == nil {
+		s.weak = map[string]bool{}
+	}
+	if !s.weak[string(v)] {
+		s.weak[string(v)] = true
+		s.Weak++
+	}
+}
+
+// isWeak says that a value is a secret of this node, however ordinary it looks.
+func (s *Secrets) isWeak(v []byte) bool { return s != nil && s.weak[string(v)] }
 
 func (s *Secrets) add(v []byte) {
 	if len(v) == 0 {
@@ -57,9 +98,8 @@ func (s *Secrets) add(v []byte) {
 	if s.seen[string(v)] {
 		return
 	}
-	if len(v) < minSecret {
-		s.seen[string(v)] = true
-		s.Short++
+	if isOrdinary(v) {
+		s.addWeak(v)
 		return
 	}
 	s.n++
@@ -135,6 +175,9 @@ func (s *Secrets) AddFile(b []byte, whole bool) {
 		}
 	}
 	for _, l := range bytes.Split(b, []byte("\n")) {
+		if !whole {
+			l = uncommented(l)
+		}
 		from := 0
 		for _, m := range named.FindAllSubmatchIndex(l, -1) {
 			if notSecretName(l[m[2]:m[3]]) {
@@ -145,14 +188,45 @@ func (s *Secrets) AddFile(b []byte, whole bool) {
 				end = valueEnd(l, m)
 				from = end
 			}
-			if v := unquote(l[m[6]:end]); !plainValue(v) {
-				s.Add(v)
+			raw := l[m[6]:end]
+			switch v := unquote(raw); {
+			case bytes.IndexByte([]byte(`"'\\`), raw[0]) >= 0: // a text: it is what the name says
+				if len(bytes.TrimSpace(v)) > 0 && !bytes.HasPrefix(v, []byte("/")) {
+					s.Add(v)
+				}
+			case !plainValue(v):
+				s.guess(v)
 			}
 		}
 		for _, f := range directive.FindAllSubmatch(l, -1) {
+			if passwordSetting.Match(f[1]) {
+				s.Add(f[2])
+			} else if !plainValue(f[2]) {
+				s.guess(f[2])
+			}
+		}
+		for _, f := range redisAddress.FindAllSubmatch(l, -1) {
 			s.Add(f[2])
 		}
 	}
+}
+
+// uncommented is a line of settings without its comment. (#! begins a directive of the signalling service.)
+func uncommented(l []byte) []byte {
+	t := bytes.TrimSpace(l)
+	if bytes.HasPrefix(t, []byte("#")) && !bytes.HasPrefix(t, []byte("#!")) || bytes.HasPrefix(t, []byte("//")) || bytes.HasPrefix(t, []byte(";")) {
+		return nil
+	}
+	quoted := false
+	for i, c := range l {
+		if c == '"' && (i == 0 || l[i-1] != '\\') {
+			quoted = !quoted
+		}
+		if c == '#' && !quoted && i > 0 && (l[i-1] == ' ' || l[i-1] == '\t') && i+1 < len(l) && l[i+1] == ' ' {
+			return l[:i]
+		}
+	}
+	return l
 }
 
 // AddAddress adds what is secret in the address of a webhook: whoever knows its path or its query can write to it.
@@ -238,7 +312,7 @@ const (
 // nameWords are the gate of named and directive, as the words of the patterns are theirs. "key" alone is in too many lines: every name with it in secretWords is here
 // (a test compares them).
 var nameWords = []string{"passw", "passphrase", "pwd", "secret", "token", "_key", "-key", "apikey", "privatekey", "authkey", "accesskey", "maskkey", "sessionkey", "masterkey", "pairkey", "sharedkey",
-	"_salt", "-salt", "mastersalt", "credential", "psk", "community", "requirepass", "masterauth", "redis"}
+	"_salt", "-salt", "mastersalt", "credential", "psk", "community", "requirepass", "masterauth"}
 
 var (
 	keyBegin = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----`)
@@ -250,9 +324,14 @@ var (
 	secretName = regexp.MustCompile(`(?i)(?:` + secretWords + `)`)
 	named      = regexp.MustCompile(`(?i)([\w.-]*(?:` + secretWords + `)[\w.-]*)(\\?["']?\s*(?:=>|[:=])\s*\[?\s*|["']\s*,\s*)` + valueForm)
 	// what programs write without a sign between the name and the value
-	directive = regexp.MustCompile(`(?i)(\b(?:requirepass|masterauth)\s+|--?(?:[a-z0-9]+-)*(?:password|passwd|passphrase|token|secret|api-key)[= ]+|\bsnmp(?:v[123]c?)?\s+community\s+|\b(?:password|passphrase|secret|token)\s+(?:of|for)(?:\s+[^\s:=]+){1,4}\s*(?::\s+|=\s*)|\bpassword\s+(?:is|was)\s+|\bredis(?:-[a-z]+)?\s*=\s*)([^\s@]+)`)
+	directive = regexp.MustCompile(`(?i)(\b(?:requirepass|masterauth)\s+|--?(?:[a-z0-9]+-)*(?:password|passwd|passphrase|token|secret|api-key)[= ]+|\bsnmp(?:v[123]c?)?\s+community\s+|\b(?:password|passphrase|secret|token)\s+(?:of|for)(?:\s+[^\s:=]+){1,4}\s*(?::\s+|=\s*)|\bpassword\s+(?:is|was)\s+)([^\s@]+)`)
+	// the ones of these that name a password in the settings of the store, whatever it looks like
+	passwordSetting = regexp.MustCompile(`(?i)^(?:requirepass|masterauth)\s`)
+	// the address of the store in the settings of the media relay: PASSWORD@HOST:PORT/DB. (no-redis-required = true has none.)
+	redisAddress = regexp.MustCompile(`(?i)((?:^|[\s"'])(?:subscribe-)?redis(?:-write|-subscribe)?\s*=\s*)(\S+)@`)
 
 	patterns = []form{
+		{[]string{"redis"}, redisAddress, nil},
 		{[]string{"inline"}, regexp.MustCompile(`(?i)(\binline(?::|%3a|\\u003a))([A-Za-z0-9+/=_%-]+(?:\|[^\s"\\]*)?)`), nil},                                                 // SDES
 		{[]string{"k="}, regexp.MustCompile(`(?i)(\bk=(?:base64|clear|uri):)([^\s"\\]+)`), nil},                                                                              // the key line of an SDP
 		{[]string{"key-mgmt"}, regexp.MustCompile(`(?i)(\bkey-mgmt:\s*\S+\s+)([^\s"\\]+)`), nil},                                                                             // MIKEY
@@ -347,9 +426,14 @@ type Scrubber struct {
 	// keyLeft is in how many more lines the text of a private key is looked for, inBody whether there was such a line
 	keyLeft int
 	inBody  bool
+	// JSON says that each line is a JSON document, and stays one.
+	JSON bool
 	// Cut is how many places were cut, Long how many lines were too long, KeyLines how many held the text of a private key.
 	Cut, Long, KeyLines int
 }
+
+// InKey says that the text begins somewhere in the middle: the first lines can be those of a private key.
+func (s *Scrubber) InKey() { s.keyLeft, s.inBody = MaxKeyGap, false }
 
 // NewScrubber is a scrubber in front of w.
 func NewScrubber(w io.Writer, known *Secrets) *Scrubber { return &Scrubber{w: w, known: known} }
@@ -365,8 +449,8 @@ func (s *Scrubber) Write(p []byte) (int, error) {
 			p = nil
 		}
 		if !s.over {
-			if len(s.buf)+len(part) > maxLine {
-				part, s.over = part[:maxLine-len(s.buf)], true
+			if len(s.buf)+len(part) > MaxLine {
+				part, s.over = part[:MaxLine-len(s.buf)], true
 				s.Long++
 			}
 			s.buf = append(s.buf, part...)
@@ -396,8 +480,15 @@ func (s *Scrubber) line(end bool) error {
 	out, n := s.known.cut(s.keys(l))
 	s.Cut += n
 	out = s.byForm(out)
-	if s.over {
+	switch {
+	case s.over && s.JSON:
+		out = []byte(`{"left_out":"a record that is too long"}`)
+	case s.over:
 		out = append(bytes.Clone(out), " [the line is too long: the rest is left out]"...)
+	case s.JSON && !json.Valid(out):
+		if t, err := s.strict(l, true); err == nil {
+			out = t
+		}
 	}
 	if end {
 		out = append(out, '\n')
@@ -441,7 +532,7 @@ func (s *Scrubber) keys(l []byte) []byte {
 		head := append(bytes.Clone(l[:start]), "[private key removed]"...)
 		e := keyEnd.FindIndex(l[start:])
 		if e == nil {
-			s.keyLeft, s.inBody = maxKeyGap, false
+			s.keyLeft, s.inBody = MaxKeyGap, false
 			return head
 		}
 		from = len(head)
@@ -484,7 +575,7 @@ func (s *Scrubber) byForm(l []byte) []byte {
 	l = s.byName(l)
 	return directive.ReplaceAllFunc(l, func(m []byte) []byte {
 		f := directive.FindSubmatch(m)
-		if f == nil || plainValue(f[2]) {
+		if f == nil || plainValue(f[2]) && !s.known.isWeak(f[2]) {
 			return m
 		}
 		s.Cut++
@@ -518,7 +609,10 @@ func (s *Scrubber) byName(l []byte) []byte {
 	from := 0
 	for _, m := range at {
 		v := l[m[6]:m[7]]
-		if m[6] < from || notSecretName(l[m[2]:m[3]]) || plainValue(unquote(v)) {
+		// an ordinary word stays, unless it is a password of this node; a true, false or null of a JSON document always does
+		literal := v[0] != '"' && l[m[3]] == '"'
+		ordinary := plainValue(unquote(v)) && (literal || !s.known.isWeak(unquote(v)))
+		if m[6] < from || ordinary || notSecretName(l[m[2]:m[3]]) {
 			continue
 		}
 		end := valueEnd(l, m) // it can be far away: never looked for before the cheap questions, or a line takes the square of its length
@@ -544,7 +638,11 @@ func (s *Scrubber) byName(l []byte) []byte {
 
 // IndentJSON gives a JSON document again, a value to a line, so that no line is too long for a Scrubber, and cuts every text and number below a name that is one of a
 // secret, also in lists and deeper. What is no JSON document is an error.
-func IndentJSON(b []byte) ([]byte, int, error) {
+func IndentJSON(b []byte) ([]byte, int, error) { return rewriteJSON(b, false, nil) }
+
+// rewriteJSON is IndentJSON, or gives the document in one line (compact). change, when set, gives for each text and number that stays what stands in its place, and says
+// whether that is another one; it is asked for the names too, with no name.
+func rewriteJSON(b []byte, compact bool, change func(name string, v any) (any, bool)) ([]byte, int, error) {
 	type level struct {
 		object, secret bool
 		n              int
@@ -554,8 +652,11 @@ func IndentJSON(b []byte) ([]byte, int, error) {
 	var out bytes.Buffer
 	var stack []level
 	cut := 0
-	key, secret := false, false // the next token is the value of a name, and that of a secret
+	key, secret, last := false, false, "" // the next token is the value of a name, and that of a secret; the name
 	line := func(n int) {
+		if compact {
+			return
+		}
 		out.WriteByte('\n')
 		for range n {
 			out.WriteString("  ")
@@ -573,7 +674,9 @@ func IndentJSON(b []byte) ([]byte, int, error) {
 	for {
 		t, err := d.Token()
 		if errors.Is(err, io.EOF) && len(stack) == 0 && out.Len() > 0 {
-			out.WriteByte('\n')
+			if !compact {
+				out.WriteByte('\n')
+			}
 			return out.Bytes(), cut, nil
 		}
 		if err != nil {
@@ -603,10 +706,21 @@ func IndentJSON(b []byte) ([]byte, int, error) {
 				line(len(stack))
 				if top.object {
 					name := t.(string)
-					if err := text(name); err != nil {
+					var say any = name
+					if change != nil {
+						if n, other := change("", name); other {
+							say = n
+							cut++
+						}
+					}
+					if err := text(say); err != nil {
 						return nil, 0, err
 					}
-					out.WriteString(": ")
+					last = name
+					out.WriteByte(':')
+					if !compact {
+						out.WriteByte(' ')
+					}
 					key, secret = true, !notSecretName([]byte(name)) && (in || secretName.MatchString(name))
 					continue
 				}
@@ -631,11 +745,68 @@ func IndentJSON(b []byte) ([]byte, int, error) {
 				cut++
 			}
 		}
+		if change != nil && t != Removed {
+			if n, other := change(last, t); other {
+				t = n
+				cut++
+			}
+		}
 		key, secret = false, false
 		if err := text(t); err != nil {
 			return nil, 0, err
 		}
 	}
+}
+
+// strict gives a JSON document again in which every text and every number was looked at for itself. It is slower than the check of its lines and cuts more: it is for a
+// document that would be none any more.
+func (s *Scrubber) strict(b []byte, compact bool) ([]byte, error) {
+	quoted := func(v string) string {
+		q, _ := json.Marshal(v)
+		return string(q)
+	}
+	out, n, err := rewriteJSON(b, compact, func(name string, t any) (any, bool) {
+		switch v := t.(type) {
+		case json.Number:
+			if _, n := s.known.cut([]byte(v)); n > 0 {
+				return Removed, true
+			}
+		case string:
+			if len(v) >= MaxLine {
+				return "[a text that is too long]", true
+			}
+			got := Scrub(s.known, v)
+			if name != "" {
+				if l := quoted(name) + ":" + quoted(got); Scrub(s.known, l) != l { // what the name says with it; and a value that a secret with a quote in it meets
+					got = Removed
+				}
+			}
+			return got, got != v
+		}
+		return t, false
+	})
+	s.Cut += n
+	return out, err
+}
+
+// ScrubJSON gives a JSON document again, a value to a line, without its secrets. The Scrubber has the counts.
+func ScrubJSON(known *Secrets, b []byte) ([]byte, *Scrubber, error) {
+	var out bytes.Buffer
+	s := NewScrubber(&out, known)
+	in, n, err := IndentJSON(b)
+	if err != nil {
+		return nil, s, err
+	}
+	s.Cut = n
+	_, _ = s.Write(in)
+	_ = s.Close()
+	if json.Valid(out.Bytes()) {
+		return out.Bytes(), s, nil
+	}
+	s = NewScrubber(io.Discard, known)
+	s.Cut = n
+	b, err = s.strict(in, false)
+	return b, s, err
 }
 
 // Scrub is the last check for a short text.

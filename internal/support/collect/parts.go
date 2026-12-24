@@ -18,7 +18,6 @@ import (
 	"os"
 	"path"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -35,9 +34,7 @@ const (
 	maxVersion = 20
 	maxCalls   = 20000
 	maxCerts   = 500
-	// journalLines is how many lines of the journal are asked for, the newest: with it, what is over a limit is the oldest and not the newest.
-	journalLines = 200000
-	smallFile    = 256 << 10
+	smallFile  = 256 << 10
 )
 
 func (r *run) request() {
@@ -52,12 +49,21 @@ func (r *run) withoutTexts() { r.req.What, r.req.When, r.req.Expected = "", "", 
 
 func (r *run) node() {
 	n := map[string]any{"product": r.Version, "time": r.Now().UTC()}
-	for name, p := range map[string]string{"host": "/proc/sys/kernel/hostname", "kernel": "/proc/version", "uptime_seconds": "/proc/uptime", "boot": "/proc/sys/kernel/random/boot_id", "os_release": "/etc/os-release"} {
+	for name, p := range map[string]string{"host": "/proc/sys/kernel/hostname", "kernel": "/proc/version", "uptime_seconds": "/proc/uptime", "boot": "/proc/sys/kernel/random/boot_id"} {
 		if b, err := r.read(p, smallFile); err == nil {
 			n[name] = strings.TrimSpace(string(b))
 		} else {
 			r.note("%s: %v", name, reason(err))
 		}
+	}
+	b, err := r.read("/usr/lib/os-release", smallFile) // (/etc/os-release is a link to it, and no link is followed)
+	if err != nil {
+		b, err = r.read("/etc/os-release", smallFile)
+	}
+	if err == nil {
+		n["os_release"] = strings.TrimSpace(string(b))
+	} else {
+		r.note("os_release: %v", reason(err))
 	}
 	if c, err := r.running(); err == nil {
 		if c.HA != nil {
@@ -86,8 +92,13 @@ func (r *run) system() {
 		r.text(name, p)
 	}
 	r.command("processes.txt", noLimit, "ps", "-eo", "pid,ppid,user,ni,stat,pcpu,pmem,rss,etimes,comm") // (no arguments: one can be a password)
-	r.command("time.txt", noLimit, "chronyc", "-h", "127.0.0.1", "-n", "tracking")
-	r.command("time-sources.txt", noLimit, "chronyc", "-h", "127.0.0.1", "-n", "sources")
+	ctx, cancel := context.WithTimeout(r.ctx, 5*time.Second)
+	defer cancel()
+	if t, err := chronyState(ctx, r.TimeService); err == nil {
+		r.value("time.json", t)
+	} else {
+		r.note("time.json: the time service does not answer: %v", err)
+	}
 }
 
 // text adds a small file as it is.
@@ -412,27 +423,4 @@ func (r *run) charts() {
 		return
 	}
 	r.document("metrics.json", r.metrics)
-}
-
-func (r *run) journal() {
-	at := func(t time.Time) string { return "@" + strconv.FormatInt(t.Unix(), 10) }
-	base := []string{"--utc", "--no-pager", "--quiet", "--output=short-iso-precise", "--since=" + at(r.req.From), "--until=" + at(r.req.To.Add(time.Second)), "--lines=" + strconv.Itoa(journalLines)}
-	for _, j := range []struct {
-		name string
-		max  int64
-		what []string
-	}{
-		{"osbc.txt", 64 << 20, []string{"--unit=osbc-*"}},
-		{"kamailio.txt", 80 << 20, []string{"--unit=kamailio*"}},
-		{"rtpengine.txt", 48 << 20, []string{"--unit=rtpengine*"}},
-		{"kernel.txt", 16 << 20, []string{"_TRANSPORT=kernel"}},
-		{"system.txt", 40 << 20, []string{"--unit=init.scope", "--unit=systemd-*", "--unit=NetworkManager*", "--unit=chronyd*", "--unit=sshd*", "--unit=valkey*", "--unit=nftables*", "--unit=session-*"}},
-	} {
-		if j.name == "osbc.txt" && r.known.Short > 0 {
-			r.note("%d secret values of this SBC are too short to look for (under 4 characters)", r.known.Short)
-		}
-		if n := r.command(j.name, j.max, "journalctl", append(slices.Clone(base), j.what...)...); n >= journalLines {
-			r.note("%s: there are more than %d lines in that time: the older ones are left out. Choose a shorter time", j.name, journalLines)
-		}
-	}
 }

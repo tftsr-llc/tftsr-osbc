@@ -1,6 +1,6 @@
 # The support bundle
 
-**Status: built, 2026-12-23; not yet run on a real SBC.** One encrypted file with what support needs to find a fault. Owner decisions of that day: only TFTSR support can open it; the private key lives in Vault and never leaves it; the data of callers is always complete, and the encryption alone protects it. Passwords, keys and the sound of calls are never in it.
+**Status: built, 2026-12-23; run on a pair of SBCs with calls (see [Calls come first](#calls-come-first)).** One encrypted file with what support needs to find a fault. Owner decisions of that day: only TFTSR support can open it; the private key lives in Vault and never leaves it; the data of callers is always complete, and the encryption alone protects it. Passwords, keys and the sound of calls are never in it.
 
 ## Making one
 
@@ -23,7 +23,7 @@ osbc-support status
 osbc-support copy -to /run/media/usb
 ```
 
-- One bundle at a time. A new one takes the place of the one before.
+- One bundle at a time. A new one takes the place of the one before. When a new one is refused (too little free disk), the one before it stays, and its status says beside it who asked and why there is no newer one.
 - It is deleted after 24 hours, or by hand.
 - **A pair needs one from each node**, each made on the node's own address. Inside, `node/node.json` says which node it is (host name, node 1 or 2, address of the other one). The name of the file and its clear header do not name the node: note which file is of which node when you send them.
 - **A development build** seals with a test key whose private half is in the source code, so anybody can open its bundles. The page and the command line say so, also before a bundle is made. A build with a version, and a medium signed with the release key, is refused while it would carry this key or the development license key (`packaging/release-keys.sh`, on every path: ISO, package, image, appliance; the stage that compiles also runs the release tests of both keys). The one exception is a test medium, signed with a key in a file: it is built, and its name ends in `-test`. Its manifest says so too, and `osbc-upgrade-sign` does not sign it with the release key ([UPGRADE.md](UPGRADE.md)).
@@ -37,7 +37,7 @@ Sizes are before compression. A part that reaches its limit says so in the bundl
 | `request` | your words, who made it, the time and the Call-ID | 1 MB |
 | `node` | host name, node of the pair, release, versions of the packages, since when it runs | 2 MB |
 | `services` | the state of every unit, and those that failed | 2 MB |
-| `system` | disk, memory, load, time source | 2 MB |
+| `system` | disk, memory, load, and what the time service says of its sources (`time.json`) | 2 MB |
 | `alarms` | active and cleared | 8 MB |
 | `status` | maintenance, high availability with what is known of the peer, trunks and calls in progress | 8 MB |
 | `license` | state, limits, dates; not the license file | 1 MB |
@@ -50,9 +50,11 @@ Sizes are before compression. A part that reaches its limit says so in the bundl
 | `calls` | call records of the time, the newest 20,000; a Call-ID is found at any time | 48 MB |
 | `audit` | the audit log of the time | 32 MB |
 | `metrics` | the numbers of the charts, last 24 hours; only when asked for through `osbc-api` | 16 MB |
-| `journal` | SBC services 64, signalling 80, media 48, kernel 16, system 40; the newest 200,000 lines of each | 256 MB |
+| `journal` | SBC services 64, signalling 80, media 48, kernel 16, system 40; at most 200,000 lines of each. Logins and `sudo` are in `system.txt` | 256 MB |
 
 `contents.json`, the last file, lists the parts with their files, sizes, what was cut and what went wrong. The finished file is at most 256 MiB.
+
+**The newest lines stay.** The journal is read from its end, so that what a limit leaves out (lines, size, time, disk) is always the oldest. The bundle then says from when the file really covers and why. Where several programs write into one file (`osbc.txt`, `system.txt`), one of them may take half of it at most, so that a flood of one leaves the lines of the others; the media relay, which writes the most, is read last. The bundle says that too.
 
 ## How secrets are kept out
 
@@ -68,17 +70,19 @@ Each cut leaves `[removed]` and is counted. The text of a private key is cut in 
 - a value from before a change: only the values that the files hold while the bundle is made are known;
 - a value that is split over two lines of the journal (but for private keys), or that stands inside a larger piece of base64 (such as `user:password`) or inside JSON that is a text in JSON, when it holds a quote or a backslash;
 - the text of a private key in lines of fewer than 40 characters, or more than 400 lines after its beginning (lines of other programs count);
-- a value under 4 characters: cutting it would cut half of the journal. The bundle says how many there are.
+- a secret that is too short or too ordinary to look for everywhere: under 4 characters, a number under 6 digits, or a word such as `true`, `none`, `admin` or `password`. Cutting it everywhere would cut half of the journal. It is cut only where a name says that a secret follows (`password=`, `requirepass`, a field `auth_password`). The bundle says how many there are. **Choose better ones.**
+
+Settings files of programs are read without their comments, and an ordinary word or a number behind a name in them is not taken for a secret, so that a setting such as `no-redis-required = true` does not cut each `true` in the bundle. A JSON document stays one that can be read, whatever is cut in it.
 
 ## Calls come first
 
-The helper runs only when nobody else wants the processor or the disk (idle scheduling), on half a processor at most, with 512 MB of memory of its own, and is the first to be ended when memory is short. It stops after 10 minutes, begins only with 1 GiB of free disk and stops below 512 MiB. It does not ask the signalling service anything: it reads files and the journal. A download goes at 10 MB a second at most, and only one at a time. A line slower than 64 KB a second does not finish a large bundle: the time for the largest one (256 MiB) is about 68 minutes, less for a smaller one. The check for secrets, the slowest step, does 15 to 24 MB a second on one core of a development machine, and less for lines that name many keys and passwords. That calls are not disturbed is argued from these limits; it was not measured under load.
+The helper runs only when nobody else wants the processor or the disk (idle scheduling), on half a processor at most, with 512 MB of memory of its own, and is the first to be ended when memory is short. It stops after 10 minutes, begins only with 1 GiB of free disk (what the bundle before it leaves is counted) and stops below 512 MiB; the free disk is looked at every second and every 4 MB. It does not ask the signalling service anything: it reads files and the journal. A download goes at 10 MB a second at most, and only one at a time. A line slower than 64 KB a second does not finish a large bundle: the time for the largest one (256 MiB) is about 68 minutes, less for a smaller one. The check for secrets, the slowest step, does 15 to 24 MB a second on one core of a development machine, and less for lines that name many keys and passwords. @@MEASURED@@
 
 ## How it is built
 
 `osbc-api` (user `osbc`) leaves a request in `/var/spool/osbc-support`. `osbc-support.path` starts the root helper `osbc-support`, which checks the request again, collects, and writes the sealed file and its status to `/var/lib/osbc-support`, which `osbc-api` can read and not change. `osbc-support-clean.timer` deletes the file when its time is over, and what a crash left in the two folders. The packages are `internal/support` (format, contents, check for secrets, spool) and `internal/support/collect`; the console uses the same ones.
 
-**Audit log:** `support.make` (who asked, and for which time), `support.made` (the end, with SHA-256 and size), `support.download` (who took it, with the same SHA-256; no download without this record), `support.delete`. The texts are not in the audit log. A bundle made on the console is in the journal and the status, and not in the audit log.
+**Audit log:** `support.make` (who asked, and for which time), `support.made` (the end, with SHA-256 and size, or the reason why there is none), `support.download` (who took it, with the same SHA-256; no download without this record), `support.delete`. The texts are not in the audit log. Who asked is kept in the spool until the end is recorded, and the helper keeps the last 50 ends in its status: an end is recorded also when `osbc-api` was restarted meanwhile or another request followed at once. After a loss of power the state says at once that the bundle was interrupted. A bundle made on the console is in the journal and the status, and not in the audit log.
 
 ## The format
 

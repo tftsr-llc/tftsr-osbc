@@ -78,11 +78,27 @@ func newHost(t *testing.T) *host {
 	h := &host{t: t, spool: t.TempDir(), state: t.TempDir(), says: func(p string, _ []string) string { return "what " + p + " prints\n" }, free: 100 << 30}
 	h.env = Env{Root: t.TempDir(), Owner: os.Getuid(), Version: "1.2.3", Key: k, Now: func() time.Time { return now }, Trace: fakeTrace{}, Free: func(string) (uint64, error) { return h.free, nil },
 		Run: func(_ context.Context, w io.Writer, p string, args ...string) error {
-			_, err := io.WriteString(w, h.says(p, args))
+			text := h.says(p, args)
+			if p == "journalctl" {
+				text = backwards(text)
+			}
+			_, err := io.WriteString(w, text)
 			return err
 		}, Logf: func(f string, a ...any) { h.log = append(h.log, fmt.Sprintf(f, a...)) }}
 	h.put("/proc/sys/kernel/hostname", "sbc-1\n")
 	return h
+}
+
+// backwards is a text as "journalctl --reverse" gives it: the last entry first, and the further lines of an entry, which are indented, behind its first.
+func backwards(s string) string {
+	var out, entry []string
+	for _, l := range slices.Backward(strings.SplitAfter(strings.TrimSuffix(s, "\n")+"\n", "\n")) {
+		entry = append([]string{l}, entry...)
+		if l != "" && !strings.HasPrefix(l, " ") {
+			out, entry = append(out, entry...), nil
+		}
+	}
+	return strings.Join(append(out, entry...), "")
 }
 
 func (h *host) put(p, s string) {
@@ -219,7 +235,7 @@ func full(t *testing.T) *host {
 		t.Fatal(err)
 	}
 	rec := func(id string, at time.Time) cdr.Record {
-		return cdr.Record{ID: id, CallID: id + "@x", StartTime: at, EndTime: at.Add(time.Minute), CallerNumber: callerNumber, CalledNumber: "911", Direction: cdr.DirInbound, EndCause: cdr.CauseCallerHangup}
+		return cdr.Record{Answered: true, ID: id, CallID: id + "@x", StartTime: at, EndTime: at.Add(time.Minute), CallerNumber: callerNumber, CalledNumber: "911", Direction: cdr.DirInbound, EndCause: cdr.CauseCallerHangup}
 	}
 	if n, err := s.Append([]cdr.Record{rec("aaaaaaaaaaaaaaaaaaaaaaaa", now.Add(-48*time.Hour)), rec("bbbbbbbbbbbbbbbbbbbbbbbb", now.Add(-time.Hour))}); err != nil || n != 2 {
 		t.Fatal(n, err)
@@ -231,10 +247,18 @@ func full(t *testing.T) *host {
 
 func TestABundleHoldsWhatTheListSays(t *testing.T) {
 	h := full(t)
+	h.env.TimeService = timeService(t)
+	h.put("/usr/lib/os-release", "NAME=\"An OS\"\n")
+	if err := os.MkdirAll(filepath.Join(h.env.Root, "/etc"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../usr/lib/os-release", filepath.Join(h.env.Root, "/etc/os-release")); err != nil {
+		t.Fatal(err)
+	}
 	h.ask(func(r *support.Request) { r.CallID = "aaaaaaaaaaaaaaaaaaaaaaaa@x" })
 	got, st := h.made()
 	for name, want := range map[string]string{
-		"request/request.json": "no sound", "node/node.json": "sbc-1", "node/packages.txt": "rpm prints", "services/units.txt": "systemctl prints", "system/time.txt": "chronyc prints",
+		"request/request.json": "no sound", "node/node.json": "sbc-1", "node/packages.txt": "rpm prints", "services/units.txt": "systemctl prints", "system/time.json": "192.0.2.123",
 		"alarms/alarms.json": "carrier-a", "audit/audit.jsonl": "config.commit", "license/license.json": "valid", "status/high-availability.json": "standby",
 		"config/running.json": "5061", "config/versions/000001.json": "5060", "config/versions.json": "alice", "network/firewall.txt": "nft prints", "metrics/metrics.json": "calls",
 		"trace/call-0001.json": callerNumber, "calls/calls.jsonl": callerNumber, "calls/call.jsonl": "aaaaaaaaaaaaaaaaaaaaaaaa@x", "journal/kamailio.txt": "journalctl prints", "journal/kernel.txt": "journalctl prints", "contents.json": "1.2.3",
@@ -364,7 +388,7 @@ var noSecrets = map[string]string{
 	"/run/osbc": "the installer's medium, not on an SBC", "/run/osbc-installer": "the installer's lock, not on an SBC", "/run/osbc-crl": "the state of public lists", "/run/osbc-crl-installed": "the state of public lists",
 	"/run/osbc-dialog": "a socket", "/run/osbc-ha": "the published state", "/run/osbc-ha-sync": "sockets", "/run/osbc-i3log": "the published state", "/run/osbc-license": "the published state, without the key",
 	"/run/osbc-msrp": "the published state", "/run/osbc-replica": "a socket", "/run/osbc-sigstatus": "the published state", "/run/osbc-siprec": "the published state", "/run/osbc-trace": "a socket",
-	"/run/osbc-upgrade": "the mounted medium of a release", "/run/osbc-snmp": "the state the agent answers with", "/run/osbc-snmp-agent": "the published state",
+	"/run/osbc-upgrade": "the mounted medium of a release", "/run/osbc-snmp": "the state the agent answers with", "/run/osbc-snmp-agent": "the published state", "/run/osbc-support": "an empty folder: the helper works",
 	"/var/lib/osbc-apply": "the times of the last apply and load, and the hash of the file of the SNMP agent; not in a bundle", "/var/lib/osbc-cdr": "call records", "/var/lib/osbc-crl": "public lists", "/var/lib/osbc-crl-sources": "addresses and public certificates",
 	"/var/lib/osbc-crl-staging": "public lists", "/var/lib/osbc-firstboot": "the first configuration, which holds no secret", "/var/lib/osbc-ha": "a number", "/var/lib/osbc-hostnet": "links and addresses",
 	"/var/lib/osbc-i3log": "events that wait: calls, no keys", "/var/lib/osbc-logfwd": "a position in the journal", "/var/lib/osbc-maint": "what was asked", "/var/lib/osbc-ocsp-sources": "addresses and public certificates",
@@ -604,7 +628,7 @@ func TestASecretThatChangesIsLookedForAgain(t *testing.T) {
 	if j := got["journal/osbc.txt"]; j == "" || strings.Contains(j, "planted") {
 		t.Errorf("%q", j)
 	}
-	if n := strings.Join(st.Parts[len(st.Parts)-1].Notes, " "); !strings.Contains(n, "1 secret") || !strings.Contains(n, "too short") {
+	if n := strings.Join(st.Parts[len(st.Parts)-1].Notes, " "); !strings.Contains(n, "1 secret") || !strings.Contains(n, "too short or too ordinary") {
 		t.Errorf("a secret that is too short to look for is not told: %q", n)
 	}
 }
@@ -687,26 +711,47 @@ func TestTheLimitsHold(t *testing.T) {
 	}
 	// the disk fills up while it is made: the bundle ends in order, and says so
 	h.says = func(p string, args []string) string {
-		if p == "journalctl" && slices.Contains(args, "--unit=osbc-*") {
-			h.free = stopFree - 1
+		if p == "journalctl" && slices.Contains(args, "--unit=kamailio*") {
+			h.free = stopFree + 5<<20
 			b := make([]byte, 0, 12<<20) // does not compress: the finished file grows
-			for i := range uint32(12 << 20 / 9) {
-				b = fmt.Appendf(b, "%08x\n", i*2654435761)
+			for i := range uint32(12 << 20 / 90) {
+				for k := range uint32(10) {
+					b = fmt.Appendf(b, "%08x ", (i*10+k)*2654435761)
+				}
+				b = fmt.Appendf(b, "x\n")
 			}
-			return string(b)
+			return string(b) + "the newest line\n"
 		}
 		return "x\n"
 	}
 	h.ask(nil)
 	got, st = h.made()
-	if got["contents.json"] == "" || got["journal/osbc.txt"] == "" || got["journal/kernel.txt"] != "" || !strings.Contains(st.Parts[len(st.Parts)-1].Notes[0], "nearly full") {
+	if got["contents.json"] == "" || got["journal/osbc.txt"] == "" || got["journal/kernel.txt"] != "" || !strings.HasSuffix(got["journal/kamailio.txt"], "the newest line\n") || !strings.Contains(strings.Join(st.Parts[len(st.Parts)-1].Notes, " "), "nearly full") {
 		t.Errorf("%+v", st.Parts[len(st.Parts)-1])
+	}
+	// there is no room for a new one: the one that is here stays, and it is said beside it
+	first := st.ID
+	h.ask(nil)
+	if err := Handle(context.Background(), h.spool, h.state, h.env); err != nil {
+		t.Fatal(err)
+	}
+	if _, st := h.open(); st.ID != first || st.Refused() == nil || !strings.Contains(st.Refused().Detail, "1 GB") || st.Refused().By != "alice" {
+		t.Errorf("%+v", st)
+	}
+	if ents, _ := os.ReadDir(h.state); len(ents) != 3 { // the lock, the status and the bundle
+		t.Errorf("%v", ents)
+	}
+	if err := os.Remove(filepath.Join(h.state, support.BundleFile)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeState(h.state, support.Status{State: support.StateNone}); err != nil {
+		t.Fatal(err)
 	}
 	h.ask(nil)
 	if err := Handle(context.Background(), h.spool, h.state, h.env); err != nil {
 		t.Fatal(err)
 	}
-	if st, _ := h.client().Status(); st.State != support.StateFailed || !strings.Contains(st.Detail, "1 GB") {
+	if st, _ := h.client().Status(); st.State != support.StateFailed || !strings.Contains(st.Detail, "1 GB") || len(st.Ends) != 1 {
 		t.Errorf("%+v", st)
 	}
 	if ents, _ := os.ReadDir(h.state); len(ents) != 2 { // the lock and the status

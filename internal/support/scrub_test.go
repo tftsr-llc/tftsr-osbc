@@ -270,8 +270,8 @@ func TestTheSecretsOfThisNodeAreCutInEveryForm(t *testing.T) {
 	if got, _ := scrubbed(t, &smile, `smile \ud83d\ude00 now`); got != Removed {
 		t.Error(got)
 	}
-	if k.Len() != 2 || k.Short != 1 {
-		t.Fatalf("%d %d", k.Len(), k.Short)
+	if k.Len() != 2 || k.Weak != 1 {
+		t.Fatalf("%d %d", k.Len(), k.Weak)
 	}
 	js, _ := json.Marshal(pw)
 	for _, form := range []string{pw, base64.StdEncoding.EncodeToString([]byte(pw)), base64.RawURLEncoding.EncodeToString([]byte(pw)), hex.EncodeToString([]byte(pw)), strings.ToUpper(hex.EncodeToString([]byte(pw))),
@@ -319,8 +319,8 @@ func TestWhatIsSecretInAFile(t *testing.T) {
 }
 
 func TestAVeryLongLineIsCut(t *testing.T) {
-	got, sc := scrubbed(t, nil, strings.Repeat("word ", maxLine/5)+"password=verysecretvalue\nnext\n")
-	if sc.Long != 1 || !strings.HasSuffix(got, "left out]\nnext\n") || len(got) > maxLine+100 || strings.Contains(got, "verysecret") {
+	got, sc := scrubbed(t, nil, strings.Repeat("word ", MaxLine/5)+"password=verysecretvalue\nnext\n")
+	if sc.Long != 1 || !strings.HasSuffix(got, "left out]\nnext\n") || len(got) > MaxLine+100 || strings.Contains(got, "verysecret") {
 		t.Errorf("%d long, %d bytes, %q", sc.Long, len(got), got[max(0, len(got)-100):])
 	}
 }

@@ -122,6 +122,16 @@ func TestABundleIsMadeFromTheConsole(t *testing.T) {
 	if r.run("make") != 1 || !strings.Contains(r.errw.String(), "the reason") {
 		t.Errorf("%s", r.errw.String())
 	}
+	r.pause = func() { // it was refused, and the bundle before it stays
+		req := r.helper(support.StateDone)
+		r.status(support.Status{State: support.StateDone, ID: "0", Expires: now.Add(time.Hour), Ends: []support.End{{ID: req.ID, By: "root", State: support.StateFailed, Detail: "less than 1 GB"}}})
+	}
+	if r.run("make") != 1 || !strings.Contains(r.errw.String(), "less than 1 GB. The bundle that is here stays") {
+		t.Errorf("%s", r.errw.String())
+	}
+	if r.run("status") != 0 || !strings.Contains(r.out.String(), "a newer one") {
+		t.Errorf("%s", r.out.String())
+	}
 	if r.run("make", "-hours", "999") != 1 || !strings.Contains(r.errw.String(), "7 days") {
 		t.Errorf("%s", r.errw.String())
 	}

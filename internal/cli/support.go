@@ -71,6 +71,9 @@ func (s *Shell) printBundle(x api.SupportState) {
 	}
 	s.outf("%s: %s, %d bytes, of %s to %s\n", safe(x.Host), safe(st.Name), st.Size, ts(st.From), ts(st.To))
 	s.outf("SHA-256 %s\nit is deleted at %s\n", safe(st.SHA256), ts(st.Expires))
+	if x.Refused != nil {
+		s.outf("a newer one, asked for by %s at %s, was not made: %s\n", safe(x.Refused.By), ts(x.Refused.At), safe(x.Refused.Detail))
+	}
 	if st.TestKey {
 		s.outln("WARNING: a development build made it: anybody can open it")
 	}
@@ -118,6 +121,9 @@ func (s *Shell) supportMake(ctx context.Context, args []string, _ string) error 
 		st, err := s.supportState(ctx)
 		if err != nil {
 			return err
+		}
+		if st.Refused != nil && st.Refused.ID == asked.ID {
+			return fmt.Errorf("the bundle was not made: %s. The one before it stays", safe(st.Refused.Detail))
 		}
 		if st.Status.ID == asked.ID && st.Status.State == support.StateFailed {
 			return fmt.Errorf("the bundle was not made: %s", safe(st.Status.Detail))

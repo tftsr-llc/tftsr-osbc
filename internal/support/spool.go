@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -25,6 +26,7 @@ import (
 const (
 	DefaultSpool = "/var/spool/osbc-support" // 2770 osbc osbc
 	DefaultState = "/var/lib/osbc-support"   // 2750 root osbc
+	DefaultRun   = "/run/osbc-support"       // the RuntimeDirectory of osbc-support.service
 
 	RequestFile = "request.json"
 	MetricsFile = "metrics.json" // the numbers of the charts, which only the management service has
@@ -144,7 +146,55 @@ type Status struct {
 	// TestKey says that this build seals for the test key, which everybody can open.
 	TestKey bool         `json:"test_key,omitempty"`
 	Parts   []PartReport `json:"parts,omitempty"`
+	// Ends is what became of the last requests, the newest last: also of one that was refused while an older bundle stays, and of one that another followed at once.
+	Ends []End `json:"ends,omitempty"`
 }
+
+// End is what became of a request for a bundle.
+type End struct {
+	ID     string    `json:"id"`
+	By     string    `json:"by,omitempty"`
+	State  string    `json:"state"` // done or failed
+	Detail string    `json:"detail,omitempty"`
+	Size   int64     `json:"size,omitempty"`
+	SHA256 string    `json:"sha256,omitempty"`
+	At     time.Time `json:"at,omitzero"`
+}
+
+const maxEnds = 50
+
+// End adds what the status says now to the ends.
+func (s *Status) End() {
+	e := End{ID: s.ID, By: s.By, State: s.State, Detail: s.Detail, Size: s.Size, SHA256: s.SHA256, At: s.Ended}
+	s.Ends = append(slices.Clone(s.Ends), e)
+	if len(s.Ends) > maxEnds {
+		s.Ends = s.Ends[len(s.Ends)-maxEnds:]
+	}
+}
+
+// EndOf is what became of the request with an id.
+func (s Status) EndOf(id string) (End, bool) {
+	for _, e := range slices.Backward(s.Ends) {
+		if e.ID == id {
+			return e, true
+		}
+	}
+	if s.ID == id && (s.State == StateDone || s.State == StateFailed) {
+		return End{ID: id, By: s.By, State: s.State, Detail: s.Detail, Size: s.Size, SHA256: s.SHA256, At: s.Ended}, true
+	}
+	return End{}, false
+}
+
+// Refused is the last request when it failed before the bundle that is here had to go for it.
+func (s Status) Refused() *End {
+	if n := len(s.Ends); s.State == StateDone && n > 0 && s.Ends[n-1].State == StateFailed && s.Ends[n-1].ID != s.ID {
+		return &s.Ends[n-1]
+	}
+	return nil
+}
+
+// Interrupted is said of a bundle whose helper ended without a word: the SBC lost its power, or the helper was killed.
+const Interrupted = "it was interrupted"
 
 // FileName is the name of a bundle: the time and the beginning of its id, which tell two of them apart. The name of the SBC is not in it, because the name of a file
 // is seen by everyone it is sent through; the status and the bundle say which SBC it is of.
@@ -161,7 +211,18 @@ var ErrNoBundle = errors.New("support: there is no bundle")
 // Client is the side of whoever asks: the management service, or root on the command line.
 type Client struct {
 	Spool, State string
-	Now          func() time.Time
+	// Run is a folder that is there while the helper works and gone when it ended, however it ended ("" when nobody can tell): a bundle that is "being made" without it
+	// is not.
+	Run string
+	Now func() time.Time
+}
+
+func (c Client) working() bool {
+	if c.Run == "" {
+		return true
+	}
+	_, err := os.Stat(c.Run)
+	return !errors.Is(err, fs.ErrNotExist)
 }
 
 func (c Client) now() time.Time {
@@ -177,16 +238,21 @@ func (c Client) Status() (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
+	if st.State == StateRunning && !c.working() { // it can have ended between the two: what it said last counts
+		if st, err = ReadStatus(c.State); err != nil {
+			return Status{}, err
+		}
+	}
 	now := c.now()
-	if st.State == StateRunning && now.Sub(st.Started) > MaxRun+time.Minute {
-		st.State, st.Detail = StateFailed, "it was interrupted"
+	if st.State == StateRunning && (now.Sub(st.Started) > MaxRun+time.Minute || !c.working()) {
+		st.State, st.Detail, st.Part = StateFailed, Interrupted, ""
 	}
 	if st.State == StateDone && now.After(st.Expires) {
-		st = Status{State: StateNone}
+		st = Status{State: StateNone, Ends: st.Ends}
 	}
 	if st.State != StateRunning {
 		if at, ok := waiting(c.Spool); ok {
-			w := Status{State: StateWaiting, Started: at}
+			w := Status{State: StateWaiting, Started: at, Ends: st.Ends}
 			if now.Sub(at) > slowStart {
 				w.Detail = "the helper has not begun: is osbc-support.path running?"
 			}
@@ -210,13 +276,15 @@ func waiting(spool string) (time.Time, bool) {
 	return fi.ModTime(), true
 }
 
-// Ask leaves a request; metrics may be nil. The request gets its id here.
+// Ask leaves a request; metrics may be nil. The request gets its id here, when it has none.
 func (c Client) Ask(r Request, metrics []byte) (string, error) {
-	id, err := NewID()
-	if err != nil {
-		return "", err
+	if r.ID == "" {
+		id, err := NewID()
+		if err != nil {
+			return "", err
+		}
+		r.ID = id
 	}
-	r.ID = id
 	if err := r.Check(c.now()); err != nil {
 		return "", err
 	}
@@ -241,7 +309,7 @@ func (c Client) Ask(r Request, metrics []byte) (string, error) {
 	if metrics == nil {
 		_ = root.Remove(MetricsFile) // those of a request that was never made are not of this one
 	}
-	return id, WriteFile(root, RequestFile, b)
+	return r.ID, WriteFile(root, RequestFile, b)
 }
 
 // Open opens the finished bundle.

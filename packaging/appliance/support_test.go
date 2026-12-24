@@ -16,7 +16,8 @@ func TestTheSupportBundleIsMadeWithTheLowestPriority(t *testing.T) {
 	u := wantLines(t, "../sbc/osbc-support.service", "Type=oneshot", "ExecStart=/usr/sbin/osbc-support run -owner osbc", "ExecStopPost=/usr/sbin/osbc-support clean", "TimeoutStartSec=14min",
 		"Nice=19", "CPUSchedulingPolicy=idle", "IOSchedulingClass=idle", "CPUWeight=1", "IOWeight=1", "CPUQuota=50%", "MemoryMax=512M", "MemorySwapMax=0", "OOMScoreAdjust=900", "LimitCORE=0",
 		"CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_NET_ADMIN", "NoNewPrivileges=yes", "ProtectSystem=strict", "ReadWritePaths=/var/spool/osbc-support /var/lib/osbc-support", "SupplementaryGroups=osbc osbc-trace",
-		"IPAddressDeny=any", "IPAddressAllow=localhost", "ProtectHome=yes", "PrivateDevices=yes", "SystemCallFilter=@system-service")
+		"IPAddressDeny=any", "IPAddressAllow=localhost", "ProtectHome=yes", "PrivateDevices=yes", "SystemCallFilter=@system-service",
+		"RuntimeDirectory="+strings.TrimPrefix(support.DefaultRun, "/run/"), "RuntimeDirectoryMode=0755")
 	if u["[Install]"] {
 		t.Error("the service must not be enabled: a request starts it")
 	}

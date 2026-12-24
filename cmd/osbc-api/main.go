@@ -737,7 +737,7 @@ func supportClientOf(spool, state string) *support.Client {
 	if fi, err := os.Stat(spool); err != nil || !fi.IsDir() {
 		return nil
 	}
-	return &support.Client{Spool: spool, State: state}
+	return &support.Client{Spool: spool, State: state, Run: support.DefaultRun}
 }
 
 // upgradeStagerOf is the staging of release images for the web upgrade: nil (no routes) when the host has no spool for the helper.

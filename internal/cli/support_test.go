@@ -118,4 +118,17 @@ func TestABundleThatFailsIsAnError(t *testing.T) {
 	if err := s.Exec(context.Background(), "support make"); err == nil || !strings.Contains(err.Error(), "the reason") {
 		t.Errorf("%v", err)
 	}
+	// one that is refused while an older one stays
+	r := <-asked
+	b, err := json.Marshal(support.Status{State: support.StateDone, ID: "0", Expires: time.Now().Add(time.Hour), Ends: []support.End{{ID: r.ID, By: "alice", State: support.StateFailed, Detail: "less than 1 GB"}}})
+	if err == nil {
+		err = os.WriteFile(filepath.Join(c.State, support.StatusFile), b, 0o600)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2, out, _ := e.loggedIn("alice")
+	if err := s2.Exec(context.Background(), "support show"); err != nil || !strings.Contains(out.String(), "a newer one, asked for by alice") || !strings.Contains(out.String(), "less than 1 GB") {
+		t.Errorf("%v %s", err, out)
+	}
 }

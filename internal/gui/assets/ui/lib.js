@@ -2099,6 +2099,12 @@ export function supportStatus(st, contents) {
   }
 }
 
+// supportRefused says that the last request was refused, and that the bundle that is shown is an older one.
+export function supportRefused(x) {
+  const r = x && x.refused;
+  return r ? `A newer bundle, asked for by ${plain(r.by, 200)} at ${formatTime(r.at)}, was not made: ${plain(r.detail, 300) || 'no reason was given'}. The one before it stays.` : '';
+}
+
 // supportNode says of which node the bundle is.
 export function supportNode(x) {
   const host = plain(x && x.host, 253) || 'this node';

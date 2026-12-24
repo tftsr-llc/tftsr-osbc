@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Support bundle (docs/SUPPORT-BUNDLE.md): shows what an encrypted bundle holds, has the helper of this node make one, and downloads it. The page cannot open a bundle.
 import { h, table, download } from './dom.js';
-import { SUPPORT_HOURS, supportRequest, supportBusy, supportStatus, supportNode, supportNotes, errorText, listOf, plain, formatBytes } from './lib.js';
+import { SUPPORT_HOURS, supportRequest, supportBusy, supportStatus, supportRefused, supportNode, supportNotes, errorText, listOf, plain, formatBytes } from './lib.js';
 
 const REFRESH_MS = 2000;
 const form = { hours: '2', until: '', call_id: '', what: '', when: '', expected: '' }; // stays while the page is left and opened again
@@ -52,7 +52,8 @@ export async function supportView(ctx) {
     get.hidden = del.hidden = st.state !== 'done';
     get.textContent = `Download (${formatBytes(st.size)})`;
     sum.textContent = st.state === 'done' ? `SHA-256 of the file: ${plain(st.sha256, 64)}` : '';
-    warn.replaceChildren(...(cur.test_key || st.state === 'done' && st.test_key ? [notice('error', 'This is a test or development build: anybody can open its bundles. Do not send one with data of real callers.')] : []));
+    const refused = supportRefused(cur);
+    warn.replaceChildren(...(refused ? [notice('error', refused)] : []), ...(cur.test_key || st.state === 'done' && st.test_key ? [notice('error', 'This is a test or development build: anybody can open its bundles. Do not send one with data of real callers.')] : []));
     const lines = st.state === 'done' ? supportNotes(st, cur.contents) : [];
     notes.replaceChildren(...(lines.length ? [h('p', null, 'What is missing or was cut:'), h('ul', null, lines.map(l => h('li', null, l)))] : []));
   }

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -156,6 +157,82 @@ func TestABundleThatFailsIsOnTheRecord(t *testing.T) {
 		}
 	}
 	t.Error(r.auditText())
+}
+
+// made has the records of the ends in the audit log: the id, and what became of it.
+func (r supportRig) made(want map[string]string) {
+	r.t.Helper()
+	got := map[string]string{}
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		clear(got)
+		for _, e := range r.records(100) {
+			if e.Action == "support.made" && e.Actor == "alice" && e.Role == "admin" && e.Source == "127.0.0.1" {
+				got[e.Target] = e.Result + e.Detail["sha256"] + e.Detail["reason"]
+			}
+		}
+		if maps.Equal(got, want) {
+			if _, err := os.Stat(filepath.Join(r.c.Spool, askedFile)); err == nil {
+				continue
+			}
+			return
+		}
+	}
+	r.t.Errorf("%v, not %v", got, want)
+}
+
+// The service is restarted while a bundle is made, and another request follows at once: each end is on the record.
+func TestNoEndOfABundleIsLost(t *testing.T) {
+	r := newSupportRig(t)
+	admin := r.login("alice")
+	ask := func() string {
+		t.Helper()
+		got := r.do("POST", "/v1/support/bundle", admin, SupportRequest{})
+		if got.status != 200 {
+			t.Fatalf("%d %s", got.status, got.body)
+		}
+		return got.json(t)["id"].(string)
+	}
+	// nobody looks while the next one is made: what the helper says of the first is written over
+	r.srv.teller.mu.Lock()
+	r.srv.teller.going = true
+	r.srv.teller.mu.Unlock()
+	want, ends := map[string]string{}, []support.End{}
+	for i := range 3 {
+		id := ask()
+		_, st := r.finish(support.StateDone, strings.Repeat("sealed", i+1))
+		st.End()
+		ends = append(ends, st.Ends...)
+		want[id] = "ok" + st.SHA256
+	}
+	lost := ask()
+	_, st := r.finish(support.StateDone, "the one that stays")
+	st.ID = "0"
+	ends = append(ends, support.End{ID: lost, By: "alice", State: support.StateFailed, Detail: "less than 1 GB"})
+	st.Ends = ends
+	b, _ := json.Marshal(st)
+	if err := os.WriteFile(filepath.Join(r.c.State, support.StatusFile), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want[lost] = "errorless than 1 GB"
+	if got := r.do("GET", "/v1/support/bundle", admin, nil).json(t); got["refused"].(map[string]any)["id"] != lost || got["status"].(map[string]any)["ends"] != nil {
+		t.Errorf("%v", got)
+	}
+	deps := r.srv.deps // the service starts again
+	deps.Extra = nil
+	if _, err := New(deps); err != nil {
+		t.Fatal(err)
+	}
+	r.made(want)
+}
+
+func TestAnEndThatNobodyKnowsIsOnTheRecord(t *testing.T) {
+	r := newSupportRig(t)
+	id := r.do("POST", "/v1/support/bundle", r.login("alice"), SupportRequest{}).json(t)["id"].(string)
+	if err := os.Remove(filepath.Join(r.c.Spool, support.RequestFile)); err != nil {
+		t.Fatal(err)
+	}
+	r.clk.advance(tellLimit + time.Second)
+	r.made(map[string]string{id: "errorits end is not known: see the journal of osbc-support.service"})
 }
 
 func TestARequestForABundleIsChecked(t *testing.T) {

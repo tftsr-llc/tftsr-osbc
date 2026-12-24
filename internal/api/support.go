@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -68,6 +70,8 @@ type SupportState struct {
 	NodeID int            `json:"node_id,omitempty"`
 	Peer   string         `json:"peer,omitempty"`
 	Status support.Status `json:"status"`
+	// Refused is the last request when it was refused and the bundle before it stays.
+	Refused *support.End `json:"refused,omitempty"`
 	// TestKey says that this is a development or test build: anybody can open its bundles.
 	TestKey bool `json:"test_key,omitempty"`
 	// Contents is what a bundle holds, NeverIn what none does.
@@ -123,7 +127,9 @@ func (s *Server) supportGet(*Call) (any, error) {
 		return nil, errf(http.StatusInternalServerError, "failed", "what the helper said cannot be read")
 	}
 	host, _ := os.Hostname()
-	out := SupportState{Host: host, Status: st, Contents: support.Contents(), NeverIn: support.NeverIn(), MaxHours: int(support.MaxWindow / time.Hour)}
+	refused := st.Refused()
+	st.Ends = nil
+	out := SupportState{Host: host, Status: st, Refused: refused, Contents: support.Contents(), NeverIn: support.NeverIn(), MaxHours: int(support.MaxWindow / time.Hour)}
 	if k, err := support.Key(); err != nil || k.Test() {
 		out.TestKey = true
 	}
@@ -151,18 +157,22 @@ func (s *Server) supportMake(c *Call) (any, error) {
 	}
 	c.Note("from", r.From.UTC().Format(time.RFC3339))
 	c.Note("to", r.To.UTC().Format(time.RFC3339))
-	probe := r
-	probe.ID = strings.Repeat("0", 32) // the real one is given by Ask
-	if err := probe.Check(s.deps.Now()); err != nil {
-		return nil, errf(http.StatusUnprocessableEntity, "invalid", "%s", err.Error())
-	}
-	id, err := b.Ask(r, s.chartNumbers())
-	if err != nil {
+	if r.ID, err = support.NewID(); err != nil {
 		return nil, s.supportError(err)
 	}
-	c.Target(id)
-	go s.tellBundle(b, id, c.actor, c.role, c.Source)
-	return SupportAsked{ID: id}, nil
+	if err := r.Check(s.deps.Now()); err != nil {
+		return nil, errf(http.StatusUnprocessableEntity, "invalid", "%s", err.Error())
+	}
+	if err := s.expect(b, asked{ID: r.ID, Actor: c.actor, Role: c.role, Source: c.Source, At: s.deps.Now()}); err != nil {
+		return nil, s.supportError(err)
+	}
+	if _, err := b.Ask(r, s.chartNumbers()); err != nil {
+		s.forget(b, r.ID)
+		return nil, s.supportError(err)
+	}
+	c.Target(r.ID)
+	s.tellBundles(b)
+	return SupportAsked{ID: r.ID}, nil
 }
 
 // chartNumbers are the numbers of the charts, which are only in the memory of this service.
@@ -183,23 +193,145 @@ func (s *Server) chartNumbers() []byte {
 // bundlePoll is how often the end of a bundle is looked for.
 var bundlePoll = 2 * time.Second
 
-// tellBundle records what became of a bundle, with the fingerprint of the file: when it was asked for, there was none yet. (A bundle that is finished while this
-// service does not run is recorded in the journal by the helper only.)
-func (s *Server) tellBundle(b *support.Client, id, actor, role, source string) {
-	for end := time.Now().Add(support.MaxRun + 2*time.Minute); time.Now().Before(end); time.Sleep(bundlePoll) {
-		st, err := b.Status()
-		if err != nil || st.ID != id || st.State != support.StateDone && st.State != support.StateFailed {
-			continue
+const (
+	askedFile = "asked.json" // in the spool: who asked for the bundles whose end is not in the audit log yet
+	maxAsked  = 256 << 10
+	tellLimit = support.MaxRun + 2*time.Minute
+)
+
+// asked is a request whose end is still to be recorded.
+type asked struct {
+	ID     string    `json:"id"`
+	Actor  string    `json:"actor"`
+	Role   string    `json:"role"`
+	Source string    `json:"source"`
+	At     time.Time `json:"at"`
+}
+
+// teller records what became of each bundle, with the fingerprint of the file: when it was asked for, there was none yet. Who asked is kept on the disk until the
+// record is written, so that a restart of this service, or another request at once, does not lose it: better a record twice than none.
+type teller struct {
+	mu    sync.Mutex
+	going bool
+}
+
+func readAsked(b *support.Client) ([]asked, error) {
+	root, err := os.OpenRoot(b.Spool)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	raw, err := support.ReadFile(root, askedFile, maxAsked)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	var list []asked
+	if err == nil {
+		err = json.Unmarshal(raw, &list)
+	}
+	return list, err
+}
+
+func writeAsked(b *support.Client, list []asked) error {
+	root, err := os.OpenRoot(b.Spool)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	if len(list) == 0 {
+		if err := root.Remove(askedFile); !errors.Is(err, fs.ErrNotExist) {
+			return err
 		}
-		e := audit.Event{Actor: actor, Role: role, Source: source, Action: "support.made", Target: id, Result: audit.ResultOK, Detail: map[string]string{"sha256": st.SHA256, "bytes": strconv.FormatInt(st.Size, 10)}}
-		if st.State == support.StateFailed {
-			e.Result, e.Detail = audit.ResultError, map[string]string{"reason": st.Detail}
-		}
-		if _, err := s.deps.Audit.Append(e); err != nil {
-			s.deps.Logf("api: audit failed: %v", err)
-		}
+		return nil
+	}
+	raw, err := json.Marshal(list)
+	if err != nil {
+		return err
+	}
+	return support.WriteFile(root, askedFile, raw)
+}
+
+// expect adds a request, before it is left for the helper.
+func (s *Server) expect(b *support.Client, a asked) error {
+	s.teller.mu.Lock()
+	defer s.teller.mu.Unlock()
+	list, err := readAsked(b)
+	if err != nil {
+		s.deps.Logf("api: who asked for the support bundles before cannot be read: %v", err)
+		list = nil
+	}
+	return writeAsked(b, append(list, a))
+}
+
+// forget takes requests out of the list.
+func (s *Server) forget(b *support.Client, ids ...string) {
+	s.teller.mu.Lock()
+	defer s.teller.mu.Unlock()
+	list, err := readAsked(b)
+	if err == nil {
+		err = writeAsked(b, slices.DeleteFunc(list, func(a asked) bool { return slices.Contains(ids, a.ID) }))
+	}
+	if err != nil {
+		s.deps.Logf("api: %v", err)
+	}
+}
+
+// tellBundles has the ends recorded until no request is left. One of them runs at a time.
+func (s *Server) tellBundles(b *support.Client) {
+	s.teller.mu.Lock()
+	defer s.teller.mu.Unlock()
+	if s.teller.going {
 		return
 	}
+	s.teller.going = true
+	go func() {
+		for s.tellSome(b) {
+			time.Sleep(bundlePoll)
+		}
+	}()
+}
+
+// tellSome records the ends that are known, and says whether some are still to come.
+func (s *Server) tellSome(b *support.Client) bool {
+	s.teller.mu.Lock()
+	list, err := readAsked(b)
+	if err != nil || len(list) == 0 {
+		if err != nil {
+			s.deps.Logf("api: who asked for a support bundle cannot be read: %v", err)
+		}
+		s.teller.going = false
+		s.teller.mu.Unlock()
+		return false
+	}
+	s.teller.mu.Unlock()
+	st, err := b.Status()
+	if err != nil {
+		st = support.Status{}
+	}
+	var told []string
+	for _, a := range list {
+		e := audit.Event{Actor: a.Actor, Role: a.Role, Source: a.Source, Action: "support.made", Target: a.ID, Result: audit.ResultOK}
+		age := s.deps.Now().Sub(a.At)
+		switch end, ok := st.EndOf(a.ID); {
+		case ok && end.State == support.StateDone:
+			e.Detail = map[string]string{"sha256": end.SHA256, "bytes": strconv.FormatInt(end.Size, 10)}
+		case ok:
+			e.Result, e.Detail = audit.ResultError, map[string]string{"reason": end.Detail}
+		case age > tellLimit || age < -tellLimit: // (a clock that was set)
+			e.Result, e.Detail = audit.ResultError, map[string]string{"reason": "its end is not known: see the journal of osbc-support.service"}
+		default:
+			continue
+		}
+		if _, err := s.deps.Audit.Append(e); err != nil {
+			s.deps.Logf("api: audit failed: %v", err) // it is tried again
+			continue
+		}
+		told = append(told, a.ID)
+	}
+	if len(told) > 0 {
+		s.forget(b, told...)
+	}
+	return true
 }
 
 func (s *Server) supportError(err error) error {
