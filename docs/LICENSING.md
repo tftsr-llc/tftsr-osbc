@@ -29,7 +29,9 @@ Implementation: `internal/license`. Air-gapped (ESInet) deployments never need t
 
 ## Installing and reading a license on the SBC
 
-The license file is `/etc/osbc-license/license.lic` (signed, not secret; write it as root, mode 0644). The vendor public key is compiled into
+In the [console](CONSOLE.md): `license host-id`, `license install paste` or `license install usb FILE`, `license show`. What these use:
+
+The license file is `/etc/osbc-license/license.lic` (signed, not secret; root's, mode 0644). The vendor public key is compiled into
 the binaries (`internal/license/vendor.pub`, 64 hexadecimal digits; **the file in the repository is a development key, replace it with the
 production license server's public key before a release**: no code changes). `osbc-license host-id` (as root: the DMI uuid is readable by root only, and the id must be the one the services use) prints the host ID to give
 the license server: a hash of `/etc/machine-id` and, where the machine has a DMI product uuid, that uuid, so neither is exposed. An uuid that
@@ -41,7 +43,7 @@ every five minutes) writes the state to `/run/osbc-license/status.json` for the 
 refreshed for twenty minutes is shown as `unknown`. `make release-check VERSION=X.Y.Z RELEASE_DATE=YYYY-MM-DD` fails while `vendor.pub` is the development key, and unless a binary built with that version and release date says so: run it in the release pipeline. The image build takes the same values as `OSBC_VERSION`, `OSBC_RELEASE_DATE` and `OSBC_RELEASE=1`, which a release build must set exactly to `1`; a release date in the future fails the build (`osbc-api version`), and the date of a release is the day it was released: a past date that is a typo cannot be told from a rebuild of an old release, so the pipeline must take it from the release tag. Every commit reads the file afresh (the root helper renders with what the license allows: a
 configuration that uses a paid feature the license does not carry is refused with 402 `not_licensed`), so a new license takes effect at the
 next commit (the number of calls sooner: see below); a refused file (another issuer, another host, a bad signature) is the free tier, with the reason in the journal
-(`journalctl -u osbc-apply`). `GET /v1/status` shows `license` (`state` free, active, grace, expired, support_ended, build_grace, build_not_covered, clock_locked or unknown, `edition`, `max_sessions` (0 with `unlimited`), `updates_until`, dates and,
+(`show logs apply` in the console). `GET /v1/status` shows `license` (`state` free, active, grace, expired, support_ended, build_grace, build_not_covered, clock_locked or unknown, `edition`, `max_sessions` (0 with `unlimited`), `updates_until`, dates and,
 while expired, a `notice`). Not done yet: the alarms and banners listed above (the status, the CLI and the journal carry the notices); the license server.
 
 **The number of calls (enforced 2026-12-08).** The SBC holds no more calls at once than the license allows, counted from the INVITE to the end

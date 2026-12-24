@@ -105,3 +105,35 @@ func TestTheReleaseIsKeptForTheWayBack(t *testing.T) {
 		t.Error("an installation without the kept release was called finished")
 	}
 }
+
+// After a first try that failed on a disk it had begun to write, no message says that nothing was changed or erased.
+func TestACancelledSecondTryDoesNotSayThatNothingWasChanged(t *testing.T) {
+	in := single()
+	again := append(slices.Clone(in[:len(in)-1]), "wrong", "cancel")
+	s, out := newSession(t, append(append(append(append([]string{""}, in...), "again"), again...), "off")...)
+	s.rig.fail = "mkfs.xfs"
+	if err := s.Go(context.Background()); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if o := out.String(); strings.Contains(o, "nothing was") || !strings.Contains(o, "the installation was cancelled\n") || !strings.Contains(o, "that is not its name\n") {
+		t.Error(o)
+	}
+	s, out = newSession(t, append(append([]string{""}, again...), "off")...)
+	if err := s.Go(context.Background()); err != nil || !strings.Contains(out.String(), "cancelled: nothing was changed") || !strings.Contains(out.String(), "not its name: nothing was erased") {
+		t.Errorf("%v\n%s", err, out)
+	}
+}
+
+// The input can end, or never end, when the disk is written already: nobody is told then that nothing was changed.
+func TestAnInputThatEndsBehindTheInstallationDoesNotSayThatNothingWasChanged(t *testing.T) {
+	const said = "nothing was changed"
+	s, out := newSession(t, append([]string{""}, single()...)...)
+	if err := s.Go(context.Background()); err == nil || strings.Contains(err.Error()+out.String(), said) || !strings.Contains(out.String(), "Remove the medium") {
+		t.Errorf("behind the installation: %v\n%s", err, out)
+	}
+	s, out = newSession(t, append([]string{""}, single()...)...)
+	s.rig.fail = "mkfs.xfs"
+	if err := s.Go(context.Background()); err == nil || strings.Contains(err.Error()+out.String(), said) || !strings.Contains(out.String(), "Type again") {
+		t.Errorf("behind a failure: %v\n%s", err, out)
+	}
+}

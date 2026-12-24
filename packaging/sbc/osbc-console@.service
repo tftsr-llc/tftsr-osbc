@@ -1,0 +1,24 @@
+# Installed as /usr/lib/systemd/system/osbc-console@.service. One command of the console (docs/CONSOLE.md), started by osbc-console.socket. It runs as root, because the commands
+# restart services, mount a medium and upgrade the SBC: what limits it is its fixed table of commands and programs (internal/console/host), not this unit.
+[Unit]
+Description=OSBC console: one command
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/libexec/osbc-console-helper
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=osbc-console
+UMask=0077
+LimitCORE=0
+# calls come first
+CPUWeight=20
+IOWeight=20
+# no mount namespace of its own: the log disk that a command sets up must be mounted for the whole system
+# what a command started ends with it; an upgrade has time to end at a safe point
+KillMode=mixed
+TimeoutStopSec=120
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native

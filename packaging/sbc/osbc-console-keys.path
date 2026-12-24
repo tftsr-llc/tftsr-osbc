@@ -1,0 +1,14 @@
+# Installed as /usr/lib/systemd/system/osbc-console-keys.path and enabled in the image: writes the file of SSH keys again when a user or a key has changed (docs/CONSOLE.md).
+[Unit]
+Description=OSBC console: a user or an SSH key has changed
+
+[Path]
+TriggerLimitIntervalSec=0
+PathChanged=/var/lib/osbc/auth/auth.json
+PathChanged=/var/lib/osbc/auth/auth.json.sshkeys
+# an administrator removes a key of osbcadmin in the web interface
+PathChanged=/var/lib/osbc/auth/osbcadmin-remove.json
+Unit=osbc-console-keys.service
+
+[Install]
+WantedBy=multi-user.target

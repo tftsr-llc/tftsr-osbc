@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/testimage"
 )
 
 // The SBC of every integration test can send a copy of its signalling to a capture receiver (docs/CAPTURE.md, "The lab feed"). It is off unless the person who runs
@@ -58,7 +59,7 @@ func labCaptureReachable(addr string) bool {
 		if err != nil || !regexp.MustCompile(`^[A-Za-z0-9.:-]+$`).MatchString(host) || !regexp.MustCompile(`^[0-9]{1,5}$`).MatchString(port) { // it goes into a shell command
 			return
 		}
-		out, err := run(30*time.Second, "", nil, "docker", "run", "--rm", "--entrypoint", "bash", image, "-c", "timeout 3 bash -c 'exec 3<>/dev/tcp/"+host+"/"+port+"' && echo reachable")
+		out, err := run(30*time.Second, "", nil, "docker", "run", "--rm", "--entrypoint", "bash", testimage.SBC(), "-c", "timeout 3 bash -c 'exec 3<>/dev/tcp/"+host+"/"+port+"' && echo reachable")
 		labProbeOK = err == nil && strings.Contains(out, "reachable")
 	})
 	return labProbeOK && labProbeAddr == addr

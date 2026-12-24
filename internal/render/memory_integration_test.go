@@ -14,6 +14,7 @@ import (
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/license"
+	"github.com/tftsr-llc/tftsr-osbc/internal/testimage"
 )
 
 // longestLists gives c the longest lists of routing rules and number rules, each rule with as many destinations as it may have and in both modes. The last rule
@@ -104,7 +105,7 @@ func TooLargeConfiguration() config.Config {
 // CheckInstalled is the check of an installed configuration (under root) by the real Kamailio.
 func CheckInstalled(root string, mb int) (string, error) {
 	return run(100*time.Second, "", nil, "docker", "run", "--rm", "--network=none", "--cap-drop=ALL", "--read-only",
-		"-v", root+"/etc/kamailio:/etc/kamailio:ro", image, "kamailio", "-M", strconv.Itoa(mb), "-c", "-f", "/etc/kamailio/kamailio.cfg")
+		"-v", root+"/etc/kamailio:/etc/kamailio:ro", testimage.SBC(), "kamailio", "-M", strconv.Itoa(mb), "-c", "-f", "/etc/kamailio/kamailio.cfg")
 }
 
 // FixtureDir is a folder a container can read, removed after the test.

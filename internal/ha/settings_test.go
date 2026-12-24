@@ -201,7 +201,7 @@ func TestALoneActiveNodeNeverRestartsByItself(t *testing.T) {
 					t.Fatalf("%s, heard %v: the role was given up", name, heard)
 				}
 			}
-			if d := r.al.detail("ha.settings.pending"); !strings.Contains(d, "systemctl restart osbc-ha") {
+			if d := r.al.detail("ha.settings.pending"); !strings.Contains(d, "service restart ha") {
 				t.Fatalf("%s: the alarm does not say what to do: %q", name, d)
 			}
 		}
@@ -698,8 +698,8 @@ func TestTheAlarmOffersARestartOnNewPathsOnlyWhenTheOtherPathIsUp(t *testing.T) 
 		want string
 		not  string
 	}{
-		{"the other path up", func(*Peer) {}, "systemctl restart osbc-ha on the standby, and then", "do not restart"},
-		{"the other path down", func(p *Peer) { p.OnSecond = false }, "do not restart osbc-ha", "systemctl"},
+		{"the other path up", func(*Peer) {}, "service restart ha in the console of the standby, and then", "do not restart"},
+		{"the other path down", func(p *Peer) { p.OnSecond = false }, "do not restart the HA service", "service restart"},
 		{"nobody heard", func(p *Peer) { *p = Peer{} }, "only if the peer is known to be off and its BMC answers", "on the standby, and then"},
 	} {
 		r, s, path := settingsRig(t)
@@ -742,7 +742,7 @@ func TestTheAlarmOffersNoRestartAfterAHandOverThatFailed(t *testing.T) {
 			r.look(s, time.Second)
 		}
 		d := r.al.detail("ha.settings.pending")
-		if !strings.Contains(d, "could not release") || strings.Contains(d, "systemctl") || !strings.Contains(d, "do not restart osbc-ha") {
+		if !strings.Contains(d, "could not release") || strings.Contains(d, "service restart") || !strings.Contains(d, "do not restart the HA service") {
 			t.Errorf("paths %v: %q", paths, d)
 		}
 		// with a path changed a switchover may be refused, so another way to ask again is named

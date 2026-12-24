@@ -606,6 +606,9 @@ func TestACommitThatDiedBetweenApplyAndRecordIsReconciledAtTheNextTick(t *testin
 		t.Fatalf("%v", err)
 	}
 	_ = s.Close()
+	if left, err := ReadUnfinished(dir); err != nil || !left {
+		t.Error("nobody can see that it is not finished:", err)
+	}
 	var events []Event
 	s2, err := Open(dir, fa)
 	if err != nil {
@@ -616,6 +619,9 @@ func TestACommitThatDiedBetweenApplyAndRecordIsReconciledAtTheNextTick(t *testin
 	before := fa.count()
 	if !s2.Tick() {
 		t.Fatal("the unfinished commit was not reconciled")
+	}
+	if left, err := ReadUnfinished(dir); err != nil || left {
+		t.Error("it is finished:", err)
 	}
 	// the services are put back on what the store recorded as running: version 1, port 5060
 	if fa.count() != before+1 || fa.last().Trunks[0].Port != 5060 {

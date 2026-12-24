@@ -15,6 +15,7 @@ import (
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/license"
+	"github.com/tftsr-llc/tftsr-osbc/internal/testimage"
 )
 
 // LoST routing in a running SBC: Kamailio, the media relay, the real sidecar and a LoST server (siprobe lost-server), all in one container.
@@ -425,7 +426,7 @@ func TestTheLoSTUnitsHoldTheRoutingPortUnderSystemd(t *testing.T) {
 	s := &sbc{t: t, dir: dir, name: "osbc-lost-systemd-" + strconv.FormatInt(time.Now().UnixNano(), 10)}
 	// the kernel's settings are the whole Docker host's, not the container's: booting systemd must leave them as they are
 	hostSettings := func() string {
-		out, err := run(60*time.Second, "", nil, "docker", "run", "--rm", image, "cat", "/proc/sys/kernel/core_pattern", "/proc/sys/kernel/core_uses_pid", "/proc/sys/fs/suid_dumpable")
+		out, err := run(60*time.Second, "", nil, "docker", "run", "--rm", testimage.SBC(), "cat", "/proc/sys/kernel/core_pattern", "/proc/sys/kernel/core_uses_pid", "/proc/sys/fs/suid_dumpable")
 		if err != nil {
 			t.Fatalf("%v\n%s", err, out)
 		}
@@ -438,7 +439,7 @@ func TestTheLoSTUnitsHoldTheRoutingPortUnderSystemd(t *testing.T) {
 		}
 	}()
 	if out, err := run(60*time.Second, "", nil, "docker", "run", "-d", "--rm", "--name", s.name, "--privileged", "--cgroupns=host", "-v", "/sys/fs/cgroup:/sys/fs/cgroup:rw", "-v", "/dev/null:/etc/systemd/system/systemd-sysctl.service",
-		"-v", dir+":/work", image, "/sbin/init"); err != nil {
+		"-v", dir+":/work", testimage.SBC(), "/sbin/init"); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	t.Cleanup(func() {

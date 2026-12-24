@@ -13,7 +13,7 @@ import (
 // waits and request timeouts of these tests are named (patience), never a number of seconds.
 func TestTheWaitsOfTheServiceTestsAreGenerous(t *testing.T) {
 	short := regexp.MustCompile(`(time\.Now\(\)\.Add\(|Timeout: +|time\.After\()[0-9]+ \* time\.Second`)
-	for _, dir := range []string{"cmd/osbc-api", "cmd/osbc-apply"} {
+	for _, dir := range []string{"cmd/osbc-api", "cmd/osbc-apply", "cmd/osbc-console", "internal/console/host", "internal/console/nettool"} {
 		files, err := filepath.Glob(filepath.Join("..", "..", dir, "*_test.go"))
 		if err != nil || len(files) == 0 {
 			t.Fatalf("%s: no test files (%v)", dir, err)

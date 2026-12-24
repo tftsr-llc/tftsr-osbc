@@ -105,7 +105,9 @@ func (t tool) run(args []string) int {
 	case "copy":
 		err = t.copy(c, *to)
 	case "delete":
-		_, err = c.Ask(support.Request{Action: support.ActionDelete, By: *by}, nil)
+		if _, err = c.Ask(support.Request{Action: support.ActionDelete, By: *by}, nil); err == nil {
+			t.say("The bundle is being deleted.")
+		}
 	default:
 		_, _ = io.WriteString(t.errw, usageText)
 		return 2
@@ -265,8 +267,11 @@ func (t tool) copy(c support.Client, to string) error {
 	defer func() { _ = f.Close() }()
 	name := filepath.Join(to, st.Name)
 	out, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600) //nolint:gosec // the folder root names
+	if errors.Is(err, os.ErrExist) {
+		return fmt.Errorf("there is a file %s already", st.Name)
+	}
 	if err != nil {
-		return err
+		return errors.New("the file cannot be written there")
 	}
 	_, err = io.Copy(out, f)
 	if err == nil {
@@ -282,7 +287,7 @@ func (t tool) copy(c support.Client, to string) error {
 		_ = os.Remove(name)
 		return fmt.Errorf("the copy failed: %w", err)
 	}
-	t.say("%s: SHA-256 %s", name, st.SHA256)
+	t.say("%s: SHA-256 %s", st.Name, st.SHA256)
 	return nil
 }
 

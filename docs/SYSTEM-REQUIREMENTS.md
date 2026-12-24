@@ -96,7 +96,7 @@ without the drive, and whichever limit is reached first, the age or the size, re
 the oldest entries. Size it for the retention the
 deployment must keep: a busy SBC at warning level wrote about 7 relay lines in
 10 minutes under 500 calls, and the signalling log is the larger part. The journal
-is readable by root only (`sudo journalctl`) and sealed against changes after the fact; the operator keeps the verification key
+is readable by root only (an administrator uses `show logs` in the console) and sealed against changes after the fact; the operator keeps the verification key
 off the machine.
 
 To keep the logs off the machine as well, ship the journal to an OpenTelemetry collector

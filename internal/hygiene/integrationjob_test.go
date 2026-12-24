@@ -3,9 +3,53 @@
 package hygiene
 
 import (
+	"io/fs"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
+
+// make integration runs the tests of every package that has some. Those of the single sign-on take public images and have a target of their own.
+func TestMakeIntegrationKnowsEveryPackage(t *testing.T) {
+	_, target, _ := strings.Cut(read(t, "Makefile"), "\nintegration: sbc-image\n")
+	target, _, _ = strings.Cut(target, "\n\n")
+	const root = "../.."
+	if err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() && p != root && (strings.HasPrefix(d.Name(), ".") || d.Name() == "vendor") {
+			return filepath.SkipDir
+		}
+		if !strings.HasSuffix(p, "_integration_test.go") && d.Name() != "integration_test.go" {
+			return nil
+		}
+		pkg, _ := filepath.Rel(root, filepath.Dir(p))
+		if pkg = filepath.ToSlash(pkg); pkg != "internal/sso" && !slices.Contains(strings.Fields(target), "./"+pkg+"/...") {
+			t.Errorf("make integration leaves out ./%s/...", pkg)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A result that go test has kept is one of another image, or of another day: every command that is written down runs the tests again.
+func TestTheCommandsForTheIntegrationTestsRunThem(t *testing.T) {
+	files, err := filepath.Glob("../../docs/*.md")
+	if err != nil || len(files) == 0 {
+		t.Fatal(files, err)
+	}
+	for _, f := range files {
+		name := "docs/" + filepath.Base(f)
+		for i, l := range strings.Split(read(t, name), "\n") {
+			if strings.Contains(l, "go test") && strings.Contains(l, "-tags integration") && !strings.Contains(l, "-count=1") {
+				t.Errorf("%s:%d: go test -tags integration without -count=1", name, i+1)
+			}
+		}
+	}
+}
 
 // The full integration run (make integration) is a manual job on the Gitea runner: it builds and boots privileged containers, so it must
 // never start on its own, never run for a pull request (fork or not) and never be a check a merge waits for.

@@ -11,6 +11,7 @@ import (
 	"crypto/x509/pkix"
 	"math/big"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -49,6 +50,30 @@ func TestACertificateThatDoesNotNameTheManagementAddressIsAnAlarmUntilItDoes(t *
 	}
 	if got := find(); len(got) != 0 {
 		t.Fatalf("the alarm stayed: %+v", got)
+	}
+}
+
+func TestABootMenuThatCanBeEditedIsAnAlarm(t *testing.T) {
+	e, err := alarm.New(filepath.Join(t.TempDir(), "alarms.json"), time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := true
+	h := newHarnessWith(t, func(d *Deps) { d.Alarms, d.BootOpen = e, func() bool { return open } })
+	for _, want := range []int{1, 0} {
+		if err := h.srv.SyncAlarms(); err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, a := range e.Active() {
+			if a.ID == "system.boot.open" {
+				n++
+			}
+		}
+		if n != want {
+			t.Errorf("%d, want %d", n, want)
+		}
+		open = false
 	}
 }
 
@@ -159,5 +184,71 @@ func TestTheWebCertificateAlarmStaysBesideTheSignallingOnesAndEndsWithANewCertif
 	}
 	if got := web(start(time.Now().AddDate(1, 0, 0))); len(got) != 0 {
 		t.Fatalf("the restart with a new certificate: %v", got)
+	}
+}
+
+func TestTheAlarmOfAClosedSystemThatCouldNotBeChecked(t *testing.T) {
+	e, err := alarm.New(filepath.Join(t.TempDir(), "alarms.json"), time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	why := []string{"the start file on the EFI partition cannot be closed", "\"allowgroups\"\x1b[2J"}
+	h := newHarnessWith(t, func(d *Deps) { d.Alarms, d.NotChecked = e, func() []string { return why } })
+	for _, want := range []bool{true, false} {
+		if err := h.srv.SyncAlarms(); err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, a := range e.Active() {
+			if a.ID == "system.close.unchecked" {
+				found = strings.Contains(a.Detail, "EFI partition") && strings.Contains(a.Detail, "allowgroups") && !strings.Contains(a.Detail, "\x1b")
+			}
+		}
+		if found != want {
+			t.Errorf("%v, want %v: %+v", found, want, e.Active())
+		}
+		why = nil
+	}
+}
+
+func TestTheAlarmOfTheRecordsOfTheConsole(t *testing.T) {
+	e, err := alarm.New(filepath.Join(t.TempDir(), "alarms.json"), time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	why := []string{"3 files were refused.\x1b[2J"}
+	h := newHarnessWith(t, func(d *Deps) { d.Alarms, d.ConsoleRecords = e, func() []string { return why } })
+	for _, want := range []bool{true, false} {
+		if err := h.srv.SyncAlarms(); err != nil {
+			t.Fatal(err)
+		}
+		found := slices.ContainsFunc(e.Active(), func(a alarm.Alarm) bool {
+			return a.ID == "audit.console.records" && a.Severity == alarm.Major && strings.Contains(a.Detail, "3 files") && !strings.Contains(a.Detail, "\x1b")
+		})
+		if found != want {
+			t.Errorf("%v, want %v: %+v", found, want, e.Active())
+		}
+		why = nil
+	}
+}
+
+func TestTheAlarmOfAChangeThatCouldNotBeTakenBack(t *testing.T) {
+	e, err := alarm.New(filepath.Join(t.TempDir(), "alarms.json"), time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	why := []string{"Its files are the earlier ones again.", "Use network revert.\x1b[2J"}
+	h := newHarnessWith(t, func(d *Deps) { d.Alarms, d.NotTakenBack = e, func() []string { return why } })
+	for _, want := range []bool{true, false} {
+		if err := h.srv.SyncAlarms(); err != nil {
+			t.Fatal(err)
+		}
+		found := slices.ContainsFunc(e.Active(), func(a alarm.Alarm) bool {
+			return a.ID == "config.takeback.failed" && a.Severity == alarm.Major && strings.Contains(a.Detail, "again. Use network revert.") && !strings.Contains(a.Detail, "\x1b")
+		})
+		if found != want {
+			t.Errorf("%v, want %v: %+v", found, want, e.Active())
+		}
+		why = nil
 	}
 }

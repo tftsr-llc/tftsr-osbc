@@ -35,6 +35,11 @@ fi
 # The start links of units that only another release has: they point to nothing now. (A masked unit is a link to /dev/null, which is there.)
 find /etc/systemd/system -mindepth 2 -name 'osbc-*' -xtype l -delete
 
+# On the appliance: the console of the SBC is all that a login gives, and nobody becomes root (docs/CONSOLE.md). It is tried before the shell of an older release is taken away,
+# and a failure here is a failure of the upgrade, which goes back. Elsewhere it does nothing. Not in the transaction of an upgrade, where systemd is to be told nothing: the
+# upgrade runs this script again after it.
+[ "${SYSTEMD_OFFLINE:-0}" = 1 ] || /usr/libexec/osbc-console-helper lockdown
+
 # A unit that an operator masked stays masked (it cannot be enabled); one that was only disabled is enabled again.
 # All in one call: each call makes systemd read every unit again, which takes seconds on a slow host.
 set --
