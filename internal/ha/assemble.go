@@ -38,6 +38,18 @@ type Wiring struct {
 	Control *ControlSetup
 	// RuntimePath, when set, is the file the runtime was read from: the service watches it and ends with ErrSettingsChanged to start again on a change.
 	RuntimePath string
+	// RecordPath, when set, is the file that remembers that the two nodes of the pair have heard each other (heard.go).
+	RecordPath string
+	// ActivePath, when set, is the file in which the active node notes that it is active, for its next start (firstfence.go).
+	ActivePath string
+	// CrashPath, when set, is the file that says whether the service before this one ended in order (crash.go).
+	CrashPath string
+	// OffPath, when set, is the file that remembers over a crash that the peer was confirmed off (peeroff.go). It needs CrashPath.
+	OffPath string
+	// Uptime is how long the machine runs, for the age of the note at OffPath.
+	Uptime func() (time.Duration, error)
+	// Boot is the id of this start of the machine, for the notes that count for this start only.
+	Boot string
 }
 
 // fill puts the real thing where the wiring has nothing.
@@ -54,6 +66,12 @@ func (w *Wiring) fill(rt Runtime) {
 	}
 	if w.Listen == nil {
 		w.Listen = listenUDP
+	}
+	if w.Uptime == nil {
+		w.Uptime = func() (time.Duration, error) { return uptimeOf(uptimeFile) }
+	}
+	if w.Boot == "" {
+		w.Boot = bootID()
 	}
 }
 
@@ -147,6 +165,29 @@ func Assemble(rt Runtime, w Wiring) (*Service, io.Closer, error) {
 		ID: rt.NodeID, PeerID: 3 - rt.NodeID, Peers: tr, VIP: &Holder{VIPs: rt.HolderVIPs(), Net: w.Net}, Alarms: w.Alarms, Fence: fence, Policy: rt.Policy,
 		Gateway: w.Gateway, Now: w.Now, Dead: rt.Dead(), HoldDownFor: rt.Dead(), Quiesced: QuiesceRecord(DefaultQuiesceRecord, 0),
 	}
+	if w.RecordPath != "" {
+		rec := OpenPairRecord(w.RecordPath, w.Key, rt)
+		n.Memory = rec
+		if !rec.Formed() {
+			w.Logf("osbc-ha: node %d is not powered off before the two nodes have heard each other: %s", n.PeerID, rec.Why())
+		}
+	}
+	if w.ActivePath != "" {
+		n.Recent = OpenActiveNote(w.ActivePath, w.Boot, w.Now())
+	}
+	if w.CrashPath != "" {
+		n.Crashes = OpenCrashNote(w.CrashPath, w.Boot, w.Now())
+		if why := n.Crashes.Why(); why != "" {
+			w.Logf("osbc-ha: it is not known how the service before this one ended, so this start counts as one after a crash: %s", why)
+		}
+	}
+	if w.OffPath != "" {
+		off := OpenOffNote(w.OffPath, w.Boot, w.Key, rt, n.Crashes != nil && n.Crashes.Crashed() && n.Crashes.Why() == "", w.Uptime)
+		n.Off = off
+		if why := off.Why(); why != "" {
+			w.Logf("osbc-ha: the note that node %d was confirmed powered off does not count: %s", n.PeerID, why)
+		}
+	}
 	report := reporter(w.Logf, w.Now)
 	r := &Runner{
 		Tracker: tr, State: n.State, Interval: rt.Heartbeat(),
@@ -156,7 +197,7 @@ func Assemble(rt Runtime, w Wiring) (*Service, io.Closer, error) {
 		},
 		// a path that cannot send may still look alive through the echo of the other, and a packet that is refused is the sign of a host that is not the peer
 		OnSendError: func(p Path, err error) { report("could not be sent", p, err) },
-		OnRefused:   func(p Path, err error) { report("packet refused", p, err) },
+		OnRefused:   func(p Path, err error) { n.HeartbeatRefused(p, err); report("packet refused", p, err) },
 	}
 	if sf, ok := w.Alarms.(*StatusFile); ok && sf.State == nil {
 		sf.State = n.State // the status file says what the node is, not only what is wrong with it

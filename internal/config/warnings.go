@@ -28,6 +28,8 @@ const (
 	WarnEmergencyElsewhere = "emergency_not_by_rule"
 	// WarnEmergencyNoFallback: an emergency call that fails on its first trunk does not move on to some other trunk.
 	WarnEmergencyNoFallback = "emergency_no_fallback"
+	// WarnHACrash: the dead time of a pair is so short that the other node powers a node off whose HA service has only crashed and is on its way back.
+	WarnHACrash = "ha_dead_time_short"
 )
 
 // Warning is something that is legal in the configuration but worth a person's eye. Everyone who may see the state of the SBC sees it, so it is made of the names
@@ -175,9 +177,17 @@ func origins(classes []sourceClass, addresses []string) []string {
 
 func anySource(r RoutingRule) bool { return len(r.FromTrunks)+len(r.FromRules) == 0 }
 
-// Warnings are what is legal in the configuration but worth a person's eye; they never stop it from being used. A configuration with fewer than two trunks
-// has none: there is no choice to make for an emergency call.
+// Warnings are what is legal in the configuration but worth a person's eye; they never stop it from being used.
 func (c Config) Warnings() []Warning {
+	out := c.emergencyWarnings()
+	if c.HA != nil {
+		out = append(out, c.HA.warnings()...)
+	}
+	return out
+}
+
+// emergencyWarnings are the ones about emergency calls. A configuration with fewer than two trunks has none: there is no choice to make for an emergency call.
+func (c Config) emergencyWarnings() []Warning {
 	if len(c.Trunks) < 2 {
 		return nil
 	}

@@ -33,6 +33,7 @@ type view struct {
 // lag allows (the views must catch up before the term and id resolve it), is never without an active node for longer than the hold-down and the lag, and has an
 // active node at the end of the held rounds.
 func TestAPairOverManyRoundsOfGatewayLossesAndLaggedViews(t *testing.T) {
+	t.Parallel() // a simulation of its own: minutes on a slow machine
 	const rounds, tail, hold = 8, 12, 3
 	for lag0 := 0; lag0 <= 2; lag0++ {
 		for lag1 := 0; lag1 <= 2; lag1++ {

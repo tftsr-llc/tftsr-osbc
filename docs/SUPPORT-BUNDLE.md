@@ -44,7 +44,7 @@ Sizes are before compression. A part that reaches its limit says so in the bundl
 | `services` | the state of every unit, and those that failed | 2 MB |
 | `system` | disk, memory, load, and what the time service says of its sources (`time.json`) | 2 MB |
 | `alarms` | active and cleared | 8 MB |
-| `status` | maintenance, high availability with what is known of the peer, trunks and calls in progress, the last known addresses of host names (on a release that keeps them) | 8 MB |
+| `status` | maintenance, high availability with what is known of the peer and what the HA service keeps for its next start (`pair-memory.json`: its crashes, when it was last active, whether the other node was heard on each path or confirmed off; without the codes made with the key of the pair), trunks and calls in progress, the last known addresses of host names (on a release that keeps them) | 8 MB |
 | `console` | what the [console](CONSOLE.md) keeps, see below | 8 MB |
 | `license` | state, limits, dates; not the license file | 1 MB |
 | `features` | state of the recording, the i3 logging, the text relay and the SNMP agent | 4 MB |
