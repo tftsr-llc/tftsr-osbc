@@ -97,9 +97,7 @@ func TestTheProbeSeesASilentNameServerHoldTheSBC(t *testing.T) {
 	s := newSBCWith(t, "--dns", silentNameServer)
 	s.boot(namedOne(), func(f Files) {
 		weaken(t, f, "dns_servers_no=0", "")
-		f["routes.cfg"] = strings.ReplaceAll(f["routes.cfg"], `$du = "sip:" + $var(dnsa) + ":5091`, `$du = "sip:trunk.example.com:5091`)
-		f["routes.cfg"] = strings.ReplaceAll(f["routes.cfg"], `$var(dnsa) =~ "^-$"`, "false")
-		f["routes.cfg"] = strings.ReplaceAll(f["routes.cfg"], "$sht(dnsname=>trunk.example.com) == $null", "false")
+		sendToTheName(t, f, "trunk.example.com:5091")
 	}, nil)
 	if got := s.probe("silent-dns:20"); strings.HasPrefix(got, "late=0 ") || !strings.Contains(got, "call=false") {
 		t.Errorf("the probe did not see the workers wait: %q", got)

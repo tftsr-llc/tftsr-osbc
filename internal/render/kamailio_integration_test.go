@@ -1142,12 +1142,21 @@ func TestProbeDetectsCaseInsensitiveCookie(t *testing.T) {
 	}
 }
 
+// sendToTheName takes the check of the trunk's name out and sends calls to the name itself, which is in no table: the relay of the INVITE fails.
+func sendToTheName(t *testing.T, f Files, hostPort string) {
+	t.Helper()
+	host, port, _ := strings.Cut(hostPort, ":")
+	weakenRoutes(t, f, `$du = "sip:" + $var(dnsa) + ":`+port, `$du = "sip:`+hostPort)
+	weakenRoutes(t, f, `$var(dnsa) =~ "^-$"`, "false")
+	weakenRoutes(t, f, "$sht(dnsname=>"+host+") == $null", "false")
+}
+
 func TestAnUnresolvableTrunkReleasesTheMediaSession(t *testing.T) {
 	cfg := func(c *config.Config) {
 		c.Trunks = append(c.Trunks, config.Trunk{Name: "nohost", Host: "nohost.invalid", Port: 5060, Transport: "udp"})
 		c.Routes = append(c.Routes, config.Route{Name: "nohost", Prefix: "2", Trunk: "nohost"})
 	}
-	s := startSBCConfig(t, cfg, nil)
+	s := startSBCConfig(t, cfg, func(f Files) { sendToTheName(t, f, "nohost.invalid:5060") })
 	got := s.probe("unresolvable")
 	if strings.HasPrefix(got, "SIP/2.0 100") || got == "" {
 		t.Fatalf("an unresolvable trunk must produce an error response, got %q", got)
@@ -1167,6 +1176,7 @@ func TestProbeDetectsMediaLeakOnRelayFailure(t *testing.T) {
 		c.Routes = append(c.Routes, config.Route{Name: "nohost", Prefix: "2", Trunk: "nohost"})
 	}
 	s := startSBCConfig(t, cfg, func(f Files) {
+		sendToTheName(t, f, "nohost.invalid:5060")
 		weaken(t, f, `if (isflagset(1)) {
 				rtpengine_delete();`, `if (isflagset(1)) {
 				$var(noop) = 0;`)
