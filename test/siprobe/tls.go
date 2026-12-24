@@ -341,7 +341,7 @@ func (e *env) tlsOld(oldCert string) string {
 	}
 	srvs[0].waitProbed(20 * time.Second)
 	srvs[1].waitProbed(12 * time.Second)
-	time.Sleep(300 * time.Millisecond) // the answer to the probe is on its way
+	time.Sleep(1500 * time.Millisecond) // the answer to the probe is on its way, on a busy host for longer than usual
 	c := &call{id: "to1", fromTag: "fto1", ip: e.ip}
 	e.caller.send(sbcPort, c.request("INVITE", fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), "", 1, nil, ""))
 	final := e.caller.recvMatching(8*time.Second, finalFor("to1"))
