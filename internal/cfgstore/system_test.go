@@ -299,6 +299,31 @@ ExecStopPost=/usr/bin/systemctl start --no-block kamailio.service
 	}
 }
 
+// The unit only asks for the starts: an apply is over when both services are up, and has failed when one of them is not.
+func TestAnApplyWaitsForBothServices(t *testing.T) {
+	want := []string{"/usr/bin/systemctl start osbc-relay-restart.service", "/usr/bin/systemctl start kamailio rtpengine"}
+	for _, bad := range []int{-1, 0, 1} {
+		var got []string
+		err := restartBoth(t.Context(), func(_ context.Context, argv []string) error {
+			got = append(got, strings.Join(argv, " "))
+			if len(got)-1 == bad {
+				return errors.New("failed")
+			}
+			return nil
+		})
+		if (err != nil) != (bad >= 0) || !slices.Equal(got, want) {
+			t.Errorf("%d: %v, %v", bad, got, err)
+		}
+	}
+}
+
+// A relay that hangs at its stop is killed well before the time the signalling service's calls are given up, and not before the step that frees the kernel's table may end.
+func TestARelayThatHangsIsKilledSoon(t *testing.T) {
+	if got := unitSeconds(t, "../../packaging/sbc/osbc-boot-rtpengine.conf", "TimeoutStopSec"); got < 20*time.Second || got > 30*time.Second {
+		t.Errorf("TimeoutStopSec=%s", got)
+	}
+}
+
 func TestARelayThatDoesNotRestartTakesTheNewFilesBackOut(t *testing.T) {
 	a, _, root := newApplier(t)
 	a.RestartMedia = func(context.Context) error { return nil }

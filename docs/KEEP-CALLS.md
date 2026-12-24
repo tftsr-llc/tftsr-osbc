@@ -64,7 +64,8 @@ A new configuration of the media relay restarts both services, through `osbc-rel
 relay restarts; and the signalling service starts whatever becomes of the relay, also when the helper that asked for it has ended meanwhile.
 
 **The signalling service never waits long for the relay**: nobody reaches 911 meanwhile. Its unit is not ordered after the relay's. `restore` waits for a relay that is starting or stopping, for 14 seconds
-at most (6 for one that ended by itself and that systemd starts again), and its questions to the relay have 2 seconds each. When the wait is over the relay counts as gone. A relay that does not stop is
+at most (6 for one that ended by itself and that systemd starts again), and its questions to the relay have 2 seconds each. It waits only when there are calls with audio to bring back: Kamailio takes a relay that
+comes after it within some seconds. A relay that does not stop is
 killed after 25 seconds (its unit had 60; the step after it, which takes the kernel's forwarding away, needs up to 20, and cut short it leaves the kernel module in use). A relay that is not running
 raises `media.relay.down`. Measured with the units of the image under systemd, on an emulated processor, two calls up; the time is the one in which an OPTIONS had no answer:
 
@@ -79,9 +80,17 @@ raises `media.relay.down`. Measured with the units of the image under systemd, o
 | The host starts; the relay starts, fails, hangs | up 4.0, 9.1 and 17.1 s after the start of systemd | |
 
 **A relay that was started again has forgotten the calls.** `restore` compares how long the relay runs with the age of what was saved. A call with audio that the relay does not list then is not taken for ended:
-it comes back once, `confirm` ends it with a BYE to both sides, and it counts as lost, with the alarm. It does not hold back the standby of a pair, because it never comes back. The same when the relay does not run. This holds after a kill,
-after a commit that restarted the relay and for a call in doubt. A relay that runs and only does not answer ends no call: its audio may well go on. With 6,000
-such calls the start takes 6.8 s, the BYEs included, and all are over after 37 s when nobody answers the BYEs.
+it comes back once and is ended with a BYE to both sides, and it counts as lost, with the alarm. It does not hold back the standby of a pair, because it never comes back. The same when the relay does not run. This holds after a kill,
+after a commit that restarted the relay and for a call in doubt. When the relay says how long it runs, only that decides; when it does not, one that knows none of the calls is taken for a new one.
+
+**Just before the BYEs the relay is asked again**, by `confirm`, when signalling is up already: it may have come late, with the sessions of its database, or a call may have got a new session by a re-INVITE. Every call
+it lists is spared, and the result is put right. While the relay is still starting nothing is ended: `confirm` asks for 10 seconds, then `watch` goes on, every 5 seconds. A relay that has not come after
+90 seconds, or that systemd has given up, has lost the calls, and both sides are told. A relay that runs and only does not answer ends no call, however long: its audio may well go on. The same after a kill: the calls of
+the copy come back and wait for the word of the relay.
+
+**What the relay is asked** is `list`, `statistics` and nothing else. Its command `cli` has a table that also says which sessions have ended, but the answer is one string, and RTPEngine ends itself with SIGABRT on a string
+of 100,000 bytes, which is some 700 calls: all audio would be gone. A test keeps the command out of the code. With 6,000
+calls without audio the start takes 6.8 s, the BYEs included, and all are over after 37 s when nobody answers the BYEs.
 
 On a pair the relay reads its session database before it answers anything (2,000 sessions: 0.6 s to the first answer, all of them in it), so there is nothing more to wait for. That database holds what
 the **other** node wrote: the calls this node took over from it are there and go on, those that began on this node are not.
@@ -91,9 +100,9 @@ the **other** node wrote: the calls this node took over from it are there and go
 - From **a save of a clean end**: every answered call in it whose longest time is not over. A clean end without calls is a save as well: the copy is not looked at then. (Kamailio does not write a
   table that was empty and stays so. `restore` therefore puts one row of no call into the table of the variables, and a table that still has it was not written.)
 - From **the copy**, when there is no save (a kill): only a call whose session the media relay **on this host** still holds. A call that ended after the copy was made has no
-  session any more, so it does not come back. The relay goes on listing a session for 5 seconds after its end (`delete-delay`), so `restore` asks for the list that says which are deleted.
-  In the first 7 seconds of a call that mark can also belong to a branch that lost: such a call comes back, `confirm` looks again when the relay has forgotten what is over, and
-  ends those of them that have no session. It looks at no other call. A relay on another host, or a call without audio (MSRP alone), gives no such proof: those calls are not brought back after a kill.
+  session any more, so it does not come back. The relay goes on listing a session for 5 seconds after its end (`delete-delay`), and nothing says which those are.
+  So a call that ended just before the kill comes back for a moment: `confirm` looks again 7 seconds after the start, when the relay has forgotten what is over, and
+  ends those that have no session any more. It looks at no other call. A relay on another host, or a call without audio (MSRP alone), gives no such proof: those calls are not brought back after a kill.
 - **What the memory has room for**, calls to 911 and with an emergency marker first ([Memory](#memory)). The rest is counted as lost, with the alarm.
 - On **the standby of a pair**: nothing. Calls end while it is down, and only the active node knows; it sends the calls it has.
 - A call that was not answered never comes back: its transaction is gone.
@@ -160,7 +169,7 @@ With calls up, once for `systemctl restart kamailio` and once for `kill -9` of i
 4. `journalctl -u kamailio -u osbc-keepcalls`: "calls brought back (from: save)" after the restart and "(from: copy)" after the kill, with the right numbers, and no "calls were lost".
 5. `cat /run/kamailio/osbc-calls.json` has the same numbers; `show alarms` has no `signalling.calls.lost` or `signalling.calls.uncopied`.
 6. A change of the media relay in a commit: the journal shows the end of the wait before the relay stops, and `systemctl show rtpengine` is allowed to `osbc-keepcalls` (no denial for `systemctl` or `init_t`). When
-   it is not, the start does not wait for the relay, and a relay that does not run counts as one that does not answer.
+   it is not, the start does not wait for the relay, and a relay that does not run counts as one that does not answer: its calls are not ended. `osbc-keepcalls watch` also needs port 2223 on this host.
 
 ## A pair
 
@@ -204,6 +213,7 @@ A commit has 24 minutes at most in the worst case (every step at its limit, forw
 Other limits:
 
 - When a call is cut because it rang too long, or the service is killed, its Call-ID is free again after the restart, as after any restart.
+- A call that ended in the last seconds before a `kill -9` is counted for some seconds more, until it is ended a second time; its end can then have two records.
 - After `kill -9`: calls answered in the last 5 seconds, calls without audio, and all calls when the relay is on another host are lost.
 - A record of a call that ended in the last second before the stop may not have been read yet by `osbc-cdr`, and is then missing (as before).
 - The first restart after the upgrade from a release without this: the old service saves nothing. Drain or quiesce the node, as [UPGRADE.md](UPGRADE.md) does.

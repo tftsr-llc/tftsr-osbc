@@ -256,6 +256,22 @@ func TestTheRelayIsRestartedTogetherWithTheSignallingService(t *testing.T) {
 	}
 }
 
+// The way back may lead to a release that has no such unit: it is asked for, and not taken for there.
+func TestAReleaseWithoutTheUnitOfBothRestartsThemOneByOne(t *testing.T) {
+	for _, says := range []string{"LoadState=not-found\n", "LoadState=masked\n", ""} {
+		r := newEnvRig(t)
+		r.outs["systemctl list-units"] = listing
+		r.outs["systemctl show osbc-relay-restart.service -p LoadState"] = says
+		if err := r.env(false).Restart(upgrade.Services{}); err != nil {
+			t.Fatal(err)
+		}
+		ask, media, sig := r.idx("systemctl show osbc-relay-restart.service -p LoadState"), r.idx("systemctl restart osbc-api.service osbc-ha.service osbc-msrp-setup.service rtpengine.service"), r.idx("systemctl restart kamailio.service")
+		if ask < 0 || media < ask || sig < media || r.idx("systemctl start osbc-relay-restart.service") >= 0 {
+			t.Errorf("%q: %v", says, r.log)
+		}
+	}
+}
+
 func TestHealthIsTheServicesThatWereRestartedUpAndTheControlSocketAnswering(t *testing.T) {
 	r := newEnvRig(t)
 	r.outs["systemctl list-units"] = listing

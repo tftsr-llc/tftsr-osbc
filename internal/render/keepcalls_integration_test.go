@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -323,35 +324,88 @@ func TestACallThatHasJustEndedDoesNotComeBack(t *testing.T) {
 			result := s.probeAsyncFor(time.Minute, "keep-ghost")
 			s.waitFor("established", 30*time.Second)
 			s.watchCalls()
-			time.Sleep(11 * time.Second) // the call is older than the time in which the relay's word is not taken, and a copy has it
 			s.signal("continue")
 			if got := result(); got != "ok" {
 				t.Fatal(got)
 			}
 			s.restartKamailio(how)
-			if d, n, l := s.upCalls(), s.callSlots(), s.licensedCalls(); d != 0 || n != 0 || l != "0" {
-				t.Errorf("%d dialogs, %d slots, %s counted; want none (%+v)", d, n, l, s.restored())
+			gone := func() bool { return s.upCalls() == 0 && s.callSlots() == 0 && s.licensedCalls() == "0" }
+			if how == "TERM" {
+				if !gone() {
+					t.Errorf("%+v", s.restored())
+				}
+				return
 			}
+			// the relay still listed its session, so the call came back, and was ended as soon as that was over
+			if r := s.restored(); r.Calls != 0 || r.Ended != 1 || r.Problem != "" {
+				t.Errorf("%+v", r)
+			}
+			// the probe is gone and answers no BYE: the call ends when the BYEs are given up
+			wait(t, 45*time.Second, "the call ends", gone)
 		})
 	}
 }
 
-// The same with a call that was answered seconds ago: the relay's word is in doubt then, so the call comes back, and is ended when its session has gone.
-func TestAYoungCallThatHasEndedDoesNotStay(t *testing.T) {
+// relayProcess is the media relay of the container: its process, which is another one after a crash.
+func (s *sbc) relayProcess() string {
+	s.t.Helper()
+	out, err := s.exec("sh", "-c", `grep -l '^rtpengine' /proc/[0-9]*/comm`)
+	if err != nil {
+		s.t.Fatalf("the media relay does not run: %s", out)
+	}
+	return strings.TrimSpace(out)
+}
+
+// A busy relay is asked for its sessions at every restart. A question whose answer it cannot carry ends it, and with it the audio of every call.
+func TestARestartLeavesABusyRelayAlone(t *testing.T) {
+	const many = 4000
 	s := startShippedSBC(t, nil)
-	result := s.probeAsyncFor(time.Minute, "keep-ghost")
+	result := s.probeAsyncFor(5*time.Minute, "keep-lost")
 	s.waitFor("established", 30*time.Second)
+	s.keepcalls("confirm")
 	s.watchCalls()
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := run(2*time.Minute, root, append(os.Environ(), "GOOS=linux", "CGO_ENABLED=0"), "go", "build", "-o", filepath.Join(s.dir, "ngmany"), "./test/ngmany"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if out, err := run(3*time.Minute, "", nil, "docker", "exec", s.name, "/work/ngmany", strconv.Itoa(many)); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	was := s.relayProcess()
+	for _, how := range []string{"TERM", "KILL"} { // the first asks for nothing but the sessions of saved calls, the second for those of the copy, twice
+		s.restartKamailio(how)
+		if r := s.restored(); r.Calls != 2 || r.LeftOut+r.Ended != 0 || r.Problem != "" {
+			t.Errorf("%s: %+v", how, r)
+		}
+		if now := s.relayProcess(); now != was {
+			t.Fatalf("%s: the relay was %s and is %s", how, was, now)
+		}
+		s.watchCalls()
+		time.Sleep(6 * time.Second) // a copy of this start
+	}
 	s.signal("continue")
-	if got := result(); got != "ok" {
-		t.Fatal(got)
+	if got := result(); got != "not+not not+not" {
+		t.Errorf("the calls were ended: %s", got)
 	}
-	s.restartKamailio("KILL")
-	if r := s.restored(); r.Calls != 0 || r.Ended != 1 {
-		t.Errorf("%+v", r)
+}
+
+// Kamailio starts while the relay does not run yet: it takes the relay within some seconds of its start, so its own start need not wait.
+func TestARelayThatComesAfterTheServiceIsUsedAtOnce(t *testing.T) {
+	s := startShippedSBC(t, nil)
+	s.stopRTPEngine()
+	s.restartKamailio("TERM")
+	if got := s.probe("routable-invite"); !strings.HasPrefix(got, "SIP/2.0 503") {
+		t.Fatalf("a call without the relay: %q", got)
 	}
-	// the probe is gone and answers no BYE: the call ends when the BYEs are given up
-	wait(t, 45*time.Second, "the call ends", func() bool { return s.upCalls() == 0 && s.callSlots() == 0 })
+	s.startRTPEngine()
+	start := time.Now()
+	wait(t, 15*time.Second, "a call with the relay", func() bool { return !strings.HasPrefix(s.probe("routable-invite"), "SIP/2.0 503") })
+	if took := time.Since(start); took > 8*time.Second {
+		t.Errorf("the relay was used after %v", took)
+	}
 }
 
 // The relay was started again while the service was down: nobody hears anything any more, and both sides are told. A relay that only does not answer is no reason to end a call.
@@ -359,9 +413,6 @@ func TestCallsWhoseAudioIsGoneAreEnded(t *testing.T) {
 	for _, how := range []string{"TERM", "KILL"} {
 		for _, relay := range []string{"restarted", "silent"} {
 			t.Run(how+"/"+relay, func(t *testing.T) {
-				if how == "KILL" && relay == "silent" {
-					t.Skip("without an answer the copy is not used, and nobody can be told")
-				}
 				s := startShippedSBC(t, nil)
 				result := s.probeAsyncFor(3*time.Minute, "keep-lost")
 				s.waitFor("established", 30*time.Second)
@@ -383,9 +434,18 @@ func TestCallsWhoseAudioIsGoneAreEnded(t *testing.T) {
 				if up := s.probe("await-sbc"); strings.HasPrefix(up, "FAIL") {
 					t.Fatal(up)
 				}
-				s.keepcalls("confirm")
+				if relay == "silent" && how == "KILL" { // the calls of the copy are in question until the relay speaks: confirm gives up, and the watch goes on asking
+					if out, err := s.exec("sh", "-c", keepcallsCommand("confirm")+" 2>&1"); err == nil {
+						t.Errorf("the relay did not answer, and confirm said nothing: %s", out)
+					}
+				} else {
+					s.keepcalls("confirm")
+				}
 				if relay == "silent" {
 					s.signalRTPEngine("CONT")
+				}
+				if relay == "silent" && how == "KILL" {
+					wait(t, 30*time.Second, "the calls are spared", func() bool { return s.restored().Calls == 2 })
 				}
 				s.signal("continue")
 				got, r := result(), s.restored()

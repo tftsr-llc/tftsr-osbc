@@ -65,6 +65,10 @@ var (
 	startedBothCommand = []string{"/usr/bin/systemctl", "start", "kamailio", "rtpengine"}
 )
 
+func restartBoth(ctx context.Context, run func(context.Context, []string) error) error {
+	return errors.Join(run(ctx, restartBothCommand), run(ctx, startedBothCommand))
+}
+
 // enableCommand makes a unit start at boot (the applier does it for the signalling service and, with a local relay, the media relay: the image enables neither,
 // so a node that restarted would have no signalling and no media until some later apply restarted them).
 func enableCommand(unit string) []string { return []string{"/usr/bin/systemctl", "enable", unit} }
@@ -210,12 +214,10 @@ func NewSystemApplier(root string) *SystemApplier {
 		Restart:      func(ctx context.Context) error { return run(ctx, restartCommand) },
 		Reload:       func(ctx context.Context) error { return run(ctx, reloadCommand) },
 		RestartMedia: func(ctx context.Context) error { return run(ctx, restartMediaCommand) },
-		RestartBoth: func(ctx context.Context) error {
-			return errors.Join(run(ctx, restartBothCommand), run(ctx, startedBothCommand))
-		},
-		Enable:    func(ctx context.Context, unit string) error { return run(ctx, enableCommand(unit)) },
-		Disable:   func(ctx context.Context, unit string) error { return run(ctx, disableCommand(unit)) },
-		MediaDown: func(ctx context.Context) bool { return run(ctx, mediaActiveCommand) != nil },
+		RestartBoth:  func(ctx context.Context) error { return restartBoth(ctx, run) },
+		Enable:       func(ctx context.Context, unit string) error { return run(ctx, enableCommand(unit)) },
+		Disable:      func(ctx context.Context, unit string) error { return run(ctx, disableCommand(unit)) },
+		MediaDown:    func(ctx context.Context) bool { return run(ctx, mediaActiveCommand) != nil },
 
 		FirewallHostCheck: hostHasLinks,
 		FirewallLoad:      func(ctx context.Context) error { return run(ctx, firewallLoadCommand) },
