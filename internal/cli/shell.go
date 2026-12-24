@@ -32,6 +32,9 @@ type Shell struct {
 	Interactive bool
 	// FlushInput throws away what the terminal has received and nobody has read (typed ahead or pasted); set with the Editor.
 	FlushInput func()
+	// Behind waits a moment at a terminal after an answer, throws away what comes, and says whether anything came: the rest of a text that was pasted is no command. nil: it is not
+	// asked. first is how long nothing may come.
+	Behind func(first time.Duration) bool
 	// Editor, when set, reads the commands at a terminal (editing keys, history, completion) and draws the prompt itself; without it the shell
 	// prints the prompt and reads plain lines.
 	Editor      LineReader
@@ -159,6 +162,9 @@ func (s *Shell) commands() []command {
 		{[]string{"user", "role"}, "NAME ROLE", "change a user's role", (*Shell).userRole, false},
 		{[]string{"user", "reset"}, "NAME", "set a new first password for a user", (*Shell).userReset, false},
 		{[]string{"user", "delete"}, "NAME", "remove a user", (*Shell).userDelete, false},
+		{[]string{"user", "key", "list"}, "NAME", "the SSH keys with which a user opens the console of the SBC", (*Shell).userKeyList, false},
+		{[]string{"user", "key", "add"}, "NAME FILE [LABEL]", "give a user an SSH public key (the file that ends in .pub); asks for your password when it is your own account", (*Shell).userKeyAdd, false},
+		{[]string{"user", "key", "remove"}, "NAME FINGERPRINT", "take an SSH key from a user; asks for your password when it is your own account", (*Shell).userKeyRemove, false},
 		{[]string{"alarm", "ack"}, "NUMBER", "say that you have seen an active alarm (it stays active until its condition goes)", (*Shell).alarmAck, false},
 		{[]string{"token", "create"}, "NAME ROLE HOURS", "make an API token (shown once)", (*Shell).tokenCreate, false},
 		{[]string{"token", "revoke"}, "ID", "end an API token", (*Shell).tokenRevoke, false},
@@ -422,13 +428,44 @@ func ts(t time.Time) string {
 	return t.UTC().Format("2006-01-02 15:04:05Z")
 }
 
+var errBehind = errors.New("something came behind the answer, or the terminal cannot be watched: cancelled")
+
+// behind refuses an answer that did not come alone. What comes later than this looks is for distrust.
+func (s *Shell) behind(first time.Duration) error {
+	if s.Interactive && s.Behind != nil && s.Behind(first) {
+		return errBehind
+	}
+	return nil
+}
+
+// distrust is for every question: the next line at the prompt may be the rest of what was pasted into it.
+func (s *Shell) distrust() {
+	if e, ok := s.Editor.(*Editor); ok {
+		e.Distrust = true
+	}
+}
+
+// lastPassword asks for the password behind which the command asks for nothing more.
+func (s *Shell) lastPassword(prompt string) (string, error) {
+	s.distrust()
+	pw, err := s.Password(prompt)
+	if berr := s.behind(Calm); err == nil {
+		err = berr
+	}
+	if err != nil {
+		return "", err
+	}
+	return pw, nil
+}
+
 // readPasswordTwice asks for a new password and its confirmation.
 func (s *Shell) readPasswordTwice(prompt string) (string, error) {
+	s.distrust()
 	a, err := s.Password(prompt)
 	if err != nil {
 		return "", err
 	}
-	b, err := s.Password("Again: ")
+	b, err := s.lastPassword("Again: ")
 	if err != nil {
 		return "", err
 	}
@@ -488,6 +525,7 @@ func (s *Shell) confirm(question string) error {
 	if !s.Interactive {
 		return nil
 	}
+	s.distrust()
 	if s.Editor != nil {
 		// what was typed ahead, or pasted after the command, was not typed in answer to this question: it is thrown away, and the answer is
 		// typed with the terminal's echo on, where it can be seen
@@ -499,10 +537,13 @@ func (s *Shell) confirm(question string) error {
 		}
 	}
 	_, _ = fmt.Fprint(s.Out, question+" Type yes to go on: ")
-	line, err := ReadLine(s.In)
+	line, err := ReadAnswer(s.In)
 	if err != nil && line == "" {
 		s.outln()
 		return errors.New("cancelled")
+	}
+	if err := s.behind(AnswerCalm); err != nil {
+		return err
 	}
 	if !strings.EqualFold(strings.TrimSpace(line), "yes") {
 		return errors.New("cancelled")

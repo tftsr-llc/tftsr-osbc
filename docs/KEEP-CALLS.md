@@ -173,6 +173,12 @@ With calls up, once for `systemctl restart kamailio` and once for `kill -9` of i
 - **A failover while the active node restarts for a commit:** the other node takes over with the calls and the configuration of before, and **the configuration of the node that is active wins**. It is
   offered to the first node, whose change ends there, also when it waited for its confirmation; it does not come back when that node is active again. The answer of the commit says
   so; the change is still in the history of the first node and has to be made again on the active one.
+- **A switchover, a stop of the HA service or a stop of the host while this node waits for its calls:** the HA service does not wait for the signalling service. It gives the addresses away at once, and the other
+  node takes the role within seconds, as without a wait. The signalling service ends its wait within a second of the other node being active (after 10 seconds when the HA service of this node was stopped,
+  because nobody here hears the other node then; within about 5 seconds when the host stops) and restarts as the standby. The calls that were being set up are cut and get no answer from this node: its address
+  is on the other one. A host that stops does not begin a wait at all. So the times do not add up: the HA service has 130 seconds for its stop, the signalling service 165, side by side.
+- **A crash of the HA service** does not restart the signalling service, and a restart of the signalling service is no crash of the HA service: its note of a crash (`/run/osbc-ha`) is only its own. For the moment after
+  a crash in which no node is active, a wait goes on; it ends when that lasts 10 seconds or the other node is active.
 - A call that was cut while it rang still has a copy on the other node, which gives it back. It is dead, and is counted against the license and the limits until the longest time a call may ring is over
   (`timers.ring_seconds` plus one to three minutes). It ends by itself.
 - Two nodes on different releases: a node of the release before keeps nothing of its own and gets its calls from the peer, as before.
@@ -188,7 +194,11 @@ being set up, emergency calls, callers that may not be reached). Nothing is ever
 While the service waits before its stop, the overview shows it as `stopping` and taking "emergency calls only", with its numbers, and there is no alarm. After 3 minutes in that state, or in the last steps of a start, `signalling.down` is raised.
 The new calls that were refused are counted (`restart_refused`, [MONITORING.md](MONITORING.md)).
 
-A commit has 24 minutes at most in the worst case (every step at its limit, forward and back again); each part that waits for it waits a little longer (the service 25, the answer 26, the console 27 minutes).
+In the [console](CONSOLE.md) of the SBC, `config import`, `config rollback` and the changes of the network say the same, after the question and before the change, and what came of the calls at its end. `service restart
+signalling` waits for the calls that are being set up like a commit. `service restart media` restarts the relay together with the signalling service (`osbc-relay-restart.service`), so that both sides of each call are told
+of its end. Both say how many calls go on, were lost and were cut.
+
+A commit has 24 minutes at most in the worst case (every step at its limit, forward and back again); each part that waits for it waits a little longer (the service 25, the answer 26, `osbc-cli` 27 minutes).
 
 ## What a commit still does to calls
 

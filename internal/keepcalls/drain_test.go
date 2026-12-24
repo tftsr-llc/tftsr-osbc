@@ -46,13 +46,13 @@ func TestTheWaitBeforeARestart(t *testing.T) {
 			f := newFixture(t)
 			start, refused := f.now, time.Duration(-1)
 			var rejected []string
-			got, err := f.Drain(t.Context(), Service{func(p string) error { return appendTo(c.listing(f.now.Sub(start)))(p) }, func() error {
+			got, err := f.Drain(t.Context(), Service{Dump: func(p string) error { return appendTo(c.listing(f.now.Sub(start)))(p) }, Refuse: func() error {
 				if refused >= 0 {
 					t.Error("asked to refuse twice")
 				}
 				refused = f.now.Sub(start)
 				return nil
-			}, func(callID, cseq string) error {
+			}, Reject: func(callID, cseq string) error {
 				rejected = append(rejected, callID+" "+cseq)
 				return nil
 			}}, func(d time.Duration) { f.now = f.now.Add(d) })
@@ -95,6 +95,20 @@ func TestTheWaitEndsWhenItCannotGoOn(t *testing.T) {
 	start := f.now
 	d, err := f.Drain(t.Context(), Service{Dump: appendTo(ringing), Refuse: func() error { return errors.New("no") }, Reject: gone}, func(d time.Duration) { f.now = f.now.Add(d) })
 	if err != nil || d.Cut != 1 || f.now.Sub(start) != QuietWait {
+		t.Errorf("%+v %v after %v", d, err, f.now.Sub(start))
+	}
+}
+
+// The calls that are being set up have gone to the other node, or the host goes down: there is nothing to wait for any more, and nobody to answer.
+func TestTheWaitEndsWhenTheRoleGoes(t *testing.T) {
+	f := newFixture(t)
+	start := f.now
+	urgent := strings.Replace(copied, `"state":4`, `"state":2`, 1)
+	d, err := f.Drain(t.Context(), Service{Dump: appendTo(urgent), Refuse: func() error { return nil }, Reject: func(string, string) error {
+		t.Error("the call was answered from an address of the other node")
+		return nil
+	}, Over: func() bool { return f.now.Sub(start) >= 3*time.Second }}, func(d time.Duration) { f.now = f.now.Add(d) })
+	if err != nil || d.Cut != 1 || f.now.Sub(start) != 3*time.Second {
 		t.Errorf("%+v %v after %v", d, err, f.now.Sub(start))
 	}
 }

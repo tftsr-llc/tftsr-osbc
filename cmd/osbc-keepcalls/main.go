@@ -217,19 +217,38 @@ func uptime() time.Duration {
 
 // role is the role of this node as its HA service published it; empty when it is not known.
 func (o options) role() string {
+	return o.node().Role
+}
+
+func (o options) node() (n ha.NodeStatus) {
 	fi, err := os.Lstat(filepath.Dir(o.haStatus))
 	if err != nil {
-		return ""
+		return n
 	}
 	own, ok := fi.Sys().(*syscall.Stat_t)
 	if !ok {
-		return ""
+		return n
 	}
-	n, _, err := ha.ReadNodeMaxAge(o.haStatus, time.Now(), int(own.Uid), roleAge)
-	if err != nil {
-		return ""
+	n, _, _ = ha.ReadNodeMaxAge(o.haStatus, time.Now(), int(own.Uid), roleAge) // an error comes with an empty role
+	return n
+}
+
+// roleWatch looks whether the role goes while this node waits.
+type roleWatch struct{ since time.Time }
+
+// standbyFor is how long a node has to be a standby that hears no active one. After a crash of its HA service a node is that for a moment and may be active again; an HA service
+// that was stopped says it with its last word, before the other node has taken the role.
+const standbyFor = 10 * time.Second
+
+func (w *roleWatch) gone(n ha.NodeStatus, now time.Time) bool {
+	if n.Role != "standby" {
+		w.since = time.Time{}
+		return false
 	}
-	return n.Role
+	if w.since.IsZero() {
+		w.since = now
+	}
+	return n.Pair != nil && n.Pair.Peer.Role == "active" || now.Sub(w.since) >= standbyFor
 }
 
 // confirm waits until the service answers, and looks whether it has the calls it was given.
@@ -349,7 +368,12 @@ func (o options) drain(ctx context.Context, st *keepcalls.Store, rpc binrpc.RPC)
 	if o.role() == "standby" || hostStops(ctx) {
 		return nil
 	}
-	d, err := st.Drain(ctx, keepcalls.Talk(rpc), time.Sleep)
+	sv, n, role := keepcalls.Talk(rpc), 0, roleWatch{}
+	sv.Over = func() bool { // a switchover, a stop of the HA service or of the host can come in the wait
+		n++
+		return role.gone(o.node(), time.Now()) || n%hostEvery == 0 && hostStops(ctx)
+	}
+	d, err := st.Drain(ctx, sv, time.Sleep)
 	if err != nil {
 		return fmt.Errorf("the signalling service does not answer, so there is nothing to wait for: %w", err)
 	}
@@ -360,6 +384,9 @@ func (o options) drain(ctx context.Context, st *keepcalls.Store, rpc binrpc.RPC)
 	}
 	return keepcalls.WriteJSON(o.drained, d)
 }
+
+// hostEvery is how often a wait asks systemd whether the host goes down: about every five seconds.
+const hostEvery = 10
 
 func hostStops(ctx context.Context) bool {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)

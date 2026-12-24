@@ -1,0 +1,14 @@
+# Installed as /usr/lib/systemd/system/osbc-console-wait.timer and enabled in the image. It runs only while the journal of a change is there: the console starts it, it ends itself,
+# and after a restart of the machine it starts when the journal is still there.
+[Unit]
+Description=OSBC console: while a change has not come to its end
+ConditionPathExists=/var/lib/osbc-console/waits.json
+
+[Timer]
+OnActiveSec=30s
+OnUnitInactiveSec=30s
+AccuracySec=5s
+Unit=osbc-console-wait.service
+
+[Install]
+WantedBy=timers.target

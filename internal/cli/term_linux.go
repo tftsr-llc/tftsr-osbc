@@ -73,12 +73,12 @@ func FlushInput(f *os.File) {
 	_, _, _ = syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), tcflsh, 0)
 }
 
-// PendingInput gives the number of bytes the terminal f has received and nobody has read.
+// PendingInput gives the number of bytes the terminal f has received and nobody has read, and -1 when it cannot say: something may be there.
 func PendingInput(f *os.File) int {
 	const tiocinq = syscall.TIOCINQ // FIONREAD
 	var n int32
 	if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), tiocinq, uintptr(unsafe.Pointer(&n))); e != 0 { //nolint:gosec // the ioctl writes one int
-		return 0
+		return -1
 	}
 	return int(n)
 }

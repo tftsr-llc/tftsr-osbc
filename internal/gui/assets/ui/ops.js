@@ -3,6 +3,7 @@
 // Every action here ends or refuses calls, emergency calls included, so each asks first and says what it will do. The service checks it all again.
 import { h, table } from './dom.js';
 import { overviewBox } from './overview.js';
+import { consoleFilesPanel } from './files.js';
 import { refreshNow } from './pair.js';
 import { activeAlarms, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, upgradeReadiness, UPGRADE_STEPS, QUIESCE_CODES, FORCE_PHRASE, validCallId, maintenanceText, plain, listOf, errorText, formatTime, switchoverPlan, switchoverProgress, takeoverPlan, takeoverProgress, takeoverFailedAt, TAKEOVER_PHRASE, quiesceHelp, peerQuiescePlan, recordingsPlace, recordingsWhy } from './lib.js';
 
@@ -225,6 +226,7 @@ export async function maintenanceView(ctx) {
       },
     }, 'The clock is right…'), ck);
   }
+  if (has(ctx, 'console.files')) body.push(consoleFilesPanel(ctx));
   ctx.shell('maintenance', body);
 }
 
@@ -317,9 +319,9 @@ export async function upgradeView(ctx) {
   }
   let startPolling = () => {};
   if (manage && up && up.status === 200 && up.body) { const sec = installSection(ctx, up.body, rd); body.push(sec.el); startPolling = sec.start; }
-  else if (manage && up && up.status === 404) body.push(notice('notice', 'This host has no upgrade helper, so an upgrade cannot be started from here. Use the steps below, on the host.'));
+  else if (manage && up && up.status === 404) body.push(notice('notice', 'This host has no upgrade helper, so an upgrade cannot be started from here. Use the steps below, in the console of the SBC.'));
   else if (manage && up) body.push(notice('error', errorText(up.status, up.body)));
-  else body.push(h('p', null, 'An administrator can start an upgrade from this page. The steps below are made on the host.'));
+  else body.push(h('p', null, 'An administrator can start an upgrade from this page. The steps below can also be made in the console of the SBC.'));
   body.push(h('h2', null, 'How an upgrade is made'), h('p', null, 'A release ISO is checked against the keys installed on this host before anything is installed. The SBC never fetches software.'), h('ol', null, UPGRADE_STEPS.map(s => h('li', null, s))));
   ctx.shell('upgrade', body);
   startPolling(); // after the page is on the screen: the polling stops when the section is not

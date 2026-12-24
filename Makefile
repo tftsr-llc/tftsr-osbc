@@ -40,6 +40,9 @@ endif
 GOLANGCI_LINT ?= go tool -modfile=tools/go.mod golangci-lint
 GOVULNCHECK ?= go tool -modfile=tools/go.mod govulncheck
 
+# 1 makes a test image and a test ISO, in which root can log in (packaging/appliance/README.md). Never for a release.
+OSBC_TEST_ACCESS ?= 0
+
 .PHONY: osbc-rpm test lint vulncheck
 test:
 	go test -race -count=1 -timeout 25m $(TEST_FLAGS) ./...
@@ -92,6 +95,10 @@ ifeq ($(SIGN_VAULT_KEY),)
 OSBC_TEST_RELEASE := 1
 endif
 endif
+# So is one in which root can log in: either switch makes a test build, and with the release key it is refused here.
+ifeq ($(OSBC_TEST_ACCESS),1)
+OSBC_TEST_RELEASE := 1
+endif
 ifneq ($(OSBC_VERSION)$(SIGN_VAULT_KEY),)
 KEYS_REFUSED := $(shell OSBC_TEST_RELEASE="$(OSBC_TEST_RELEASE)" SIGN_VAULT_KEY="$(if $(SIGN_VAULT_KEY),1)" sh packaging/release-keys.sh 2>&1 || echo refused)
 ifneq ($(KEYS_REFUSED),)
@@ -112,16 +119,16 @@ osbc-rpm: kamailio-image rtpengine-rpm
 # The installer ISO (packaging/iso, docs/INSTALL.md), always strict. OSBC_VERSION, OSBC_RELEASE_DATE, OSBC_MIN_FROM, RELEASE_PUB, and SIGN_KEY or SIGN_VAULT_KEY
 # (with VAULT_ADDR and VAULT_TOKEN in the environment).
 iso: appliance-image osbc-rpm
-	OSBC_VERSION="$(OSBC_VERSION)" OSBC_RELEASE_DATE="$(OSBC_RELEASE_DATE)" OSBC_MIN_FROM="$(OSBC_MIN_FROM)" RELEASE_PUB="$(RELEASE_PUB)" SIGN_KEY="$(SIGN_KEY)" SIGN_VAULT_KEY="$(SIGN_VAULT_KEY)" OSBC_TEST_RELEASE="$(OSBC_TEST_RELEASE)" sh packaging/iso/build.sh
+	OSBC_TEST_ACCESS="$(OSBC_TEST_ACCESS)" OSBC_VERSION="$(OSBC_VERSION)" OSBC_RELEASE_DATE="$(OSBC_RELEASE_DATE)" OSBC_MIN_FROM="$(OSBC_MIN_FROM)" RELEASE_PUB="$(RELEASE_PUB)" SIGN_KEY="$(SIGN_KEY)" SIGN_VAULT_KEY="$(SIGN_VAULT_KEY)" OSBC_TEST_RELEASE="$(OSBC_TEST_RELEASE)" sh packaging/iso/build.sh
 
 # The boot layer of the appliance (packaging/appliance) on the product image: builds the kernel module for the kernel the image carries and
 # checks it. The disk itself is written by packaging/appliance/build.sh (root, loop devices). x86_64, the architecture the module is for.
 appliance-image: sbc-image
-	docker build -q --platform linux/amd64 $(NETWORK_ARG) --build-arg PRODUCT_IMAGE=osbc-sbc:dev --build-arg RPMS_IMAGE=$(RPMS_IMAGE_USED) $(RPMS_ARGS) -t osbc-appliance:dev -f packaging/appliance/Containerfile packaging
+	docker build -q --platform linux/amd64 $(NETWORK_ARG) --build-arg PRODUCT_IMAGE=osbc-sbc:dev --build-arg OSBC_TEST_ACCESS=$(OSBC_TEST_ACCESS) --build-arg RPMS_IMAGE=$(RPMS_IMAGE_USED) $(RPMS_ARGS) -t osbc-appliance:dev -f packaging/appliance/Containerfile packaging
 
 # Needs Docker. Builds the images, then runs tests that use them.
 integration: sbc-image
-	go test -race -p 1 -count=1 -timeout 180m -tags integration ./internal/render/... ./internal/alarm/... ./internal/hostnet/... ./internal/ha/... ./internal/relay/...
+	go test -race -p 1 -count=1 -timeout 180m -tags integration ./cmd/osbc-api/... ./cmd/osbc-render/... ./internal/render/... ./internal/alarm/... ./internal/hostnet/... ./internal/ha/... ./internal/relay/... ./internal/siprec/... ./internal/snmpagent/...
 
 # Needs Docker and the Internet: tests against programs that are not ours (Keycloak, Samba as an Active Directory domain controller), from public
 # images and package archives. Not part of `integration`, whose strict run takes nothing from outside (docs/BUILD-INPUTS.md).
@@ -134,12 +141,14 @@ bom:
 
 # Everything that must be true before a release (one target: a second `release-check:` line replaces the first one's commands):
 # no draft, placeholder or internal address left in the legal documents; internal/license/vendor.pub is not the development key (run it in the
-# release pipeline, after the production key is in place); internal/support/support.pub is not the test key; and the binary built with this version and release date says so (the linker
+# release pipeline, after the production key is in place); internal/support/support.pub is not the test key; a loss of power at every place of a restore of the console and of its way back ends whole
+# (the normal run of the tests has a sample); and the binary built with this version and release date says so (the linker
 # ignores a -X it cannot place, so the built binary is asked). Usage: make release-check VERSION=1.2.3 RELEASE_DATE=2026-12-01
 BUILDINFO := github.com/tftsr-llc/tftsr-osbc/internal/buildinfo
 release-check:
 	@test -n "$(VERSION)" -a -n "$(RELEASE_DATE)" || { echo "usage: make release-check VERSION=X.Y.Z RELEASE_DATE=YYYY-MM-DD" >&2; exit 2; }
 	OSBC_RELEASE=1 go test -count=1 ./internal/hygiene
+	OSBC_EVERY_CUT=1 go test -count=1 -run '^TestEveryCutEndsWhole$$' ./internal/console/host
 	go test -count=1 -tags release -run TestReleaseBuildsDoNotTrustTheDevelopmentKey ./internal/license
 	go test -count=1 -tags release -run TestReleaseBuildsDoNotSealForTheTestKey ./internal/support
 	built=$$(go run -ldflags "-X $(BUILDINFO).Version=$(VERSION) -X $(BUILDINFO).ReleaseDate=$(RELEASE_DATE)" ./cmd/osbc-api version) \

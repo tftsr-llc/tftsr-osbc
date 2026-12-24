@@ -158,7 +158,7 @@ func SameDisk(disks []byte, d Disk) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("%s is not the disk any more that you chose, or it is in use now: nothing was erased", d.Path)
+	return fmt.Errorf("%s is not the disk any more that you chose, or it is in use now: this try erased nothing", d.Path)
 }
 
 // StillDisk says that the name still belongs to the disk that was chosen, whatever was written to it since.

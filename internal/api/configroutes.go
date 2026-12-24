@@ -87,7 +87,7 @@ type CommitResponse struct {
 func (c *Call) commitResponse(v cfgstore.Version, run config.Config, lost bool) CommitResponse {
 	r := CommitResponse{Version: v, Warning: commitWarning(c, v), Warnings: c.warningsOf(run), Restart: v.Restart}
 	if lost {
-		r.CallsText = []string{lostRoleText}
+		r.CallsText = []string{LostRoleText}
 	}
 	if v.Restart != nil {
 		r.CallsText = append(r.CallsText, v.Restart.Lines()...)
@@ -98,7 +98,8 @@ func (c *Call) commitResponse(v cfgstore.Version, run config.Config, lost bool) 
 	return r
 }
 
-const lostRoleText = "This node lost the active role during the change. The configuration of the other node wins: it replaces this change here within a minute. Commit the change again on the node that is active now."
+// LostRoleText is for a change in which the other node of the pair took the role.
+const LostRoleText = "This node lost the active role during the change. The configuration of the other node wins: it replaces this change here within a minute. Commit the change again on the node that is active now."
 
 // ImpactResponse is what a commit of the candidate, or a rollback, does to the calls. It is for the person who decides: nothing is refused because of it.
 type ImpactResponse struct {
@@ -245,8 +246,12 @@ func short(d string) string {
 
 // ConfigRoutes returns the configuration routes (docs/API.md) working on the store: reading the running configuration and the candidate,
 // editing the candidate, the diff, commit with an optional confirmation, rollback and the history. Pass them to New as Deps.Extra.
-func ConfigRoutes(cs *cfgstore.Store) []Route {
-	h := &configHandlers{cs: cs}
+// takingBack, when given, says that the console of the SBC is taking the commit back that waits ("": it is not): nobody confirms it any more, or it would go back all the same.
+func ConfigRoutes(cs *cfgstore.Store, takingBack ...func() string) []Route {
+	h := &configHandlers{cs: cs, takingBack: func() string { return "" }}
+	if len(takingBack) != 0 {
+		h.takingBack = takingBack[0]
+	}
 	return []Route{
 		{Method: http.MethodGet, Path: "/v1/config", OperationID: "config.get", Summary: "The running configuration", Auth: AuthPermission, Permission: auth.PermConfigRead,
 			Response: ConfigResponse{}, Handler: h.running},
@@ -277,7 +282,10 @@ func ConfigRoutes(cs *cfgstore.Store) []Route {
 	}
 }
 
-type configHandlers struct{ cs *cfgstore.Store }
+type configHandlers struct {
+	cs         *cfgstore.Store
+	takingBack func() string
+}
 
 func (h *configHandlers) running(call *Call) (any, error) {
 	c, ok := h.cs.Running()
@@ -444,11 +452,12 @@ func (h *configHandlers) impact(c *Call) (any, error) {
 			resp.Calls = st.Calls
 		}
 	}
-	resp.Text = impactText(i, resp.Calls)
+	resp.Text = ImpactText(i, resp.Calls)
 	return resp, nil
 }
 
-func impactText(i cfgstore.Impact, n *keepcalls.Now) []string {
+// ImpactText says in words what a change does to the calls; n is how many there are now (nil: not known).
+func ImpactText(i cfgstore.Impact, n *keepcalls.Now) []string {
 	if !i.Any() {
 		return []string{"No service that carries calls is restarted."}
 	}
@@ -491,6 +500,19 @@ func (h *configHandlers) noteRetention(c *Call, before int, journalFailed bool) 
 	}
 }
 
+// noteVersion records what a commit or a rollback made (nothing, when it made no version).
+func (h *configHandlers) noteVersion(c *Call, retention int, v cfgstore.Version) {
+	if v.N == 0 {
+		return
+	}
+	h.noteRetention(c, retention, v.JournalRestartFailed)
+	c.Note("version", strconv.Itoa(v.N))
+	c.Note("after", short(v.Digest))
+	if v.HAPathsUnchecked {
+		c.Note("ha_paths", "unchecked")
+	}
+}
+
 func (h *configHandlers) commit(c *Call) (any, error) {
 	req := c.Body.(*CommitRequest)
 	c.Target("running")
@@ -510,13 +532,7 @@ func (h *configHandlers) commit(c *Call) (any, error) {
 	}
 	retention := h.retentionDays()
 	v, err := h.cs.Commit(c.P.Name, req.Revision, time.Duration(req.ConfirmSeconds)*time.Second)
-	if v.N != 0 {
-		h.noteRetention(c, retention, v.JournalRestartFailed)
-	}
-	if v.N != 0 {
-		c.Note("version", strconv.Itoa(v.N))
-		c.Note("after", short(v.Digest))
-	}
+	h.noteVersion(c, retention, v)
 	if err != nil {
 		if v.N != 0 { // live, but the state could not be written
 			return nil, errf(http.StatusInternalServerError, "state_not_saved", "%s", cleanMessage(err.Error(), maxMessage))
@@ -533,6 +549,9 @@ func (h *configHandlers) commit(c *Call) (any, error) {
 
 func (h *configHandlers) confirm(c *Call) (any, error) {
 	c.Target("running")
+	if why := h.takingBack(); why != "" {
+		return nil, errf(http.StatusConflict, "console_change_waits", "nothing was confirmed: %s", why)
+	}
 	return nil, h.cs.Confirm(c.P.Name)
 }
 
@@ -542,13 +561,7 @@ func (h *configHandlers) rollback(c *Call) (any, error) {
 	c.Note("to", strconv.Itoa(req.Version))
 	retention := h.retentionDays()
 	v, err := h.cs.Rollback(c.P.Name, req.Version)
-	if v.N != 0 {
-		h.noteRetention(c, retention, v.JournalRestartFailed)
-	}
-	if v.N != 0 {
-		c.Note("version", strconv.Itoa(v.N))
-		c.Note("after", short(v.Digest))
-	}
+	h.noteVersion(c, retention, v)
 	if err != nil {
 		if v.N != 0 {
 			return nil, errf(http.StatusInternalServerError, "state_not_saved", "%s", cleanMessage(err.Error(), maxMessage))

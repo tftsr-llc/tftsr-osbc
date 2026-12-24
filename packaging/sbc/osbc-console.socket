@@ -1,0 +1,18 @@
+# Installed as /usr/lib/systemd/system/osbc-console.socket and enabled in the image. The console of the SBC (docs/CONSOLE.md): the login program, which has no rights, asks the
+# root helper through this socket. Only root and the group of osbcadmin can open it, and the helper answers the user osbcadmin alone. One helper for each command.
+[Unit]
+Description=OSBC console: the commands of osbcadmin
+
+[Socket]
+ListenStream=/run/osbc-console/helper.sock
+SocketUser=root
+SocketGroup=osbcadmin
+SocketMode=0660
+DirectoryMode=0755
+Accept=yes
+MaxConnections=32
+# never given up: the console is the way to repair
+TriggerLimitIntervalSec=0
+
+[Install]
+WantedBy=sockets.target

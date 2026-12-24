@@ -1,0 +1,33 @@
+# Installed as /usr/lib/systemd/system/osbc-console-clean.service, started by osbc-console-clean.timer. Deletes the saved captures of the console that are older than a day.
+[Unit]
+Description=OSBC console: delete old captures
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/osbc-console-helper clean
+TimeoutStartSec=60
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=-/var/lib/osbc-console
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+IPAddressDeny=any
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=CAP_DAC_OVERRIDE

@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/testimage"
 )
 
 // relayContainer runs the image's relay on its own, with its TCP control port, and puts the named test tools (built for it) in the container. It
@@ -22,10 +24,7 @@ import (
 // OSBC_SBC_IMAGE names another image than the one `make sbc-image` builds (to try a relay built some other way).
 func relayContainer(ctx context.Context, t *testing.T, tools ...string) (func(args ...string) string, string) {
 	t.Helper()
-	image := os.Getenv("OSBC_SBC_IMAGE")
-	if image == "" {
-		image = "osbc-sbc:dev"
-	}
+	image := testimage.Need(t) //nolint:contextcheck // it uses the context of the test
 	docker := func(args ...string) string {
 		t.Helper()
 		out, err := exec.CommandContext(ctx, "docker", args...).CombinedOutput() //nolint:gosec // a test

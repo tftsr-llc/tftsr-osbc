@@ -126,3 +126,39 @@ func TestAnExportThatFailsSendsNothing(t *testing.T) {
 		t.Fatalf("%s", r.ops())
 	}
 }
+
+func TestTheSSHKeysFollowTheUsersInAMessageOfTheirOwn(t *testing.T) {
+	r := newRig(t)
+	a := &authSrc{doc: `{"rev":1}`}
+	withAuth(r, a)
+	keys := `{"version":1,"rev":0,"keys":[]}`
+	r.s.SSHKeys = func() ([]byte, error) { return []byte(keys), nil }
+	r.step()
+	if r.ops() != "offer,apply,auth,sshkeys" {
+		t.Fatal(r.ops())
+	}
+	if len(r.sealed) != 2 || r.sealed[1] != 3 || string(r.calls[3]["ssh_keys"]) != keys {
+		t.Fatalf("the keys did not go sealed: %v %s", r.sealed, r.calls[3]["ssh_keys"])
+	}
+	r.now = r.now.Add(5 * time.Second)
+	r.step()
+	if r.ops() != "offer,apply,auth,sshkeys" {
+		t.Fatal("sent again without a change:", r.ops())
+	}
+	keys = `{"version":1,"rev":1,"keys":[]}`
+	r.now = r.now.Add(5 * time.Second)
+	r.step()
+	if r.ops() != "offer,apply,auth,sshkeys,sshkeys" {
+		t.Fatal(r.ops())
+	}
+}
+
+func TestTheSSHKeysWaitForTheUsers(t *testing.T) {
+	r := newRig(t)
+	withAuth(r, &authSrc{err: errors.New("no")})
+	r.s.SSHKeys = func() ([]byte, error) { return []byte(`{}`), nil }
+	r.step()
+	if strings.Contains(r.ops(), "sshkeys") {
+		t.Fatal(r.ops())
+	}
+}

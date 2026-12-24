@@ -1,0 +1,18 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Installed as /usr/sbin/osbc-grow-root. Lets the root file system use the whole disk: a virtual machine is given a larger disk than the image has. It runs at every start and
+# changes nothing when there is no room. An SBC starts without it too, so a failure is only said.
+set -eu
+part=$(findmnt -n -o SOURCE /)
+disk=$(lsblk -n -d -o PKNAME "$part" | tr -d ' ')
+name=$(basename "$part")
+[ -n "$disk" ] && [ -r "/sys/class/block/$name/partition" ] || { echo "osbc-grow-root: the root file system is not on a partition"; exit 0; }
+number=$(cat "/sys/class/block/$name/partition")
+rc=0
+growpart "/dev/$disk" "$number" || rc=$?
+case "$rc" in
+0) xfs_growfs / ;;
+1) ;; # there is no room to grow into
+*) echo "osbc-grow-root: the partition cannot be made larger" >&2; exit 1 ;;
+esac

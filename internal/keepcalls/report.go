@@ -4,6 +4,7 @@ package keepcalls
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -56,11 +57,14 @@ func Lost(n int, unknown bool) string {
 
 // ReadReport reads what the unit's own commands wrote about the restart that began at since: the wait before the stop, and what was brought back before the start. It is nil when
 // they wrote nothing (a standby, a service that was down, the first restart after an upgrade).
-func ReadReport(since time.Time) *Report {
+func ReadReport(since time.Time) *Report { return ReadReportIn("", since) }
+
+// ReadReportIn is ReadReport for a host whose files are under root.
+func ReadReportIn(root string, since time.Time) *Report {
 	var d Drained
 	var res Result
-	drained := ReadJSON(DrainFile, &d) == nil && !d.Time.Before(since)
-	restored := ReadJSON(ResultFile, &res) == nil && !res.Time.Before(since)
+	drained := ReadJSON(filepath.Join(root, DrainFile), &d) == nil && !d.Time.Before(since)
+	restored := ReadJSON(filepath.Join(root, ResultFile), &res) == nil && !res.Time.Before(since)
 	return report(d, drained, res, restored)
 }
 

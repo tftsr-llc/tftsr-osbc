@@ -282,3 +282,4 @@ tr.cdr-row:focus-visible { outline: 3px solid var(--accent-light); outline-offse
 .trace-ladder button:hover, .trace-ladder button[aria-expanded="true"] { background: var(--bg); }
 .trace-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 10px; margin: 4px 0 10px; }
 .cdr-detail.trace-detail { width: min(980px, 100%); }
+.cdr-detail.keys-detail { width: min(1080px, 100%); }

@@ -7,9 +7,9 @@ package siprec
 import (
 	"context"
 	"net"
-	"os"
 	"os/exec"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
+	"github.com/tftsr-llc/tftsr-osbc/internal/testimage"
 )
 
 // The recording client against the media relay of the image (subscribe request, subscribe answer, unsubscribe) and a recording server that is a UDP socket
@@ -24,10 +25,10 @@ import (
 
 func startRelay(t *testing.T) *relay.Client {
 	t.Helper()
-	image := os.Getenv("OSBC_SBC_IMAGE")
-	if image == "" {
-		image = "osbc-sbc:dev"
+	if runtime.GOOS != "linux" {
+		t.Skip("the test speaks to the relay on the loopback address of the Docker host, which is another machine here: run it on Linux")
 	}
+	image := testimage.Need(t)
 	name := "osbc-siprec-live-" + strconv.FormatInt(time.Now().UnixNano(), 10)
 	out, err := exec.CommandContext(context.Background(), "docker", "run", "-d", "--rm", "--network", "host", "--name", name, image, //nolint:gosec // a test
 		"rtpengine", "--foreground", "--log-stderr", "--table=-1", "--interface=127.0.0.1", "--listen-ng=127.0.0.1:22222", "--port-min=41000", "--port-max=41100").CombinedOutput()

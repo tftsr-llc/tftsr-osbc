@@ -78,6 +78,8 @@ type Service struct {
 	Refuse func() error
 	// Reject has it answer an INVITE that waits for its answer with 503, so that the caller, or the carrier, tries another way at once.
 	Reject func(callID, cseq string) error
+	// Over says that there is nothing to wait for any more: the other node of the pair is the active one now, or the host goes down. It may be nil.
+	Over func() bool
 }
 
 // Drain waits for a moment without a call that is being set up. An error is that the service does not answer: there is nothing to wait for.
@@ -113,6 +115,9 @@ func (s *Store) Drain(ctx context.Context, sv Service, sleep func(time.Duration)
 			}
 		}
 		d.WaitedSeconds = float64(waited.Milliseconds()) / 1000
+		if d.Cut > 0 && sv.Over != nil && sv.Over() {
+			return d, nil // the addresses may be on the other node by now, so nobody is told from here
+		}
 		if d.Cut == 0 || !wait || ctx.Err() != nil {
 			for _, c := range cut {
 				_ = sv.Reject(c.CallID, c.Vars["init_cseq"]) // one that was answered or has ended meanwhile is not there any more

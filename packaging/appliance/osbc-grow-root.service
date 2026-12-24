@@ -1,0 +1,14 @@
+# Installed as /usr/lib/systemd/system/osbc-grow-root.service in the image of the appliance.
+[Unit]
+Description=OSBC: the root file system uses the whole disk
+After=local-fs.target systemd-udev-settle.service
+Wants=systemd-udev-settle.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/osbc-grow-root
+TimeoutStartSec=120
+PrivateNetwork=yes
+
+[Install]
+WantedBy=multi-user.target

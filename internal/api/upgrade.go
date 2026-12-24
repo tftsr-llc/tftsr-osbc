@@ -226,6 +226,11 @@ func (s *Server) upgradeApply(c *Call) (any, error) {
 			return nil, errf(http.StatusConflict, "not_standby", "this node is in a pair and is not known to be the standby (it is %q): hand the role over first (Maintenance, Pair switchover), then upgrade the node that is standby", roleWord(role, rerr))
 		}
 	}
+	if s.deps.UpgradeWaits != nil {
+		if why := s.deps.UpgradeWaits(); why != "" {
+			return nil, errf(http.StatusConflict, "console_change_waits", "nothing was changed: %s", why)
+		}
+	}
 	c.Note("drain_wait_seconds", strconv.Itoa(req.DrainWaitSeconds))
 	if req.DropCalls {
 		c.Note("drop_calls", "true")

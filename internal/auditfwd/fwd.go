@@ -419,7 +419,7 @@ func (f *Forwarder) round(ctx context.Context) (bool, error) {
 	case err != nil:
 		if strings.Contains(err.Error(), "past the end") {
 			return false, fmt.Errorf("the position that was sent (record %d) is ahead of the log: the log was rolled back or replaced; "+
-				"check it with osbc-audit verify and remove %s to start again", f.st.AckedSeq, filepath.Base(f.cfg.StateFile))
+				"check it with audit verify in the console of the SBC; audit forward-again sends it from the start (%s holds the position)", f.st.AckedSeq, filepath.Base(f.cfg.StateFile))
 		}
 		return false, fmt.Errorf("the audit log cannot be read for forwarding (not sent past record %d): %w", f.st.AckedSeq, err)
 	case len(recs) == 0:

@@ -16,6 +16,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 	"github.com/tftsr-llc/tftsr-osbc/internal/imagesteps"
 	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
 )
@@ -215,5 +216,36 @@ func TestAKilledServiceWasNotAskedToEnd(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(st.Dir, "asked")); (err == nil) != want {
 			t.Errorf("asked: %v, want %v", err == nil, want)
 		}
+	}
+}
+
+// A wait ends when the other node has the role, and not for the moment after a crash of the HA service in which nobody has it.
+func TestTheWaitLooksAtTheRole(t *testing.T) {
+	at := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	heard := func(role, peer string) ha.NodeStatus {
+		return ha.NodeStatus{Role: role, Pair: &ha.PairStatus{Peer: ha.PairPeer{Role: peer}}}
+	}
+	var w roleWatch
+	for i, c := range []struct {
+		at   time.Duration
+		n    ha.NodeStatus
+		gone bool
+	}{
+		{0, ha.NodeStatus{}, false}, // no pair
+		{0, heard("active", "standby"), false},
+		{1 * time.Second, heard("standby", "standby"), false},
+		{8 * time.Second, heard("standby", "unknown"), false},
+		{9 * time.Second, heard("active", "standby"), false}, // back in the role
+		{12 * time.Second, heard("standby", "standby"), false},
+		{21 * time.Second, heard("standby", "standby"), false},
+		{22 * time.Second, ha.NodeStatus{Role: "standby"}, true}, // the last word of a service that was stopped
+		{23 * time.Second, heard("standby", "active"), true},
+	} {
+		if got := w.gone(c.n, at.Add(c.at)); got != c.gone {
+			t.Errorf("%d: %v", i, got)
+		}
+	}
+	if w = (roleWatch{}); !w.gone(heard("standby", "active"), at) {
+		t.Error("the other node has the role")
 	}
 }

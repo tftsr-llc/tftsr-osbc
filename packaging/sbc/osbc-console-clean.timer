@@ -1,0 +1,12 @@
+# Installed as /usr/lib/systemd/system/osbc-console-clean.timer and enabled in the image.
+[Unit]
+Description=OSBC console: delete old captures, every hour
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=1h
+AccuracySec=1min
+Unit=osbc-console-clean.service
+
+[Install]
+WantedBy=timers.target

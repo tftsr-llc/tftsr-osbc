@@ -26,6 +26,8 @@ Nearly every commit restarts Kamailio. Until now the calls that were up lost the
 - `Priority: psap-callback` from a trusted source is not refused before a restart. New counter `restart_refused`. The overview has the states `stopping` and `starting`.
 - Alarms `signalling.calls.lost` (major) and `signalling.calls.uncopied` (minor).
 - The replication holds the offer to the standby back while the active node misses calls (a quarter of an hour at most).
+- The console of the SBC (`osbcadmin`): `config import` and `config rollback` say what they do to the calls and what came of them; `service restart signalling` waits and reports; `service restart media` restarts both services together. `keepcalls` and `media-restart` are in `show services` and `show logs`. Its limits are longer than those of a commit with a wait.
+- A wait ends when the other node of the pair has the role, or when the host stops.
 - Tests in containers: three kinds of end, with and without topology hiding, TCP and TLS, a TLS trunk, limits and preemption, damaged state, other configurations, a pair in six orders, and the units under systemd.
 
 ### For the release notes
@@ -38,6 +40,8 @@ Nearly every commit restarts Kamailio. Until now the calls that were up lost the
 ## Testing Needed
 
 - On the lab pair: a commit with calls up and one ringing, a rollback, a commit that is not confirmed, an upgrade, a `kill -9`, with a real trunk and phones.
+- `ha switchover`, `ha leave` and `restart` in the console while a call rings and a commit waits for it: the role moves at once, the wait ends.
+- `service restart signalling`, `service restart media` and `config rollback` in the console of the closed appliance.
 - A failover while the active node restarts (the test has the two stores and the replication, not two whole hosts).
 - SELinux enforcing on Rocky 9: the list in [KEEP-CALLS.md](../KEEP-CALLS.md#to-check-on-a-machine-with-selinux-enforcing).
 - The times at several thousand calls on the real hardware (measured only on an emulated processor).

@@ -201,6 +201,14 @@ type fakeConn struct {
 	net.Conn
 	remote net.Addr
 	closed *bool
+	local  net.Addr // nil: 10.0.0.5:443
+}
+
+func (c *fakeConn) LocalAddr() net.Addr {
+	if c.local != nil {
+		return c.local
+	}
+	return &net.TCPAddr{IP: net.IPv4(10, 0, 0, 5), Port: 443}
 }
 
 func (c *fakeConn) RemoteAddr() net.Addr { return c.remote }
@@ -390,4 +398,24 @@ func TestTwoListenersOfTheServiceShareOneLimitOfConnections(t *testing.T) {
 			t.Errorf("a connection over the limit of the service was let in: %v %v", c, over)
 		}
 	})
+}
+
+// The access list need not have the SBC itself: what comes from the address it goes to is the SBC (its console asks whether the interface answers). Another address of it is not.
+func TestTheSBCReachesItsOwnInterface(t *testing.T) {
+	addr := func(s string) net.Addr { a, _ := net.ResolveTCPAddr("tcp", s); return a }
+	b := NewConnLimit([]netip.Prefix{netip.MustParsePrefix("198.51.100.0/24")}, 0)
+	for _, c := range []struct {
+		remote, local string
+		ok            bool
+	}{
+		{"10.0.0.5:4000", "10.0.0.5:443", true},
+		{"[2001:db8::5]:4000", "[2001:db8::5]:443", true},
+		{"10.0.0.6:4000", "10.0.0.5:443", false},
+		{"127.0.0.1:4000", "10.0.0.5:443", false},
+		{"198.51.100.9:4000", "10.0.0.5:443", true},
+	} {
+		if _, ok := b.permitted(&fakeConn{remote: addr(c.remote), local: addr(c.local), closed: new(bool)}); ok != c.ok {
+			t.Errorf("%s to %s: %v", c.remote, c.local, ok)
+		}
+	}
 }
