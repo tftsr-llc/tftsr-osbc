@@ -300,7 +300,7 @@ func tlsDialogRoute(c config.Config) string {
 			fmt.Fprintf(&b, "\tif ($dlg_var(caller_ip) == \"%s\") {\n%s\t\treturn;\n\t}\n", a, tlsSelection(t))
 		}
 	}
-	b.WriteString("}\n")
+	b.WriteString("\treturn;\n}\n") // never an empty route, which Kamailio does not parse
 	return b.String()
 }
 

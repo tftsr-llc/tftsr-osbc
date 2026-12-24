@@ -77,6 +77,7 @@ A call remembers the address of its trunk, so a trunk that the commit renames or
 The connections end with the service. A caller's own request comes on a new one and is taken. To reach the caller the SBC connects to the address of its Contact. A caller that does not listen
 there (a client that only waits on its old connection) is not told when the other side hangs up: the trunk gets 477, and the SBC ends the call all the same: dialog, slot, relay session and
 record are closed. There is no way around it, since SIP has no request the SBC could send without a connection. The number shown before a commit names these calls.
+The same holds for a caller that is a TLS trunk known only by a name: the SBC opens a connection with a trunk's TLS profile only when the caller's address is in the configuration.
 
 ### When it goes wrong
 

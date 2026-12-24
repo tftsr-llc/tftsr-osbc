@@ -3,9 +3,11 @@
 package render
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
 )
 
@@ -58,5 +60,19 @@ func TestACallTo911IsNeverRefusedBeforeARestart(t *testing.T) {
 	}
 	if last := strings.LastIndex(flood[:gate], "setflag(5)"); last < 0 || strings.Index(flood, "setflag(2)") > gate {
 		t.Error("the gate stands before the emergency class")
+	}
+}
+
+// Kamailio does not parse an empty route block: the commit would be refused. A TLS trunk that is known only by a name gives the script no address to compare with.
+func TestTheScriptHasNoEmptyRouteWhateverTheTLSTrunks(t *testing.T) {
+	empty := regexp.MustCompile(`(?m)^(?:\w+_)?route\[[^\]]*\] \{\n(?:\s*(?:#.*)?\n)*\}`)
+	byAddress := withTLS()
+	byAddress.Trunks[1].Host = "203.0.113.9"
+	for name, c := range map[string]config.Config{"by name": withTLS(), "by address": byAddress, "none": base()} {
+		for file, text := range mustRender(t, c) {
+			if m := empty.FindString(text); m != "" {
+				t.Errorf("%s: %s has an empty route:\n%s", name, file, m)
+			}
+		}
 	}
 }
