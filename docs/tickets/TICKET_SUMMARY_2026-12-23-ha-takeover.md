@@ -81,6 +81,7 @@ The rules and their reasons are in `docs/HA-REPLICATION.md` ("Forming a pair, an
 - Tests: the times of the unit against the default times; two real nodes on a clock of 10 ms with a crash at each moment of the interval, on either node, with and without a new address, fence or none, `hold` and `promote`; crash loops with lives of 0.05 to 8 s; the shortest times allowed.
 - Tests: a power failure of the site with cut paths, both nodes really side by side, with slow power offs, late gateways and late starts (the numbers are in `docs/HA-REPLICATION.md`, known limits).
 - Tests: every combination of the inputs of the rules; two real nodes under simulated time with random faults, restarts, key changes and takeovers; two real services over loopback; the record, the socket, the API, the CLI, the command on the host and the page.
+- With the closed console (`internal/console`): `ha takeover` and `ha switchover` ask the HA service through its control socket, with the same words and refusals as the web page. The texts name the commands of the console first. New: a fence that names the node itself is refused by `config import`, `config rollback` and `backup restore` of the console too (before, only by the web interface and the API), and the support bundle has what the HA service keeps for its next start (`status/pair-memory.json`), without the codes made with the key. Tests: a key made or entered in the console voids what was known of the other node.
 
 ## Testing Needed
 On the lab pair, with no calls that matter:
@@ -92,7 +93,7 @@ On the lab pair, with no calls that matter:
 5. **Dead controller.** With `fence` set, block the controller's address on the standby and cut the power of the active node. Expect `ha.fence.failed`, then a takeover by hand after one more try of the fence (up to 45 seconds).
 6. **The power off has no effect.** With a controller (or an emulator) that takes the order, does nothing and says "on": cut both heartbeat paths while both nodes run, and take over by hand on the standby. Expect it to stay the standby, and "says that it is powered on". Then remove `ha.fence` on the standby, **really switch the active node off**, wait 40 seconds, and take over. Expect it active.
 7. **It still runs.** With both nodes healthy, `osbc-ha takeover` on the standby must be refused ("is heard").
-8. **The host command alone.** Repeat 3 with `osbc-api` stopped on the standby, with `osbc-ha takeover` as root.
+8. **The host command alone.** Repeat 3 with `osbc-api` stopped on the standby, with `ha takeover` in the console (and with a wrong sentence, which must be refused).
 9. **A new key on one node.** Remove `fence` on both nodes first (docs/OPERATIONS.md, "Change the key of a pair"). Put another key on the standby and start its `osbc-ha` again. Expect `ha.pair.unformed` there, and `ha.heartbeat.refused` on both within a minute. Put the key back, see both online, and add `fence` again.
 10. **Power failure of the site.** Cut both nodes, start only one. Expect it to fence the other and become active by itself.
 11. **Both start, both paths cut.** Pull both heartbeat paths, switch both nodes on together. Expect node 1 to power node 2 off, and never both off.
@@ -228,7 +229,6 @@ After a power off fewer calls were made because the generator keeps at most 12 u
 ### Follow-ups, not built
 
 - **The active node could learn over the second path that the standby holds a change of the link address.** The heartbeats are authenticated and run on both paths. The standby could put the SHA-256 of the shared configuration that it runs into them, and the active node could take that as the acknowledgement that the replication over the link cannot bring. It must be the sum of the running configuration, not of one that waits for its confirmation, and it needs a new version of the heartbeat that an older peer accepts. With that, a change that stopped half way ends by itself.
-- **Texts for the merge of the console** (feat/osbc-console). These still name root, `journalctl` or a command on the host, and should name the command of the console: the alarms `ha.fence.hold` and `ha.pair.unformed` (`internal/alarm/alarm.go`, `docs/ALARMS.md`), `internal/ha/takeover.go` (`byHand`, the end of a takeover that ran out of time), `internal/api/switchover.go` (two answers), `internal/config/schema_docs.go` (help of `ha.fence` and `ha.on_fence_failure`), `cmd/osbc-ha/main.go` (end of `osbc-ha takeover`), `docs/API.md` (`POST /v1/ha/takeover`), `docs/CONFIG.md` (`on_fence_failure` and the tests of the fence), `docs/HA-REPLICATION.md` (Taking over by hand), `docs/OPERATIONS.md` (Form a pair step 1, Change the key step 2, Take over by hand step 4 and the table after it). `service restart ha` is named already in `ha.settings.pending`, `ha.pair.unformed` and docs/OPERATIONS.md; the command must keep that name.
 
 ### Still open
 

@@ -160,7 +160,7 @@ func takeover(args []string, stdout, stderr io.Writer, e env) int {
 		if errors.As(err, &refused) {
 			return fail("not done: %s", refused.Reason)
 		}
-		return fail("the running service did not take the request (is osbc-ha.service active?): %v", err)
+		return fail("the running service did not take the request (is osbc-ha.service active? console: show services): %v", err)
 	}
 	_, _ = fmt.Fprintln(stdout, "Asked. This node listens for the other one once more, and then takes over...")
 	for end := e.now().Add(followFor); e.now().Before(end); e.sleep(time.Second) {
@@ -175,7 +175,7 @@ func takeover(args []string, stdout, stderr io.Writer, e env) int {
 			return fail("not done: %s", ns.Pair.Takeover.Reason)
 		}
 	}
-	return fail("this node is not the active node after %s: look at the alarms and at journalctl -u osbc-ha", followFor)
+	return fail("this node is not the active node after %s: look at the alarms and at the journal of this service (console: show logs ha; without it: journalctl -u osbc-ha)", followFor)
 }
 
 // followFor is longer than a statement stands (a dead time of a minute at most, and 90 s).
