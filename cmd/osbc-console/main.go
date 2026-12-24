@@ -121,7 +121,7 @@ func main() {
 		_, _ = fmt.Fprint(os.Stdout, "\r\nNobody typed for 15 minutes: the login ends.\r\n")
 		end()
 	}}
-	s := &session{how: h, in: bufio.NewReaderSize(in, 4096), out: os.Stdout, term: term, calm: cli.Calm, short: cli.AnswerCalm, long: cli.LongPaste, interrupted: interrupts,
+	s := &session{how: h, in: bufio.NewReaderSize(in, 4096), out: os.Stdout, term: term, calm: cli.Calm, short: cli.AnswerCalm, long: cli.LongPaste, interrupted: interrupts, nics: installer.FindNICs,
 		dial: func(ctx context.Context) (net.Conn, error) {
 			return new(net.Dialer).DialContext(ctx, "unix", console.Socket)
 		}}
@@ -165,6 +165,7 @@ type session struct {
 	pending           func() int // how much that is
 	interrupted       func() (context.Context, func())
 	dial              func(ctx context.Context) (net.Conn, error)
+	nics              func() ([]installer.NIC, error)
 
 	name string
 	role auth.Role
@@ -549,12 +550,12 @@ func (s *session) setup() (string, error) {
 	if !s.term {
 		return "", errors.New("this command asks questions: use a terminal (ssh -t)")
 	}
-	nics, err := installer.FindNICs()
+	nics, err := s.nics()
 	if err != nil {
 		return "", errors.New("the network ports of this machine cannot be read")
 	}
 	c := installer.NewConsole(s.in, s.out)
-	c.EchoOff = func() (func(), error) { s.drop(); return s.echoOff() }
+	c.EchoOff, c.Quiet = s.echoOff, s.quiet()
 	a, err := installer.AskSetup(c, nics)
 	if err != nil {
 		return "", err

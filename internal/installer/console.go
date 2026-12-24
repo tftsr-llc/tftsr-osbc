@@ -10,8 +10,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/cli"
 )
 
 // ErrCancelled says that the operator chose not to install: nothing was changed.
@@ -25,11 +29,20 @@ type Console struct {
 	out io.Writer
 	// EchoOff turns the echo of the terminal off and returns what turns it on again, for a password. Nil: the input is not a terminal.
 	EchoOff func() (restore func(), err error)
+	// Quiet finds what comes from the terminal and is no answer. nil: the input is not a terminal, and every line of it is an answer.
+	Quiet *cli.Quiet
+	calm  time.Duration // how soon behind a question an empty line is no answer (cli.Calm)
 }
 
 // NewConsole reads the answers from in and writes the questions to out.
 func NewConsole(in io.Reader, out io.Writer) *Console {
-	return &Console{in: bufio.NewReaderSize(in, maxLine), out: out}
+	return &Console{in: bufio.NewReaderSize(in, maxLine), out: out, calm: cli.Calm}
+}
+
+// AtTerminal says that the answers come from the terminal f.
+func (c *Console) AtTerminal(f *os.File) {
+	c.EchoOff = func() (func(), error) { return cli.TakeTerminal(func() (func(), error) { return cli.EchoOff(f) }) }
+	c.Quiet = cli.WatchTerminal(f, c.in)
 }
 
 // Say writes a line.
@@ -50,14 +63,49 @@ func (c *Console) line() (string, error) {
 	if err != nil {
 		return "", errors.New("the input ended before the questions did: nothing was changed")
 	}
-	return strings.TrimRight(string(b), "\r\n"), nil
+	return strings.TrimLeft(strings.TrimRight(string(b), "\r\n"), "\x00"), nil // some terminals send CR NUL for Enter, and the NUL is there with the next line
+}
+
+// answer asks a question and reads the line that answers it.
+//
+// What came before the question is no answer to it: the rest of a text that was pasted, or the second byte of an Enter (some terminals send CR LF). When that byte comes later than
+// this looks it is an empty line right behind the question, and the question is asked again: an empty answer has a meaning at some of them.
+func (c *Console) answer(question string, hidden bool) (string, error) {
+	for {
+		if c.Quiet != nil {
+			some, endless := c.Quiet.Settle(cli.AnswerCalm, c.calm, cli.LongPaste)
+			if endless {
+				return "", errors.New("the input does not end: nothing was changed")
+			}
+			if some {
+				c.Say("  (what was typed or pasted before this question does not count)")
+			}
+		}
+		s, early, err := c.one(question, hidden)
+		if err != nil || s != "" || !early {
+			return s, err
+		}
+	}
+}
+
+func (c *Console) one(question string, hidden bool) (s string, early bool, err error) {
+	if hidden && c.EchoOff != nil {
+		restore, err := c.EchoOff()
+		if err != nil {
+			return "", false, errors.New("the terminal would show the password")
+		}
+		defer func() { restore(); c.Say("") }()
+	}
+	_, _ = fmt.Fprintf(c.out, "%s: ", question)
+	early = c.Quiet != nil && c.Quiet.Early(c.calm)
+	s, err = c.line()
+	return s, early, err
 }
 
 // ask repeats a question until check takes the answer.
 func ask[T any](c *Console, question string, check func(string) (T, error)) (T, error) {
 	for {
-		_, _ = fmt.Fprintf(c.out, "%s: ", question)
-		s, err := c.line()
+		s, err := c.answer(question, false)
 		if err != nil {
 			var zero T
 			return zero, err
@@ -83,17 +131,7 @@ func (c *Console) yes(question string) (bool, error) {
 }
 
 // secret reads a password without showing it, and only as typed: spaces count.
-func (c *Console) secret(question string) (string, error) {
-	_, _ = fmt.Fprintf(c.out, "%s: ", question)
-	if c.EchoOff != nil {
-		restore, err := c.EchoOff()
-		if err != nil {
-			return "", errors.New("the terminal would show the password")
-		}
-		defer func() { restore(); c.Say("") }()
-	}
-	return c.line()
-}
+func (c *Console) secret(question string) (string, error) { return c.answer(question, true) }
 
 // number is a choice from a list of n, counted from 1.
 func number(s string, n int) (int, error) {

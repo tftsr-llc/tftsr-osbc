@@ -8,6 +8,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/console"
+	"github.com/tftsr-llc/tftsr-osbc/internal/installer"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ptytest"
 )
 
@@ -42,6 +44,9 @@ func TestTheProgramOfTheTerminalTests(t *testing.T) {
 		return d
 	}
 	s := &session{in: bufio.NewReaderSize(os.Stdin, 4096), out: os.Stdout, term: true, calm: wait(envCalm), short: wait(envCalm) * 3 / 10, long: wait(envLong), interrupted: interrupts,
+		nics: func() ([]installer.NIC, error) {
+			return []installer.NIC{{Name: "eno1", MAC: "ac:1f:6b:00:00:01", Up: true}, {Name: "eno2", MAC: "ac:1f:6b:00:00:02", Up: true}}, nil
+		},
 		dial: func(context.Context) (net.Conn, error) {
 			a, b := net.Pipe()
 			go func() {
@@ -60,6 +65,9 @@ func TestTheProgramOfTheTerminalTests(t *testing.T) {
 					}
 					if q.Refused {
 						l = "refused"
+					}
+					if l == "setup" {
+						l += " " + q.Paste
 					}
 					f, err := os.OpenFile(log, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600) //nolint:gosec // a file of the test
 					if err == nil {
@@ -94,7 +102,7 @@ func atATerminal(t *testing.T, calm, long time.Duration) *login {
 // asked are the commands that reached the helper.
 func (l *login) asked() []string {
 	b, err := os.ReadFile(l.log)
-	if err != nil {
+	if err != nil || !strings.HasSuffix(string(b), "\n") { // it is there before the line is
 		return nil
 	}
 	return strings.Split(strings.TrimSpace(string(b)), "\n")
@@ -313,6 +321,36 @@ func TestAtATerminalALineEndIsNoText(t *testing.T) {
 		l.Until("the command runs", func() bool { return len(l.asked()) > 0 || strings.Contains(l.Screen(), "othing was done") })
 		l.onlyThen("ha takeover confirm")
 	})
+}
+
+// The second byte of Enter does not answer the next question of the set-up, and what follows the last one is no command.
+func TestAtATerminalTheSetUpAsksEveryQuestion(t *testing.T) {
+	const phrase = "correct horse battery"
+	for _, end := range []string{"\r", "\r\n", "\r\x00"} {
+		t.Run(fmt.Sprintf("%q", end), func(t *testing.T) {
+			t.Parallel()
+			l := atATerminal(t, time.Second, patience)
+			l.run("setup", "Host name of this node: ")
+			var a installer.Answers
+			for i, q := range [][2]string{{"node: ", "sbc-1"}, {"a bond): ", "1"}, {"(empty: none): ", "10"}, {"10.0.0.5/24: ", "10.0.0.5/24"}, {"(empty: none): ", "10.0.0.1"}, {"commas): ", "10.0.0.0/24"},
+				{"a bond): ", "2"}, {"(empty: none): ", "20"}, {"10.0.0.5/24: ", "192.0.2.10/24"}, {"(empty: none): ", "192.0.2.1"}, {"link? (y/n): ", "n"}, {"pair? (y/n): ", "n"},
+				{"commas): ", "10.0.0.2"}, {"name: ", "vera"}, {"shown): ", phrase}, {"again: ", phrase}, {"or empty): ", ""}, {"cancel: ", "setup"}} {
+				l.Until(fmt.Sprintf("question %d, %s", i+1, q[0]), func() bool { return strings.HasSuffix(l.Screen(), q[0]) })
+				if q[1] == "" {
+					time.Sleep(3 * time.Second) // a person who means nothing
+				}
+				l.Send(q[1] + end)
+			}
+			l.Until("the set-up", func() bool { return len(l.asked()) > 0 })
+			if err := json.Unmarshal([]byte(strings.TrimPrefix(l.asked()[0], "setup ")), &a); err != nil {
+				t.Fatalf("%v: %q", err, l.asked())
+			}
+			if len(a.Links) != 4 || a.Links[1].Gateway != "10.0.0.1" || a.Links[1].VLANID != 10 || a.Links[3].Gateway != "192.0.2.1" || a.Links[3].VLANID != 20 || a.Admin != "vera" || a.Password != phrase || strings.Contains(l.Screen(), phrase) {
+				t.Errorf("%+v", a)
+			}
+			l.onlyThen(l.asked()[0])
+		})
+	}
 }
 
 // After Ctrl-C the next line is held again, and the reason is said again.

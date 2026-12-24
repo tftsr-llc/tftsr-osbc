@@ -69,7 +69,7 @@ func start() error {
 	c := installer.NewConsole(os.Stdin, os.Stdout)
 	if cli.IsTerminal(os.Stdin) {
 		signal.Ignore(syscall.SIGINT, syscall.SIGQUIT, syscall.SIGTSTP) // a Ctrl-C while the disk is written would leave half a system
-		c.EchoOff = func() (func(), error) { return cli.EchoOff(os.Stdin) }
+		c.AtTerminal(os.Stdin)
 	}
 	lsblk := func() ([]byte, error) { // also when the installation is being stopped: the disk is cleared then
 		var out bytes.Buffer

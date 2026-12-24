@@ -289,8 +289,7 @@ func confirm(c *Console, a Answers) (again bool, err error) {
 		case "change":
 			return true, nil
 		}
-		_, _ = fmt.Fprintf(c.out, "Type the name of the disk to erase it (%s): ", clean(name))
-		s, err := c.line()
+		s, err := c.answer(fmt.Sprintf("Type the name of the disk to erase it (%s)", clean(name)), false)
 		if err != nil {
 			return false, err
 		}

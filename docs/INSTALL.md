@@ -15,7 +15,7 @@ Check the ISO against its published SHA-256 **from a source you trust** before y
 
 1. Write the ISO to a DVD or a USB stick (`dd if=osbc-X.Y.Z.iso of=/dev/sdX bs=4M`), or attach it to the VM or the machine's remote console, and start from it.
 2. The installer is offered on the screen and on the first serial line (115200 baud). Press Enter on the one you want to use; the other one is then locked out.
-3. Answer the questions. Disks are listed with their serial number and what they hold; one that is in use, or that is a path to a multipath disk, cannot be chosen, and a member of a RAID array is marked. The medium itself is not in the list. Network ports are listed with their address and whether they have a link.
+3. Answer the questions. Disks are listed with their serial number and what they hold; one that is in use, or that is a path to a multipath disk, cannot be chosen, and a member of a RAID array is marked. The medium itself is not in the list. An answer counts once its question is there: what was typed or pasted before does not count, and an Enter alone in the first second behind a question asks it again. Network ports are listed with their address and whether they have a link.
 4. Read the summary. `change` starts the questions again and `cancel` changes nothing. To go on, type `install` and then the name of the disk. **Everything on that disk is erased.**
 5. The installer checks the medium first, and that the disk is still the one you chose, before it touches the disk. When it says that the system is installed, remove the medium and press Enter.
 

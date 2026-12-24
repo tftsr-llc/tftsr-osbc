@@ -4,6 +4,7 @@ package cli
 
 import (
 	"bufio"
+	"os"
 	"strings"
 	"time"
 )
@@ -97,6 +98,34 @@ func (q *Quiet) Settle(first, calm, long time.Duration) (some, endless bool) {
 			return some, true
 		}
 	}
+}
+
+// WatchTerminal finds what comes behind an answer at the terminal f, which in reads.
+func WatchTerminal(f *os.File, in *bufio.Reader) *Quiet {
+	return &Quiet{In: in, Raw: func() (func(), error) { return TakeTerminal(func() (func(), error) { return RawMode(f) }) },
+		Flush: func() { FlushInput(f) }, Pending: func() int { return PendingInput(f) }}
+}
+
+// Early waits for a line, at most for d, and says whether it came. It is asked right behind a question: a line that comes sooner than a person answers may not be an answer. The time
+// is the one in which this process looked, as in Settle. When nobody knows what the terminal has received the clock must do.
+func (q *Quiet) Early(d time.Duration) bool {
+	step := max(d/50, time.Millisecond)
+	var watched time.Duration
+	for last := time.Now(); watched < d; time.Sleep(step) {
+		now := time.Now()
+		watched += min(now.Sub(last), 2*step)
+		last = now
+		if q.In.Buffered() > 0 {
+			return true
+		}
+		if n := q.waiting(); n < 0 {
+			_, err := q.In.Peek(1)
+			return err == nil && time.Since(now) < d-watched
+		} else if n > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // ReadAnswer reads the line that answers a question.

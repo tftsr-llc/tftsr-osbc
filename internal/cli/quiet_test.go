@@ -233,3 +233,33 @@ func TestWithoutEditingANumberThatIsNeverKnownHoldsOneLine(t *testing.T) {
 		}
 	}
 }
+
+func TestALineRightBehindAQuestionIsEarly(t *testing.T) {
+	const d = 200 * time.Millisecond
+	w := &waiting{n: 1}
+	if !w.quiet().Early(d) || w.flushed != 0 {
+		t.Error("the line is there")
+	}
+	start := time.Now()
+	w = &waiting{}
+	if w.quiet().Early(d) || time.Since(start) < d {
+		t.Error("nothing came")
+	}
+	w = &waiting{look: func(w *waiting) { // the process stands still, and the line comes meanwhile
+		if w.looks == 3 {
+			time.Sleep(2 * d)
+			w.n = 1
+		}
+	}}
+	if !w.quiet().Early(d) {
+		t.Error("the time of a pause counts")
+	}
+	for wait, want := range map[time.Duration]bool{0: true, 2 * d: false} { // nobody knows what is there: the clock
+		w = &waiting{n: -1}
+		q := w.quiet()
+		q.In = bufio.NewReader(readFunc(func(b []byte) (int, error) { time.Sleep(wait); return copy(b, "\n"), nil }))
+		if got := q.Early(d); got != want || q.In.Buffered() != 1 {
+			t.Errorf("after %v: %v", wait, got)
+		}
+	}
+}

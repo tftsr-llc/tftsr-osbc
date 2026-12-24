@@ -119,6 +119,7 @@ Commands of branches that merge later have their place in the table: `ha takeove
   | `config.takeback.failed` | major | a change of the console could not be taken back as a whole |
 
 - **What comes behind an answer** (`y`, the sentence of `ha takeover`, a password, a pasted text) is thrown away and the command refused, also when the machine was paused meanwhile, and when the terminal cannot be watched. The look takes 0.3 seconds behind `y` and 1 second behind the others. The first line at the prompt after such a command is not run by an Enter that comes with it. The same in `osbc-cli`. Tests run both programs on a real terminal (a pty), with pauses by SIGSTOP.
+- **The questions of `setup` and of the installer**: the second byte of a CR LF or CR NUL does not answer the next question, also when it comes late: an empty line in the first second behind a question asks it again. What was typed or pasted before a question is thrown away, and the screen says so. Tests answer every question on a real terminal and compare the result.
 - **`service restart`** asks afterwards whether the service runs. It says when the service is not in use on this SBC, or did not start; both count as a failure.
 - **SNMP** (merged from main): the console restarts and shows the service `snmp`, and a backup has the password files of `/etc/osbc-snmp-keys`. The user `osbc-console` has the number 264, because 263 is the one of `osbc-snmp`. Nothing changes the number on a machine built from this branch before the merge: there is none, and nothing was released.
 - **Merge notes**:
