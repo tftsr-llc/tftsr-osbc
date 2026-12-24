@@ -42,12 +42,22 @@ type Service struct {
 	Restarts int    `json:"restarts"`
 }
 
+// ReaperStuck is the exit status of osbc-reaper when sessions it released are still in the relay.
+const ReaperStuck = 3
+
+// ReaperKept is the exit status of osbc-reaper when quiet sessions without a dialog stay because nothing proves that their calls have ended.
+const ReaperKept = 4
+
 // Status is the published state.
 type Status struct {
 	Version  int       `json:"version"`
 	Time     time.Time `json:"time"`
 	Kamailio Service   `json:"kamailio"`
 	Relay    Service   `json:"relay"`
+	// ReaperStuck says the last run of osbc-reaper found that sessions it had released are still in the relay.
+	ReaperStuck bool `json:"reaper_stuck,omitempty"`
+	// ReaperKept says the last run of osbc-reaper kept quiet sessions without a dialog, whose calls may be up.
+	ReaperKept bool `json:"reaper_kept,omitempty"`
 	// CountersOK says the counters were read; when it is false they are not empty, they are unknown.
 	CountersOK bool             `json:"counters_ok"`
 	Counters   map[string]int64 `json:"counters,omitempty"`
@@ -233,6 +243,10 @@ func Collect(run Run, now time.Time) Status {
 	}
 	if st.Relay.Present { // a relay on another host has its ports elsewhere, and the packaged configuration here says nothing about them
 		st.Ports = ports()
+		if b, err := run("systemctl", "show", "osbc-reaper", "-p", "ExecMainStatus"); err == nil {
+			st.ReaperStuck = strings.TrimSpace(string(b)) == "ExecMainStatus="+strconv.Itoa(ReaperStuck)
+			st.ReaperKept = strings.TrimSpace(string(b)) == "ExecMainStatus="+strconv.Itoa(ReaperKept)
+		}
 	}
 	st.Lost = collectLost() // the sidecar is a service of its own: it is asked whether or not the signalling service runs
 	if !st.Kamailio.Active {

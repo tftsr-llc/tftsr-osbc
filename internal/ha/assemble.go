@@ -206,6 +206,7 @@ func Assemble(rt Runtime, w Wiring) (*Service, io.Closer, error) {
 		sf.Pair = func() *PairStatus { p := n.Pair(); return &p } // and how it sees its peer
 	}
 	svc := &Service{Node: n, Runner: r, Tick: rt.Heartbeat(), Logf: w.Logf}
+	svc.Media = NewMediaOwner(rt.MediaRelayAddr(), func() Role { return n.State().Role }, n.SetMediaOwned, w.Logf)
 	if pw, err := SessionPassword(w.Key); err == nil { // the key was checked by the tracker, so this holds
 		probe := &SessionProbe{Addr: netip.AddrPortFrom(rt.Link.Peer, SessionDBPort), Password: pw}
 		svc.Sessions = probe.Probe

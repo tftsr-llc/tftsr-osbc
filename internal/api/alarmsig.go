@@ -36,7 +36,7 @@ const (
 
 // signallingIDs are the alarms decided from the published status. They are managed only while that status is current: when it is not, what
 // they say is not known, and an alarm that was raised stays until a current status says it is over.
-var signallingIDs = []string{"signalling.down", "signalling.restarting", "media.relay.down", "media.relay.crashed", "emergency.refused", "invite.refused", "invite.ratelimited", "signalling.counters.unknown", "signalling.status.unknown", "signalling.memory.high", "signalling.memory.critical", "media.ports.high", "media.ports.critical", "media.reaper.stalled", "tls.cert.expiring", "tls.cert.expired", "tls.cert.notyet", "tls.cert.unreadable", "tls.cert.pair", "lost.unreachable", "lost.default_routing", "lost.unmapped_uri", "capture.feed_unreachable", "capture.feed_dropping", "msrp.text.declined"}
+var signallingIDs = []string{"signalling.down", "signalling.restarting", "media.relay.down", "media.relay.crashed", "emergency.refused", "invite.refused", "invite.ratelimited", "signalling.counters.unknown", "signalling.status.unknown", "signalling.memory.high", "signalling.memory.critical", "media.ports.high", "media.ports.critical", "media.reaper.stalled", "media.sessions.stuck", "tls.cert.expiring", "tls.cert.expired", "tls.cert.notyet", "tls.cert.unreadable", "tls.cert.pair", "lost.unreachable", "lost.default_routing", "lost.unmapped_uri", "capture.feed_unreachable", "capture.feed_dropping", "msrp.text.declined"}
 
 // The use of the relay's ports from which the alarms are raised.
 const (
@@ -49,6 +49,7 @@ const (
 
 	certStartGrace      = 2 * time.Minute     // a certificate that starts this far ahead or less is valid: the issuer's clock and this one differ a little
 	certWarnBefore      = 30 * 24 * time.Hour // a certificate that ends within this is an alarm
+	stuckHold           = 3 * time.Minute     // the state of the reaper is seen between two of its runs, which are a minute apart
 	dialogsStalledAfter = 5 * time.Minute     // no listing of the dialogs for this long is an alarm
 )
 
@@ -162,6 +163,7 @@ type sigTracker struct {
 	missingFrom map[string]time.Time
 	shmemLevel  int       // 0: no alarm, 1: high, 2: critical (and high)
 	portsLevel  int       // 0: no alarm, 1: high, 2: critical (and high)
+	stuckAt     time.Time // when the reaper last said that released sessions are still in the relay
 	listedAt    time.Time // when the dialogs were last listed, or when this was first asked (the first listing is awaited from then)
 	seeded      bool
 }
@@ -294,8 +296,21 @@ func (t *sigTracker) conditions(now time.Time, st sigstatus.Status, err error, t
 		t.shmemLevel = 0
 	}
 	if !st.Relay.Present { // a host with no relay has no ports to watch: the alarms end
-		managed = append(managed, "media.ports.high", "media.ports.critical", "media.reaper.stalled")
+		managed = append(managed, "media.ports.high", "media.ports.critical", "media.reaper.stalled", "media.sessions.stuck")
+		t.stuckAt = time.Time{}
 		t.portsLevel = 0
+	}
+	if st.Relay.Present {
+		managed = append(managed, "media.sessions.stuck", "media.sessions.unproven")
+		if st.ReaperKept {
+			conds = append(conds, alarm.Condition{ID: "media.sessions.unproven", Detail: "the media relay has quiet sessions without a dialog whose calls nothing proves to be ended: they stay"})
+		}
+		if st.ReaperStuck {
+			t.stuckAt = now
+		}
+		if !t.stuckAt.IsZero() && now.Sub(t.stuckAt) < stuckHold {
+			conds = append(conds, alarm.Condition{ID: "media.sessions.stuck", Detail: "the media relay said that it released sessions, and still has them with their ports"})
+		}
 	}
 	// The listing of the dialogs is what keeps the reaper from releasing the sessions of live calls: when it stops, nothing is reaped and the ports
 	// fill. It is looked for only while there is a relay and the signalling service runs (which lists nothing when it does not).

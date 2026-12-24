@@ -133,12 +133,11 @@ func (s *sbc) exec(args ...string) (string, error) {
 	return run(60*time.Second, "", nil, "docker", append([]string{"exec", s.name}, args...)...)
 }
 
-// startRTPEngine starts the media relay. --delete-delay=0 makes deletions visible immediately
-// (the default keeps a deleted session for 30 s).
+// startRTPEngine starts the media relay.
 func (s *sbc) startRTPEngine() {
 	s.t.Helper()
 	// the relay runs on the configuration the renderer produced (its interface lines come from media_addresses), as on an SBC
-	if out, err := run(30*time.Second, "", nil, "docker", "exec", "-d", s.name, "rtpengine", "--config-file=/work/rtpengine.conf", "--delete-delay=0", "--foreground", "--log-stderr"); err != nil {
+	if out, err := run(30*time.Second, "", nil, "docker", "exec", "-d", s.name, "rtpengine", "--config-file=/work/rtpengine.conf", "--foreground", "--log-stderr"); err != nil {
 		s.t.Fatalf("starting rtpengine: %v\n%s", err, out)
 	}
 	// Kamailio's module tests the relay once at start and again only after a few seconds: a relay that is not yet listening when Kamailio starts leaves the

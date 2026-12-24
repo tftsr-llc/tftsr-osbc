@@ -56,10 +56,12 @@ port-max = 65535
 timeout = 3600
 silent-timeout = 3600
 
-# Seconds the relay keeps an ended call, with its ports. The default of 30 is
-# long enough to matter: calls under a minute at 140 a second leave over 4000
-# ended calls holding ports, and 6000 calls ran out of them under load.
-delete-delay = 5
+# An ended call is released at once. With a delay the relay only notes the end
+# and a timer does the work, and that timer leaves out every session that was
+# loaded from the session database of a pair: after a takeover such calls kept
+# their ports for half a day. The delay is of no other use here: a port that is
+# given back goes to the end of the queue, behind every free one.
+delete-delay = 0
 
 # Warnings and errors only. At the default level (info) the relay writes a line for every call event, thousands a second at 6,000
 # calls, and the journal discards most of them.

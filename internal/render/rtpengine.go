@@ -97,7 +97,7 @@ func rtpengineSessions(peer, password string) string {
 		"subscribe-keyspace = " + strconv.Itoa(ValkeyDB) + "\n" +
 		"no-redis-required = true\n" +
 		"redis-allowed-errors = 3\n" +
-		"redis-disable-time = 60\n" +
+		"redis-disable-time = 15\n" +
 		"redis-cmd-timeout = 150\n" +
 		"redis-connect-timeout = 150\n"
 }

@@ -30,7 +30,7 @@ type Alarms interface {
 	Sync(managed []string, conds []alarm.Condition) error
 }
 
-var haAlarmIDs = []string{"ha.peer.lost", "ha.path.lost", "ha.gateway.lost", "ha.failover", "ha.split.brain", "ha.fence.hold", "ha.fence.failed", "ha.release.failed", "ha.sessions.unwritable", "ha.standby.quiesced", "ha.active.quiesced", "ha.settings.pending", "ha.pair.unformed", "ha.heartbeat.refused", "ha.service.crashed"}
+var haAlarmIDs = []string{"ha.peer.lost", "ha.path.lost", "ha.gateway.lost", "ha.failover", "ha.split.brain", "ha.fence.hold", "ha.fence.failed", "ha.release.failed", "ha.sessions.unwritable", "ha.media.owner", "ha.standby.quiesced", "ha.active.quiesced", "ha.settings.pending", "ha.pair.unformed", "ha.heartbeat.refused", "ha.service.crashed"}
 
 const (
 	noticeFor      = 10 * time.Minute // how long a failover or a split brain stays an alarm after it happened (in memory: a restart forgets it)
@@ -45,6 +45,7 @@ type Node struct {
 	sessBad    bool
 	sessWhy    string
 	sessAt     time.Time // when the probe found it
+	mediaWhy   string    // why the media relay does not follow the role (empty: it does)
 	heardSince time.Time // since when the peer has been heard without a gap in the steps (zero: it is not)
 	ID, PeerID int
 	Peers      Peers
@@ -734,6 +735,22 @@ func (n *Node) SetSessionsWritable(ok bool, why string) {
 	n.sessBad, n.sessWhy, n.sessAt = !ok, clipReply(why), n.Now()
 }
 
+// SetMediaOwned is what the keeper of the media relay found (media.go; a loop of its own): false with the reason when the relay's sessions are not as the role of
+// this node wants them.
+func (n *Node) SetMediaOwned(ok bool, why string) {
+	n.sessMu.Lock()
+	defer n.sessMu.Unlock()
+	if n.mediaWhy = ""; !ok {
+		n.mediaWhy = clipReply(why)
+	}
+}
+
+func (n *Node) mediaState() string {
+	n.sessMu.Lock()
+	defer n.sessMu.Unlock()
+	return n.mediaWhy
+}
+
 // sessionsState is what the probe found, as long as it found it after the peer was last heard again: a finding made while the peer was away (the database was
 // away with it) is not news about the database of a peer that is back.
 func (n *Node) sessionsState(seenSince time.Time) (bool, string) {
@@ -766,6 +783,9 @@ func (n *Node) sync(now time.Time, p Peer, seen, settled, holding bool) error {
 		if bad, why := n.sessionsState(n.heardSince); bad {
 			add("ha.sessions.unwritable", fmt.Sprintf("node %d cannot write to the session database of node %d, so the media of calls made from now on would be lost in a failover: %s", n.ID, n.PeerID, why))
 		}
+	}
+	if why := n.mediaState(); why != "" {
+		add("ha.media.owner", fmt.Sprintf("node %d: %s", n.ID, why))
 	}
 	if !n.gw {
 		add("ha.gateway.lost", fmt.Sprintf("node %d cannot reach the gateway", n.ID))

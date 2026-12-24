@@ -1754,3 +1754,18 @@ func TestAStopDoesNotTryTheReleaseBeyondItsTime(t *testing.T) {
 		t.Fatalf("%v, %d left", err, f.fails)
 	}
 }
+
+func TestTheAlarmOfTheMediaRelayComesAndGoes(t *testing.T) {
+	r := newRig(t, 1)
+	r.peers.p = seenStandby()
+	r.settle()
+	r.n.SetMediaOwned(false, "refused")
+	_ = r.step(time.Second)
+	if !r.al.has("ha.media.owner") {
+		t.Errorf("%v", r.al.conds)
+	}
+	r.n.SetMediaOwned(true, "")
+	if _ = r.step(time.Second); r.al.has("ha.media.owner") {
+		t.Errorf("%v", r.al.conds)
+	}
+}

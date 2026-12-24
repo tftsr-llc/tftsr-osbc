@@ -31,6 +31,8 @@ type Service struct {
 	Control *Control
 	// Sessions, if set, probes the session database of the peer on a loop of its own (SetSessionsWritable tells the node what it found).
 	Sessions func(ctx context.Context) error
+	// Media, if set, keeps the media relay of this node in step with the role (media.go).
+	Media *MediaOwner
 	// Settings, if set, watches the file of the settings: Run ends with ErrSettingsChanged when the service has to start again to take a change of it.
 	Settings *Settings
 }
@@ -94,6 +96,12 @@ func (s *Service) Run(ctx context.Context) error {
 	} else {
 		close(sessionsDone)
 	}
+	mediaDone := make(chan struct{})
+	if s.Media != nil {
+		go func() { defer close(mediaDone); s.Media.Run(pctx) }()
+	} else {
+		close(mediaDone)
+	}
 	log := &rateLog{logf: s.Logf, now: time.Now}
 	tick := time.NewTicker(s.Tick)
 	defer tick.Stop()
@@ -127,6 +135,11 @@ loop:
 	stopErr := s.Node.Stop(sctx)
 	if stopErr != nil {
 		out = errors.Join(out, fmt.Errorf("ha: the addresses could not be released at stop: %w", stopErr))
+	}
+	if s.Media != nil && s.Node.State().HandedOver {
+		mctx, mcancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		go func() { defer mcancel(); <-mediaDone; s.Media.GiveUp(mctx) }() // the hand-over below does not wait for it
+		defer func() { <-mctx.Done() }()                                   // and the end of the service does, for a moment
 	}
 	if last := s.Node.State(); !runnerDone && (last.HandedOver || last.Moves) {
 		// The peer hears the hand-over in the heartbeats of the next moments and looks at them every tick: they go on for that long, and then until the peer says it
