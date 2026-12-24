@@ -1169,6 +1169,30 @@ func (s *Store) Reapply(reason string) (bool, error) {
 	return true, nil
 }
 
+// ApplySNMP makes the SNMPv3 agent what the running configuration and the password files on this node say, and touches nothing else. It is false, with no error, when
+// there is nothing running, or a change is unfinished or waits to be confirmed: the caller asks again.
+func (s *Store) ApplySNMP() (bool, error) {
+	if !s.commitMu.TryLock() {
+		return false, nil
+	}
+	defer s.commitMu.Unlock()
+	s.mu.Lock()
+	if s.run == nil || s.st.Intent != nil || s.st.Pending != nil {
+		s.mu.Unlock()
+		return false, nil
+	}
+	c := *s.run
+	s.mu.Unlock()
+	a, ok := s.applier.(interface{ ApplySNMP(config.Config) error })
+	if !ok {
+		return false, errors.New("cfgstore: this host cannot set up the SNMPv3 agent alone")
+	}
+	if err := a.ApplySNMP(c); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // Tick reverts a commit whose confirmation did not come in time, and puts right a change an earlier run did not finish. It returns true
 // when it did something. A revert that fails is tried again after RevertRetry, at most MaxRevertTries times, and then given up (the
 // SBC stays on what it runs, RevertError says why, and the notifier is told). The service calls it every second and once at its

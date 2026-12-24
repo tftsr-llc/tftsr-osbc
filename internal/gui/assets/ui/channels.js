@@ -2,6 +2,7 @@
 // Alerts and metrics: where the SBC sends alarms and metrics (the channels file): OpenTelemetry for Grafana and Elastic, InfluxDB, syslog, webhooks and SNMPv3.
 // The page writes the file through the service, which builds the channels as it will at its start before anything is written; a restart of the service
 // puts the new file to use. Tokens, passwords and keys are files uploaded here and kept on the SBC: they are never shown again.
+import { mibButtons } from './mibs.js';
 import { h } from './dom.js';
 import { bytesToBase64, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState, uploadTarget, listOf, errorText, plain } from './lib.js';
 
@@ -106,7 +107,14 @@ function channelCard(ctx, ch, i, redraw) {
       h('div', { class: 'field' }, h('label', { for: `cn${i}` }, 'Name'), h('p', { class: 'help' }, 'Lower case letter first, then lower case letters, digits, "_" or "-", at most 32 characters. Must be unique.'), name),
       h('div', { class: 'field' }, h('label', { for: `cs${i}` }, 'Send alarms of this severity and worse'), h('p', { class: 'help' }, 'The least severe alarm this channel gets. All alarms is the default.'), sev),
       ...fields),
+    ch.type === 'snmpv3' ? mibButton(ctx, ch) : null,
     remove);
+}
+
+// The MIB module of the notifications, as the saved channel of this name sends them (a channel may have an enterprise of its own).
+function mibButton(ctx, ch) {
+  const own = String(ch.enterprise || '').trim() !== '';
+  return mibButtons(ctx, ['OSBC-ALARM-MIB'], 'The MIB tells the monitoring system what the notifications mean. Load it there.', own ? String(ch.name || '').trim() : '');
 }
 
 function fieldFor(ctx, ch, f, id, set, redraw) {

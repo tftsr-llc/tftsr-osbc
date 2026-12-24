@@ -75,7 +75,7 @@ only while the node is the standby (an offer that came back to the active node i
   version stays staged; a node with a candidate of its own is refused, so it is never overwritten. A repeated apply of what already runs is not an error.
 
 A node that becomes the active one drops a staged version (`DropStaged`): an offer that was never confirmed is not applied. The certificate and key files behind
-the TLS paths are not replicated: they must exist on the standby, or every offer that names them is refused. After a failover the new active node's store is the owner.
+the TLS paths are not replicated: they must exist on the standby, or every offer that names them is refused. The password files of the `snmp` section are not replicated either, but a node that lacks them takes the offer: its agent leaves the user out and `snmp.users.missing` is raised there. After a failover the new active node's store is the owner.
 
 ### Limits that are known
 

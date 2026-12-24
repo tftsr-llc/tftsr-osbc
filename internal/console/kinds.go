@@ -351,6 +351,7 @@ var Services = []Service{
 	{"dialog", "osbc-dialog.service", "the events of the calls", true, "calls go on"},
 	{"cdr", "osbc-cdr.service", "the call detail records", true, "calls go on"},
 	{"trace", "osbc-trace.service", "the SIP trace", true, "a trace that runs ends; calls go on"},
+	{"snmp", "osbc-snmp.service", "the SNMP agent for a monitoring system", true, "calls go on"},
 	{"crl", "osbc-crl-install.service", "the revocation lists", false, ""},
 	{"sessions", "valkey.service", "the sessions of the pair", false, ""},
 	{"time", "chronyd.service", "the clock", true, "calls go on"},

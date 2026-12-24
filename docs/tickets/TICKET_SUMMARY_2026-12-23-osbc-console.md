@@ -118,6 +118,7 @@ Commands of branches that merge later have their place in the table: `ha takeove
   | `system.close.unchecked` | major | not all of a closed system could be checked or closed again |
   | `config.takeback.failed` | major | a change of the console could not be taken back as a whole |
 
+- **SNMP** (merged from main): the console restarts and shows the service `snmp`, and a backup has the password files of `/etc/osbc-snmp-keys`. The user `osbc-console` has the number 264, because 263 is the one of `osbc-snmp`.
 - **Merge notes**:
   - Left for branches that merge later: `support bundle` (its action says that this release has none), the action behind `ha takeover`.
   - With `fix/ha-first-fence` (contact of the pair is proven again after a change of its addresses): `peer.paths[].unproven` belongs into the HA status of the console, in the words that the dashboard has for it.
@@ -126,15 +127,16 @@ Commands of branches that merge later have their place in the table: `ha takeove
 
 Done here: unit tests of every part, among them attempts to break out (metacharacters, options, control characters, NUL, very long lines, command strings of ssh, environment, links, hostile media, answers with terminal codes, forged records, keys with options), formatting, vet, lint, shellcheck. **Nothing was run on a real system yet.** To do:
 
-1. Build the image and the ISO, `check-appliance.sh` on both; the same for a test image, and that each release check refuses it.
-2. In a VM, BIOS and UEFI: login on the screen, the serial line and SSH; `ssh host COMMAND`, `scp`, `sftp`, `-L`, `-R`, `-D`, `-A`, `-X`, `-w`; SELinux enforcing with no denial (the console as a login shell and the helper are the parts to watch).
-3. The boot: edit the menu, a damaged root file system, a unit that fails, Ctrl-Alt-Del, SysRq, `init=/bin/bash`.
-4. Installation from the ISO, no shell on any terminal; the first start of the qcow2 on Proxmox with a cloud-init drive, also with `runcmd` and users in it; `setup`.
-5. Upgrade of an SBC of the release before this one: keys taken over, sudo and shell gone; a forced failure and its rollback; back to the older release with its shell; an SBC whose osbcadmin has no key.
-6. Every command once on a single SBC and on a pair, with the management service stopped too; the audit log of each.
-7. Network tools while calls run: load, ping, scan and capture at their limits, no lost packet of a call.
-8. SSH keys of users: each role, deleted user, removed key, lowered role during a session; the pair, with a standby of the older release; the dialog in a browser (keyboard and screen reader too).
-9. Backup on a USB stick, reinstallation, restore.
+1. Before each release: `OSBC_EVERY_CUT=1 go test -run TestEveryCutEndsWhole ./internal/console/host`. It makes a loss of power at every place of a restore and at every place of its way back. The normal run makes all of the first and one in nine of the second, and always those where the configuration goes back.
+2. Build the image and the ISO, `check-appliance.sh` on both; the same for a test image, and that each release check refuses it.
+3. In a VM, BIOS and UEFI: login on the screen, the serial line and SSH; `ssh host COMMAND`, `scp`, `sftp`, `-L`, `-R`, `-D`, `-A`, `-X`, `-w`; SELinux enforcing with no denial (the console as a login shell and the helper are the parts to watch).
+4. The boot: edit the menu, a damaged root file system, a unit that fails, Ctrl-Alt-Del, SysRq, `init=/bin/bash`.
+5. Installation from the ISO, no shell on any terminal; the first start of the qcow2 on Proxmox with a cloud-init drive, also with `runcmd` and users in it; `setup`.
+6. Upgrade of an SBC of the release before this one: keys taken over, sudo and shell gone; a forced failure and its rollback; back to the older release with its shell; an SBC whose osbcadmin has no key.
+7. Every command once on a single SBC and on a pair, with the management service stopped too; the audit log of each.
+8. Network tools while calls run: load, ping, scan and capture at their limits, no lost packet of a call.
+9. SSH keys of users: each role, deleted user, removed key, lowered role during a session; the pair, with a standby of the older release; the dialog in a browser (keyboard and screen reader too).
+10. Backup on a USB stick, reinstallation, restore.
 
 From the first review (console, closing of the system):
 
@@ -167,9 +169,10 @@ From the second look at the closing:
 6. `osbc-api` stopped, then an allowed, a refused and an invalid command, then started: three records in the audit log.
 7. An image made with `OSBC_TEST_ACCESS=1` is refused in a release.
 8. An upgrade on a machine started by the BIOS, then switched to UEFI: Esc and `c` give no command line.
-9. A key of osbcadmin removed while a login with it is open, at the prompt and during `show logs follow`: the login ends.
-10. A role that is lowered, and a logout, during a download: the download ends within seconds.
-11. A paste over a slow line with a terminal that marks it and one that does not (the screen of the machine).
+9. An upgrade with a damaged file /var/lib/osbc-console/waits.json: it goes through when no configuration waits. When one does, it is refused with the reason, and goes through in the console half an hour after the alarm.
+10. A key of osbcadmin removed while a login with it is open, at the prompt and during `show logs follow`: the login ends.
+11. A role that is lowered, and a logout, during a download: the download ends within seconds.
+12. A paste over a slow line with a terminal that marks it and one that does not (the screen of the machine).
 
 From the second review (network tools, commits, backup):
 

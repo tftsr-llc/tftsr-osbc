@@ -33,6 +33,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/audit"
+	"github.com/tftsr-llc/tftsr-osbc/internal/pen"
 )
 
 const (
@@ -50,8 +51,8 @@ const (
 	writeTimeout      = 30 * time.Second
 	maxState          = 4096
 	appName           = "osbc-audit"
-	// sdID is the structured data element's name: osbc, with the enterprise number 32473 that RFC 5612 reserves for documentation.
-	sdID = "osbc@32473"
+	// sdID is the structured data element's name: osbc, with the enterprise number of the product.
+	sdID = "osbc@" + pen.Number
 )
 
 // Config says where the records go. Addr is host:port; the certificate of the collector must be valid for ServerName (the host of

@@ -61,8 +61,10 @@ getent group osbc-cdr >/dev/null || groupadd --system --gid 261 osbc-cdr
 getent passwd osbc-cdr >/dev/null || useradd --system --uid 261 --gid 261 --groups kamailio --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin osbc-cdr
 getent group osbc-trace >/dev/null || groupadd --system --gid 262 osbc-trace
 getent passwd osbc-trace >/dev/null || useradd --system --uid 262 --gid 262 --groups kamailio --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin osbc-trace
-getent group osbc-console >/dev/null || groupadd --system --gid 263 osbc-console
-getent passwd osbc-console >/dev/null || useradd --system --uid 263 --gid 263 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin osbc-console
+getent group osbc-snmp >/dev/null || groupadd --system --gid 263 osbc-snmp
+getent passwd osbc-snmp >/dev/null || useradd --system --uid 263 --gid 263 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin osbc-snmp
+getent group osbc-console >/dev/null || groupadd --system --gid 264 osbc-console
+getent passwd osbc-console >/dev/null || useradd --system --uid 264 --gid 264 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin osbc-console
 # the operator: the console of the SBC is the shell, and there is no password until the installation sets one (docs/CONSOLE.md)
 getent group osbcadmin >/dev/null || groupadd osbcadmin
 getent passwd osbcadmin >/dev/null || useradd --gid osbcadmin --no-create-home --home-dir /usr/share/osbc/console-home --shell /usr/sbin/osbc-console --comment "OSBC administrator" osbcadmin
@@ -73,8 +75,14 @@ if [ "$1" -eq 0 ]; then
 	systemctl --quiet disable --now osbc-api.service osbc-ha.service osbc-apply.path $(grep -v '^#' /usr/share/osbc/units-enabled | grep '^osbc-') || :
 fi
 
-# An upgrade was undone and the release that came back has no console: its operator gets the shell and the rights of before again. Otherwise nobody could log in.
 %postun
+# a release that has no SNMPv3 agent (back from this one), or none at all: the file with the passwords of its users is of no use to anybody. The hash beside it says what
+# the agent was set up with, and must not outlive it
+if [ ! -e /usr/sbin/osbc-snmp ]; then
+	systemctl --quiet stop osbc-snmp.service 2>/dev/null || :
+	rm -f /etc/osbc-snmp/osbc.json /var/lib/osbc-apply/osbc-snmp.json.sha256 || :
+fi
+# An upgrade was undone and the release that came back has no console: its operator gets the shell and the rights of before again. Otherwise nobody could log in.
 if [ "$1" -ge 1 ] && [ ! -e /usr/sbin/osbc-console ] && [ -f /var/lib/osbc-console/before/restore ]; then
 	# as a unit of its own: the upgrade may run in one that does not see /home
 	env -u SYSTEMD_OFFLINE systemd-run --quiet --wait --collect /bin/sh /var/lib/osbc-console/before/restore || /bin/sh /var/lib/osbc-console/before/restore || :
@@ -85,6 +93,7 @@ fi
 
 %files -f files.rpm
 %dir %attr(0755,root,root) /usr/share/osbc
+%dir %attr(0755,root,root) /usr/share/osbc/mibs
 # the home of osbcadmin: empty, and not theirs
 %dir %attr(0755,root,root) /usr/share/osbc/console-home
 %dir %attr(0755,root,root) /usr/share/licenses/osbc

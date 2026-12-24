@@ -195,7 +195,7 @@ export function secondsLeft(by, nowMs) {
 }
 
 const ACRONYMS = { tls: 'TLS', ha: 'HA', udp: 'UDP', tcp: 'TCP', ip: 'IP', sip: 'SIP', rtp: 'RTP', srtp: 'SRTP', msrp: 'MSRP', siprec: 'SIPREC', lost: 'LoST', rtpengine: 'RTPengine',
-  crl: 'CRL', ocsp: 'OCSP', dns: 'DNS', ntp: 'NTP', nat: 'NAT', uri: 'URI', url: 'URL', vip: 'VIP', vips: 'VIPs', id: 'ID', ca: 'CA', cdr: 'CDR', psap: 'PSAP', esn: 'ESN', ani: 'ANI', i3: 'I3' };
+  crl: 'CRL', ocsp: 'OCSP', dns: 'DNS', ntp: 'NTP', nat: 'NAT', uri: 'URI', url: 'URL', vip: 'VIP', vips: 'VIPs', id: 'ID', ca: 'CA', cdr: 'CDR', psap: 'PSAP', esn: 'ESN', ani: 'ANI', i3: 'I3', snmp: 'SNMP' };
 
 // A field name as a title: words, with the acronyms in capitals.
 export function titleOf(name) {
@@ -1267,13 +1267,15 @@ const FILE_FIELDS = {
   'ha.fence.credentials_file': { area: 'ha', kind: 'secret' },
   'ha.fence.ca_file': { area: 'ha', kind: 'certificate' },
   'capture.feeds[].auth_key_file': { area: 'capture', kind: 'secret' },
+  'snmp.users[].auth_password_file': { area: 'snmp', kind: 'secret' },
+  'snmp.users[].priv_password_file': { area: 'snmp', kind: 'secret' },
   // the single sign-on page (not the configuration form) uses these keys
   'sso.oidc.client_secret_file': { area: 'sso', kind: 'secret' },
   'sso.oidc.ca_file': { area: 'sso', kind: 'certificate' },
   'sso.ldap.ca_file': { area: 'sso', kind: 'certificate' },
   'sso.ldap.bind_password_file': { area: 'sso', kind: 'secret' },
 };
-export const AREA_DIRS = { tls: '/etc/osbc/tls', ha: '/etc/osbc-ha', channels: '/etc/osbc-api', capture: '/etc/osbc-capture', sso: '/etc/osbc-api/sso' };
+export const AREA_DIRS = { tls: '/etc/osbc/tls', ha: '/etc/osbc-ha', channels: '/etc/osbc-api', capture: '/etc/osbc-capture', sso: '/etc/osbc-api/sso', snmp: '/etc/osbc-snmp-keys' };
 
 // Whether a field names a file on the host that the page can upload, and where such a file goes (null when it is not one).
 export function fileField(key) {
@@ -1305,6 +1307,7 @@ function nameRule(spec) {
       if (cert) return { re: /^[A-Za-z0-9][A-Za-z0-9._-]{0,58}\.pem$/, keepOk: () => true, fix: b => `${b.slice(0, 58).replace(/\.(pem|crt|key)$/, '') || 'ca'}.pem` };
       return { re: /^[A-Za-z0-9][A-Za-z0-9._-]{0,58}\.cred$/, keepOk: () => true, fix: b => { b = b.slice(0, 58) || 'credential'; return b.endsWith('.cred') ? b : `${b}.cred`; } };
     case 'capture':
+    case 'snmp':
       return { re: /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.secret$/, keepOk: () => true, fix: b => `${b.replace(/\.secret$/, '').slice(0, 64).replace(/^[._-]+/, '') || 'receiver'}.secret` };
     case 'sso':
       if (cert) return { re: /^[A-Za-z0-9][A-Za-z0-9._-]{0,59}\.(pem|crt)$/, keepOk: () => true, fix: b => { b = b.slice(0, 58); return CERT_END.test(b) ? b : `${b.replace(/\.key$/, '') || 'ca'}.pem`; } };

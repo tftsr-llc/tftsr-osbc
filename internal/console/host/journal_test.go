@@ -1237,8 +1237,9 @@ func TestTheEndOfAJournalIsOnTheDiskFirst(t *testing.T) {
 	}
 }
 
-// alwaysCut are the second cuts that every run makes: at places like these the sample alone missed a fault.
-var alwaysCut = []string{}
+// alwaysCut are the second cuts that every run makes: where the configuration goes back and the certificates have to go with it. A
+// start that leaves the certificates of the change in place passes every first cut; second cuts find it, at these places among others.
+var alwaysCut = []string{"config back", "config rollback"}
 
 // The power goes before every single change of a restore, and then before every single change of its way back, also of one that fails. After each cut and start the certificates are
 // those of the configuration in force, so that the signalling service can start; at the end all is as before, or all is of the change. The pair of the change is a new file beside

@@ -75,6 +75,12 @@ var msrpSetupCommand = []string{"/usr/bin/systemctl", "restart", "osbc-msrp-setu
 // siprecSetupCommand does the same for the recording service (packaging/sbc/osbc-siprec-setup).
 var siprecSetupCommand = []string{"/usr/bin/systemctl", "restart", "osbc-siprec-setup.service"}
 
+// snmpSetupTimeout is short: the agent is the last of an apply, and the time of the helper's unit has room for this much more.
+const snmpSetupTimeout = 35 * time.Second
+
+// snmpSetupCommand does the same for the SNMPv3 agent (packaging/sbc/osbc-snmp-setup).
+var snmpSetupCommand = []string{"/usr/bin/systemctl", "restart", "osbc-snmp-setup.service"}
+
 // i3SetupCommand does the same for the logging service (packaging/sbc/osbc-i3log-setup).
 var i3SetupCommand = []string{"/usr/bin/systemctl", "restart", "osbc-i3log-setup.service"}
 
@@ -159,6 +165,11 @@ type SystemApplier struct {
 	// SIPRECSetup does the same for the recording service (osbc-siprec-setup.service). Nothing in the signalling service's script calls it: it is set up on its
 	// own and a change of it drops no call.
 	SIPRECSetup func(context.Context) error
+	// SNMPSetup does the same for the SNMPv3 agent (osbc-snmp-setup.service). No call depends on it, so an agent that cannot be set up does not undo the
+	// configuration: it is logged, and the alarm snmp.status.unknown says it.
+	SNMPSetup func(context.Context) error
+	// SNMPPasswords reads the passwords of the agent's users, for ApplySNMP (nil: it is refused).
+	SNMPPasswords func(config.Config) map[string]string
 
 	journalFailed atomic.Bool
 }
@@ -188,6 +199,7 @@ func NewSystemApplier(root string) *SystemApplier {
 		MSRPSetup:         func(ctx context.Context) error { return run(ctx, msrpSetupCommand) },
 		I3Setup:           func(ctx context.Context) error { return run(ctx, i3SetupCommand) },
 		SIPRECSetup:       func(ctx context.Context) error { return run(ctx, siprecSetupCommand) },
+		SNMPSetup:         func(ctx context.Context) error { return run(ctx, snmpSetupCommand) },
 	}
 }
 
@@ -381,6 +393,9 @@ func (a *SystemApplier) applyWith(c config.Config, rt render.Runtime, netPending
 	err := a.applyFiles(c, rt, netPending, &journal)
 	if err == nil {
 		a.enableForBoot(c)
+		if serr := a.setUpSNMP(); serr != nil {
+			log.Printf("cfgstore: %v", serr) // the management service asks for it again (ApplySNMP)
+		}
 	}
 	if err != nil || a.RestartJournal == nil {
 		return err
@@ -522,6 +537,10 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPendin
 	// with the others (journald is told only when everything succeeded, so it never saw the new value)
 	if i := slices.Index(changed, journalFile); i >= 0 {
 		*journal = true
+		changed = slices.Delete(slices.Clone(changed), i, i+1)
+	}
+	// neither is the file of the SNMPv3 agent: no call depends on it, and its service is set up when everything else succeeded (setUpSNMP)
+	if i := slices.Index(changed, render.SNMPConfigFile); i >= 0 {
 		changed = slices.Delete(slices.Clone(changed), i, i+1)
 	}
 	// The sidecars' files are not the signalling service's or the relay's: a change of them alone drops no call.

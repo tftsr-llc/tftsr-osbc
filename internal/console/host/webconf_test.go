@@ -432,3 +432,21 @@ func TestThePassphraseOfABackup(t *testing.T) {
 		t.Error("a hostile file keeps the SBC busy")
 	}
 }
+
+// The passwords of the SNMP agent are named in the configuration: a restore without them would leave the monitoring system with no answer.
+func TestABackupHasThePasswordsOfTheSNMPAgent(t *testing.T) {
+	m, name := backedUp(t, nil)
+	const file = "/etc/osbc-snmp-keys/nms-auth.secret"
+	m.put(t, file, "the first password")
+	_ = os.Remove(m.path(mediumDir + "/" + name))
+	if out, code := m.ask(t, console.Request{Words: []string{"backup", "create"}, Secret: phrase}); code != 0 {
+		t.Fatal(out)
+	}
+	m.put(t, file, "another password")
+	if out, code := m.restore(t, name); code != 0 {
+		t.Fatal(out)
+	}
+	if b, err := os.ReadFile(m.path(file)); err != nil || string(b) != "the first password" { //nolint:gosec // the test's own file
+		t.Errorf("%q %v", b, err)
+	}
+}

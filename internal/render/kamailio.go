@@ -3924,6 +3924,9 @@ type Runtime struct {
 	// CaptureKeys are the passwords of the capture receivers, by the path of the file the configuration names (auth_key_file): what the host read from them.
 	// They are in a file that is not world readable (CaptureKeyFile), and nowhere else.
 	CaptureKeys map[string]string
+	// SNMPPasswords are the passwords of the users of the SNMPv3 agent, by the path of the file the configuration names. They are in the agent's own configuration
+	// (SNMPConfigFile), which only its group reads, and nowhere else.
+	SNMPPasswords map[string]string
 }
 
 // KamailioFor is KamailioWith with nothing known of the host.
@@ -4158,6 +4161,13 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 			return nil, err
 		}
 		files[I3ConfigFile] = sc
+	}
+	if c.SNMP != nil {
+		sc, err := SNMPAgent(c, rt.SNMPPasswords)
+		if err != nil {
+			return nil, err
+		}
+		files[SNMPConfigFile] = sc
 	}
 	if k := captureSecretFile(c, rt); k != "" {
 		files[CaptureKeyFile] = k

@@ -81,6 +81,8 @@ type Config struct {
 	Monitoring *Monitoring `json:"monitoring,omitempty"`
 	// CDR is the call detail record store of this node (cdr.go, docs/CDR.md). Nil means the defaults.
 	CDR *CDR `json:"cdr,omitempty"`
+	// SNMP lets a monitoring system read the state of the SBC over SNMPv3 (snmp.go). Nil means off.
+	SNMP *SNMP `json:"snmp,omitempty"`
 }
 
 // Timers are the call-handling limits. The zero value means "use the default".
@@ -424,6 +426,22 @@ func (t Trunk) DistributionMode() string {
 // MaxSources bounds Trunk.Sources.
 const MaxSources = 8
 
+// CheckedAddresses are the addresses of a trunk that has more than one, as the signalling service lists and checks them: the primary first. A trunk with one address
+// has none here: it is not checked.
+func (t Trunk) CheckedAddresses() []string {
+	if len(t.Alternates) == 0 {
+		return nil
+	}
+	uri := func(host string, port int) string {
+		return "sip:" + net.JoinHostPort(CanonicalHost(host), strconv.Itoa(port)) + ";transport=" + t.Transport
+	}
+	out := []string{uri(t.Host, t.Port)}
+	for _, a := range t.Alternates {
+		out = append(out, uri(a.Host, a.Port))
+	}
+	return out
+}
+
 // MaxAlternates bounds Trunk.Alternates.
 const MaxAlternates = 7
 
@@ -679,6 +697,9 @@ func (c Config) Validate() error {
 		return err
 	}
 	if err := c.validateTopologyHiding(); err != nil {
+		return err
+	}
+	if err := c.validateSNMP(); err != nil {
 		return err
 	}
 	names, prefixes := map[string]bool{}, map[string]bool{}

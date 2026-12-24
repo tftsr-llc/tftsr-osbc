@@ -80,6 +80,9 @@ scrape_configs:
 | `osbc_msrp_dial_failed_total` | counter |  | connections the relay could not make to a peer |
 | `osbc_msrp_refused_total` | counter | `reason` | refused connections, requests and sessions (`source`, `unknown`, `policy`, `rate`, `tls`, `full`) |
 | `osbc_msrp_revocation_list_loaded` | gauge | `context` | 1 while the relay holds the revocation list of the context |
+| `osbc_snmp_up` | gauge |  | 1 while the status of the SNMPv3 agent is current; the other `osbc_snmp_*` rows are absent when it is not (only with an `snmp` section) |
+| `osbc_snmp_addresses` | gauge |  | the addresses the agent listens on |
+| `osbc_snmp_messages_total` | counter | `result` | messages the agent got: `answered`, `refused` (a SET, or a source that is not allowed), `bad_auth` (a wrong user, password or security level), `limited` (over a limit), `dropped` (not SNMPv3, damaged, or a repeat of an old message); they restart from zero with the agent |
 | `osbc_i3log_up` | gauge |  | 1 while the status of the i3 logging service is current; the other rows are absent when it is not (only with `i3_logging`) |
 | `osbc_i3log_copies_received_total` | counter |  | copies of SIP messages the service received; its counters restart from zero with it |
 | `osbc_i3log_events_submitted_total` | counter |  | events given to the spool |
@@ -122,6 +125,94 @@ The signalling service's own counters arrive in `osbc_signalling_events_total{ki
 
 `lost.default_routing` counts the last two with the sidecar's failure outcomes; the three `lost_overflow_*` counters are metrics only. They restart from zero with the signalling service, and a rate over a window
 (`increase`, `rate`) copes with that.
+
+## SNMPv3 polling
+
+A monitoring system (NMS) can read the state of the SBC over SNMPv3. The agent only reads: there is nothing it can change, and every SET is refused. It is off until the configuration has an `snmp` section ([CONFIG.md](CONFIG.md#snmp-the-snmpv3-agent)). It is another thing than the `snmpv3` alarm channel, by which the SBC **sends** its alarms ([ALARMS.md](ALARMS.md)): use both, the channel to hear of a fault at once, the agent for the values and to see that the SBC answers.
+
+### Setting it up
+
+1. **Upload two password files** for the user on the Configuration page, at the `snmp` section (or on the Files page, area `snmp`): one for the authentication, one for the encryption. Each is a text file whose name ends in `.secret` with one password of 12 to 256 characters on one line; the two must differ. A file with a space at the start or the end of the password, or saved with a byte order mark, is refused at the upload. In a pair, upload them **on both nodes**: secrets are not copied from one node to the other.
+2. **Fill in the section**: the addresses of the monitoring systems (`allowed_sources`) and the user with the two files. Save and commit.
+3. **Download the modules** (below) and load them into the NMS.
+4. **Add the SBC to the NMS**: the management address, UDP port 161, SNMPv3, security level **authPriv**, the user name, SHA-256 (or what the user's `auth` says) with the first password, AES-128 with the second.
+
+To change a password, upload the file again under the same name, on each node: it is taken by itself within a minute, with no commit, and nothing else is changed by that. While a commit waits for its confirmation the password waits too. The new password then has to go into the NMS.
+
+The agent has no version 1 or 2c, no community, no access without encryption, no MD5, SHA-1 or DES. It listens on the management link only.
+
+### The MIB modules
+
+| Module | What is in it |
+|---|---|
+| `OSBC-ALARM-MIB` | the notifications the alarm channel sends |
+| `OSBC-STATUS-MIB` | the values the agent answers with |
+
+Download them on the Configuration page at the `snmp` section, at an SNMPv3 channel of the Alarm channels page, with `osbc-cli show mib OSBC-STATUS-MIB`, or by `GET /v1/mibs/OSBC-STATUS-MIB`. They are also in the folder `mibs/` of the installation medium. Take them from the SBC you monitor: they carry the enterprise number that this SBC uses. Load both into the NMS (most have a page "Import MIB" or "MIB browser"). They need the standard modules SNMPv2-SMI, SNMPv2-TC and SNMPv2-CONF, which every NMS has. After an upgrade of the SBC, download them again if `LAST-UPDATED` changed.
+
+### What the agent answers
+
+The root of the table is the enterprise number, `1.3.6.1.4.1.N`; the status module is `N.20`.
+
+| Group | Objects |
+|---|---|
+| Node | `osbcVersion`, `osbcHostUptime`, `osbcHealth` (good, warning, critical, unknown), `osbcStatusAge`, `osbcTimeSynchronized` |
+| Pair | `osbcPairConfigured`, `osbcPairRole`, `osbcPeerRole`, `osbcPeerState` (online, degraded, offline) |
+| Calls | `osbcTakingCalls`, `osbcCallsUp`, `osbcCallsSettingUp`, `osbcCallAttempts` (Counter64) and `osbcCallAttemptsSince` (when it began to count: the start of the signalling service, so a value that changed means that the counter began anew), `osbcCallMemoryPercent`, `osbcMediaPortsPercent` |
+| License | `osbcLicenseState`, `osbcLicenseMaxCalls` (0 is unlimited), `osbcLicenseExpires` |
+| `osbcTrunkTable` | name, state (up, partly, down, notChecked), calls (only for a trunk with `max_calls`), the last time it was found up |
+| Alarms | the active ones by severity, those nobody acknowledged, and `osbcActiveAlarmTable` (the newest 100: id, key, severity, title, time, acknowledged) |
+| Host | `osbcCpuPercent`, memory (total, used, percent), `osbcDiskTable` |
+| `osbcServiceTable` | the services of this node and whether each runs |
+| `osbcCertificateTable` | name, use, end date, days left |
+| Standard | the `system` group (SNMPv2-MIB), `ifTable` and `ifXTable` (IF-MIB, 64 bit counters), `snmpEngine` and the `usmStats` counters |
+
+A value that is not known is left out (the NMS shows "no such instance") or is `unknown`, never a zero. The management service writes the values about every 5 seconds from what the overview page and the metrics have; those of the signalling service (calls, trunks, attempts) are read there every 30 seconds, the calls of the trunks with `max_calls` every minute; without the `snmp` section what only the agent shows is not read at all. A poll makes no work for the signalling service, however often it comes. **Poll once a minute; faster than every 30 seconds shows nothing new.** Values older than a minute are not answered, `osbcHealth` is then `unknown` and `osbcStatusAge` says how old they are.
+
+No caller data, no address of a trunk and no secret is in it. The details of an alarm are not in the table (they can hold an address): the NMS shows the title and the key, which can be the name of a trunk. The key of an alarm about users (`auth.*`) is left out, because it names an administrator.
+
+### A pair
+
+**Enter both nodes in the NMS, each with its own management address.** Each answers for itself: its role, its calls, its alarms, its disks. A standby is healthy with `osbcTakingCalls` = no. Its `osbcCallsUp` counts the copies it has of the active node's calls, so do not add up both nodes.
+
+Do not poll the shared management address (`ha.management_vip`) in place of the nodes: a dead standby would not be seen. The agent does not answer there unless `shared_address` is on. If it is, the **active** node answers with its own engine ID. An SNMPv3 manager remembers one engine ID, boots and time for an address, so after a takeover it meets another engine there. It must find the engine again: some do that by themselves, others report "unknown engine ID" or "not in time window" until the device is discovered again. Both nodes do not share one engine ID, because RFC 3411 wants it to be unique and because the count of boots and the time of two nodes cannot be the same: a manager would take one of them for a replay.
+
+The engine ID is made once for each node, when the agent starts for the first time, and stays over restarts and upgrades. A node that is installed anew gets another one, and the NMS has to discover it again. **Install each node from the ISO or the image, and do not copy a node that was started before.** The agent knows its machine by the ID of the operating system. An installation makes a new one at its first start; most copies of a virtual machine keep the old one. Two such nodes have the same engine ID, and the NMS takes one for the other. There is no OSBC command that gives a copy a new ID: install the copy anew. **After a machine was set back to an earlier snapshot of itself**, the count of its starts is behind what the NMS remembers. It then reports "not in time window" until the device is discovered again.
+
+### Thresholds that are worth an alert
+
+| Value | Alert | Why |
+|---|---|---|
+| no answer for 3 polls | critical | the node, its management network or the agent is down |
+| `osbcHealth` | critical (4): page; warning (3): look today; unknown (1) for 5 minutes: major | the one value to watch if there is only one |
+| `osbcPairRole` of both nodes | not exactly one `active` for 2 minutes: critical | no node, or two, take the calls |
+| `osbcPeerState` | offline: critical; degraded: major | there is no second node to take over, or one path is lost |
+| `osbcTakingCalls` on the active node | no for 5 minutes outside a maintenance: critical | new calls are refused |
+| `osbcTrunkState` | down for 2 minutes: critical; partly: minor | calls to it fail, or have less to fall back on |
+| `osbcCallMemoryPercent` | 80 / 90 | at 100 calls fail |
+| `osbcMediaPortsPercent` | 80 / 90 | with no ports left a call has no audio |
+| `osbcCallsUp` against `osbcLicenseMaxCalls` | 80% / 95% (not when it is 0) | more calls are refused |
+| `osbcDiskPercent` | 85 / 95 | the SBC raises its own alarms at the same values |
+| `osbcCpuPercent` | 80 for 5 minutes | a trend, not a fault |
+| `osbcTimeSynchronized` | false for 15 minutes: major | records and certificates need the right time |
+| `osbcCertificateDaysLeft` | 30 / 7 | an ended certificate stops the peers |
+| `osbcLicenseState` | grace or expired: major | |
+| `ifOperStatus`, `ifHCInOctets`, `ifHCOutOctets`, `ifInErrors` | down; the share of the link's speed | |
+
+### If the NMS gets no answer
+
+- **A timeout**: the address of the NMS is not in `allowed_sources` (the firewall drops it, with no answer), the port differs, or it asks the shared address while `shared_address` is off. Look for the alarms `snmp.status.unknown` and `snmp.address.unavailable`.
+- **"Unknown user name", "wrong digest", "decryption error"**: the user, the protocol or a password differs. After several of them the alarm `snmp.auth.failed` is raised.
+- **"Unsupported security level"**: the NMS asks without encryption. It must be authPriv.
+- **"Not in time window"** that does not end: the NMS holds an old engine of this address. Discover the device again.
+- **It answered with the old password after a new one was uploaded**, or a change of the section has no effect: look for the alarm `snmp.setup.failed`. The SBC goes on trying by itself.
+- The alarm `snmp.users.missing` names the users whose password files this node does not have, or that cannot be used.
+
+**Limits.** Each user gets answers to 500 messages in a second, and 10 reports of the time in a second. What nobody authenticated (discovery, a wrong password) is held apart: 10 reports a second for a source and 50 in all. More is dropped with no answer. So somebody who sends with the address of the NMS does not lock out an NMS that knows the engine already, up to 20000 messages a second in all, which is where the agent stops checking. **A first discovery is not protected in this way:** nobody can authenticate it, so during such a flood it can stay without an answer. Discover the device when the flood is over.
+
+The firewall lets in 1000 new senders in a second for IPv4 and as many for IPv6 (a sender is an address with a port), so that a flood cannot fill the connection table that the calls need too. A sender that got an answer is not counted again until it has been silent for some minutes. This is far more than an NMS needs, also one that takes a new port for each request. But during a flood of new senders, an NMS that takes new ports or polls only every few minutes can miss answers.
+
+**Upgrade and rollback.** An SBC that goes back to a release without the agent removes the file with the passwords of its users; the files that were uploaded stay. The engine ID and the count of starts are kept, so the NMS goes on. An older release that does not know the section cannot run a configuration with it: a node that goes back to its earlier release also gets the configuration it had then, without the agent. While the two nodes of a pair have different releases the configuration is frozen, so add the section when both are upgraded.
 
 ## InfluxDB
 

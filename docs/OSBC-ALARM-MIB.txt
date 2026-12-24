@@ -2,21 +2,24 @@ OSBC-ALARM-MIB DEFINITIONS ::= BEGIN
 
 -- SPDX-License-Identifier: AGPL-3.0-only
 --
--- The notifications the SBC sends for its alarms over an SNMPv3 channel (docs/ALARMS.md). They are defined under the enterprise number
--- 32473, which RFC 5612 reserves for documentation: a site that wants them in its own tree gives the channel its own `enterprise` and changes
--- the number in this module's last line of the identity. Only notifications are sent; nothing in this module can be read or set.
+-- The notifications the SBC sends for its alarms over an SNMPv3 channel. Nothing in this module can be read or set: the objects travel in the
+-- notifications only.
 
 IMPORTS
     MODULE-IDENTITY, OBJECT-TYPE, NOTIFICATION-TYPE, Unsigned32, enterprises
         FROM SNMPv2-SMI
+    MODULE-COMPLIANCE, OBJECT-GROUP, NOTIFICATION-GROUP
+        FROM SNMPv2-CONF
     SnmpAdminString
         FROM SNMP-FRAMEWORK-MIB;
 
 osbcAlarmMib MODULE-IDENTITY
-    LAST-UPDATED "202612010000Z"
+    LAST-UPDATED "202612230000Z"
     ORGANIZATION "TFTSR"
-    CONTACT-INFO "Open SBC project"
-    DESCRIPTION  "Alarm notifications of the open session border controller."
+    CONTACT-INFO "TFTSR support"
+    DESCRIPTION  "Alarm notifications of the OSBC session border controller."
+    REVISION     "202612230000Z"
+    DESCRIPTION  "Conformance groups. No object or notification was changed."
     REVISION     "202612010000Z"
     DESCRIPTION  "First version."
     ::= { osbcRoot 10 }
@@ -25,12 +28,13 @@ osbcRoot OBJECT IDENTIFIER ::= { enterprises 32473 }
 
 osbcAlarmNotifications OBJECT IDENTIFIER ::= { osbcAlarmMib 0 }
 osbcAlarmObjects       OBJECT IDENTIFIER ::= { osbcAlarmMib 1 }
+osbcAlarmConformance   OBJECT IDENTIFIER ::= { osbcAlarmMib 2 }
 
 osbcAlarmId OBJECT-TYPE
     SYNTAX      SnmpAdminString
     MAX-ACCESS  accessible-for-notify
     STATUS      current
-    DESCRIPTION "The identifier of the alarm in the catalogue, for example license.grace."
+    DESCRIPTION "The identifier of the alarm in the catalogue, for example license.grace, system.boot.open, system.close.unchecked or config.takeback.failed."
     ::= { osbcAlarmObjects 1 }
 
 osbcAlarmKey OBJECT-TYPE
@@ -111,5 +115,27 @@ osbcAlarmHeartbeat NOTIFICATION-TYPE
     STATUS      current
     DESCRIPTION "The SBC is running and the path to this receiver works. It is sent at the interval the channel is given (heartbeat_seconds) whatever the channel's severity floor, and is not an alarm: an alarm number of 0, the id heartbeat, severity info. A receiver that stops getting it for several intervals should consider the SBC, or the path to it, down."
     ::= { osbcAlarmNotifications 5 }
+
+osbcAlarmCompliances OBJECT IDENTIFIER ::= { osbcAlarmConformance 1 }
+osbcAlarmGroups      OBJECT IDENTIFIER ::= { osbcAlarmConformance 2 }
+
+osbcAlarmCompliance MODULE-COMPLIANCE
+    STATUS      current
+    DESCRIPTION "What an SBC that sends its alarms as notifications does."
+    MODULE
+        MANDATORY-GROUPS { osbcAlarmObjectGroup, osbcAlarmNotificationGroup }
+    ::= { osbcAlarmCompliances 1 }
+
+osbcAlarmObjectGroup OBJECT-GROUP
+    OBJECTS     { osbcAlarmId, osbcAlarmKey, osbcAlarmSeverity, osbcAlarmSeq, osbcAlarmTitle, osbcAlarmDetail, osbcAlarmHost, osbcAlarmAckedBy }
+    STATUS      current
+    DESCRIPTION "The objects of a notification."
+    ::= { osbcAlarmGroups 1 }
+
+osbcAlarmNotificationGroup NOTIFICATION-GROUP
+    NOTIFICATIONS { osbcAlarmRaised, osbcAlarmCleared, osbcAlarmAcknowledged, osbcAlarmRepeated, osbcAlarmHeartbeat }
+    STATUS      current
+    DESCRIPTION "The notifications."
+    ::= { osbcAlarmGroups 2 }
 
 END

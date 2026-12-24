@@ -31,7 +31,7 @@ func TestCompletingCommandWords(t *testing.T) {
 	}{
 		"a word":                       {"he", 0, []string{"help"}},
 		"the second word":              {"show c", 5, []string{"config"}},
-		"every second word":            {"show ", 5, []string{"alarms", "audit", "config", "status", "tokens", "users", "version", "whoami"}},
+		"every second word":            {"show ", 5, []string{"alarms", "audit", "config", "mib", "status", "tokens", "users", "version", "whoami"}},
 		"the third word":               {"show config ", 12, []string{"candidate", "diff", "running", "versions"}},
 		"an abbreviation before":       {"sh config r", 10, []string{"running"}},
 		"abbreviations all the way":    {"sh co ru", 6, []string{"running"}},
@@ -129,10 +129,10 @@ func TestCompletingRolesAndKeywords(t *testing.T) {
 	if _, got := completions(s, "config import "); len(got) != 0 {
 		t.Errorf("a file name is not completed: %q", got)
 	}
-	if _, got := completions(s, "config export f.json "); !reflect.DeepEqual(got, []string{"candidate", "capture", "cdr", "classification", "emergency", "ha", "i3_logging", "interfaces", "listen", "logging", "lost", "monitoring", "msrp", "number_rules", "routes", "routing", "rtpengine", "running", "security", "siprec", "timers", "tls_contexts", "topology_hiding", "trunks"}) {
+	if _, got := completions(s, "config export f.json "); !reflect.DeepEqual(got, []string{"candidate", "capture", "cdr", "classification", "emergency", "ha", "i3_logging", "interfaces", "listen", "logging", "lost", "monitoring", "msrp", "number_rules", "routes", "routing", "rtpengine", "running", "security", "siprec", "snmp", "timers", "tls_contexts", "topology_hiding", "trunks"}) {
 		t.Errorf("%q", got)
 	}
-	if _, got := completions(s, "config export f.json candidate "); !reflect.DeepEqual(got, []string{"capture", "cdr", "classification", "emergency", "ha", "i3_logging", "interfaces", "listen", "logging", "lost", "monitoring", "msrp", "number_rules", "routes", "routing", "rtpengine", "security", "siprec", "timers", "tls_contexts", "topology_hiding", "trunks"}) {
+	if _, got := completions(s, "config export f.json candidate "); !reflect.DeepEqual(got, []string{"capture", "cdr", "classification", "emergency", "ha", "i3_logging", "interfaces", "listen", "logging", "lost", "monitoring", "msrp", "number_rules", "routes", "routing", "rtpengine", "security", "siprec", "snmp", "timers", "tls_contexts", "topology_hiding", "trunks"}) {
 		t.Errorf("%q", got)
 	}
 	start, got := completions(s, "config export f.json trunks,r")
