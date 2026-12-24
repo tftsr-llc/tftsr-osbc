@@ -26,6 +26,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/configdoc"
+	"github.com/tftsr-llc/tftsr-osbc/internal/console/spool"
 	"github.com/tftsr-llc/tftsr-osbc/internal/support"
 	"github.com/tftsr-llc/tftsr-osbc/internal/trace"
 )
@@ -987,5 +988,45 @@ func TestTheNewestRecordsThatWaitStay(t *testing.T) {
 	text := got["console/waiting-records.jsonl"]
 	if n := strings.Count(text, "\n"); n != maxWaiting || strings.Contains(text, "n-2-") || !strings.Contains(text, "n-3-") || !strings.Contains(text, fmt.Sprintf("n-%d-", maxWaiting+2)) {
 		t.Errorf("%d lines", n)
+	}
+}
+
+// The records have the names that the console gives them. What another name has is not read: a link, a file that is not whole, a name with something before or behind it.
+func TestOnlyRecordsAreReadAsRecords(t *testing.T) {
+	h := full(t)
+	const good = "01798000000000000000-00000000000000aa.json"
+	for _, n := range []string{good, "x" + good, good + ".part", good + "\n", "." + good, good[1:], "0" + good, "01798000000000000000-00000000000000BB.json", strings.Replace(good, "json", "jsonl", 1), strings.Replace(good, ".json", "xjson", 1),
+		"0x798000000000000000-00000000000000aa.json", "01798000000000000000-00000000000000a.json", "01798000000000000000-00000000000000ag.json"} {
+		h.put("/var/spool/osbc-console/"+n, fmt.Sprintf(`{"actor":"a","action":"console.x","target":%q,"result":"ok"}`, "named "+n))
+	}
+	if err := spool.Write(filepath.Join(h.env.Root, spool.Dir), now, audit.Event{Actor: "a", Action: "console.show", Target: "as-written", Result: "ok"}); err != nil {
+		t.Fatal(err)
+	}
+	h.ask(nil)
+	got, _ := h.made()
+	text := got["console/waiting-records.jsonl"]
+	if strings.Count(text, "\n") != 2 || !strings.Contains(text, `"named `+good+`"`) || !strings.Contains(text, "as-written") {
+		t.Errorf("%s", text)
+	}
+}
+
+// The state of the console names files and reasons in the words of programs: it is left out when not every secret is known to look for.
+func TestTheConsoleIsLeftOutWhenASecretCannotBeRead(t *testing.T) {
+	h := full(t)
+	consoleOf(h, "tel-0151-privately", "x")
+	h.put("/etc/osbc-api/api.key", "") // it is being written
+	h.ask(nil)
+	got, st := h.made()
+	for name := range got {
+		if strings.HasPrefix(name, "console/") {
+			t.Errorf("%s is in the bundle", name)
+		}
+	}
+	told := false
+	for _, p := range st.Parts {
+		told = told || p.ID == "console" && len(p.Notes) == 1 && strings.Contains(p.Notes[0], "left out: a file with secrets could not be read")
+	}
+	if !told || got["node/version.json"] == "" && got["contents.json"] == "" {
+		t.Errorf("%v", st.Parts)
 	}
 }
