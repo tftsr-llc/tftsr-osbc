@@ -38,7 +38,8 @@ const (
 
 // consoleTrouble is what keeps records of the console out of the audit log, for the alarm.
 type consoleTrouble struct {
-	now func() time.Time
+	now       func() time.Time
+	collector spool.Collector
 
 	mu      sync.Mutex
 	refused int
@@ -48,7 +49,7 @@ type consoleTrouble struct {
 }
 
 func (c *consoleTrouble) collect(dir string, owner int, record func(audit.Event) error, stderr io.Writer) {
-	_, refused, err := spool.Collect(dir, owner, record)
+	_, refused, err := c.collector.Collect(dir, owner, record)
 	for i, l := range refused {
 		if i == maxRefusedLines {
 			_, _ = fmt.Fprintf(stderr, "osbc-api: %d more files among the records of the console were refused and removed\n", len(refused)-i)

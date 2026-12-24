@@ -169,8 +169,6 @@ grep -c 'emergency' /etc/kamailio/routes.cfg /etc/kamailio/kamailio.cfg | head -
 	}
 }
 
-// TestTheImageCarriesNoMachineID: the license is bound to the host id, which comes from the machine id. An image that carries one makes every
-// SBC built from it the same host, so one license would work on all of them.
 // askConsole asks the helper of the console, as osbcadmin and under its own unit, for a command and for a line that is none.
 const askConsole = `ask='
 import json, socket, sys
@@ -213,6 +211,8 @@ runuser -u osbc -- cat -- *.json
 	}
 }
 
+// TestTheImageCarriesNoMachineID: the license is bound to the host id, which comes from the machine id. An image that carries one makes every
+// SBC built from it the same host, so one license would work on all of them.
 func TestTheImageCarriesNoMachineID(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()

@@ -146,10 +146,15 @@ func holds(r *os.Root, n int) (bool, error) {
 	return len(names) >= n, err
 }
 
+// Collector takes the records. It remembers which ones the audit log has although they could not be removed: none goes there twice.
+type Collector struct {
+	recorded map[string]bool
+}
+
 // Collect gives the waiting records to the audit log, oldest first, and removes each one that it took. owner is the user whose files are believed (root). A file that is not a
 // record is removed, so that it cannot hold up the others, and is in refused with its name and the reason. One of the owner that cannot be read stays, and so does one that
 // cannot be removed: err says so when the others are taken.
-func Collect(dir string, owner int, record func(audit.Event) error) (taken int, refused []string, err error) {
+func (c *Collector) Collect(dir string, owner int, record func(audit.Event) error) (taken int, refused []string, err error) {
 	r, err := os.OpenRoot(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return 0, nil, nil
@@ -169,8 +174,29 @@ func Collect(dir string, owner int, record func(audit.Event) error) (taken int, 
 	}
 	sort.Strings(names)
 	var stays error
+	remove := func(n string) error {
+		err := r.Remove(n)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			stays = err
+			return err
+		}
+		return nil
+	}
+	before := c.recorded
+	c.recorded = map[string]bool{} // what is not in the folder any more is forgotten
+	for _, n := range names {
+		if before[n] {
+			c.recorded[n] = true
+		}
+	}
 	for _, n := range names {
 		if !strings.HasSuffix(n, ".json") || strings.HasPrefix(n, ".") {
+			continue
+		}
+		if c.recorded[n] {
+			if remove(n) == nil {
+				delete(c.recorded, n)
+			}
 			continue
 		}
 		ev, rerr := readRecord(r, n, owner)
@@ -179,8 +205,7 @@ func Collect(dir string, owner int, record func(audit.Event) error) (taken int, 
 			continue
 		}
 		if rerr != nil {
-			if err := r.Remove(n); err != nil && !errors.Is(err, os.ErrNotExist) {
-				stays = err
+			if remove(n) != nil {
 				continue
 			}
 			refused = append(refused, fmt.Sprintf("%.60q: %v", n, rerr))
@@ -190,8 +215,8 @@ func Collect(dir string, owner int, record func(audit.Event) error) (taken int, 
 			return taken, refused, err // it stays, and is tried again
 		}
 		taken++
-		if err := r.Remove(n); err != nil {
-			return taken, refused, err
+		if remove(n) != nil {
+			c.recorded[n] = true
 		}
 	}
 	return taken, refused, stays

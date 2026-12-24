@@ -28,7 +28,7 @@ func TestRecordsReachTheAuditLogOnceAndInOrder(t *testing.T) {
 	}
 	var got []string
 	full := errors.New("the disk is full")
-	n, bad, err := Collect(dir, os.Getuid(), func(e audit.Event) error {
+	n, bad, err := new(Collector).Collect(dir, os.Getuid(), func(e audit.Event) error {
 		if len(got) == 1 {
 			return full
 		}
@@ -38,14 +38,14 @@ func TestRecordsReachTheAuditLogOnceAndInOrder(t *testing.T) {
 	if n != 1 || len(bad) != 0 || !errors.Is(err, full) {
 		t.Fatal(n, bad, err)
 	}
-	n, bad, err = Collect(dir, os.Getuid(), func(e audit.Event) error { got = append(got, e.Action); return nil })
+	n, bad, err = new(Collector).Collect(dir, os.Getuid(), func(e audit.Event) error { got = append(got, e.Action); return nil })
 	if n != 2 || len(bad) != 0 || err != nil || got[1] != "console.show.status" || got[2] != "console.restart" {
 		t.Fatal(n, bad, err, got)
 	}
-	if n, _, err := Collect(dir, os.Getuid(), nil); n != 0 || err != nil {
+	if n, _, err := new(Collector).Collect(dir, os.Getuid(), nil); n != 0 || err != nil {
 		t.Fatal("a record came twice")
 	}
-	if n, _, err := Collect(filepath.Join(dir, "none"), 0, nil); n != 0 || err != nil {
+	if n, _, err := new(Collector).Collect(filepath.Join(dir, "none"), 0, nil); n != 0 || err != nil {
 		t.Fatal(err)
 	}
 }
@@ -90,7 +90,7 @@ func TestAnOldRecordIsOpenedToTheGroup(t *testing.T) {
 	}
 }
 
-// A record that cannot be read is not a forged one: it stays, it is said, and it does not hold up the others.
+// Records that an earlier build left can be all that the folder takes.
 func TestAFullFolderOfOldRecordsIsOpenedAndSaysSo(t *testing.T) {
 	old := maxRoutine
 	maxRoutine = 1
@@ -111,6 +111,7 @@ func TestAFullFolderOfOldRecordsIsOpenedAndSaysSo(t *testing.T) {
 	}
 }
 
+// A record that cannot be read is not a forged one: it stays, it is said, and it does not hold up the others.
 func TestARecordThatCannotBeReadIsNotThrownAway(t *testing.T) {
 	if os.Getuid() == 0 {
 		t.Skip("root reads every file")
@@ -126,14 +127,14 @@ func TestARecordThatCannotBeReadIsNotThrownAway(t *testing.T) {
 		t.Fatal(err)
 	}
 	ok := func(audit.Event) error { return nil }
-	n, bad, err := Collect(dir, os.Getuid(), ok)
+	n, bad, err := new(Collector).Collect(dir, os.Getuid(), ok)
 	if n != 2 || len(bad) != 0 || !errors.Is(err, os.ErrPermission) {
 		t.Fatal(n, bad, err)
 	}
 	if err := os.Chmod(f[1], 0o640); err != nil { //nolint:gosec // the mode of a record
 		t.Fatal(err)
 	}
-	if n, bad, err := Collect(dir, os.Getuid(), ok); n != 1 || len(bad) != 0 || err != nil {
+	if n, bad, err := new(Collector).Collect(dir, os.Getuid(), ok); n != 1 || len(bad) != 0 || err != nil {
 		t.Fatal(n, bad, err)
 	}
 	// of another user it is no record, readable or not
@@ -144,8 +145,47 @@ func TestARecordThatCannotBeReadIsNotThrownAway(t *testing.T) {
 	if err := os.Chmod(f[0], 0); err != nil {
 		t.Fatal(err)
 	}
-	if n, bad, err := Collect(dir, os.Getuid()+1, ok); n != 0 || len(bad) != 1 || err != nil {
+	if n, bad, err := new(Collector).Collect(dir, os.Getuid()+1, ok); n != 0 || len(bad) != 1 || err != nil {
 		t.Fatal(n, bad, err)
+	}
+}
+
+// A record that cannot be removed goes to the audit log once, and those behind it go too.
+func TestARecordThatCannotBeRemovedIsTakenOnce(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root removes every file")
+	}
+	dir := t.TempDir()
+	for i, a := range []string{"console.login", "console.restart"} {
+		if err := Write(dir, time.Unix(1700000000, int64(i)), event(a)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var got []string
+	c := new(Collector)
+	round := func() (int, []string, error) {
+		return c.Collect(dir, os.Getuid(), func(e audit.Event) error { got = append(got, e.Action); return nil })
+	}
+	if err := os.Chmod(dir, 0o500); err != nil { //nolint:gosec // a folder that takes no change
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) }) //nolint:gosec // for the end of the test
+	for range 3 {
+		if _, bad, err := round(); len(bad) != 0 || !errors.Is(err, os.ErrPermission) {
+			t.Error(bad, err)
+		}
+	}
+	if strings.Join(got, " ") != "console.login console.restart" {
+		t.Error(got)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil { //nolint:gosec // as before
+		t.Fatal(err)
+	}
+	if n, _, err := round(); n != 0 || err != nil || len(got) != 2 {
+		t.Error(n, err, got)
+	}
+	if f, _ := filepath.Glob(filepath.Join(dir, "*")); len(f) != 0 || len(c.recorded) != 0 {
+		t.Error("left:", f, c.recorded)
 	}
 }
 
@@ -159,7 +199,7 @@ func TestAForgedRecordIsNotTaken(t *testing.T) {
 	const good = `{"actor":"vera","source":"console","action":"console.login","result":"ok"}`
 	put("1.json", good)
 	take := func(audit.Event) error { t.Error("it was taken"); return nil }
-	if _, bad, err := Collect(dir, os.Getuid()+1, take); len(bad) != 1 || err != nil {
+	if _, bad, err := new(Collector).Collect(dir, os.Getuid()+1, take); len(bad) != 1 || err != nil {
 		t.Fatal("a file of another user:", bad, err)
 	}
 	put("1.json", `{"actor":"vera","source":"console","action":"users.create","result":"ok"}`)
@@ -178,7 +218,7 @@ func TestAForgedRecordIsNotTaken(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(dir, "8.json"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, bad, err := Collect(dir, os.Getuid(), take); len(bad) != 6 || err != nil {
+	if _, bad, err := new(Collector).Collect(dir, os.Getuid(), take); len(bad) != 6 || err != nil {
 		t.Fatal(bad, err)
 	}
 	if _, err := os.Stat(secret); err != nil {
@@ -202,7 +242,7 @@ func TestTheFolderHasALimit(t *testing.T) {
 	if err := Write(dir, at.Add(time.Hour), change); err != nil {
 		t.Error("a change cannot be recorded because somebody typed nonsense:", err)
 	}
-	if n, bad, err := Collect(dir, os.Getuid(), func(audit.Event) error { return nil }); n != 4 || len(bad) != 0 || err != nil {
+	if n, bad, err := new(Collector).Collect(dir, os.Getuid(), func(audit.Event) error { return nil }); n != 4 || len(bad) != 0 || err != nil {
 		t.Error(n, bad, err)
 	}
 }
