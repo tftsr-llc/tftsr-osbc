@@ -32,6 +32,9 @@ const (
 // look cannot fill the folder, and what is left is for the commands that change the SBC, which do not run without their record. A test makes it small.
 var maxRoutine = 10000
 
+// ErrFull says that the management service has not taken the records for long.
+var ErrFull = errors.New("too many records wait for the management service")
+
 // Write leaves a record in dir, whole or not at all.
 func Write(dir string, now time.Time, ev audit.Event) error {
 	if err := audit.Check(ev); err != nil {
@@ -50,8 +53,11 @@ func Write(dir string, now time.Time, ev audit.Event) error {
 	if ev.Detail["stage"] == "" {
 		limit = maxRoutine
 	}
-	if full, err := holds(r, limit); err != nil || full {
-		return errors.Join(err, errors.New("too many records wait for the management service"))
+	mend(r)
+	if full, err := holds(r, limit); err != nil {
+		return err
+	} else if full {
+		return ErrFull
 	}
 	id := make([]byte, 8)
 	if _, err := rand.Read(id); err != nil {
@@ -85,6 +91,47 @@ func Write(dir string, now time.Time, ev audit.Event) error {
 	return nil
 }
 
+// mend gives the records of this user that the group of the folder cannot read (an earlier build left them so) the mode and the group of a new one, so that the management service can take them. What is not a plain file of this user
+// with one name stays as it is.
+func mend(r *os.Root) {
+	d, err := r.Open(".")
+	if err != nil {
+		return
+	}
+	di, err := d.Stat()
+	names, _ := d.Readdirnames(maxWaiting)
+	_ = d.Close()
+	if err != nil {
+		return
+	}
+	ds, ok := di.Sys().(*syscall.Stat_t)
+	if !ok {
+		return
+	}
+	good := func(fi os.FileInfo, st *syscall.Stat_t) bool { return fi.Mode().Perm() == 0o640 && st.Gid == ds.Gid }
+	for _, n := range names {
+		if !strings.HasSuffix(n, ".json") || strings.HasPrefix(n, ".") {
+			continue
+		}
+		if fi, err := r.Lstat(n); err != nil || !fi.Mode().IsRegular() {
+			continue
+		} else if st, ok := fi.Sys().(*syscall.Stat_t); !ok || good(fi, st) {
+			continue
+		}
+		f, err := r.OpenFile(n, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+		if err != nil {
+			continue
+		}
+		if fi, err := f.Stat(); err == nil && fi.Mode().IsRegular() {
+			if st, ok := fi.Sys().(*syscall.Stat_t); ok && int(st.Uid) == os.Geteuid() && st.Nlink == 1 {
+				_ = f.Chown(-1, int(ds.Gid))
+				_ = f.Chmod(0o640)
+			}
+		}
+		_ = f.Close()
+	}
+}
+
 // holds says whether the folder has at least n files.
 func holds(r *os.Root, n int) (bool, error) {
 	d, err := r.Open(".")
@@ -100,50 +147,54 @@ func holds(r *os.Root, n int) (bool, error) {
 }
 
 // Collect gives the waiting records to the audit log, oldest first, and removes each one that it took. owner is the user whose files are believed (root). A file that is not a
-// record is removed and counted, so that it cannot hold up the others. One of the owner that cannot be read stays, and err says so when the others are taken.
-func Collect(dir string, owner int, record func(audit.Event) error) (taken, bad int, err error) {
+// record is removed, so that it cannot hold up the others, and is in refused with its name and the reason. One of the owner that cannot be read stays, and so does one that
+// cannot be removed: err says so when the others are taken.
+func Collect(dir string, owner int, record func(audit.Event) error) (taken int, refused []string, err error) {
 	r, err := os.OpenRoot(dir)
 	if errors.Is(err, os.ErrNotExist) {
-		return 0, 0, nil
+		return 0, nil, nil
 	}
 	if err != nil {
-		return 0, 0, err
+		return 0, nil, err
 	}
 	defer func() { _ = r.Close() }()
 	d, err := r.Open(".")
 	if err != nil {
-		return 0, 0, err
+		return 0, nil, err
 	}
 	names, err := d.Readdirnames(maxWaiting)
 	_ = d.Close()
 	if err != nil && !errors.Is(err, io.EOF) {
-		return 0, 0, err
+		return 0, nil, err
 	}
 	sort.Strings(names)
-	var unread error
+	var stays error
 	for _, n := range names {
 		if !strings.HasSuffix(n, ".json") || strings.HasPrefix(n, ".") {
 			continue
 		}
 		ev, rerr := readRecord(r, n, owner)
 		if errors.Is(rerr, os.ErrPermission) && ofOwner(r, n, owner) {
-			unread = rerr
+			stays = rerr
 			continue
 		}
 		if rerr != nil {
-			bad++
-			_ = r.Remove(n)
+			if err := r.Remove(n); err != nil && !errors.Is(err, os.ErrNotExist) {
+				stays = err
+				continue
+			}
+			refused = append(refused, fmt.Sprintf("%.60q: %v", n, rerr))
 			continue
 		}
 		if err := record(ev); err != nil {
-			return taken, bad, err // it stays, and is tried again
+			return taken, refused, err // it stays, and is tried again
 		}
 		taken++
 		if err := r.Remove(n); err != nil {
-			return taken, bad, err
+			return taken, refused, err
 		}
 	}
-	return taken, bad, unread
+	return taken, refused, stays
 }
 
 func ofOwner(r *os.Root, name string, owner int) bool {
@@ -156,7 +207,6 @@ func ofOwner(r *os.Root, name string, owner int) bool {
 }
 
 func readRecord(r *os.Root, name string, owner int) (audit.Event, error) {
-	bad := errors.New("not a record of the console")
 	f, err := r.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return audit.Event{}, err
@@ -167,14 +217,19 @@ func readRecord(r *os.Root, name string, owner int) (audit.Event, error) {
 		return audit.Event{}, err
 	}
 	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !ok || !fi.Mode().IsRegular() || int(st.Uid) != owner || fi.Size() > maxRecord {
-		return audit.Event{}, bad
+	switch {
+	case !ok || !fi.Mode().IsRegular():
+		return audit.Event{}, errors.New("not a plain file")
+	case int(st.Uid) != owner:
+		return audit.Event{}, fmt.Errorf("written by the user %d", st.Uid)
+	case fi.Size() > maxRecord:
+		return audit.Event{}, errors.New("too large")
 	}
 	var ev audit.Event
 	dec := json.NewDecoder(io.LimitReader(f, maxRecord))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&ev); err != nil || !strings.HasPrefix(ev.Action, "console.") || audit.Check(ev) != nil {
-		return audit.Event{}, bad
+		return audit.Event{}, errors.New("not a record of the console")
 	}
 	return ev, nil
 }

@@ -191,6 +191,12 @@ func (s *Server) SyncAlarms() error {
 		}
 		managed = append(managed, "system.close.unchecked")
 	}
+	if s.deps.ConsoleRecords != nil {
+		if l := s.deps.ConsoleRecords(); len(l) > 0 {
+			conds = append(conds, alarm.Condition{ID: "audit.console.records", Detail: console.CleanLine(strings.Join(l, " "), 500)})
+		}
+		managed = append(managed, "audit.console.records")
+	}
 	if s.deps.NotTakenBack != nil {
 		if l := s.deps.NotTakenBack(); len(l) > 0 {
 			conds = append(conds, alarm.Condition{ID: "config.takeback.failed", Detail: console.CleanLine(strings.Join(l, " "), 500)})

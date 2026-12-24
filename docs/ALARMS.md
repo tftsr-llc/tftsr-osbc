@@ -91,6 +91,7 @@ unknown or damaged file stops the service from starting instead of being ignored
 | `disk.high` | major | A filesystem the SBC writes to is 85% full or more (its name is the key): the audit log, the alarms and the configuration need room |
 | `disk.critical` | critical | A filesystem the SBC writes to is 95% full or more: the audit log can no longer be written when it is full |
 | `audit.forward.failing` | major | The audit log cannot be forwarded to the collector |
+| `audit.console.records` | major | Records of what was done on the console did not reach the audit log: they were refused, or cannot be taken |
 | `audit.rotation.failing` | major | The audit log cannot be rotated |
 | `trunk.tls` | major | A TLS trunk has no address with a verified certificate that names it |
 | `signalling.down` | critical | The signalling service is not running |
@@ -202,6 +203,10 @@ with an error, is `tls.cert.unreadable` whatever its start. The clock is this ho
 
 `system.boot.open` is raised when an installation or an upgrade found a boot menu that is not the one of the SBC, and left it as it is ([CONSOLE.md](CONSOLE.md)): `show status` says the same. It ends with the next
 installation or upgrade that finds the menu it knows; a system whose menu was changed by hand is installed again from the ISO, and its backup restored.
+
+`audit.console.records` is one alarm, whatever the number of records. The detail has how many files among the records of the console were refused since the management service started, and when the last one was; or, when records have waited for ten minutes, why.
+A refused file is removed. It leaves a line with its name and the reason in the journal of the management service (at most ten lines at a time), and the audit log has the record `audit.console.refused` with the number. The console never writes
+such a file: find out who did, or call support. Each command is in the journal of the console too (`show logs console`). The alarm ends when the records are taken again, and 24 hours after the last refused file.
 
 `system.close.unchecked` is raised on an SBC that was closed before, when an upgrade (or its way back) could not check or close a part of the system again: an EFI partition that does not open, a setting of the SSH service in another file, an
 account that cannot be read. The upgrade goes on, because the node would otherwise be left on neither release, and what was closed stays closed. It is raised too on a machine that was started by the BIOS and whose start file for UEFI could not be

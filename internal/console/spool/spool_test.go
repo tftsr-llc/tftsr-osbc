@@ -35,11 +35,11 @@ func TestRecordsReachTheAuditLogOnceAndInOrder(t *testing.T) {
 		got = append(got, e.Action)
 		return nil
 	})
-	if n != 1 || bad != 0 || !errors.Is(err, full) {
+	if n != 1 || len(bad) != 0 || !errors.Is(err, full) {
 		t.Fatal(n, bad, err)
 	}
 	n, bad, err = Collect(dir, os.Getuid(), func(e audit.Event) error { got = append(got, e.Action); return nil })
-	if n != 2 || bad != 0 || err != nil || got[1] != "console.show.status" || got[2] != "console.restart" {
+	if n != 2 || len(bad) != 0 || err != nil || got[1] != "console.show.status" || got[2] != "console.restart" {
 		t.Fatal(n, bad, err, got)
 	}
 	if n, _, err := Collect(dir, os.Getuid(), nil); n != 0 || err != nil {
@@ -66,7 +66,51 @@ func TestARecordCanBeReadByTheGroupWhateverTheUmaskIs(t *testing.T) {
 	}
 }
 
+// Records that an earlier build left readable by root alone are opened to the group when the console writes the next one. Nothing else in the folder is touched.
+func TestAnOldRecordIsOpenedToTheGroup(t *testing.T) {
+	dir := t.TempDir()
+	if err := Write(dir, time.Unix(1700000000, 0), event("console.login")); err != nil {
+		t.Fatal(err)
+	}
+	old, _ := filepath.Glob(filepath.Join(dir, "*.json"))
+	other := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(other, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, err := range []error{os.Chmod(old[0], 0o600), os.Symlink(other, filepath.Join(dir, "1.json")), os.Link(other, filepath.Join(dir, "2.json")),
+		os.WriteFile(filepath.Join(dir, "3"), nil, 0o600), Write(dir, time.Unix(1700000001, 0), event("console.login"))} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for p, want := range map[string]os.FileMode{old[0]: 0o640, other: 0o600, filepath.Join(dir, "3"): 0o600} {
+		if fi, err := os.Stat(p); err != nil || fi.Mode().Perm() != want {
+			t.Errorf("%s: %v %v", p, fi.Mode(), err)
+		}
+	}
+}
+
 // A record that cannot be read is not a forged one: it stays, it is said, and it does not hold up the others.
+func TestAFullFolderOfOldRecordsIsOpenedAndSaysSo(t *testing.T) {
+	old := maxRoutine
+	maxRoutine = 1
+	defer func() { maxRoutine = old }()
+	dir := t.TempDir()
+	if err := Write(dir, time.Unix(1700000000, 0), event("console.login")); err != nil {
+		t.Fatal(err)
+	}
+	f, _ := filepath.Glob(filepath.Join(dir, "*.json"))
+	if err := os.Chmod(f[0], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Write(dir, time.Unix(1700000001, 0), event("console.login")); !errors.Is(err, ErrFull) {
+		t.Error(err)
+	}
+	if fi, err := os.Stat(f[0]); err != nil || fi.Mode().Perm() != 0o640 {
+		t.Error("it stays full for ever:", fi.Mode(), err)
+	}
+}
+
 func TestARecordThatCannotBeReadIsNotThrownAway(t *testing.T) {
 	if os.Getuid() == 0 {
 		t.Skip("root reads every file")
@@ -83,13 +127,13 @@ func TestARecordThatCannotBeReadIsNotThrownAway(t *testing.T) {
 	}
 	ok := func(audit.Event) error { return nil }
 	n, bad, err := Collect(dir, os.Getuid(), ok)
-	if n != 2 || bad != 0 || !errors.Is(err, os.ErrPermission) {
+	if n != 2 || len(bad) != 0 || !errors.Is(err, os.ErrPermission) {
 		t.Fatal(n, bad, err)
 	}
 	if err := os.Chmod(f[1], 0o640); err != nil { //nolint:gosec // the mode of a record
 		t.Fatal(err)
 	}
-	if n, bad, err := Collect(dir, os.Getuid(), ok); n != 1 || bad != 0 || err != nil {
+	if n, bad, err := Collect(dir, os.Getuid(), ok); n != 1 || len(bad) != 0 || err != nil {
 		t.Fatal(n, bad, err)
 	}
 	// of another user it is no record, readable or not
@@ -100,7 +144,7 @@ func TestARecordThatCannotBeReadIsNotThrownAway(t *testing.T) {
 	if err := os.Chmod(f[0], 0); err != nil {
 		t.Fatal(err)
 	}
-	if n, bad, err := Collect(dir, os.Getuid()+1, ok); n != 0 || bad != 1 || err != nil {
+	if n, bad, err := Collect(dir, os.Getuid()+1, ok); n != 0 || len(bad) != 1 || err != nil {
 		t.Fatal(n, bad, err)
 	}
 }
@@ -115,7 +159,7 @@ func TestAForgedRecordIsNotTaken(t *testing.T) {
 	const good = `{"actor":"vera","source":"console","action":"console.login","result":"ok"}`
 	put("1.json", good)
 	take := func(audit.Event) error { t.Error("it was taken"); return nil }
-	if _, bad, err := Collect(dir, os.Getuid()+1, take); bad != 1 || err != nil {
+	if _, bad, err := Collect(dir, os.Getuid()+1, take); len(bad) != 1 || err != nil {
 		t.Fatal("a file of another user:", bad, err)
 	}
 	put("1.json", `{"actor":"vera","source":"console","action":"users.create","result":"ok"}`)
@@ -134,7 +178,7 @@ func TestAForgedRecordIsNotTaken(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(dir, "8.json"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, bad, err := Collect(dir, os.Getuid(), take); bad != 6 || err != nil {
+	if _, bad, err := Collect(dir, os.Getuid(), take); len(bad) != 6 || err != nil {
 		t.Fatal(bad, err)
 	}
 	if _, err := os.Stat(secret); err != nil {
@@ -158,7 +202,7 @@ func TestTheFolderHasALimit(t *testing.T) {
 	if err := Write(dir, at.Add(time.Hour), change); err != nil {
 		t.Error("a change cannot be recorded because somebody typed nonsense:", err)
 	}
-	if n, bad, err := Collect(dir, os.Getuid(), func(audit.Event) error { return nil }); n != 4 || bad != 0 || err != nil {
+	if n, bad, err := Collect(dir, os.Getuid(), func(audit.Event) error { return nil }); n != 4 || len(bad) != 0 || err != nil {
 		t.Error(n, bad, err)
 	}
 }

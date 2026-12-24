@@ -267,7 +267,7 @@ func (j *job) keep(dir, what string, write func(dir string) error) error {
 	if err := os.MkdirAll(j.path(dir), 0o750); err != nil {
 		return err
 	}
-	if err := j.chownPath(j.path(dir), "root:osbc"); err != nil {
+	if err := errors.Join(os.Chmod(j.path(dir), 0o750), j.chownPath(j.path(dir), "root:osbc")); err != nil { //nolint:gosec // for the management service, whatever the umask is
 		return err
 	}
 	if n, err := j.free(j.path(dir)); err != nil || n < captureRoom {

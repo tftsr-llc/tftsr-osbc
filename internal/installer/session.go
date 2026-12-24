@@ -77,7 +77,10 @@ func (s Session) once(ctx context.Context) (Answers, error) {
 		return Answers{}, err
 	}
 	s.Console.Say("")
-	return a, Install(ctx, s.Env, a, func(step string) { s.Console.Say("%s ...", step) })
+	return a, Install(ctx, s.Env, a, func(step string) {
+		s.Console.begun = true
+		s.Console.Say("%s ...", step)
+	})
 }
 
 func (s Session) done(a Answers) {

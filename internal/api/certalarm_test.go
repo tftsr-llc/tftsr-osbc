@@ -211,6 +211,27 @@ func TestTheAlarmOfAClosedSystemThatCouldNotBeChecked(t *testing.T) {
 	}
 }
 
+func TestTheAlarmOfTheRecordsOfTheConsole(t *testing.T) {
+	e, err := alarm.New(filepath.Join(t.TempDir(), "alarms.json"), time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	why := []string{"3 files were refused.\x1b[2J"}
+	h := newHarnessWith(t, func(d *Deps) { d.Alarms, d.ConsoleRecords = e, func() []string { return why } })
+	for _, want := range []bool{true, false} {
+		if err := h.srv.SyncAlarms(); err != nil {
+			t.Fatal(err)
+		}
+		found := slices.ContainsFunc(e.Active(), func(a alarm.Alarm) bool {
+			return a.ID == "audit.console.records" && a.Severity == alarm.Major && strings.Contains(a.Detail, "3 files") && !strings.Contains(a.Detail, "\x1b")
+		})
+		if found != want {
+			t.Errorf("%v, want %v: %+v", found, want, e.Active())
+		}
+		why = nil
+	}
+}
+
 func TestTheAlarmOfAChangeThatCouldNotBeTakenBack(t *testing.T) {
 	e, err := alarm.New(filepath.Join(t.TempDir(), "alarms.json"), time.Now)
 	if err != nil {

@@ -18,8 +18,8 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/cli"
 )
 
-// ErrCancelled says that the operator chose not to install: nothing was changed.
-var ErrCancelled = errors.New("the installation was cancelled: nothing was changed")
+// ErrCancelled says that the operator chose not to install.
+var ErrCancelled = errors.New("the installation was cancelled")
 
 const maxLine = 4096
 
@@ -31,6 +31,7 @@ type Console struct {
 	EchoOff func() (restore func(), err error)
 	// Quiet finds what comes from the terminal and is no answer. nil: the input is not a terminal, and every line of it is an answer.
 	Quiet *cli.Quiet
+	begun bool          // an installation has begun to write a disk, whatever became of it
 	calm  time.Duration // how soon behind a question an empty line is no answer (cli.Calm)
 }
 
@@ -43,6 +44,14 @@ func NewConsole(in io.Reader, out io.Writer) *Console {
 func (c *Console) AtTerminal(f *os.File) {
 	c.EchoOff = func() (func(), error) { return cli.TakeTerminal(func() (func(), error) { return cli.EchoOff(f) }) }
 	c.Quiet = cli.WatchTerminal(f, c.in)
+}
+
+// unchanged is s, which says that nothing was changed, as long as that is true.
+func (c *Console) unchanged(s string) string {
+	if c.begun {
+		return ""
+	}
+	return ": " + s
 }
 
 // Say writes a line.

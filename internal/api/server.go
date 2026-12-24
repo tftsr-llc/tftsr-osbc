@@ -245,6 +245,8 @@ type Deps struct {
 	BootOpen func() bool
 	// NotChecked, when set, gives what the last lockdown of a closed system could not check or close: the alarm system.close.unchecked.
 	NotChecked func() []string
+	// ConsoleRecords, when set, gives what keeps the records of the console out of the audit log: the alarm audit.console.records.
+	ConsoleRecords func() []string
 	// NotTakenBack, when set, gives what is left of a change of the console that could not be taken back: the alarm config.takeback.failed.
 	NotTakenBack func() []string
 	// ConsoleWaits, when set, says which change of the console has not come to its end ("": none). Its earlier files may go back, so nobody else changes them meanwhile.

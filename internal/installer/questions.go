@@ -285,7 +285,7 @@ func confirm(c *Console, a Answers) (again bool, err error) {
 		}
 		switch w {
 		case "cancel":
-			return false, ErrCancelled
+			return false, fmt.Errorf("%w%s", ErrCancelled, c.unchanged("nothing was changed"))
 		case "change":
 			return true, nil
 		}
@@ -296,7 +296,7 @@ func confirm(c *Console, a Answers) (again bool, err error) {
 		if strings.TrimSpace(s) == name {
 			return false, nil
 		}
-		c.Say("  that is not its name: nothing was erased")
+		c.Say("  that is not its name%s", c.unchanged("nothing was erased"))
 	}
 }
 

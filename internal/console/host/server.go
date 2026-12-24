@@ -400,7 +400,11 @@ func (e *Env) answer(ctx context.Context, gone <-chan struct{}, q console.Reques
 			first.Detail[k] = v
 		}
 		if err := e.Record(first); err != nil && !act.first {
-			_, _ = fmt.Fprintln(out, "the command was not run, because the audit log does not take its record: look at show disk")
+			hint := "look at show disk and show alarms"
+			if errors.Is(err, spool.ErrFull) {
+				hint = "too many records wait for the management service: look at show alarms, and use service restart api"
+			}
+			_, _ = fmt.Fprintln(out, "the command was not run, because the audit log does not take its record: "+hint)
 			return exitFailed
 		}
 		ev.Detail["stage"] = "end"

@@ -67,6 +67,7 @@ var Catalogue = []Def{
 	{"disk.high", Major, "A filesystem the SBC writes to is 85% full or more (its name is the key): the audit log, the alarms and the configuration need room"},
 	{"disk.critical", Critical, "A filesystem the SBC writes to is 95% full or more: the audit log can no longer be written when it is full"},
 	{"audit.forward.failing", Major, "The audit log cannot be forwarded to the collector"},
+	{"audit.console.records", Major, "Records of what was done on the console did not reach the audit log: they were refused, or cannot be taken"},
 	{"audit.rotation.failing", Major, "The audit log cannot be rotated"},
 	{"trunk.tls", Major, "A TLS trunk has no address with a verified certificate that names it"},
 	{"signalling.down", Critical, "The signalling service is not running"},

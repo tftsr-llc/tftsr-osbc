@@ -343,6 +343,10 @@ func TestWithoutItsRecordNothingIsChanged(t *testing.T) {
 	if out, code := m.line(t, "ha leave"); code != exitFailed || !strings.Contains(out, "audit log") || len(m.procs) != 0 {
 		t.Fatal(code, out)
 	}
+	m.recordErr = spool.ErrFull
+	if out, code := m.line(t, "ha leave"); code != exitFailed || !strings.Contains(out, "service restart api") || strings.Contains(out, "show disk") {
+		t.Fatal(code, out)
+	}
 	if _, code := m.line(t, "maintenance resume"); code != 0 {
 		t.Fatal("an SBC that refuses calls cannot be made to take them")
 	}
