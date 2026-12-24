@@ -114,3 +114,24 @@ func TestTheWarningsComeBeforeTheQuestionOfACommit(t *testing.T) {
 	run(t, s, "commit")
 	shows(t, "commit at a terminal", out.String(), true)
 }
+
+// The short dead time of a pair is shown at save and at diff, before a commit.
+func TestAShortDeadTimeOfThePairIsShownBeforeTheCommit(t *testing.T) {
+	e := newEnvWith(t, func(*api.Deps) {})
+	e.user("alice", auth.RoleAdmin)
+	s, out, _ := e.loggedIn("alice")
+	run(t, s, "configure", "set listen.address 192.0.2.20", "set listen.udp_port 5060", "set rtpengine.socket udp:127.0.0.1:22222", `set rtpengine.media_addresses ["192.0.2.20"]`,
+		`append trunks {"name":"chs","host":"203.0.113.6","port":5060,"transport":"udp"}`,
+		`append interfaces {"name":"eno1","kind":"ethernet","role":"management","addresses":["10.0.0.5/24"],"allowed_sources":["10.0.0.0/24"]}`,
+		`append interfaces {"name":"eno2","kind":"ethernet","role":"service","addresses":["192.0.2.10/24"],"gateway":"192.0.2.1","default_route":true}`,
+		`append interfaces {"name":"eno3","kind":"ethernet","role":"ha","addresses":["172.16.0.1/30"]}`,
+		`set ha {"node_id":1,"link":{"local":"172.16.0.1","peer":"172.16.0.2"},"second":{"local":"10.0.0.5","peer":"10.0.0.6"},"vips":["192.0.2.20/24"],"gateway":"192.0.2.1","on_fence_failure":"hold"}`,
+		"set ha.heartbeat_ms 200")
+	for _, cmd := range []string{"save", "diff", "commit"} {
+		out.Reset()
+		run(t, s, cmd)
+		if o := out.String(); !strings.Contains(o, "ha.dead_ms is left out, which is 1200") || !strings.Contains(o, "Set ha.dead_ms to 1800 or more") {
+			t.Errorf("%s: %s", cmd, o)
+		}
+	}
+}

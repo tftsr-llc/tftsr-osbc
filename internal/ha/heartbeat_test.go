@@ -292,7 +292,7 @@ func TestFreshMeansThePeerHeardThisNodeAfterItLostTheGateway(t *testing.T) {
 	if !a.Peer(now0).Fresh {
 		t.Error("no loss yet: the peer's report is current")
 	}
-	a.GatewayLost() // a loses the gateway now
+	a.GatewayChanged() // a loses the gateway now
 	if a.Peer(now0).Fresh {
 		t.Error("the peer's last heartbeat is older than the loss")
 	}
@@ -320,7 +320,7 @@ func TestFreshIgnoresAnEchoOfAnEarlierProcessOfThisNode(t *testing.T) {
 	if a2.Peer(now0).OnLink {
 		t.Error("an echo of the earlier process proved that the peer heard this one")
 	}
-	a2.GatewayLost()
+	a2.GatewayChanged()
 	if a2.Peer(now0).Fresh {
 		t.Error("an echo of the earlier process counted for the loss of this one")
 	}

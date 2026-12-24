@@ -96,8 +96,7 @@ type loopPair struct {
 func newLoopPair(t *testing.T, fenceOK bool) *loopPair {
 	t.Helper()
 	p := &loopPair{}
-	key := bytes.Repeat([]byte{1, 2, 3, 4}, 8)
-	key[5] = 9
+	key := bytesKey()
 	l1, l2, s1, s2 := loopUDP(t), loopUDP(t), loopUDP(t), loopUDP(t) // node 1's link and second sockets, node 2's
 	conns := [2][2]*net.UDPConn{{l1, s1}, {l2, s2}}
 	p.conns = conns
@@ -111,7 +110,7 @@ func newLoopPair(t *testing.T, fenceOK bool) *loopPair {
 			t.Fatal(err)
 		}
 		p.vip[i], p.alarms[i] = &liveVIP{}, &liveAlarms{}
-		n := &Node{ID: id, PeerID: 3 - id, Peers: tr, VIP: p.vip[i], Alarms: p.alarms[i], Dead: dead, HoldDownFor: dead, Policy: HoldOnFenceFailure,
+		n := &Node{ID: id, PeerID: 3 - id, Peers: tr, VIP: p.vip[i], Alarms: p.alarms[i], Dead: dead, HoldDownFor: dead, Policy: HoldOnFenceFailure, Memory: &fakeMemory{formed: true},
 			Gateway: func(ctx context.Context) bool {
 				if f := p.probe[i]; f != nil {
 					return f(ctx)
@@ -150,6 +149,37 @@ func (p *loopPair) crash(i int) {
 	p.cancel[i]()
 	for range p.done[i] {
 	}
+}
+
+// restart is the machine of node i coming back after a crash: a new process, on the same addresses.
+func (p *loopPair) restart(t *testing.T, i int) *Node {
+	t.Helper()
+	old := p.svc[i]
+	tr, err := NewTracker(i+1, bytesKey(), 9000, old.Node.Dead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.vip[i], p.alarms[i] = &liveVIP{}, &liveAlarms{}
+	n := &Node{ID: old.Node.ID, PeerID: old.Node.PeerID, Peers: tr, VIP: p.vip[i], Alarms: p.alarms[i], Fence: old.Node.Fence, Dead: old.Node.Dead, HoldDownFor: old.Node.HoldDownFor,
+		Policy: old.Node.Policy, Memory: old.Node.Memory, Gateway: old.Node.Gateway, Now: time.Now}
+	eps := append([]Endpoint(nil), old.Runner.Endpoints...)
+	for j := range eps {
+		c, err := net.ListenUDP("udp", net.UDPAddrFromAddrPort(addrPortOf(p.conns[i][j])))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+		eps[j].Conn, p.conns[i][j] = c, c
+	}
+	p.svc[i] = &Service{Node: n, Runner: &Runner{Tracker: tr, State: n.State, Interval: old.Runner.Interval, Endpoints: eps}, Tick: old.Tick, Logf: old.Logf}
+	p.start(t, i)
+	return n
+}
+
+func bytesKey() []byte {
+	key := bytes.Repeat([]byte{1, 2, 3, 4}, 8)
+	key[5] = 9
+	return key
 }
 
 func within(t *testing.T, what string, f func() bool) {

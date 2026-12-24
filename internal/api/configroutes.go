@@ -75,6 +75,8 @@ type CommitResponse struct {
 	Version   cfgstore.Version `json:"version"`
 	ConfirmBy *time.Time       `json:"confirm_by,omitempty"`
 	Warnings  []config.Warning `json:"warnings"`
+	// Warning is what the person who committed has to do now: the configuration is live.
+	Warning string `json:"warning,omitempty"`
 	// Restart is what the restart of the signalling service did to the calls; absent when there was none, or when nothing is known of it.
 	Restart *keepcalls.Report `json:"restart,omitempty"`
 	// CallsText says the same in words.
@@ -83,7 +85,7 @@ type CommitResponse struct {
 
 // commitResponse is the answer about a version that runs now.
 func (c *Call) commitResponse(v cfgstore.Version, run config.Config, lost bool) CommitResponse {
-	r := CommitResponse{Version: v, Warnings: c.warningsOf(run), Restart: v.Restart}
+	r := CommitResponse{Version: v, Warning: commitWarning(c, v), Warnings: c.warningsOf(run), Restart: v.Restart}
 	if lost {
 		r.CallsText = []string{lostRoleText}
 	}
@@ -107,6 +109,17 @@ type ImpactResponse struct {
 	Calls *keepcalls.Now `json:"calls,omitempty"`
 	// Text says it in words, with the number of the calls.
 	Text []string `json:"text"`
+}
+
+// fenceUncheckedText is for a commit or a rollback that brought another fence while this machine did not say what it is (docs/OPERATIONS.md, "Form a pair", step 7).
+const fenceUncheckedText = "It could not be checked that ha.fence does not name this node itself, because this node did not say its system UUID. A fence that names its own node powers that node off when it has to take over. Compare the value with the one the OTHER node shows, and test the power-off in both directions with the heartbeat cables pulled (Operations, Form a pair, step 7)."
+
+func commitWarning(c *Call, v cfgstore.Version) string {
+	if !v.FenceUnchecked {
+		return ""
+	}
+	c.Note("fence", "not_checked")
+	return fenceUncheckedText
 }
 
 // RollbackRequest names the version to go back to.

@@ -4,6 +4,7 @@ package api
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -64,6 +65,21 @@ func TestTheOverviewGivesTheWholePairForANodeOfOne(t *testing.T) {
 	wb, _ := json.Marshal(want)
 	if string(b) != string(wb) {
 		t.Errorf("\n got %s\nwant %s", b, wb)
+	}
+}
+
+// Until the peer was heard on the addresses that a path has now, the overview says so for that path.
+func TestTheOverviewSaysWhichPathWasNotHeardOnItsAddresses(t *testing.T) {
+	got := overviewHA(t, func(d *Deps) {
+		d.HAInfo = func() HAInfo {
+			i := pairInfo()
+			i.Pair.Peer.Paths[0] = ha.PairPath{Name: "link", Unproven: true}
+			return i
+		}
+	})
+	b, _ := json.Marshal(got["peer"])
+	if want := `[{"name":"link","unproven":true,"up":false},{"last_heard_ms":480,"name":"second","up":true}]`; !strings.Contains(string(b), want) {
+		t.Errorf("%s", b)
 	}
 }
 

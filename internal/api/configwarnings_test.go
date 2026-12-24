@@ -186,3 +186,20 @@ func TestTheLicenseDecidesWhetherTheMemoryIsEnough(t *testing.T) {
 		}
 	}
 }
+
+// A pair whose dead time is too short is told before the commit, and the change is not refused.
+func TestAShortDeadTimeOfThePairIsAWarningBeforeTheCommit(t *testing.T) {
+	h, _, _ := newConfigHarness(t)
+	admin := h.login("alice")
+	c := pairCfg()
+	c.HA.HeartbeatMS = 200
+	for _, r := range []resp{
+		h.do("PUT", "/v1/config/candidate", admin, CandidateRequest{Config: c}),
+		h.do("GET", "/v1/config/diff", admin, nil),
+		h.do("POST", "/v1/config/commit", admin, CommitRequest{Revision: 1}),
+	} {
+		if got := warningCodes(t, r, "warnings"); len(got) != 1 || got[0] != config.WarnHACrash {
+			t.Errorf("%v: %s", got, r.body)
+		}
+	}
+}

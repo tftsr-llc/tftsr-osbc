@@ -98,6 +98,8 @@ type Version struct {
 	JournalRestartFailed bool `json:"-"`
 	// Restart is, in the same way, what the restart of the signalling service did to the calls; nil when there was none or nothing is known of it.
 	Restart *keepcalls.Report `json:"-"`
+	// FenceUnchecked is set in the same way when the change brought another fence and it could not be checked that it does not name this very machine.
+	FenceUnchecked bool `json:"-"`
 }
 
 // Pending is a commit that waits for its confirmation.
@@ -143,6 +145,7 @@ type Store struct {
 	now        func() time.Time
 	haSettings func(run config.Config) error // SetHASettingsCheck
 	haPaths    func(to config.Config) error  // SetHAPathCheck
+	ownUUID    func() (string, error)        // SetOwnUUID
 
 	commitMu sync.Mutex // one commit, revert or rollback at a time
 
@@ -1066,8 +1069,17 @@ func (s *Store) Commit(actor string, baseRev int, confirm time.Duration) (Versio
 	defer s.commitMu.Unlock()
 	s.mu.Lock()
 	cc, own := s.cand, s.stagingRev == 0 || baseRev != s.stagingRev
+	waiting := s.st.Pending != nil || s.st.Intent != nil
 	s.mu.Unlock()
+	unchecked := false
 	if cc != nil && own && baseRev == s.CandidateRevision() {
+		if waiting { // before the questions below, which take seconds and keep the confirmation of that commit out
+			return Version{}, ErrPending
+		}
+		var err error
+		if unchecked, err = s.fenceReady(*cc); err != nil {
+			return Version{}, err
+		}
 		if err := s.haReady(*cc); err != nil { // an edit that comes meanwhile is a conflict below
 			return Version{}, err
 		}
@@ -1137,6 +1149,7 @@ func (s *Store) Commit(actor string, baseRev int, confirm time.Duration) (Versio
 	v := s.recordLocked(actor, "", digest, cand)
 	v.JournalRestartFailed = s.journalFailed.Load() // commitMu is held: this is the flag of the apply above
 	v.Restart = s.restart.Load()
+	v.FenceUnchecked = unchecked
 	if confirm > 0 { // the network of this commit is confirmed by Confirm
 		s.st.NetRender = prevRender
 	}
@@ -1392,6 +1405,10 @@ func (s *Store) Rollback(actor string, version int) (Version, error) {
 	if err != nil {
 		return Version{}, err
 	}
+	unchecked, err := s.fenceReady(c)
+	if err != nil {
+		return Version{}, err
+	}
 	if err := s.haReady(c); err != nil {
 		return Version{}, err
 	}
@@ -1436,6 +1453,7 @@ func (s *Store) Rollback(actor string, version int) (Version, error) {
 	v := s.recordLocked(actor, fmt.Sprintf("rollback to version %d", version), digest, c)
 	v.JournalRestartFailed = s.journalFailed.Load() // commitMu is held: this is the flag of the apply above
 	v.Restart = s.restart.Load()
+	v.FenceUnchecked = unchecked
 	s.st.Intent, s.applying = nil, ""
 	s.trimLocked()
 	if err := s.saveLocked(); err != nil {
