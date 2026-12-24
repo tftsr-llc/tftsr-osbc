@@ -75,6 +75,15 @@ func TestTheTraceKnowsTheAddressesOfTheTrunks(t *testing.T) {
 	}
 }
 
+// The parameters of a user part are not digits of its number: a trace for 911 finds "911;phone-context=+1".
+func TestATraceForANumberReadsItWithoutParameters(t *testing.T) {
+	r := routeOf(mustRender(t, base())["kamailio.cfg"], "TRACE_DIGITS")
+	cut := strings.Index(r, "\tif ($var(trd) =~ \";\") {\n\t\t$var(trd) = $(var(trd){s.select,0,;});\n\t}\n")
+	if cut < 0 || cut > strings.Index(r, "{s.numeric}") {
+		t.Errorf("the digits are taken with those of the parameters:\n%s", r)
+	}
+}
+
 func TestTheLimitsOfTheScriptAreThoseOfTheTrace(t *testing.T) {
 	f, err := Kamailio(base())
 	if err != nil {

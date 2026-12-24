@@ -755,12 +755,12 @@ route[LOG_OK_G] {
 
 # route[GUARANTEE]: $var(g911) = 1 when this initial INVITE dials an emergency number: the Request-URI user is 911 or one of emergency.numbers (the
 # same text match as the emergency class's: "sip:911@host", "sip:911;phone-context=+1@host" and "tel:911" match; "sip:911" (a host), "sip:9111@host" and
-# "sip:+911@host" do not). Where the call comes from is judged by the caller of the route (a trusted source only gets here).
+# "sip:+911@host" do not, nor does "tel:911;x@15551234567": Kamailio takes what follows the @ as the number of a tel URI). Where the call comes from is judged by the caller of the route (a trusted source only gets here).
 route[GUARANTEE] {
 	$var(g911) = 0;
 	$var(gruri) = $(ru{s.tolower});
 {{- range .GuaranteeNumbers}}
-	if ($var(g911) == 0 && ($var(gruri) =~ "^sips?:{{.}}([;][^@]*)?@" || $var(gruri) =~ "^tel:{{.}}([;]|$)")) {
+	if ($var(g911) == 0 && ($var(gruri) =~ "^sips?:{{.}}([;][^@]*)?@" || $var(gruri) =~ "^tel:{{.}}(;[^@]*)?$")) {
 		$var(g911) = 1;
 	}
 {{- end}}
@@ -908,7 +908,7 @@ route[EMERGENCY] {
 	# parse would log an error for each number, before any rate limit. "sip:911@host", "sip:911;phone-context=+1@host"
 	# and "tel:911" match; "sip:911" (a host), "sip:9111@host" and "sip:+911@host" do not.
 {{- range .EmergencyNumbers}}
-	if ($var(mark) == 0 && ($var(ruri) =~ "^sips?:{{.}}([;][^@]*)?@" || $var(ruri) =~ "^tel:{{.}}([;]|$)")) {
+	if ($var(mark) == 0 && ($var(ruri) =~ "^sips?:{{.}}([;][^@]*)?@" || $var(ruri) =~ "^tel:{{.}}(;[^@]*)?$")) {
 		$var(mark) = 1;
 		$var(strong) = 1;
 {{- if $.CDR}}
@@ -968,8 +968,8 @@ route[EMERGENCY] {
 
 {{- if .LoST}}
 # route[LOST_CLASS]: $var(lostcall) = 1 when this initial INVITE is routed by location: its Request-URI is urn:service:sos (or a sub-service, the test
-# service included) or a configured emergency number at this SBC, and its source is eligible to mark emergency calls. Priority and Resource-Priority
-# alone are not enough: a callback is not rerouted.
+# service included) or a configured emergency number (of a sip URI, at this SBC: a tel URI has no host), and its source is eligible to mark emergency
+# calls. Priority and Resource-Priority alone are not enough: a callback is not rerouted.
 route[LOST_CLASS] {
 	$var(lostcall) = 0;
 	$var(lm) = 0;
@@ -978,13 +978,22 @@ route[LOST_CLASS] {
 		$var(lm) = 1;
 	}
 {{- range .EmergencyNumbers}}
-	if ($var(lm) == 0 && ($var(lu) =~ "^sips?:{{.}}([;][^@]*)?@" || $var(lu) =~ "^tel:{{.}}([;]|$)") && uri == myself) {
+	if ($var(lm) == 0 && ($var(lu) =~ "^tel:{{.}}(;[^@]*)?$" || ($var(lu) =~ "^sips?:{{.}}([;][^@]*)?@" && uri == myself))) {
 		$var(lm) = 1;
 	}
 {{- end}}
 	if ($var(lm) == 0) {
 		return;
 	}
+{{- if .ByRules}}
+	# a dialled number from a trunk with emergency_by_rules is left to the routing rules; a service URN has no number they could read
+	if (!($var(lu) =~ "^urn:")) {
+		route(BY_RULES);
+		if ($var(byrules) == 1) {
+			return;
+		}
+	}
+{{- end}}
 	route(EMERG_SRC);
 	if ($var(esrc) == 1) {
 		$var(lostcall) = 1;
@@ -1340,8 +1349,16 @@ request_route {
 {{- else}}
 	if (!(uri == myself)) {
 {{- end}}
-		sl_send_reply("403", "Forbidden");
-		exit;
+		# A tel URI has no host, so it is never this SBC's. A dialled emergency number is taken all the same (docs/EMERGENCY.md); the source is trusted, or
+		# route[FLOOD] would have refused the call. The number is read here and not taken from flag 5, which a retransmission does not have.
+		$var(g911) = 0;
+		if ($(ru{s.tolower}) =~ "^tel:") {
+			route(GUARANTEE);
+		}
+		if ($var(g911) == 0) {
+			sl_send_reply("403", "Forbidden");
+			exit;
+		}
 	}
 	# Refuse malformed requests before any state exists. Each of these is something the call
 	# key or the dialog needs, and several used to leak a call slot or let a request through
@@ -3876,6 +3893,7 @@ type mainData struct {
 	RouteReplies                                                          string // the condition on the reply that moves such a call on
 	CapUnset                                                              string
 	LoSTWorkers, LoSTTimeoutMS, LoSTPlaceSeconds                          int
+	ByRules                                                               bool // a trunk has emergency_by_rules
 	LoSTURL                                                               string
 	MSRP                                                                  bool     // the MSRP relay is on (docs/MSRP.md)
 	MSRPURL                                                               string   // its call interface on the loopback
@@ -4011,6 +4029,7 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 		d.MSRPS = c.MSRP.Secure()
 	}
 	if c.LoST != nil {
+		d.ByRules = byRules(c)
 		d.LoST, d.LoSTWorkers, d.LoSTTimeoutMS, d.LoSTURL = true, c.LoST.WorkerCount(), lostQueryTimeoutMS, lostQueryURL
 		d.LoSTPlaceSeconds = lostPlaceSeconds
 		d.LoSTOverflow, d.CapUnset = overflowOn(c), capUnset(c)
@@ -4236,26 +4255,16 @@ func routes(c config.Config) string {
 			b.WriteString("\tif ($var(lostcall) == 0) {\n")
 		}
 		b.WriteString("\t$var(rt) = \"\";\n\t$var(found) = 0;\n\tif ($rU == $null) {\n\t\tsl_send_reply(\"404\", \"No route\");\n\t\texit;\n\t}\n")
-		inbound := numberEdits(c, config.NumberInbound)
-		b.WriteString(inbound)
-		if listFailover(c) && inbound != "" {
-			// the destinations that follow are sent the number as the inbound rules left it
-			b.WriteString("\t$var(oru) = $ru;\n")
-		}
-		b.WriteString("\t$var(num) = $rU;\n\tif ($var(num) =~ \"^[+].\") {\n\t\t$var(num) = $(var(num){s.substr,1,0});\n\t}\n")
-		b.WriteString(ruleTests(plan, c.Emergency != nil, numberSources(c)))
-		if len(rs) > 0 {
-			b.WriteString("\tif ($var(num) =~ \"^[0-9]+$\") {\n\t\t$var(nl) = $(var(num){s.len});\n")
-		}
-		for i, l := range lens {
-			guard := ""
-			if i > 0 || len(plan.Rules) > 0 {
-				guard = "$var(found) == 0 && "
+		if hasLastTry(c) {
+			b.WriteString(lastTry(c, plan))
+		} else {
+			inbound := numberEdits(c, config.NumberInbound)
+			b.WriteString(inbound)
+			if listFailover(c) && inbound != "" {
+				// the destinations that follow are sent the number as the inbound rules left it
+				b.WriteString("\t$var(oru) = $ru;\n")
 			}
-			fmt.Fprintf(&b, "\t\tif (%s$var(nl) >= %d) {\n\t\t\t$var(pfx) = $(var(num){s.substr,0,%d});\n\t\t\tif ($sht(routes=>$var(pfx)) != $null) {\n\t\t\t\t$var(rt) = $sht(routes=>$var(pfx));\n\t\t\t\t$var(found) = 1;\n\t\t\t}\n\t\t}\n", guard, l, l)
-		}
-		if len(rs) > 0 {
-			b.WriteString("\t}\n")
+			b.WriteString(byNumber(c, plan, lens))
 		}
 		if c.LoST != nil {
 			b.WriteString("\t}\n")
@@ -4374,6 +4383,12 @@ func routes(c config.Config) string {
 	}
 	b.WriteString("}\n")
 	b.WriteString(groupRoute(c, plan))
+	b.WriteString(byRulesRoute(c, plan))
+	if hasLastTry(c) {
+		b.WriteString("\n# route[BY_NUMBER]: the routing rules and the route table for the number in $rU as it is now; $var(found) is 0 before it.\nroute[BY_NUMBER] {\n" + byNumber(c, plan, lens) + "}\n")
+	}
+	b.WriteString(rulesRoute(plan))
+	b.WriteString(numberInRoute(c))
 	b.WriteString(numberOutRoute(c))
 	b.WriteString(classPeerRoutes(plan))
 	if c.Emergency != nil {

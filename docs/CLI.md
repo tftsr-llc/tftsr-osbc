@@ -39,7 +39,7 @@ osbc# login alice                (asks for the password without showing it)
 
 | Command | What it does | Needs |
 |---|---|---|
-| `show whoami` / `show status` | who you are and your permissions / version, time, license, audit forwarding and rotation | any / `status.read` |
+| `show whoami` / `show status` | who you are and your permissions / version, time, license, audit forwarding and rotation, and the warnings of the running configuration | any / `status.read` |
 | `show config running [PATH]` | the configuration that runs, or a part of it | `config.read` |
 | `show config candidate [PATH]` | the stored candidate | `config.read` |
 | `show config diff` / `show config versions` | what a commit would change / the history, with a commit that waits for confirmation | `config.read` |
@@ -93,9 +93,9 @@ reason), so the CLI needs no copy of the schema.
 | `set PATH VALUE` | set a value; `5`, `true`, `null`, `"text"`, `[..]`, `{..}` are JSON, anything else is text (so is a number with a leading zero) |
 | `unset PATH` | remove a key or a list element |
 | `append PATH VALUE` | add to a list (made if absent) |
-| `save` | store the edits as the candidate (needs `config.edit`) |
+| `save` | store the edits as the candidate (needs `config.edit`), and show its warnings |
 | `diff` | what a commit would change (stores first) |
-| `commit [confirm SECONDS]` | make it live (stores first; needs `config.commit`). It restarts the signalling service and drops the calls in progress. With `confirm` (10 to 3600 s) it reverts by itself unless confirmed |
+| `commit [confirm SECONDS]` | make it live (stores first; needs `config.commit`). It restarts the signalling service and drops the calls in progress. With `confirm` (10 to 3600 s) it reverts by itself unless confirmed. The warnings of the candidate are shown before the question (without a terminal, after the commit); they never refuse it |
 | `confirm` | keep a commit that waits |
 | `rollback VERSION` | make an earlier version the running configuration again |
 | `license ack-clock` | say that the clock is right after a rollback was found (administrator; asks for `yes` at a terminal; typed in full) |

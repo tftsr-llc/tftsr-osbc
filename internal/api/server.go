@@ -24,6 +24,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
 	"github.com/tftsr-llc/tftsr-osbc/internal/buildinfo"
 	"github.com/tftsr-llc/tftsr-osbc/internal/cdr"
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/crl"
 	"github.com/tftsr-llc/tftsr-osbc/internal/i3log/service"
 	"github.com/tftsr-llc/tftsr-osbc/internal/metricshist"
@@ -208,6 +209,8 @@ type Deps struct {
 	Role func() (role string, configured bool, err error)
 	// HAInfo, when set, gives the overview the pair's state (the peer, the paths, the switchover); a node that is not in a pair answers with Configured false.
 	HAInfo func() HAInfo
+	// ConfigWarnings, when set, gives the warnings of the running configuration: the status and the overview show those that ask for a change.
+	ConfigWarnings func() []config.Warning
 	// Replica, when set, gives the alarms of the replication of the configuration (the active node's pushes to the standby).
 	Replica func() []alarm.Condition
 	// I3, when set, gives the status of the i3 logging service and whether the running configuration has i3 logging at all: the i3log.* alarms.

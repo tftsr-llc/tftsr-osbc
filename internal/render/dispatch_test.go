@@ -116,8 +116,8 @@ func TestATrunkIsMatchedByItsWholeName(t *testing.T) {
 
 // Every trunk with a route gets its setup once, however many routes lead to it.
 func TestATrunkIsSetUpOnceHoweverManyRoutesLeadToIt(t *testing.T) {
-	r := mustRender(t, manyRoutes(500))["routes.cfg"]
-	if got := strings.Count(r, `$var(trunkid) = "carrier-a";`); got != 1 {
+	d := dispatchOf(t, manyRoutes(500))
+	if got := strings.Count(d, `$var(trunkid) = "carrier-a";`); got != 1 {
 		t.Errorf("carrier-a's setup is written %d times, want 1", got)
 	}
 }

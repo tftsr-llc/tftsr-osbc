@@ -134,7 +134,7 @@ func TestDestinations(t *testing.T) {
 // cannot quietly interpolate free text.
 func TestNoUnexpectedQuotedContent(t *testing.T) {
 	r := mustRender(t, base())["routes.cfg"]
-	allowed := regexp.MustCompile(`^([0-9a-fA-F:.]*|[a-z][a-z0-9_-]*|\^\[\+\]\.|\^[a-z][a-z0-9_-]*\$|\^\[0-9\]\+\$|\^\(?[0-9|]+\)?\$|sip:|transport-protocol=RTP/AVP|@[A-Za-z0-9.:\[\]-]+|sip:[A-Za-z0-9.:\[\]-]+;transport=(udp|tcp)|404|No route|[a-z0-9.-]+\.[a-z0-9-]+|sh /etc/kamailio/osbc-dns\.sh|\$avp\(dnsn\)|L_WARN|no trusted host name resolved to an address\\n)$`)
+	allowed := regexp.MustCompile(`^([0-9a-fA-F:.]*|[a-z][a-z0-9_-]*|\^\[\+\]\.|\^[a-z][a-z0-9_-]*\$|\^\([a-z][a-z0-9_-]*\)\$|trunk [a-z][a-z0-9_-]* cannot take the call from \$si, it goes to the next destination\\n|\^\[0-9\]\+\$|\^\(?[0-9|]+\)?\$|\^[0-9]+;|sip:|transport-protocol=RTP/AVP|@[A-Za-z0-9.:\[\]-]+|sip:[A-Za-z0-9.:\[\]-]+;transport=(udp|tcp)|404|No route|[a-z0-9.-]+\.[a-z0-9-]+|sh /etc/kamailio/osbc-dns\.sh|\$avp\(dnsn\)|L_WARN|no trusted host name resolved to an address\\n)$`)
 	for _, m := range regexp.MustCompile(`"([^"]*)"`).FindAllStringSubmatch(r, -1) {
 		if !allowed.MatchString(m[1]) {
 			t.Errorf("unexpected quoted content %q", m[1])
@@ -1037,7 +1037,7 @@ func TestLimitsAreRenderedFromTheConfig(t *testing.T) {
 	if !strings.Contains(f["kamailio.sysconfig"], "SHM_MEMORY=512") {
 		t.Errorf("shared memory not in sysconfig: %q", f["kamailio.sysconfig"])
 	}
-	if d := mustRender(t, base()); !strings.Contains(d["kamailio.sysconfig"], "PKG_MEMORY=32\n") {
+	if d := mustRender(t, base()); !strings.Contains(d["kamailio.sysconfig"], "PKG_MEMORY=192\n") {
 		t.Errorf("the private memory is not in sysconfig: %q", d["kamailio.sysconfig"])
 	}
 	if d := mustRender(t, base()); !strings.Contains(d["kamailio.sysconfig"], "SHM_MEMORY=256") || !strings.Contains(d["kamailio.cfg"], "tcp_accept_iplimit=64") {
@@ -1604,7 +1604,7 @@ func TestEmergencyRenderStructure(t *testing.T) {
 	cfg := f["kamailio.cfg"]
 	for _, want := range []string{
 		"route[EMERGENCY]", "route[EMERG_SRC]", "emergsrc=>size=", "$var(cnt) > 123",
-		`^sips?:911([;][^@]*)?@`, `^tel:933([;]|$)`, "$var(cnt) > 61", `"emergency_refused_source"`, "route[LOG_OK_EI]", "route[LOG_OK_EC]", "setflag(2)", `"emergency_admitted"`, `"emergency_refused_cap"`, `$dlg_var(emergency) = "1"`,
+		`^sips?:911([;][^@]*)?@`, `^tel:933(;[^@]*)?$`, "$var(cnt) > 61", `"emergency_refused_source"`, "route[LOG_OK_EI]", "route[LOG_OK_EC]", "setflag(2)", `"emergency_admitted"`, `"emergency_refused_cap"`, `$dlg_var(emergency) = "1"`,
 	} {
 		if !strings.Contains(cfg+f["routes.cfg"], want) {
 			t.Errorf("rendered configuration lacks %q", want)

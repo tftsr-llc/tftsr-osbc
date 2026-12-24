@@ -6,7 +6,7 @@
 //
 // It validates first and writes nothing for an invalid configuration. -root is required (use / on the SBC)
 // so a mistyped invocation can never write into the system directories by default. After a run that
-// changed files, test them with `kamailio -M 32 -c -f /etc/kamailio/kamailio.cfg` and restart Kamailio.
+// changed files, test them with `kamailio -M 144 -c -f /etc/kamailio/kamailio.cfg` and restart Kamailio.
 package main
 
 import (
@@ -78,7 +78,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 1
 	}
 	for _, w := range cfg.Warnings() {
-		out(stderr, "osbc-render: warning:", w)
+		out(stderr, "osbc-render: "+w.Level+":", w)
 	}
 	if *dry {
 		names := make([]string, 0, len(files))

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { accountsNotice, addsAPair, freezeNote, LIFT_PHRASE, traceLadder, traceProblem, traceStatus, traceLeftOut, cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl, schemaKey, fileField, uploadTarget, uploadedText, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState, peerStateLevel, pairStrip, nodeLines, pairEvents, quiesceStatus, ageText, listedPath, fenceKeys, pruneFence, FENCE_METHODS, hostIdentity, switchoverPlan, switchoverProgress, quiesceHelp, recordingsPlace, recordingsWhy, tokenise, fuzzyScore, buildIndex, search, pathToTarget, deepestPresent, SEARCH_MAX, bmcNetworkRead, referenceField, referenceNames, referenceOptions, peerQuiescePlan, cdrCause, CDR_CAUSES, cdrDirection, cdrDuration, cdrQuery, cdrExportName, cdrTrunkOf, cursorPush, cursorPop, cdrRows, cdrNote, CDR_RANGES } from './assets/ui/lib.js';
+import { readFileSync } from 'node:fs';
+import { accountsNotice, addsAPair, configWarnings, freezeNote, LIFT_PHRASE, traceLadder, traceProblem, traceStatus, traceLeftOut, cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl, schemaKey, fileField, uploadTarget, uploadedText, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState, peerStateLevel, pairStrip, nodeLines, pairEvents, quiesceStatus, ageText, listedPath, fenceKeys, pruneFence, FENCE_METHODS, hostIdentity, switchoverPlan, switchoverProgress, quiesceHelp, recordingsPlace, recordingsWhy, tokenise, fuzzyScore, buildIndex, search, pathToTarget, deepestPresent, SEARCH_MAX, bmcNetworkRead, referenceField, referenceNames, referenceOptions, peerQuiescePlan, cdrCause, CDR_CAUSES, cdrDirection, cdrDuration, cdrQuery, cdrExportName, cdrTrunkOf, cursorPush, cursorPop, cdrRows, cdrNote, CDR_RANGES } from './assets/ui/lib.js';
 import { niceTicks, scaleLinear, yDomain, linePath, downsample, nearestIndex, formatValue, timeTicks, timeLabel, seriesStats, cleanHistory, seriesStyle, markerPath, HISTORY_RANGES, pickRange, chartMode, HISTORY_UNITS, demoNotice, demoLineX, demoLabelX, DEMO_LABEL, measuredOnly } from './assets/ui/lib.js';
 import { grafanaOrigin, grafanaBase, grafanaFrameUrl, grafanaTheme, cleanDashboards, pickDashboard, scrapeJob, hostForScrape, METRICS_TABS, GRAFANA_SETUP, grafanaSameOrigin, frameSrcOk } from './assets/ui/lib.js';
 
@@ -1841,6 +1842,26 @@ test('the operator is told before and after the accounts of a node are replaced 
   for (const bad of [undefined, null, 'x', {}, { state: 'taken' }, { state: 'taken', time: 'x', set_aside: 3 }, { state: 'taken', time: at, set_aside: '<b>', replaced: -1 }]) assert.equal(accountsNotice(ha(bad), '', now), null);
   assert.equal(accountsNotice({ configured: false, accounts: { state: 'pending' } }, '', now), null);
   assert.equal(accountsNotice(null, '', now), null);
+});
+
+test('the warnings of a configuration are shown in full, those that ask for a change first', () => {
+  const w = { code: 'emergency_no_route', level: 'warning', text: 'A call to 911 goes back.', do: 'Add a route.' };
+  const n = { code: 'emergency_no_fallback', level: 'note', text: 'It does not move on.', do: 'Nothing.' };
+  assert.deepEqual(configWarnings([n, w]), [{ kind: 'warning', title: 'Warning', text: w.text, todo: w.do }, { kind: 'note', title: 'Note', text: n.text, todo: n.do }]);
+  assert.equal(configWarnings([{ ...w, level: 'something new' }])[0].kind, 'warning', 'a level this page does not know is not made small');
+  const long = 'x'.repeat(900);
+  assert.equal(configWarnings([{ ...w, text: long }])[0].text, long, 'not cut in the middle of what to do');
+  assert.equal(configWarnings([{ ...w, text: 'a\u202eb' }])[0].text, 'a b');
+  for (const bad of [undefined, null, 'x', {}, [null, 5, {}, { text: {} }, { text: '' }]]) assert.deepEqual(configWarnings(bad), []);
+  assert.deepEqual(configWarnings([{ text: 'only this' }]), [{ kind: 'warning', title: 'Warning', text: 'only this', todo: '' }]);
+});
+
+test('the warnings of the candidate are on the review page before its commit button, and those of what runs on the overview', () => {
+  const src = readFileSync(new URL('./assets/ui/config.js', import.meta.url), 'utf8');
+  const review = src.slice(src.indexOf('async function reviewTab'), src.indexOf('async function historyTab'));
+  const at = review.indexOf('warningNotices(d.body.warnings)');
+  assert.ok(at > 0 && at < review.indexOf("can(ctx.state, 'config.commit')"), 'before the page ends for who may not commit, and before the button');
+  assert.match(readFileSync(new URL('./assets/ui/overview.js', import.meta.url), 'utf8'), /warningNotices\(resp\.body\.config_warnings\)/);
 });
 
 test('a change that puts the node into a pair is seen in the diff', () => {

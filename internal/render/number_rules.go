@@ -38,7 +38,12 @@ func numberEdits(c config.Config, stage string) string {
 	plan := c.Plan()
 	emergency := "$var(nd) =~ \"^(" + strings.Join(plan.EmergencyNumbers, "|") + ")$\""
 	if c.Emergency != nil {
-		emergency = "isflagset(2) || " + emergency
+		switch {
+		case !hasLastTry(c):
+			emergency = "isflagset(2) || " + emergency
+		case stage == config.NumberOutbound: // a call that the last try routed goes out as an ordinary one
+			emergency = "(isflagset(2) && !isflagset(6)) || " + emergency
+		}
 	}
 	if c.LoST != nil {
 		emergency = "$var(lostcall) == 1 || " + emergency
@@ -46,7 +51,7 @@ func numberEdits(c config.Config, stage string) string {
 	resultOK := "!($var(nn) =~ \"^(" + strings.Join(plan.EmergencyNumbers, "|") + ")$\")"
 	var b strings.Builder
 	fmt.Fprintf(&b, "\t# number rules (%s): the first whose pattern takes the number edits it; the number of an emergency call is left alone\n", stage)
-	if stage == config.NumberInbound && numberSources(c) {
+	if stage == config.NumberInbound && numberSources(c) && !hasLastTry(c) {
 		b.WriteString("\troute(SRC_GROUP);\n")
 	}
 	b.WriteString("\t$var(nd) = $rU;\n\t$var(np) = \"\";\n\tif ($var(nd) =~ \"^[+].\") {\n\t\t$var(np) = \"+\";\n\t\t$var(nd) = $(var(nd){s.substr,1,0});\n\t}\n")
@@ -85,6 +90,36 @@ func numberEdits(c config.Config, stage string) string {
 		fmt.Fprintf(&b, "\t\t\t$var(nn) = %s;\n\t\t\tif (%s) {\n\t\t\t\t$rU = $var(np) + $var(nn);\n\t\t\t}\n\t\t}\n\t}\n", expr, resultOK)
 	}
 	return b.String()
+}
+
+// hasLastTry says whether a call may be marked as an emergency while there are inbound number rules. Its number is routed as it was dialled; only when nothing
+// fits do the number rules edit it, and it is routed once more (docs/EMERGENCY.md, "Where a marked call goes").
+func hasLastTry(c config.Config) bool {
+	return c.Emergency != nil && slices.ContainsFunc(c.NumberRules, func(r config.NumberRule) bool { return r.Stage == config.NumberInbound })
+}
+
+// lastTry are the statements of route[DISPATCH] that route such a call. Flag 6 goes with the call into its failure route: the outbound rules read it there too.
+// An emergency number always has a destination, and route[NUM_IN] neither edits one nor makes one.
+func lastTry(c config.Config, plan config.Plan) string {
+	keep, group := "", ""
+	if selectsOnSource(plan) {
+		group = "\troute(SRC_GROUP);\n" // once, for the number rules and the routing rules
+	}
+	if listFailover(c) {
+		keep = "\t\t%s$var(oru) = $ru;\n" // the destinations that follow are sent the number as the inbound rules left it
+	}
+	at := func(indent string) string { return strings.ReplaceAll(keep, "%s", indent) }
+	return group + "\tif (!isflagset(2)) {\n\t\troute(NUM_IN);\n" + at("") + "\t}\n\troute(BY_NUMBER);\n" +
+		"\t# a call marked as an emergency that nothing takes as it was dialled: the number rules edit it as an ordinary one, and it is routed once more\n" +
+		"\tif ($var(found) == 0 && isflagset(2)) {\n\t\troute(NUM_IN);\n\t\tif ($var(nedit) == 1) {\n\t\t\tsetflag(6);\n" + at("\t") + "\t\t\troute(BY_NUMBER);\n\t\t}\n\t}\n"
+}
+
+// numberInRoute is route[NUM_IN], the inbound rules, for the two places that need them.
+func numberInRoute(c config.Config) string {
+	if !hasLastTry(c) {
+		return ""
+	}
+	return "\n# route[NUM_IN]: the inbound number rules.\nroute[NUM_IN] {\n" + numberEdits(c, config.NumberInbound) + "}\n"
 }
 
 // numberCall is what a trunk's block does before the Request-URI is made: it names the trunk and calls route[NUM_OUT], when an outbound rule applies to it.

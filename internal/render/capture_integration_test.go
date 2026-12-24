@@ -21,7 +21,7 @@ import (
 )
 
 // The capture feed against the real SBC image: Kamailio sends HEP to a receiver of the tests (test/heprecv, in the same container), which decodes every
-// packet. OSBC_IT_CAPTURE=off keeps the lab feed out of these runs; the receiver below is the asserting one.
+// packet. The receiver below is the asserting one; a feed to a lab receiver is only there when OSBC_IT_CAPTURE names one.
 
 // hepPacket is a line of the receiver's file.
 type hepPacket struct {

@@ -102,8 +102,8 @@ func TestARuleForOtherNumbersIsLeftAlone(t *testing.T) {
 	c := three()
 	c.Routing = []RoutingRule{{Name: "uk", Prefix: "44", To: []string{"b"}}, {Name: "nine", Prefix: "9", To: []string{"b"}}}
 	n := c.WithEmergencyNet()
-	if len(n.Routing) != 3 {
-		t.Errorf("only the catch-all is added: %+v", n.Routing)
+	if n.Routing[0].Name != "uk" || n.Routing[1].Name != "nine" || slices.ContainsFunc(n.Routing[2:], func(r RoutingRule) bool { return r.Pattern != "911" }) {
+		t.Errorf("only the rules for 911 are added: %+v", n.Routing)
 	}
 }
 
@@ -127,7 +127,7 @@ func TestATrunkThatCannotShareTheMediaIsLeftOutOfAChain(t *testing.T) {
 	}
 	found := false
 	for _, w := range c.Warnings() {
-		found = found || (strings.Contains(w, `"b"`) && strings.Contains(w, "codecs"))
+		found = found || (strings.Contains(w.Text, `"b"`) && strings.Contains(w.Text, "codecs"))
 	}
 	if !found {
 		t.Errorf("the trunk left out is a warning: %v", c.Warnings())
@@ -161,7 +161,7 @@ func TestTheNetIsAddedOnceAndKeepsTheRulesValidatingTheSameWay(t *testing.T) {
 
 func TestWarnsWhenNoEmergencyRouteIsWritten(t *testing.T) {
 	c := three()
-	if w := c.Warnings(); len(w) != 1 || !strings.Contains(w[0], "911") || !strings.Contains(w[0], "safety net") {
+	if w := c.Warnings(); len(w) != 1 || !strings.Contains(w[0].Text, "911") || !strings.Contains(w[0].Text, "safety net") {
 		t.Errorf("no route for 911: %v", w)
 	}
 	c.Routes = []Route{{Name: "sos", Prefix: "911", Trunk: "a"}}
@@ -188,7 +188,120 @@ func TestWarnsOnceForEachConfiguredNumberWithNoRoute(t *testing.T) {
 	c.Routes = []Route{{Name: "sos", Prefix: "911", Trunk: "a"}}
 	c.Emergency = &Emergency{Numbers: []string{"112"}}
 	w := c.Warnings()
-	if len(w) != 1 || !strings.Contains(w[0], "112") {
+	if got := codes(w); !slices.Equal(got, []string{WarnEmergencyNoRoute, WarnEmergencyBack}) || !strings.Contains(w[0].Text, "112") || strings.Contains(w[0].Text, "911") {
 		t.Errorf("%v", w)
+	}
+}
+
+// firstTaker is where a call to n from a trunk goes: the first rule of the net that is written for n and takes calls from there.
+func firstTaker(c Config, from, n string) []string {
+	for _, r := range c.WithEmergencyNet().Routing {
+		if !r.marked && r.Pattern == n && (len(r.FromTrunks) == 0 || slices.Contains(r.FromTrunks, from)) {
+			return r.To
+		}
+	}
+	return nil
+}
+
+func TestACallNobodyRoutesGoesBackToItsSourceLast(t *testing.T) {
+	c := three()
+	for from, want := range map[string][]string{"a": {"b", "c", "a"}, "b": {"a", "c", "b"}, "c": {"a", "b", "c"}, "nobody": {"a", "b", "c"}} {
+		if got := firstTaker(c, from, "911"); !slices.Equal(got, want) {
+			t.Errorf("from %s: %v, want %v", from, got, want)
+		}
+	}
+	// a rule for the calls of another trunk names c, but a call from c is not one of them
+	c.Routing = []RoutingRule{{Name: "only-a", FromTrunks: []string{"a"}, Prefix: "911", To: []string{"c"}}}
+	if got := firstTaker(c, "c", "911"); !slices.Equal(got, []string{"a", "b", "c"}) {
+		t.Errorf("a call from c no rule takes: %v", got)
+	}
+	if _, i := ruleNamed(c.WithEmergencyNet(), "emergency-net-911"); i != len(c.WithEmergencyNet().Routing)-1 {
+		t.Error("the rule with no limit is the last")
+	}
+}
+
+func TestWhatTheOperatorWroteKeepsItsPlaceForItsOwnSource(t *testing.T) {
+	c := three()
+	c.Routes = []Route{{Name: "sos", Prefix: "911", Trunk: "b"}}
+	for from, want := range map[string][]string{"a": {"b", "c", "a"}, "b": {"b", "a", "c"}, "c": {"b", "a", "c"}} {
+		if got := firstTaker(c, from, "911"); !slices.Equal(got, want) {
+			t.Errorf("from %s with a route to b: %v, want %v", from, got, want)
+		}
+	}
+	c.Routes = nil
+	c.Routing = []RoutingRule{{Name: "sos", Prefix: "911", To: []string{"b"}}}
+	if got := firstTaker(c, "b", "911"); !slices.Equal(got, []string{"b", "a", "c"}) {
+		t.Errorf("a rule that is written is followed as written: %v", got)
+	}
+}
+
+func TestASourceThatCannotBeToldApartChangesNothing(t *testing.T) {
+	c := three()
+	c.Trunks[1].Host = c.Trunks[0].Host
+	c.Trunks[1].Port = 5070
+	c.Trunks[2].Host = "c.example.com"
+	if n := c.WithEmergencyNet(); len(n.Routing) != 1 || !slices.Equal(n.Routing[0].To, []string{"a", "b", "c"}) {
+		t.Errorf("%+v", n.Routing)
+	}
+}
+
+func TestMovingTheSourceLastLosesNoOtherTrunk(t *testing.T) {
+	c := three()
+	c.Trunks[1].AllowedCodecs = []string{"PCMU"} // b cannot follow a or c
+	if got := firstTaker(c, "a", "911"); !slices.Equal(got, []string{"c", "a"}) {
+		t.Errorf("c worked before and still does: %v", got)
+	}
+	// a is alone with its media: the others are tried, and a itself cannot follow them
+	c = three()
+	c.Trunks[0].AllowedCodecs = []string{"PCMU"}
+	if got := firstTaker(c, "a", "911"); !slices.Equal(got, []string{"b", "c"}) {
+		t.Errorf("another trunk is tried before a, which cannot follow: %v", got)
+	}
+	c.Trunks = c.Trunks[:1]
+	if got := firstTaker(c, "a", "911"); !slices.Equal(got, []string{"a"}) {
+		t.Errorf("the only trunk stays: %v", got)
+	}
+}
+
+func TestAFullChainKeepsTheTrunksItHad(t *testing.T) {
+	c := three()
+	c.Trunks = nil
+	for i := range MaxEmergencyChain + 3 {
+		c.Trunks = append(c.Trunks, Trunk{Name: fmt.Sprintf("t%d", i), Host: fmt.Sprintf("203.0.113.%d", i+1), Port: 5060, Transport: "udp"})
+	}
+	got := firstTaker(c, "t0", "911")
+	if len(got) != MaxEmergencyChain || got[0] != "t1" || got[len(got)-1] != "t0" {
+		t.Errorf("%v", got)
+	}
+	if n := len(c.WithEmergencyNet().Routing); n != MaxEmergencyChain {
+		t.Errorf("%d rules: one for each trunk that is not the last of the list, and the one with no limit", n)
+	}
+}
+
+func TestAMarkedCallMayFollowTheRulesOfAnOrdinaryOne(t *testing.T) {
+	c := three()
+	c.Routing = []RoutingRule{
+		{Name: "all", FromTrunks: []string{"a"}, To: []string{"b", "c"}, FailoverOn: []int{503}, Record: true},
+		{Name: "ring", Prefix: "15", To: []string{"b", "c"}, Mode: RoutingParallel},
+		{Name: "sos", Prefix: "911", To: []string{"b"}},
+	}
+	if slices.ContainsFunc(c.WithEmergencyNet().Routing, func(r RoutingRule) bool { return r.marked }) {
+		t.Error("without the emergency section no call is marked")
+	}
+	c.Emergency = &Emergency{}
+	var marked []RoutingRule
+	for _, r := range c.WithEmergencyNet().Routing {
+		if r.marked {
+			marked = append(marked, r)
+		}
+	}
+	if len(marked) != 2 {
+		t.Fatalf("one for each rule that is not written for an emergency number: %+v", marked)
+	}
+	if r := marked[0]; !slices.Equal(r.FromTrunks, []string{"a"}) || !slices.Equal(r.To, []string{"b", "c"}) || !slices.Equal(r.FailoverOn, []int{503}) || !r.Record {
+		t.Errorf("the rule as it is written: %+v", r)
+	}
+	if r := marked[1]; r.Parallel() || !slices.Equal(r.To, []string{"b", "c"}) || !slices.Equal(r.FailoverOn, EmergencyFailoverReplies) {
+		t.Errorf("an emergency call is tried on one trunk after another: %+v", r)
 	}
 }

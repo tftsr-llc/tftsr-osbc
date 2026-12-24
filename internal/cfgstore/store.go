@@ -787,20 +787,21 @@ func (s *Store) DiscardCandidate(actor string, baseRev int) error {
 // Diff shows what a commit would change: the candidate against the running configuration, as a unified diff of their canonical forms
 // (nothing at all when they are the same). The comparison is made after the store's lock is let go.
 func (s *Store) Diff() (string, error) {
-	d, _, err := s.DiffRevision()
+	d, _, _, err := s.DiffRevision()
 	return d, err
 }
 
 // DiffRevision is the diff and the revision of the candidate it is of, taken together (a commit of that revision commits what the diff showed).
-func (s *Store) DiffRevision() (string, int, error) {
+func (s *Store) DiffRevision() (string, int, config.Config, error) {
 	s.mu.Lock()
 	if s.cand == nil {
 		s.mu.Unlock()
-		return "", 0, ErrNoCandidate
+		return "", 0, config.Config{}, ErrNoCandidate
 	}
-	old, next, rev := s.runningText(), canonical(*s.cand), s.st.CandRev
+	cand := *s.cand
+	old, next, rev := s.runningText(), canonical(cand), s.st.CandRev
 	s.mu.Unlock()
-	return unifiedDiff(string(old), string(next)), rev, nil
+	return unifiedDiff(string(old), string(next)), rev, cand, nil
 }
 
 // runningText is the canonical form of the running configuration, nil when there is none (s.mu held).
