@@ -131,6 +131,14 @@ Commands of branches that merge later have their place in the table: `ha takeove
   - The support bundle in the console, since the merge with main: `support contents`, `make`, `status`, `export` (USB) and `delete`. Left for branches that merge later: the action behind `ha takeover`.
   - With `fix/ha-first-fence` (contact of the pair is proven again after a change of its addresses): `peer.paths[].unproven` belongs into the HA status of the console, in the words that the dashboard has for it.
 
+**Files for a USB medium, test packages and the login screen (follow-up).**
+
+- `config export usb`, `backup create`, `net capture-export` and `support export` use one function. It writes `NAME.part`, unmounts the medium, mounts it again for reading only, compares the SHA-256 with the source, and renames the file only then. The time goes with the size. What was cut off is removed at once, or by the next copy. `osbc-support copy` is gone: the console was its only user.
+- The records at the end of `support make` and `support export` have the id and the SHA-256 of the bundle; every export has the SHA-256 of its file.
+- The package of a test build is `osbc-X.Y.Z-0.test`, older for rpm than the release X.Y.Z. The build of the package and of the ISO check it.
+- The screen above the login and the greeting of SSH show OSBC and its version, before the set-up too. `check-appliance.sh` refuses an image that names the operating system or its kernel there.
+- Tests that were missing: a file of the console is not sent when its record cannot be written; the names of waiting records; no part `console` in a bundle when a file with secrets cannot be read.
+
 ## Testing Needed
 
 Done here: unit tests of every part, among them attempts to break out (metacharacters, options, control characters, NUL, very long lines, command strings of ssh, environment, links, hostile media, answers with terminal codes, forged records, keys with options), formatting, vet, lint, shellcheck. **Nothing was run on a real system yet.** To do:
