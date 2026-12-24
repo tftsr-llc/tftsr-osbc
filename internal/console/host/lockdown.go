@@ -37,14 +37,14 @@ const (
 	unitDir       = "/etc/systemd/system"
 
 	// closedMark is written when the lockdown has come to its end. Until then it is done again, whatever the account says: half a lockdown leaves ways in.
-	closedMark = "/var/lib/osbc-console/closed"
+	closedMark = spool.ClosedFile
 	// beganMark is written before the first right is taken away: from there on what is kept of the time before must not be written again.
 	beganMark = beforeDir + "/began"
 	// bootOpen says that the boot menu can be edited, and until the next start untilRestart says that programs of before may still run with their rights.
 	bootOpen     = spool.BootOpenFile
-	untilRestart = "/run/osbc-console/until-restart"
+	untilRestart = spool.RestartFile
 	// failedWhy is the reason why the last lockdown stopped, for whoever started it.
-	failedWhy = "/run/osbc-console/lockdown-failed"
+	failedWhy = spool.LockdownFailedFile
 )
 
 // masked are units that open a shell or end the SBC without a command.

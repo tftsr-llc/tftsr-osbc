@@ -307,7 +307,33 @@ func captureDelete(_ context.Context, j *job) error {
 	return nil
 }
 
-// supportBundle is the place of the encrypted support bundle, which is made by a program of its own. An open one is not offered: it would have the data of callers.
-func supportBundle(context.Context, *job) error {
-	return errors.New("this release has no support bundle yet")
+// The support bundle is made by a service of its own (docs/SUPPORT-BUNDLE.md), and is sealed for the support of the maker: the console asks for it in the name of the person, and
+// never has its content.
+
+func supportMake(ctx context.Context, j *job) error {
+	args := []string{"make", "-by", j.who.plain}
+	for _, a := range []string{"hours", "call-id"} {
+		if v := j.args[a]; v != "" {
+			args = append(args, "-"+a, v)
+		}
+	}
+	// the helper has 14 minutes
+	if err := j.Run(ctx, Proc{Prog: "osbc-support", Args: args, Out: j.out, Actor: j.who.plain, Limit: 20 * time.Minute}); err != nil {
+		return err
+	}
+	j.say("An administrator downloads it in the web interface, on the page Support bundle, or copies it to a USB medium with support export. A pair needs one of each node.")
+	return nil
+}
+
+func supportDelete(ctx context.Context, j *job) error {
+	return j.run(ctx, "osbc-support", "delete", "-by", j.who.plain)
+}
+
+func supportExport(ctx context.Context, j *job) error {
+	d, err := j.filesMedium(ctx, true)
+	if err != nil {
+		return err
+	}
+	// it reads what it wrote again and compares the SHA-256
+	return j.withMedium(ctx, d, false, func(dir string) error { return j.run(ctx, "osbc-support", "copy", "-to", dir) })
 }

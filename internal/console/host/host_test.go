@@ -31,6 +31,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/console"
 	"github.com/tftsr-llc/tftsr-osbc/internal/console/spool"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sshkey"
+	"github.com/tftsr-llc/tftsr-osbc/internal/support"
 )
 
 const adminUID = 1000
@@ -1294,5 +1295,68 @@ func TestNothingIsUsedBeforeItWasChecked(t *testing.T) {
 				t.Errorf("%s, refused %v: %d %s", x.line, refused, code, out)
 			}
 		}
+	}
+}
+
+// The bundle is made by its own helper; the console only asks for it, in the name of the person. The one way out beside the web interface is a USB medium.
+func TestTheSupportBundle(t *testing.T) {
+	m := newMachine(t)
+	line, fp := sshKeyOf(t)
+	m.users = []auth.ConsoleUser{person("alice", auth.RoleAdmin, line, fp)}
+	m.say = func(p Proc) (string, error) {
+		switch {
+		case p.Prog == "lsblk":
+			return lsblkOf(stick), nil
+		case p.Prog == "osbc-support" && p.Args[0] == "copy":
+			return "osbc-support-20261223T120000Z-abcd2345.osbcsup: SHA-256 0123\n", os.WriteFile(filepath.Join(p.Args[2], "osbc-support-20261223T120000Z-abcd2345.osbcsup"), []byte("sealed"), 0o600)
+		}
+		return "", nil
+	}
+	asked := func(words, key string) (string, int, []string) {
+		t.Helper()
+		m.procs = nil
+		out, code := m.ask(t, console.Request{Words: strings.Fields(words), Key: key, Source: "192.0.2.7"})
+		for _, p := range m.procs {
+			if p.Prog == "osbc-support" {
+				return out, code, p.Args
+			}
+		}
+		return out, code, nil
+	}
+	for words, want := range map[string]string{
+		"support contents": "list", "support status": "status", "support delete": "delete -by alice", "support make": "make -by alice", "support make hours 6 call-id 3c26701a@203.0.113.7": "make -by alice -hours 6 -call-id 3c26701a@203.0.113.7",
+		"support export": "copy -to " + m.path(mediumDir),
+	} {
+		out, code, args := asked(words, fp)
+		if code != 0 || strings.Join(args, " ") != want {
+			t.Errorf("%s: %d %q, want %q\n%s", words, code, args, want, out)
+		}
+		if words == "support export" && !strings.Contains(out, "can be removed") {
+			t.Error("nobody is told when the medium can be removed:", out)
+		}
+	}
+	if out, _, args := asked("support make", ""); !slices.Contains(args, AdminUser) || !strings.Contains(out, "support export") || !strings.Contains(out, "Support bundle") {
+		t.Errorf("%q\n%s", args, out)
+	}
+	for _, bad := range []string{"support make hours 169", "support make hours 0", "support make call-id -what", "support make /tmp/x", "support export /tmp", "support bundle"} {
+		if _, code, args := asked(bad, fp); code != exitUsage || args != nil {
+			t.Errorf("%s: %d %q", bad, code, args)
+		}
+	}
+	for _, p := range support.Contents() { // the words password and key in the list are no secrets
+		if s := p.Title + ": " + p.Holds; redact(s) != s {
+			t.Errorf("the console changes the list: %s", redact(s))
+		}
+	}
+	m.users[0].Role = auth.RoleOperator
+	for _, c := range []string{"support make", "support status", "support export"} {
+		if _, code, args := asked(c, fp); code != exitDenied || args != nil {
+			t.Errorf("an operator may use %s: %d %q", c, code, args)
+		}
+	}
+	m.users[0].Role = auth.RoleAdmin
+	m.say = func(p Proc) (string, error) { return lsblkOf(), nil }
+	if out, code, args := asked("support export", fp); code != exitFailed || args != nil || !strings.Contains(out, "USB") {
+		t.Errorf("%d %q %s", code, args, out)
 	}
 }

@@ -57,7 +57,7 @@ binds `/dev` for the sshd query), and it re-executes itself in a private mount n
 ## Notes
 
 - The one login is `osbcadmin`, over SSH with a key only. It gets the console of the SBC: no shell, no sudo, no root ([docs/CONSOLE.md](../../docs/CONSOLE.md)). The image has neither `sudo` nor `cloud-init`.
-- **A test image** has root access, for the tests of this project and lab nodes: `OSBC_TEST_ACCESS=1` for `build.sh`, `make appliance-image` or `make iso`. Root logs in over SSH with the keys of `osbcadmin`. Its name ends in `-test`, the login and `show status` say what it is, `check-appliance.sh` refuses it unless the caller says that it is one, and the ISO build refuses to sign it with the release key. It must never carry real calls.
+- **A test image** has root access, for the tests of this project and lab nodes: `OSBC_TEST_ACCESS=1` for `build.sh`, `make appliance-image` or `make iso`. Root logs in over SSH with the keys of `osbcadmin`. Its name ends in `-test`, the login and `show status` say what it is, `check-appliance.sh` refuses it unless the caller says that it is one, and the ISO build refuses to sign it with the release key. It must never carry real calls. `make` and the ISO build treat it as a test release too (`OSBC_TEST_RELEASE=1`): it may carry the keys of development, and the manifest of its medium says `-test`.
 - SELinux is enforcing (targeted). The disk is labelled from the image's policy; the checks confirm it.
 - The disk carries no host identity or secret: an empty machine id, no SSH host keys, the root account locked, no authorized keys,
   no password in the shadow files.

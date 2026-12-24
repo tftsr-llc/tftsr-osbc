@@ -266,6 +266,14 @@ const (
 	TroubleFile  = "/var/lib/osbc-console/not-checked"
 	// StuckFile is there while a change of the console could not be taken back: what is as before, what is not, and what to do.
 	StuckFile = "/var/lib/osbc-console/not-taken-back"
+
+	// What a support bundle says of the system besides: ClosedFile is there once the system was closed, RestartFile while programs of before can still run with their rights,
+	// LockdownFailedFile says why the last lockdown stopped, LeftPairFile that ha leave was given, and TestImageFile that this is a test image.
+	ClosedFile         = "/var/lib/osbc-console/closed"
+	RestartFile        = "/run/osbc-console/until-restart"
+	LockdownFailedFile = "/run/osbc-console/lockdown-failed"
+	LeftPairFile       = "/etc/osbc-console/ha-left"
+	TestImageFile      = "/etc/osbc/TEST-IMAGE"
 )
 
 // WaitFile is the journal of a change of the console that has not come to its end. The console writes it and is the only one that reads all of it.

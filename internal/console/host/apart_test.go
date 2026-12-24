@@ -68,7 +68,7 @@ var passes = map[string]passing{
 	"audit verify": always, "audit segments": always, "audit anchor": always, "audit forward-again": refused, "audit prune": refused, "audit collector set": refused,
 	"audit collector off": refused, "logship show": always, "logship install usb": refused, "logship off": refused,
 
-	"support bundle": apart,
+	"support contents": always, "support make": always, "support status": always, "support delete": always, "support export": apart,
 
 	"console password": apart, "console keyboard list": always, "console keyboard set": refused, "console key list": always, "console key add": apart, "console key remove": always, // a stolen key does not wait
 

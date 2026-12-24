@@ -203,7 +203,7 @@ func TestWhatNeedsItsRecord(t *testing.T) {
 	free := []string{"service restart", "maintenance resume", "upgrade recover", "ha switchover", "ha takeover", "ha join", "config rollback", "config confirm", "network revert", "network set-address", "network web-address",
 		"network web-allow", "time sync", "time set", "restart", "poweroff"}
 	need := []string{"net capture", "net capture-export", "net capture-delete", "config export usb", "backup create", "ha key show", "logdisk key show", "maintenance quiesce", "console key add",
-		"console key remove", "user list", "support bundle", "upgrade apply usb"}
+		"console key remove", "user list", "support make", "support export", "support delete", "upgrade apply usb"}
 	for n, a := range actions {
 		if a.first != slices.Contains(free, n) {
 			t.Errorf("%s: free of its record is %v", n, a.first)

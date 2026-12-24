@@ -34,7 +34,7 @@ import (
 const AdminUser = "osbcadmin"
 
 // TestMarker is there on a test image only: such a system has a root login and is never released.
-const TestMarker = "/etc/osbc/TEST-IMAGE"
+const TestMarker = spool.TestImageFile
 
 // who is the person behind a request.
 type who struct {

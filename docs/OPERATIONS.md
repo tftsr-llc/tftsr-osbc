@@ -96,9 +96,9 @@ The journal is readable by root only, and nobody is root on an SBC. An administr
 
 ## Sending data to support
 
-Make an encrypted support bundle ([SUPPORT-BUNDLE.md](SUPPORT-BUNDLE.md)): page **Support bundle**, `support make` in `osbc-cli`, or `osbc-support make` as root on the SBC when `osbc-api` is down. On a pair, make one on each node. It holds telephone numbers and locations of callers, and only TFTSR support can open it.
+Make an encrypted support bundle ([SUPPORT-BUNDLE.md](SUPPORT-BUNDLE.md)): page **Support bundle**, `support make` in `osbc-cli`, or `support make` and `support export` in the [console](CONSOLE.md), also when the web interface is down. On a pair, make one on each node. It holds telephone numbers and locations of callers, and only TFTSR support can open it.
 
-When none can be made, look at `systemctl status osbc-support.path osbc-support.service` and `journalctl -u osbc-support`. It needs 1 GiB of free disk.
+When none can be made, look at `show logs support` and `show disk` in the console. It needs 1 GiB of free disk.
 
 ## Forwarding the audit log to a collector
 

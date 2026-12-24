@@ -117,7 +117,11 @@ Keys are ed25519, ECDSA, RSA from 3072 bits, or one of these on a security key (
 | `logship show` | where the logs are sent | admin |  |
 | `logship install usb` | send the logs to a collector: takes logship.json and the files it names from a USB medium | admin | yes |
 | `logship off` | stop sending the logs, and delete the settings and the secret of the collector | admin | yes |
-| `support bundle` | write the state, the logs and the configuration to a USB medium, without passwords and keys | admin |  |
+| `support contents` | what an encrypted support bundle holds, and what it never holds | admin |  |
+| `support make [hours HOURS] [call-id CALL-ID]` | make an encrypted support bundle of this node, of the last 2 hours unless hours says otherwise; it holds telephone numbers and locations of callers, and only the support of the maker can open it; Ctrl-C ends the waiting, not the bundle | admin |  |
+| `support status` | the support bundle of this node and its SHA-256 | admin |  |
+| `support export` | copy the finished bundle to a USB medium (or download it in the web interface, page Support bundle) | admin |  |
+| `support delete` | delete the bundle (it goes by itself after 24 hours) | admin |  |
 | `console password` | change the password of osbcadmin on the local console | admin |  |
 | `console keyboard list` | the keyboard layouts there are, and the one in use | admin |  |
 | `console keyboard set LAYOUT` | change the layout of the keyboard of this machine | admin | yes |
@@ -127,7 +131,7 @@ Keys are ed25519, ECDSA, RSA from 3072 bits, or one of these on a security key (
 | `restart` | restart the SBC | admin | yes |
 | `poweroff` | power the SBC off | admin | yes |
 
-`support bundle` has its place, but this release has no bundle yet.
+The `support` commands work also when the web interface is down, and at any time (`support export` waits for a change that waits for its confirmation). [SUPPORT-BUNDLE.md](SUPPORT-BUNDLE.md) says what is in a bundle. Say what happened, when and what you expected in your message to support: the console takes no sentence in a command, the web interface and `osbc-cli` put your words into the bundle. `show logs support` says why one was not made.
 
 ## A change that cannot lock you out
 
@@ -141,7 +145,7 @@ A change that takes effect whole or not at all: a configuration, a backup, a cer
   |---|---|---|---|
   | `config confirm` | yes, from a new login | no | no |
   | `network revert`, `service restart`, `ha switchover`, `ha takeover`, `time sync`, `time set`, `console key remove` | yes | yes | yes |
-  | `support bundle`, `config export usb`, `backup create`, `net capture-export`, `user list`, `user reset`, `console password`, `console key add`, `upgrade verify`, `upgrade recover` | no | yes | yes |
+  | `support export`, `config export usb`, `backup create`, `net capture-export`, `user list`, `user reset`, `console password`, `console key add`, `upgrade verify`, `upgrade recover` | no | yes | yes |
   | `upgrade apply`, and an upgrade in the web interface | no | yes, after the five tries (about half an hour) | yes, when no configuration waits and none is unfinished; try `network revert` first |
   | `config import`, `config rollback`, `network set-address`, `network web-address`, `network web-allow` | no | yes, because another configuration ends it | no: `network revert` first |
   | `backup restore` and every other change: license, certificates, the key of the pair, log disk, collector, keyboard | no | no | no |
@@ -169,6 +173,7 @@ A change that takes effect whole or not at all: a configuration, a backup, a cer
 | An alarm is active | `show alarms`; [ALARMS.md](ALARMS.md) says what each one means |
 | `show status` says RESTART | the system was closed by an upgrade: restart it when no call is up, because a program that was started before still has its old rights |
 | `show status` says BOOT MENU | the boot menu is not the one of the SBC and can be edited: install the SBC again from the ISO, then `backup restore FILE` |
+| You cannot find the fault | `support make hours 6`, then `support export`, or download it in the web interface; on a pair on each node ([SUPPORT-BUNDLE.md](SUPPORT-BUNDLE.md)) |
 | The system is damaged | install it again from the ISO, then `backup restore FILE` |
 
 ## Media

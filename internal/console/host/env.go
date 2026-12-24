@@ -34,7 +34,7 @@ var programs = map[string]string{
 	"systemctl": "/usr/bin/systemctl", "journalctl": "/usr/bin/journalctl", "ip": "/usr/sbin/ip", "ss": "/usr/sbin/ss", "nft": "/usr/sbin/nft", "df": "/usr/bin/df",
 	"chronyc": "/usr/bin/chronyc", "hwclock": "/usr/sbin/hwclock", "lsblk": "/usr/bin/lsblk", "mount": "/usr/bin/mount", "umount": "/usr/bin/umount",
 	"chpasswd": "/usr/sbin/chpasswd", "usermod": "/usr/sbin/usermod", "sshd": "/usr/sbin/sshd", "sysctl": "/usr/sbin/sysctl", "restorecon": "/usr/sbin/restorecon", "osbc-console": console.Program, "osbc-api": "/usr/sbin/osbc-api", "osbc-apply": "/usr/sbin/osbc-apply", "osbc-audit": "/usr/sbin/osbc-audit", "osbc-ha": "/usr/sbin/osbc-ha",
-	"osbc-license": "/usr/sbin/osbc-license", "osbc-logdisk": "/usr/sbin/osbc-logdisk", "osbc-logfwd": "/usr/sbin/osbc-logfwd", "osbc-maint": "/usr/sbin/osbc-maint", "osbc-upgrade": "/usr/sbin/osbc-upgrade",
+	"osbc-license": "/usr/sbin/osbc-license", "osbc-logdisk": "/usr/sbin/osbc-logdisk", "osbc-logfwd": "/usr/sbin/osbc-logfwd", "osbc-maint": "/usr/sbin/osbc-maint", "osbc-support": "/usr/sbin/osbc-support", "osbc-upgrade": "/usr/sbin/osbc-upgrade",
 	"helper": Helper,
 }
 

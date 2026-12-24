@@ -128,7 +128,7 @@ Commands of branches that merge later have their place in the table: `ha takeove
 - **`service restart`** asks afterwards whether the service runs. It says when the service is not in use on this SBC, or did not start; both count as a failure.
 - **SNMP** (merged from main): the console restarts and shows the service `snmp`, and a backup has the password files of `/etc/osbc-snmp-keys`. The user `osbc-console` has the number 264, because 263 is the one of `osbc-snmp`. Nothing changes the number on a machine built from this branch before the merge: there is none, and nothing was released.
 - **Merge notes**:
-  - Left for branches that merge later: `support bundle` (its action says that this release has none), the action behind `ha takeover`.
+  - The support bundle in the console, since the merge with main: `support contents`, `make`, `status`, `export` (USB) and `delete`. Left for branches that merge later: the action behind `ha takeover`.
   - With `fix/ha-first-fence` (contact of the pair is proven again after a change of its addresses): `peer.paths[].unproven` belongs into the HA status of the console, in the words that the dashboard has for it.
 
 ## Testing Needed

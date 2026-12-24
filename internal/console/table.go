@@ -61,7 +61,7 @@ var Groups = []struct{ Name, What string }{
 	{"license", "the license"}, {"ha", "the pair of nodes"}, {"certificate", "the certificate of the web interface"}, {"user", "the users of the web interface"},
 	{"config", "the configuration of the SBC"}, {"backup", "an encrypted backup on a USB medium"}, {"network", "repair when the web interface cannot be reached"},
 	{"net", "network tools"}, {"time", "the clock"}, {"logdisk", "a disk of its own for the logs"}, {"audit", "the audit log"}, {"logship", "the logs of the system to a collector (OpenTelemetry)"},
-	{"support", "a bundle for the support"}, {"console", "the password, the SSH keys and the keyboard of osbcadmin"},
+	{"support", "an encrypted bundle for the support"}, {"console", "the password, the SSH keys and the keyboard of osbcadmin"},
 }
 
 func p(name, kind string) Param { return Param{Name: name, Kind: kind} }
@@ -177,7 +177,11 @@ var Table = []*Command{
 	{Name: "logship install usb", Help: "send the logs to a collector: takes logship.json and the files it names from a USB medium", Perm: adminOnly, Warning: "The logs can hold numbers and addresses of callers. Send them only to a collector of yours."},
 	{Name: "logship off", Help: "stop sending the logs, and delete the settings and the secret of the collector", Perm: adminOnly, Warning: "The logs stay on this SBC only."},
 
-	{Name: "support bundle", Help: "write the state, the logs and the configuration to a USB medium, without passwords and keys", Perm: adminOnly},
+	{Name: "support contents", Help: "what an encrypted support bundle holds, and what it never holds", Perm: auth.PermSupport},
+	{Name: "support make", Params: ps(o("hours", "hours"), o("call-id", "call-id")), Help: "make an encrypted support bundle of this node, of the last 2 hours unless hours says otherwise; it holds telephone numbers and locations of callers, and only the support of the maker can open it; Ctrl-C ends the waiting, not the bundle", Perm: auth.PermSupport, WithLogin: true},
+	{Name: "support status", Help: "the support bundle of this node and its SHA-256", Perm: auth.PermSupport},
+	{Name: "support export", Help: "copy the finished bundle to a USB medium (or download it in the web interface, page Support bundle)", Perm: auth.PermSupport},
+	{Name: "support delete", Help: "delete the bundle (it goes by itself after 24 hours)", Perm: auth.PermSupport},
 
 	{Name: "console password", Help: "change the password of osbcadmin on the local console", Perm: adminOnly, Asks: AskNewPassword},
 	{Name: "console keyboard list", Help: "the keyboard layouts there are, and the one in use", Perm: adminOnly},

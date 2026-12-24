@@ -137,7 +137,11 @@ func init() {
 		"logship install usb": {do: logshipInstall, lock: lockChange},
 		"logship off":         {do: logshipOff, lock: lockChange},
 
-		"support bundle": {do: supportBundle, lock: lockChange, apart: true},
+		"support contents": {do: tool("osbc-support", "list")},
+		"support make":     {do: supportMake, takes: true},
+		"support status":   {do: tool("osbc-support", "status")},
+		"support export":   {do: supportExport, lock: lockChange, apart: true},
+		"support delete":   {do: supportDelete, takes: true},
 
 		"console password":      {do: consolePassword, lock: lockChange, apart: true},
 		"console keyboard list": {do: keyboardList},
@@ -443,7 +447,7 @@ func (e *Env) haNode() (ha.NodeStatus, bool, error) {
 	return st, true, err
 }
 
-const haLeft = "/etc/osbc-console/ha-left"
+const haLeft = spool.LeftPairFile
 
 func haStatus(_ context.Context, j *job) error {
 	st, pair, err := j.haNode()

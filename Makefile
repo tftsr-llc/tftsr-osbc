@@ -95,6 +95,10 @@ ifeq ($(SIGN_VAULT_KEY),)
 OSBC_TEST_RELEASE := 1
 endif
 endif
+# So is one in which root can log in: either switch makes a test build, and with the release key it is refused here.
+ifeq ($(OSBC_TEST_ACCESS),1)
+OSBC_TEST_RELEASE := 1
+endif
 ifneq ($(OSBC_VERSION)$(SIGN_VAULT_KEY),)
 KEYS_REFUSED := $(shell OSBC_TEST_RELEASE="$(OSBC_TEST_RELEASE)" SIGN_VAULT_KEY="$(if $(SIGN_VAULT_KEY),1)" sh packaging/release-keys.sh 2>&1 || echo refused)
 ifneq ($(KEYS_REFUSED),)

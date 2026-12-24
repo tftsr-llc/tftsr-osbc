@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
+	"github.com/tftsr-llc/tftsr-osbc/internal/support"
 )
 
 // The limits of a scan (docs/CONSOLE.md, "Network tools").
@@ -293,6 +294,8 @@ var kinds = map[string]kind{
 	"segments": number(0, 100000),
 	"port":     number(1, 65535),
 	"index":    number(1, 100),
+	"hours":    number(1, int(support.MaxWindow/time.Hour)),
+	"call-id":  match(`^[!-~]{1,255}$`, "the Call-ID of a call"),
 	"code":     oneOf("the answer to new calls", "480", "503"),
 	"moment":   {help: "2026-12-23T10:00 (UTC), 10min, 2h, 3d", check: checkMoment},
 	"clock":    {help: "2026-12-23T10:00:00 (UTC)", check: checkClock},
@@ -344,6 +347,7 @@ var Services = []Service{
 	{"first-boot", "osbc-firstboot.service", "the first configuration", false, ""},
 	{"console", "osbc-console.socket", "this console", false, ""},
 	{"logfwd", "osbc-logfwd.service", "sends the journal to a collector", true, "calls go on"},
+	{"support", "osbc-support.service", "makes the support bundle", false, ""},
 	{"lost", "osbc-lost.service", "routing by location", true, "emergency calls that are routed by location use their fallback for a few seconds"},
 	{"i3log", "osbc-i3log.service", "the log of the emergency calls", true, "calls go on"},
 	{"msrp", "osbc-msrp.service", "the text of the calls", true, "THE TEXT SESSIONS OF THE CALLS END; the audio goes on"},
