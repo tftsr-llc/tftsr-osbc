@@ -669,3 +669,44 @@ func TestTheAddressesOfOneHeartbeatPathAreChangedAtATime(t *testing.T) {
 		}
 	}
 }
+
+// A node whose HA service crashed is back within 800 ms: with a dead time that leaves less, the other node powers it off for that.
+func TestADeadTimeThatACrashOutlastsIsAWarning(t *testing.T) {
+	for _, c := range []struct {
+		beat, dead int
+		want       bool
+		do         string // the least dead_ms that it asks for
+	}{
+		{0, 0, false, ""},
+		{500, 3000, false, ""},
+		{500, 2800, false, ""},
+		{500, 2799, true, "3000"},
+		{0, 2700, true, "3000"},  // the interval left out is 500
+		{400, 0, false, ""},      // the dead time left out is six intervals: 2400
+		{399, 0, true, "2596"},   // 798 is left
+		{100, 0, true, "1400"},   // 600
+		{100, 1400, false, ""},   // short intervals are no fault
+		{5000, 25100, false, ""}, // the longest
+	} {
+		cfg := withHA()
+		cfg.HA.HeartbeatMS, cfg.HA.DeadMS = c.beat, c.dead
+		if err := cfg.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		w, ok := warned(cfg.Warnings(), WarnHACrash)
+		if ok != c.want || ok && (w.Level != LevelWarning || !strings.Contains(w.Do, "ha.dead_ms to "+c.do+" ")) {
+			t.Errorf("%d/%d: %v %+v", c.beat, c.dead, ok, w)
+		}
+		if ok && strings.Contains(w.Text, "left out") != (c.dead == 0) {
+			t.Errorf("%d/%d: %s", c.beat, c.dead, w.Text)
+		}
+		cfg.Trunks = nil // it has nothing to do with the trunks
+		if _, still := warned(cfg.Warnings(), WarnHACrash); still != c.want {
+			t.Errorf("%d/%d with no trunk: %v", c.beat, c.dead, still)
+		}
+		cfg.HA = nil
+		if _, ok := warned(cfg.Warnings(), WarnHACrash); ok {
+			t.Error("a node of no pair")
+		}
+	}
+}

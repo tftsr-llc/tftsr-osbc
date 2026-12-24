@@ -70,6 +70,23 @@ func TestAStatusThatIsOldOrFromTheFutureIsNotTakenForNoConditions(t *testing.T) 
 	}
 }
 
+// A newer HA service may say more of the pair or of an alarm: while the packages of a node are replaced the management service of before reads its file. What it does not
+// know is left out; what it knows is checked as always.
+func TestWhatANewerServiceSaysMoreIsLeftOut(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	body := func(role string) string {
+		return `{"time":"2026-12-04T12:00:00Z","conditions":[{"ID":"ha.peer.lost","Key":"ha","Detail":"d","later":1}],"role":"standby","term":3,"pair":{"quiesced":false,"later":{"a":["<b>"]},
+			"peer":{"role":"` + role + `","quiesced":"no","paths":[{"name":"link","up":true,"later":"<b>"}]},"switchover":{"state":"idle"}}}`
+	}
+	ns, c, err := ReadNode(writeStatus(t, body("active"), 0o644), now, os.Geteuid())
+	if err != nil || len(c) != 1 || ns.Pair == nil || ns.Pair.Peer.Role != "active" || len(ns.Pair.Peer.Paths) != 1 {
+		t.Fatalf("%+v %v %v", ns, c, err)
+	}
+	if _, _, err := ReadNode(writeStatus(t, body("<b>"), 0o644), now, os.Geteuid()); err == nil {
+		t.Error("a word that is not known is shown")
+	}
+}
+
 func TestAStatusThatIsNotRightIsRefused(t *testing.T) {
 	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
 	const ok = `{"time":"2026-12-04T12:00:00Z","conditions":[]}`

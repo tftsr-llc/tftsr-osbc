@@ -358,6 +358,7 @@ func (a *SystemApplier) ConfirmNetwork(tag string) error {
 }
 
 func (a *SystemApplier) apply(c config.Config, netPending *bool) error {
+	a.tellOwnFence(c)
 	if c.HA != nil {
 		// Until a quiesced standby is kept from taking over, a node of a pair is never quiesced (docs/MAINTENANCE.md). The lock keeps a
 		// quiesce from starting while this host becomes one.

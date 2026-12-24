@@ -71,6 +71,7 @@ osbc# api list                                   the operations, what they call 
 osbc# api users list
 osbc# api audit list ?limit=20                   a query is ?name=value&name=value
 osbc# api users update bob {"role":"operator"}   path parameters first, then the query, then the body as JSON
+osbc# api ha takeover {"confirm":"THE OTHER NODE IS POWERED OFF"}   on a standby whose dead partner is off (OPERATIONS.md)
 ```
 
 - The answer is printed as JSON, cleaned of control characters like everything else. An answer with no body prints `done`.

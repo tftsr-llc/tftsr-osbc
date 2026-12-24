@@ -42,7 +42,7 @@ func testKey() []byte {
 func wiring(t *testing.T, l *listenLog) Wiring {
 	return Wiring{
 		Key: testKey(), Epoch: 7, Now: time.Now, Listen: l.listen(t), Net: &fakeNet{}, Alarms: &liveAlarms{},
-		Gateway: func(context.Context) bool { return true }, Logf: func(string, ...any) {},
+		Gateway: func(context.Context) bool { return true }, Logf: func(string, ...any) {}, Uptime: upAt(time.Hour),
 	}
 }
 

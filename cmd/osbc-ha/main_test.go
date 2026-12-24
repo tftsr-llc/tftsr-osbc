@@ -24,7 +24,11 @@ type served struct {
 	err    error
 	uid    int   // the user id the lookup gives
 	uidErr error // or the error
+	slept  time.Duration
+	loop   time.Duration // the wait in a crash loop
 }
+
+func (s *served) loopWait(string, time.Time) time.Duration { return s.loop }
 
 func (s *served) uidOf(string) (int, error) { return s.uid, s.uidErr }
 
@@ -77,7 +81,7 @@ func lab(t *testing.T) (dir string, args []string) {
 func exec(t *testing.T, s *served, args ...string) (int, string) {
 	t.Helper()
 	var out, errb bytes.Buffer
-	code := run(args, &out, &errb, env{now: time.Now, serve: s.serve, uidOf: s.uidOf})
+	code := run(args, &out, &errb, env{now: time.Now, serve: s.serve, uidOf: s.uidOf, loopWait: s.loopWait, sleep: func(d time.Duration) { s.slept += d }})
 	return code, out.String() + errb.String()
 }
 
@@ -90,6 +94,9 @@ func TestRunServesTheNodeOfTheRuntimeFile(t *testing.T) {
 	}
 	if s.rt.NodeID != 1 || len(s.w.Key) != ha.KeySize || s.w.Epoch == 0 || s.w.Alarms == nil || s.w.Logf == nil {
 		t.Errorf("%+v %+v", s.rt, s.w)
+	}
+	if s.w.CrashPath != "/run/osbc-ha/crashes" || s.w.OffPath != "/run/osbc-ha/peer-off" || s.w.ActivePath != "/run/osbc-ha/last-active" { // gone when the machine starts
+		t.Errorf("the notes: %q %q %q", s.w.CrashPath, s.w.OffPath, s.w.ActivePath)
 	}
 }
 
@@ -109,6 +116,39 @@ func TestAFailureOfTheServiceIsAnExitCode(t *testing.T) {
 	s := &served{err: errors.New("the runner cannot run")}
 	if code, out := exec(t, s, args...); code != 1 || !strings.Contains(out, "the runner cannot run") {
 		t.Errorf("%d %s", code, out)
+	}
+	if s.slept != startWait {
+		t.Errorf("a service that cannot start waits %v before the next try", s.slept)
+	}
+	_ = os.Remove(args[4]) // the key: it ends before it serves
+	s = &served{}
+	if code, _ := exec(t, s, args...); code != 1 || s.called || s.slept != startWait {
+		t.Errorf("without a key: %d, waited %v", code, s.slept)
+	}
+	// one that ran for a while is started again at once: its peer listens
+	_, args = lab(t)
+	now, slept := time.Unix(1_800_000_000, 0), time.Duration(0)
+	s = &served{err: errors.New("the heartbeats stopped")}
+	var out bytes.Buffer
+	run(args, &out, &out, env{now: func() time.Time { return now }, uidOf: s.uidOf, loopWait: s.loopWait, sleep: func(d time.Duration) { slept += d },
+		serve: func(ctx context.Context, rt ha.Runtime, w ha.Wiring) error {
+			now = now.Add(time.Minute)
+			return s.serve(ctx, rt, w)
+		}})
+	if !s.called || slept != 0 {
+		t.Errorf("waited %v after a minute of service", slept)
+	}
+}
+
+func TestAStandbyInACrashLoopStartsLater(t *testing.T) {
+	_, args := lab(t)
+	s := &served{uid: 4242, loop: 2 * time.Second}
+	if code, out := exec(t, s, args...); code != 0 || !s.called || s.slept != s.loop || !strings.Contains(out, "it starts in 2s") {
+		t.Errorf("%d, waited %v: %s", code, s.slept, out)
+	}
+	s = &served{uid: 4242}
+	if _, out := exec(t, s, args...); s.slept != 0 || strings.Contains(out, "crashed") {
+		t.Errorf("waited %v: %s", s.slept, out)
 	}
 }
 
