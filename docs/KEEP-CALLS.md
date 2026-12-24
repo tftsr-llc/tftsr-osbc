@@ -80,7 +80,8 @@ raises `media.relay.down`. Measured with the units of the image under systemd, o
 
 **A relay that was started again has forgotten the calls.** `restore` compares how long the relay runs with the age of what was saved. A call with audio that the relay does not list then is not taken for ended:
 it comes back once, `confirm` ends it with a BYE to both sides, and it counts as lost, with the alarm, which also holds back the standby of a pair. The same when the relay does not run. This holds after a kill,
-after a commit that restarted the relay and for a call in doubt. A relay that runs and only does not answer ends no call: its audio may well go on.
+after a commit that restarted the relay and for a call in doubt. A relay that runs and only does not answer ends no call: its audio may well go on. With 6,000
+such calls the start takes 6.8 s, the BYEs included, and all are over after 37 s when nobody answers the BYEs.
 
 On a pair the relay reads its session database before it answers anything (2,000 sessions: 0.6 s to the first answer, all of them in it), so there is nothing more to wait for. That database holds what
 the **other** node wrote: the calls this node took over from it are there and go on, those that began on this node are not.

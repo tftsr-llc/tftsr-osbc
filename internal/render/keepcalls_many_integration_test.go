@@ -177,3 +177,41 @@ func TestThousandsOfCallsComeBackWhole(t *testing.T) {
 		})
 	}
 }
+
+// The relay was started again with thousands of calls up: every one is ended, within the time the unit has for its start (systemd's 90 s).
+func TestThousandsOfCallsWithoutAudioAreEnded(t *testing.T) {
+	const n = 6000
+	s := newSBC(t)
+	s.boot(nil, nil, nil)
+	if out := s.probe("end-kamailio:TERM"); strings.HasPrefix(out, "FAIL") {
+		t.Fatal(out)
+	}
+	ctlPipes.Delete(s.name)
+	d, v := savedCalls(n, false, s.ip, time.Hour)
+	for name, b := range map[string]string{"dialog": d, "dialog_vars": v} {
+		if err := os.WriteFile(filepath.Join(s.dir, "many"), []byte(b), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := s.exec("cp", "/work/many", "/run/osbc-calls/"+name); err != nil {
+			t.Fatal(out)
+		}
+	}
+	s.keepcalls("ended")
+	s.stopRTPEngine()
+	s.startRTPEngine()
+	begin := time.Now()
+	s.launchKamailio()
+	wait(t, 90*time.Second, "the service answers", func() bool {
+		_, err := s.exec("kamcmd", "dlg.stats_active")
+		return err == nil
+	})
+	s.keepcalls("confirm")
+	took := time.Since(begin)
+	r := s.restored()
+	if r.Calls != 0 || r.LeftOut != n || r.Problem == "" || took > 60*time.Second {
+		t.Errorf("%+v after %v", r, took)
+	}
+	// nobody answers the BYEs here: the calls end when they are given up
+	wait(t, 90*time.Second, "every call ends", func() bool { return s.licensedCalls() == "0" })
+	t.Logf("the start took %v, and the calls were over after %v", took.Round(100*time.Millisecond), time.Since(begin).Round(time.Second))
+}
