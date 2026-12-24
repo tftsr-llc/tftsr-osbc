@@ -16,7 +16,7 @@ func TestTheUnitTestsHaveTimeToFinishInCI(t *testing.T) {
 	for _, f := range []string{".gitea/workflows/ci.yml", ".github/workflows/ci.yml"} {
 		// the job that runs them: another job of the file may have the same limit
 		_, job, _ := strings.Cut(read(t, f), "\njobs:\n  go:\n")
-		if head, _, _ := strings.Cut(job, "\n    steps:\n"); !strings.Contains(head, "\n    timeout-minutes: 90\n") {
+		if head, _, _ := strings.Cut(job, "\n    steps:\n"); !strings.Contains(head+"\n", "\n    timeout-minutes: 90\n") {
 			t.Errorf("%s does not give the unit job 90 minutes", f)
 		}
 	}
