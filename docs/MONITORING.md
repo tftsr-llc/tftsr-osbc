@@ -119,6 +119,10 @@ The signalling service's own counters arrive in `osbc_signalling_events_total{ki
 | `lost_overflow_unavailable_emergency` | the same, for an emergency call (it is counted with the emergency refusals: alarm `emergency.refused`) |
 | `replay_too_large` | a call's first answer was larger than the trunk's `max_replay_body` and was refused |
 | `replay_too_large_emergency` | the same, for an emergency call (alarm `emergency.refused`) |
+| `sdp_too_large` | a message was refused because the media relay would have written more of its SDP than it can send ([SDP-LIMITS.md](SDP-LIMITS.md)). Ordinary equipment does not cause this: a count that rises is a faulty device or an attempt to harm the relay, and the log lines name the source |
+| `sdp_too_large_emergency` | the same, for an emergency call (alarm `emergency.refused`) |
+| `sdp_cut_emergency` | an emergency call had more media sections than the relay can be given and was carried with the first ones; the others were declined |
+| `reply_tag_too_long` | an answer whose To-tag is longer than 1,024 characters was dropped |
 | `lost_default_noanswer` | there was no answer from the sidecar, so the call went to `default_trunk` |
 | `lost_default_noworker` | every `lost` worker was waiting, so the call went to `default_trunk` |
 | `text_declined` | a call offered audio and MSRP text and was carried with the audio alone (alarm `msrp.text.declined`) |
@@ -375,7 +379,7 @@ groups:
         for: 10m
         labels: {severity: ticket}
       - alert: OsbcEmergencyCallRefused
-        expr: sum(increase(osbc_signalling_events_total{kind=~"cac_refused_emergency|license_refused_emergency|emergency_refused_cap|emergency_refused_source|emergency_guarantee_refused|tls_gate_refused_emergency|lost_overflow_unavailable_emergency|route_failover_unavailable_emergency|replay_too_large_emergency"}[10m])) > 0
+        expr: sum(increase(osbc_signalling_events_total{kind=~"cac_refused_emergency|license_refused_emergency|emergency_refused_cap|emergency_refused_source|emergency_guarantee_refused|tls_gate_refused_emergency|lost_overflow_unavailable_emergency|route_failover_unavailable_emergency|replay_too_large_emergency|sdp_too_large_emergency"}[10m])) > 0
         labels: {severity: page}
 ```
 

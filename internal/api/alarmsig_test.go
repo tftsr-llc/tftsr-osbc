@@ -5,6 +5,7 @@ package api
 import (
 	"errors"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -85,6 +86,45 @@ func TestARestartLoopIsSeenFromTheCountOfRestarts(t *testing.T) {
 	st.Kamailio.Restarts = 0
 	if c, _ := tr.conditions(now, st, nil, nil); ids(c) != "" {
 		t.Errorf("%s", ids(c))
+	}
+}
+
+// One crash of the media relay takes the audio of every call, and systemd has it running again in seconds: no look at its state would show it, the count of
+// restarts does.
+func TestAMediaRelayThatCrashedIsAnAlarmThoughItRunsAgain(t *testing.T) {
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	var tr sigTracker
+	st := up()
+	st.Relay.Restarts = 2
+	if c, _ := tr.conditions(now, st, nil, nil); ids(c) != "" { // the baseline
+		t.Fatalf("%s", ids(c))
+	}
+	now = now.Add(time.Minute)
+	st.Relay.Restarts = 3
+	c, m := tr.conditions(now, st, nil, nil)
+	if ids(c) != "media.relay.crashed" || !slices.Contains(m, "media.relay.crashed") {
+		t.Fatalf("%s (managed %v)", ids(c), m)
+	}
+	if want := "ended unexpectedly 1 time since 12:01:00Z: the calls of that moment lost their audio"; c[0].Detail != want {
+		t.Errorf("%q, want %q", c[0].Detail, want)
+	}
+	now = now.Add(time.Minute)
+	st.Relay.Restarts = 5
+	if c, _ = tr.conditions(now, st, nil, nil); len(c) != 1 || !strings.Contains(c[0].Detail, "3 times since 12:01:00Z") {
+		t.Errorf("%+v", c)
+	}
+	// a restart of this service keeps it for another hold, and a restart by hand (the count falls) is no crash
+	var again sigTracker
+	again.seed(now, []alarm.Alarm{{ID: "media.relay.crashed", Detail: c[0].Detail}})
+	st.Relay.Restarts = 0
+	if c, _ = again.conditions(now.Add(time.Minute), st, nil, nil); ids(c) != "media.relay.crashed" || !strings.Contains(c[0].Detail, "3 times since 12:01:00Z") {
+		t.Errorf("after a restart of the service: %+v", c)
+	}
+	if c, _ = tr.conditions(now.Add(relayCrashHold-time.Minute), st, nil, nil); ids(c) != "media.relay.crashed" {
+		t.Errorf("within the hold: %s", ids(c))
+	}
+	if c, _ = tr.conditions(now.Add(relayCrashHold+time.Minute), st, nil, nil); ids(c) != "" {
+		t.Errorf("after the hold: %s", ids(c))
 	}
 }
 
