@@ -60,7 +60,7 @@ INVITEs) is covered only by the lock being present in the config, not by a race 
 
 The media relay on its own (`internal/relay`): tens of thousands of short TCP control connections must each be closed
 exactly once and leave the relay running (the package carries a fix for that, [RTPENGINE-BUILD.md](RTPENGINE-BUILD.md)), and a
-run of the reaper must use one connection. No calls are made. `OSBC_SBC_IMAGE` selects an image other than `osbc-sbc:dev`:
+run of the reaper must use one connection. No calls are made. `OSBC_SBC_IMAGE` selects an image other than `osbc-sbc:dev`, here and in every other integration test, so that the image of a branch can be tried under a tag of its own:
 
     go test -count=1 -tags integration -run ControlConnection ./internal/relay/
 

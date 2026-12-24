@@ -5,6 +5,7 @@
 package ha
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -16,6 +17,9 @@ import (
 	"time"
 )
 
+// sbcImage is the image under test: OSBC_SBC_IMAGE names another one than `make sbc-image` builds.
+var sbcImage = cmp.Or(os.Getenv("OSBC_SBC_IMAGE"), "osbc-sbc:dev")
+
 func dockerOut(timeout time.Duration, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
@@ -26,8 +30,8 @@ func dockerOut(timeout time.Duration, args ...string) (string, error) {
 // The virtual addresses on a real interface of a real Linux: they are added with the ip command, and the network sees the gratuitous ARP and the unsolicited
 // neighbour advertisement (a listener on the other end of a veth pair).
 func TestLiveTheVirtualAddressesAreHeldAndAnnounced(t *testing.T) {
-	if _, err := dockerOut(20*time.Second, "image", "inspect", "osbc-sbc:dev"); err != nil {
-		t.Skip("no image osbc-sbc:dev")
+	if _, err := dockerOut(20*time.Second, "image", "inspect", sbcImage); err != nil {
+		t.Skip("no image " + sbcImage)
 	}
 	dir, err := os.MkdirTemp(".", "ha-run-")
 	if err != nil {
@@ -43,7 +47,7 @@ func TestLiveTheVirtualAddressesAreHeldAndAnnounced(t *testing.T) {
 		t.Fatalf("building halab: %v\n%s", err, out)
 	}
 	name := fmt.Sprintf("osbc-ha-%d", time.Now().UnixNano()%1e9)
-	if out, err := dockerOut(120*time.Second, "run", "-d", "--rm", "--privileged", "--name", name, "-v", dir+":/work", "osbc-sbc:dev", "sleep", "300"); err != nil {
+	if out, err := dockerOut(120*time.Second, "run", "-d", "--rm", "--privileged", "--name", name, "-v", dir+":/work", sbcImage, "sleep", "300"); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	t.Cleanup(func() { _, _ = dockerOut(30*time.Second, "rm", "-f", name) })
@@ -108,8 +112,8 @@ grep -q listening /work/listen.out`)
 // The gateway probe on a real Linux with a raw socket: a gateway in a namespace of its own on the other end of a veth pair answers (IPv4 and IPv6), and stops
 // answering when its link goes down or when nobody has the address.
 func TestLiveTheGatewayProbe(t *testing.T) {
-	if _, err := dockerOut(20*time.Second, "image", "inspect", "osbc-sbc:dev"); err != nil {
-		t.Skip("no image osbc-sbc:dev")
+	if _, err := dockerOut(20*time.Second, "image", "inspect", sbcImage); err != nil {
+		t.Skip("no image " + sbcImage)
 	}
 	dir, err := os.MkdirTemp(".", "ha-run-")
 	if err != nil {
@@ -125,7 +129,7 @@ func TestLiveTheGatewayProbe(t *testing.T) {
 		t.Fatalf("building halab: %v\n%s", err, out)
 	}
 	name := fmt.Sprintf("osbc-hagw-%d", time.Now().UnixNano()%1e9)
-	if out, err := dockerOut(120*time.Second, "run", "-d", "--rm", "--privileged", "--name", name, "-v", dir+":/work", "osbc-sbc:dev", "sleep", "120"); err != nil {
+	if out, err := dockerOut(120*time.Second, "run", "-d", "--rm", "--privileged", "--name", name, "-v", dir+":/work", sbcImage, "sleep", "120"); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	t.Cleanup(func() { _, _ = dockerOut(30*time.Second, "rm", "-f", name) })

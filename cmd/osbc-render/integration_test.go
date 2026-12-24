@@ -5,6 +5,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -15,6 +16,9 @@ import (
 	"testing"
 	"time"
 )
+
+// sbcImage is the image under test: OSBC_SBC_IMAGE names another one than `make sbc-image` builds.
+var sbcImage = cmp.Or(os.Getenv("OSBC_SBC_IMAGE"), "osbc-sbc:dev")
 
 // What osbc-render installs must be what the real Kamailio loads: run the command into a temporary root and
 // mount its etc/kamailio where the generated kamailio.cfg expects it. Needs `make sbc-image`.
@@ -42,7 +46,7 @@ func TestInstalledFilesPassTheRealKamailioCheck(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "docker", "run", "--rm", "--network=none", "--cap-drop=ALL", "--read-only", //nolint:gosec // constants and a test temp dir
-		"-v", filepath.Join(root, "etc/kamailio")+":/etc/kamailio:ro", "osbc-sbc:dev",
+		"-v", filepath.Join(root, "etc/kamailio")+":/etc/kamailio:ro", sbcImage,
 		"kamailio", "-c", "-f", "/etc/kamailio/kamailio.cfg").CombinedOutput()
 	if err != nil {
 		t.Fatalf("kamailio -c rejected the installed files: %v\n%s", err, out)
@@ -69,7 +73,7 @@ func TestDeployedConfigurationRunsAsTheServiceUser(t *testing.T) {
 	}
 	bctx, bcancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer bcancel()
-	arch, err := exec.CommandContext(bctx, "docker", "run", "--rm", "osbc-sbc:dev", "uname", "-m").Output() //nolint:gosec // constants
+	arch, err := exec.CommandContext(bctx, "docker", "run", "--rm", sbcImage, "uname", "-m").Output() //nolint:gosec // constants
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +139,7 @@ echo "readonly-ok"
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "docker", "run", "--rm", "-v", dir+":/work", "osbc-sbc:dev", "sh", "/work/run.sh").CombinedOutput() //nolint:gosec // constants and a test temp dir
+	out, err := exec.CommandContext(ctx, "docker", "run", "--rm", "-v", dir+":/work", sbcImage, "sh", "/work/run.sh").CombinedOutput() //nolint:gosec // constants and a test temp dir
 	if err != nil {
 		t.Fatalf("deploy and start as the service user failed: %v\n%s", err, out)
 	}
@@ -176,7 +180,7 @@ func TestTheHardenedServiceRunsUnderSystemd(t *testing.T) {
 		out, err := exec.CommandContext(ctx, name, args...).CombinedOutput() //nolint:gosec // constants and test temp dirs
 		return string(out), err
 	}
-	arch, err := sh("docker", "run", "--rm", "osbc-sbc:dev", "uname", "-m")
+	arch, err := sh("docker", "run", "--rm", sbcImage, "uname", "-m")
 	if err != nil {
 		t.Fatal(arch)
 	}
@@ -200,7 +204,7 @@ func TestTheHardenedServiceRunsUnderSystemd(t *testing.T) {
 		t.Fatal(err)
 	}
 	name := fmt.Sprintf("osbc-systemd-%d", time.Now().UnixNano())
-	if out, err := sh("docker", "run", "-d", "--rm", "--name", name, "--privileged", "--cgroupns=host", "-v", "/sys/fs/cgroup:/sys/fs/cgroup:rw", "-v", "/dev/null:/etc/systemd/system/systemd-sysctl.service", "-v", dir+":/work", "osbc-sbc:dev", "/sbin/init"); err != nil {
+	if out, err := sh("docker", "run", "-d", "--rm", "--name", name, "--privileged", "--cgroupns=host", "-v", "/sys/fs/cgroup:/sys/fs/cgroup:rw", "-v", "/dev/null:/etc/systemd/system/systemd-sysctl.service", "-v", dir+":/work", sbcImage, "/sbin/init"); err != nil {
 		t.Skipf("this Docker cannot run systemd in a container: %v\n%s", err, out)
 	}
 	t.Cleanup(func() { _, _ = exec.Command("docker", "rm", "-f", name).CombinedOutput() }) //nolint:gosec,noctx // cleanup must run after the context ended

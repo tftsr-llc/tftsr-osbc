@@ -5,6 +5,7 @@
 package hostnet
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -19,7 +20,8 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 )
 
-const image = "osbc-sbc:dev"
+// OSBC_SBC_IMAGE names another image than the one `make sbc-image` builds.
+var image = cmp.Or(os.Getenv("OSBC_SBC_IMAGE"), "osbc-sbc:dev")
 
 // netLab is a privileged container with a real NetworkManager and four NICs (veth pairs: NetworkManager treats them as ethernet).
 type netLab struct {
