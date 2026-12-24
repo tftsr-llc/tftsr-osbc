@@ -59,6 +59,10 @@ Both nodes run the signalling service and the resolver, so the node that takes o
 
 The 401 or 407 goes to the caller in a reply the SBC builds: at most 8000 characters of the trunk's headers, and none with a lone carriage return. A line feed ends a header for the parser, a folded line stays folded. When nothing is left of the demand, the old address's answer stands.
 
+### In the console
+
+`show alarms` and `show status` have the alarms of DNS like the web interface. The network tools (`net ping`, `net port-check`, `net sip-check` and the others) asked the name servers themselves, and so could not reach a carrier in an outage while the calls still did. They use the last known address now, and `net sip-check trunk` asks the old address too when the name moved. UDP to media ports keeps away from all known addresses of a peer. The lockdown takes away the rights of owner and group on programs, `sudo` and login shells; `osbc-dns` needs none of them: the signalling service runs it as its own user, which owns `/var/lib/osbc-dns`.
+
 ### In the support bundle
 
 The bundle takes `/var/lib/osbc-dns/addresses.json` (`dns.json`): which address was used in an outage, and until when it was trusted. A damaged file that was put aside (`addresses.json.bad`) is not taken.

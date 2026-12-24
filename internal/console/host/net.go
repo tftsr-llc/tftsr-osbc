@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -100,7 +101,26 @@ func know(q *nettool.Request, c config.Config) {
 	}
 }
 
+// lastKnown are the last known addresses of the names that do not resolve now, the one the calls go to first.
+func lastKnown(st sigstatus.Status) map[string][]string {
+	out := map[string][]string{}
+	for name, d := range st.DNS {
+		if d.State != sigstatus.DNSLastKnown {
+			continue
+		}
+		for _, a := range append([]string{d.Use, d.Old}, d.Addrs...) {
+			if a != "" && !slices.Contains(out[name], a) {
+				out[name] = append(out[name], a)
+			}
+		}
+	}
+	return out
+}
+
 func (j *job) tool(ctx context.Context, q nettool.Request, limit time.Duration, file *os.File) error {
+	if st, err := sigstatus.Read(j.path(sigstatus.DefaultFile), j.Now()); err == nil {
+		q.Known = lastKnown(st)
+	}
 	b, err := json.Marshal(q)
 	if err != nil {
 		return err
@@ -164,10 +184,25 @@ func sipCheckTrunk(ctx context.Context, j *job) error {
 		list = append(list, at{a.Host, a.Port})
 	}
 	st, serr := sigstatus.Read(j.path(sigstatus.DefaultFile), j.Now())
+	alone := len(list) == 1
+	if d := st.DNS[strings.TrimSuffix(strings.ToLower(t.Host), ".")]; serr == nil && d.Old != "" {
+		j.say("The name %s moved from %s to %s shortly before the name servers stopped answering: a call that the new address does not take goes to the old one, so both are asked.", t.Host, d.Old, d.Use)
+		list = append(list, at{d.Old, t.Port})
+	}
+	key := func(a at) string { // under which the signalling service keeps that an address of a TLS trunk is good
+		if alone && a.host != t.Host {
+			host := a.host
+			if strings.Contains(host, ":") {
+				host = "[" + host + "]"
+			}
+			return t.Name + "|" + host
+		}
+		return tlsKey(t.Name, a.host, a.port, alone)
+	}
 	for _, a := range list {
 		if t.Transport == "tls" && serr == nil && st.TLSKnown {
 			known := "has no good answer to its last probes: no call goes there now"
-			if slices.Contains(st.TLSOK, tlsKey(t.Name, a.host, a.port, len(list) == 1)) {
+			if slices.Contains(st.TLSOK, key(a)) {
 				known = "is good, with the right certificate"
 			}
 			j.say("The signalling service: %s %s", t.Name, known)

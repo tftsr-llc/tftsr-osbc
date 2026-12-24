@@ -30,6 +30,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/configdoc"
 	"github.com/tftsr-llc/tftsr-osbc/internal/console"
 	"github.com/tftsr-llc/tftsr-osbc/internal/console/spool"
+	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sshkey"
 	"github.com/tftsr-llc/tftsr-osbc/internal/support"
 )
@@ -1358,5 +1359,39 @@ func TestTheSupportBundle(t *testing.T) {
 	m.say = func(p Proc) (string, error) { return lsblkOf(), nil }
 	if out, code, args := asked("support export", fp); code != exitFailed || args != nil || !strings.Contains(out, "USB") {
 		t.Errorf("%d %q %s", code, args, out)
+	}
+}
+
+// The tools know the last known addresses of the names, and a trunk whose name moved shortly before DNS fell silent is asked at both.
+func TestTheNetworkToolsKnowTheLastKnownAddresses(t *testing.T) {
+	m := newMachine(t)
+	c := testConfig(t)
+	c.Trunks[0].Host, c.Trunks[0].Alternates = "Sip.Example.com", nil
+	doc, err := configdoc.Export(c, nil, m.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.say = func(p Proc) (string, error) {
+		if p.Prog == "osbc-api" {
+			return string(doc), nil
+		}
+		return "", nil
+	}
+	st, err := json.Marshal(sigstatus.Status{Version: 1, Time: m.Now(), DNSKnown: true, DNS: map[string]sigstatus.DNSName{
+		"sip.example.com": {State: sigstatus.DNSLastKnown, Addrs: []string{"192.0.2.1", "192.0.2.2"}, Use: "192.0.2.2", Old: "192.0.2.1"},
+		"ok.example.com":  {State: sigstatus.DNSResolved}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.put(t, sigstatus.DefaultFile, string(st))
+	const known = `"known":{"sip.example.com":["192.0.2.2","192.0.2.1"]}`
+	if out, code := m.line(t, "net ping sip.example.com"); code != 0 || !strings.Contains(m.ran("helper")[0].Stdin, known) {
+		t.Errorf("%d %s %s", code, out, m.ran("helper")[0].Stdin)
+	}
+	m.procs = nil
+	out, code := m.line(t, "net sip-check trunk esinet")
+	if ran := m.ran("helper"); code != 0 || len(ran) != 2 || !strings.Contains(ran[0].Stdin, `"host":"Sip.Example.com"`) || !strings.Contains(ran[0].Stdin, known) || !strings.Contains(ran[1].Stdin, `"host":"192.0.2.1"`) ||
+		!strings.Contains(out, "moved") {
+		t.Errorf("%d %s %+v", code, out, ran)
 	}
 }

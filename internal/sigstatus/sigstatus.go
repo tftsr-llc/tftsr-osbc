@@ -284,7 +284,7 @@ type DNSName struct {
 	// SendEnd is until when calls go to the last known address, FromEnd until when calls from the last known addresses are taken (zero: none was ever known).
 	SendEnd time.Time `json:"send_end,omitzero"`
 	FromEnd time.Time `json:"from_end,omitzero"`
-	// Addrs are the last known addresses. Use is the one calls go to, and Old the one before, where a call goes that Use does not take: both are there only when
+	// Addrs are the last known addresses, and Use is the one calls go to. Old is the one before, where a call goes that Use does not take: it is there only when
 	// the name moved shortly before the servers fell silent.
 	Addrs []string `json:"addrs,omitempty"`
 	Use   string   `json:"use,omitempty"`
@@ -313,8 +313,11 @@ func dnsNames(f *hostdns.File) map[string]DNSName {
 				}
 			}
 		}
-		if d.State == DNSLastKnown && n.Old != nil && n.OldEnd != 0 {
-			d.Use, d.Old = n.Use.String(), n.Old.IP.String()
+		if d.State == DNSLastKnown {
+			d.Use = n.Use.String()
+			if n.Old != nil && n.OldEnd != 0 {
+				d.Old = n.Old.IP.String()
+			}
 		}
 		if d.Gone && len(n.Full) <= 253 && strings.HasPrefix(n.Full, name+".") && strings.Trim(n.Full, nameChars) == "" {
 			d.Full = n.Full

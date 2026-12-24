@@ -112,7 +112,7 @@ func TestTheHostNamesAreRead(t *testing.T) {
 	}
 	st := Collect(fakeRun(collectCmds(), nil), time.Now())
 	want := map[string]DNSName{"ok.example": {State: DNSResolved}, "gone.example": {State: DNSNone, Gone: true, Full: "gone.example.corp.example"}, "odd.example": {State: DNSNone, Gone: true}, "else.example": {State: DNSNone, Gone: true},
-		"silent.example": {State: DNSLastKnown, SendEnd: time.Unix(1800600000, 0).UTC(), FromEnd: time.Unix(1800080000, 0).UTC()}}
+		"silent.example": {State: DNSLastKnown, Use: "192.0.2.1", SendEnd: time.Unix(1800600000, 0).UTC(), FromEnd: time.Unix(1800080000, 0).UTC()}}
 	if !st.DNSKnown || !reflect.DeepEqual(st.DNS, want) || st.DNSRun.Unix() != 1800000000 {
 		t.Errorf("%+v", st)
 	}
@@ -123,7 +123,7 @@ func TestTheHostNamesAreRead(t *testing.T) {
 	}
 	st = Collect(fakeRun(collectCmds(), nil), time.Now())
 	want = map[string]DNSName{"ok.example": {State: DNSLastKnown, Addrs: []string{"192.0.2.2"}, Use: "192.0.2.2", Old: "192.0.2.1"},
-		"long.example": {State: DNSLastKnown}} // (it moved long ago)
+		"long.example": {State: DNSLastKnown, Use: "192.0.2.2"}} // (it moved long ago)
 	if !reflect.DeepEqual(st.DNS, want) || st.DNSRun.Unix() != 1800000900 || st.DNSUnkept.Unix() != 1800000300 {
 		t.Errorf("%+v", st)
 	}
