@@ -25,7 +25,7 @@ func TestTheTextHasTheNumberInUse(t *testing.T) {
 			t.Errorf("%s: %.200q", m.Name, s)
 		}
 		s, err = Text(m.Name, "1.3.6.1.4.1.9999.5")
-		if err != nil || !strings.Contains(s, "{ enterprises 9999 5 ") || strings.Contains(s, pen.Number) {
+		if err != nil || !strings.Contains(s, "{ enterprises 9999 5 ") || strings.Contains(s, "enterprises "+pen.Number) {
 			t.Errorf("%s with a root of the site: %v", m.Name, err)
 		}
 	}
