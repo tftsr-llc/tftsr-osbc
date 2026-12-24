@@ -7,14 +7,19 @@
 // A session without a dialog may also be a call that was in progress when the signalling service restarted, and its audio still runs: so only a session
 // that has had no signalling and no media for -idle (an hour) is released, and when 90% of the relay's ports are bound, one that has been quiet for
 // -idle-critical (five minutes): a refusal of a new call, an emergency call too, is worse than the loss of a call nobody is speaking on.
+//
+// It is also the one that looks where the media of each call comes from (relay.WatchMedia), after the release and whatever became of that, and publishes what it
+// saw for the status and the alarms.
 package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
@@ -37,6 +42,7 @@ func run(args []string, stdout, stderr io.Writer, newRelay func(addr string) rel
 	conf := fs.String("relay-conf", "/etc/rtpengine/rtpengine.conf", "the relay's configuration: its TCP control port (listen-tcp-ng) is the one asked")
 	idle := fs.Duration("idle", time.Hour, "release a session without a dialog that has had no signalling and no media for this long")
 	idleCritical := fs.Duration("idle-critical", 5*time.Minute, "the same, when 90% of the relay's ports are bound")
+	mediaDir := fs.String("media-dir", filepath.Dir(sigstatus.MediaFile), "where the watch over the sources of media keeps its state and publishes its report; empty for no watch")
 	max := fs.Int("max", 500, "release at most this many sessions in one run")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
 		return 2
@@ -73,6 +79,17 @@ func run(args []string, stdout, stderr io.Writer, newRelay func(addr string) rel
 		out(stderr, "osbc-reaper:", err)
 		return 1
 	}
+	rl := newRelay(addr)
+	if c, ok := rl.(io.Closer); ok { // the real client keeps one connection to the relay for the run
+		defer func() { _ = c.Close() }()
+	}
+	if *mediaDir != "" {
+		defer func() {
+			if err := watchMedia(*mediaDir, rl, now); err != nil {
+				out(stderr, "osbc-reaper: the sources of media were not looked at:", err)
+			}
+		}()
+	}
 	d, err := sigstatus.ReadDialogs(*dialogs, t)
 	if err != nil {
 		out(stderr, "osbc-reaper: no fresh listing of the dialogs, so no session is released:", err)
@@ -88,10 +105,6 @@ func run(args []string, stdout, stderr io.Writer, newRelay func(addr string) rel
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	rl := newRelay(addr)
-	if c, ok := rl.(io.Closer); ok { // the real client keeps one connection to the relay for the run
-		defer func() { _ = c.Close() }()
-	}
 	res, err := relay.Reap(ctx, relay.Options{
 		Relay:      rl,
 		Dialogs:    func(context.Context) (map[string]bool, error) { return known, nil },
@@ -112,4 +125,42 @@ func run(args []string, stdout, stderr io.Writer, newRelay func(addr string) rel
 		return 1
 	}
 	return 0
+}
+
+// mediaBudget is the time of the watch: 6000 calls take the relay about 3 s. With the 45 s of the release it stays within the unit's TimeoutStartSec.
+const mediaBudget = 10 * time.Second
+
+// watchMedia looks where the media comes from, with the state of the last run, and publishes the report.
+func watchMedia(dir string, rl relay.Relay, now func() time.Time) error {
+	asker, ok := rl.(relay.MediaAsker)
+	if !ok {
+		return nil
+	}
+	if _, err := os.Stat(dir); err != nil {
+		return err
+	}
+	file := filepath.Join(dir, "state.json")
+	var prev relay.MediaState
+	if b, err := os.ReadFile(file); err == nil { //nolint:gosec // its own file, in its own directory
+		if json.Unmarshal(b, &prev) != nil { // damaged: as if there had been no run
+			prev = relay.MediaState{}
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), mediaBudget)
+	defer cancel()
+	st, err := relay.WatchMedia(ctx, asker, prev, now, nil)
+	if err != nil {
+		return err
+	}
+	b, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(file+".new", b, 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(file+".new", file); err != nil {
+		return err
+	}
+	return sigstatus.PublishMedia(filepath.Join(dir, filepath.Base(sigstatus.MediaFile)), sigstatus.MediaInfo{Version: 1, Time: st.Time, Incomplete: st.Incomplete, Unexpected: st.Unexpected.Report(), Changed: st.Changed.Report()})
 }

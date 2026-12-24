@@ -363,6 +363,12 @@ func (s *Server) collectMetrics(now time.Time) *prom {
 				p.family("osbc_media_relay_ports_used_percent", "gauge", "The share of the media relay's ports that are bound.")
 				p.sample("osbc_media_relay_ports_used_percent", int64(st.Ports.Percent))
 			}
+			if m := st.Media; m != nil {
+				p.family("osbc_media_source_unexpected_total", "counter", "Calls in which audio came from more than one source, or from another than the side is held to (media_source); restarts from zero with the host.")
+				p.sample("osbc_media_source_unexpected_total", m.Unexpected.Total)
+				p.family("osbc_media_source_changed_total", "counter", "Calls whose far media address changed although nothing was signalled; restarts from zero with the host.")
+				p.sample("osbc_media_source_changed_total", m.Changed.Total)
+			}
 			if st.CountersOK {
 				p.family("osbc_signalling_events_total", "counter", "Counters of the signalling service (refused calls and the like), by kind; they restart from zero with the service.")
 				p.read(st.Time)

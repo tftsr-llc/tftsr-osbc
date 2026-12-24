@@ -69,6 +69,8 @@ type Status struct {
 	Shmem *MemUsage `json:"shmem,omitempty"`
 	// Ports is how many of the media relay's ports are bound; nil when it could not be read (a relay on another host has none here).
 	Ports *PortUsage `json:"ports,omitempty"`
+	// Media is what the watch over the sources of media saw (osbc-reaper); nil when there is no current report.
+	Media *MediaInfo `json:"media,omitempty"`
 	// Lost is the state of the LoST sidecar (docs/LOST.md); nil on a host that has none.
 	Lost *LostInfo `json:"lost,omitempty"`
 	// What follows is only there on a host with the SNMPv3 agent (CollectTrunks).
@@ -233,6 +235,9 @@ func Collect(run Run, now time.Time) Status {
 	}
 	if st.Relay.Present { // a relay on another host has its ports elsewhere, and the packaged configuration here says nothing about them
 		st.Ports = ports()
+		if m, err := ReadMedia(MediaFile, now); err == nil {
+			st.Media = &m
+		}
 	}
 	st.Lost = collectLost() // the sidecar is a service of its own: it is asked whether or not the signalling service runs
 	if !st.Kamailio.Active {

@@ -160,6 +160,15 @@ var fieldDocs = map[string]fieldDoc{
 		Help:    "How many calls may arrive at once after a quiet time (the size of the bucket). 0 means the same as max_cps. May not be below max_cps, and needs it.",
 		Example: `100`,
 	},
+	"trunks[].media_source": {
+		Help:    "From where the media relay takes this trunk's audio. any (the default) works with every peer: the relay takes it from anywhere and sends to the address it learns. signalled takes it only from the address and port the trunk writes in its SDP: safest, but silent in both directions for a trunk behind NAT or one that sends from another port. learned takes it only from the address learned first, until the next re-INVITE: silent in both directions when the trunk changes its media address without a re-INVITE. follow sends to wherever the last packet came from: for a peer that roams, and a stranger can take over the audio. Leave any unless the carrier has confirmed how it sends; see docs/NETWORK.md.",
+		Example: `"any"`,
+		Choices: []string{"any", "learned", "signalled", "follow"},
+	},
+	"trunks[].media_networks": {
+		Help:    "The addresses and networks (CIDR) this trunk's audio comes from, all of them: ask the carrier for its media nodes, which often differ from its SIP addresses. When every trunk on the same media address has a list, and the callers that are no trunk too (security.media_networks), the firewall opens the media ports to these networks alone; until then nothing is limited and a note says for whom. An address that is missing from the list is silent. Up to 64.",
+		Example: `["203.0.113.0/26"]`,
+	},
 	"trunks[].redirects": {
 		Help:    "What the SBC does with a 3xx answer from this trunk: block (the default) refuses it, so the caller gets 502 and never sees a Contact the trunk chose; pass relays it as it is. pass cannot be used with topology_hiding.",
 		Example: `"block"`,
@@ -253,6 +262,15 @@ var fieldDocs = map[string]fieldDoc{
 	"security.limits.shared_memory_mb": {
 		Help:    "The shared memory of the signalling service in megabytes (call slots, transactions, dialogs, counters), 64 to 8192. 0 means the default of 256.",
 		Example: `256`,
+	},
+	"security.media_source": {
+		Help:    "What media_source of a trunk is, for calls that come in from a source that is no trunk (allowed_sources, classification rules). any (the default) works with every caller, also behind NAT. signalled, learned and follow as for a trunk. Every trunk with a host name must list its sources for a choice other than any, so that its calls are not taken for those of another caller.",
+		Example: `"any"`,
+		Choices: []string{"any", "learned", "signalled", "follow"},
+	},
+	"security.media_networks": {
+		Help:    "The addresses and networks (CIDR) the audio of callers that are no trunk comes from. Together with media_networks of every trunk on the same media address it limits the media ports in the firewall to these networks. An address that is missing from the list is silent. Up to 64.",
+		Example: `["192.0.2.0/24"]`,
 	},
 	"security.allow_clear_srtp_keys": {
 		Help:    "When on, SDES keys may cross a signalling that is not encrypted. Off by default: an SDP with a key line from a caller on UDP or TCP is refused. For a lab or load test only; the keys can be read on the wire.",

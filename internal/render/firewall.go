@@ -323,20 +323,27 @@ func signalingRules(c config.Config, own4, own6 []netip.Addr) []string {
 	return out
 }
 
-// mediaRules lets the relay's port range in on the media addresses that are this link's.
+// mediaRules lets the relay's port range in on the media addresses that are this link's: from the known networks when everybody who uses the address has them
+// (media_networks), else from everywhere. A party the relay already sends to is let in before these rules, as an established flow.
 func mediaRules(c config.Config, own4, own6 []netip.Addr) []string {
-	var m4, m6 []string
+	var m4, m6, limited []string
 	for _, s := range c.RTPEngine.MediaAddresses {
 		a, err := netip.ParseAddr(config.CanonicalHost(s))
 		if err != nil {
 			continue
 		}
-		switch {
-		case a.Is4() && contains(own4, a):
-			m4 = append(m4, a.String())
-		case a.Is6() && contains(own6, a):
-			m6 = append(m6, a.String())
+		own, fam, all := own4, "ip", &m4
+		if a.Is6() {
+			own, fam, all = own6, "ip6", &m6
 		}
+		if !contains(own, a) {
+			continue
+		}
+		if nets, open := c.MediaPeers(a.String()); len(open) == 0 && len(nets) > 0 {
+			limited = append(limited, fmt.Sprintf("%s saddr %s %s daddr { %s } udp dport %d-%d accept", fam, set(nets), fam, a, MediaPortMin, MediaPortMax))
+			continue
+		}
+		*all = append(*all, a.String())
 	}
 	var out []string
 	if len(m4) > 0 {
@@ -345,7 +352,7 @@ func mediaRules(c config.Config, own4, own6 []netip.Addr) []string {
 	if len(m6) > 0 {
 		out = append(out, fmt.Sprintf("ip6 daddr %s udp dport %d-%d accept", set(m6), MediaPortMin, MediaPortMax))
 	}
-	return out
+	return append(out, limited...)
 }
 
 func contains(l []netip.Addr, a netip.Addr) bool {

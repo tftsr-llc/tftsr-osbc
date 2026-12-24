@@ -363,7 +363,11 @@
         "tcp_per_source": 20,
         "shared_memory_mb": 64
       },
-      "allow_clear_srtp_keys": true
+      "allow_clear_srtp_keys": true,
+      "media_source": "any",
+      "media_networks": [
+        "198.51.100.0/24"
+      ]
     },
     "siprec": {
       "servers": [
@@ -469,7 +473,11 @@
         "msrp": true,
         "msrp_tls_context": "carrier-msrp",
         "emergency_request_uri": "rewrite",
-        "emergency_by_rules": true
+        "emergency_by_rules": true,
+        "media_source": "signalled",
+        "media_networks": [
+          "203.0.113.64/26"
+        ]
       },
       {
         "name": "psap-1",

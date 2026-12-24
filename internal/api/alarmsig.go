@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
 
@@ -34,7 +35,7 @@ const (
 
 // signallingIDs are the alarms decided from the published status. They are managed only while that status is current: when it is not, what
 // they say is not known, and an alarm that was raised stays until a current status says it is over.
-var signallingIDs = []string{"signalling.down", "signalling.restarting", "media.relay.down", "emergency.refused", "invite.refused", "invite.ratelimited", "signalling.counters.unknown", "signalling.status.unknown", "signalling.memory.high", "signalling.memory.critical", "media.ports.high", "media.ports.critical", "media.reaper.stalled", "tls.cert.expiring", "tls.cert.expired", "tls.cert.notyet", "tls.cert.unreadable", "tls.cert.pair", "lost.unreachable", "lost.default_routing", "lost.unmapped_uri", "capture.feed_unreachable", "capture.feed_dropping", "msrp.text.declined"}
+var signallingIDs = []string{"signalling.down", "signalling.restarting", "media.relay.down", "emergency.refused", "invite.refused", "invite.ratelimited", "signalling.counters.unknown", "signalling.status.unknown", "signalling.memory.high", "signalling.memory.critical", "media.ports.high", "media.ports.critical", "media.reaper.stalled", "tls.cert.expiring", "tls.cert.expired", "tls.cert.notyet", "tls.cert.unreadable", "tls.cert.pair", "lost.unreachable", "lost.default_routing", "lost.unmapped_uri", "capture.feed_unreachable", "capture.feed_dropping", "msrp.text.declined", "media.source.unexpected", "media.source.changed"}
 
 // The use of the relay's ports from which the alarms are raised.
 const (
@@ -376,6 +377,11 @@ func (t *sigTracker) conditions(now time.Time, st sigstatus.Status, err error, t
 			conds = append(conds, alarm.Condition{ID: "media.ports.critical", Detail: detail})
 		}
 	}
+	if m := st.Media; m != nil { // the watch holds each call for a while itself, and a report that is not there is neither an alarm nor an end of one
+		managed = append(managed, "media.source.unexpected", "media.source.changed")
+		conds = append(conds, mediaCond("media.source.unexpected", m.Unexpected)...)
+		conds = append(conds, mediaCond("media.source.changed", m.Changed)...)
+	}
 	if st.Kamailio.Active && !st.CountersOK {
 		conds = append(conds, alarm.Condition{ID: "signalling.counters.unknown", Detail: "the control socket gave no counters"})
 	}
@@ -580,4 +586,20 @@ func (t *sigTracker) lost(now time.Time, st sigstatus.Status) (conds []alarm.Con
 	conds = append(conds, t.lostRoute.cond("lost.default_routing", now, lostRoutingHold)...)
 	conds = append(conds, t.lostUnmap.cond("lost.unmapped_uri", now, lostUnmappedHold)...)
 	return conds, lostIDs
+}
+
+// mediaCond is an alarm about the sources of media, with the calls it concerns.
+func mediaCond(id string, r relay.MediaReport) []alarm.Condition {
+	if r.Now <= 0 {
+		return nil
+	}
+	d := fmt.Sprintf("%d calls", r.Now)
+	if r.Now == 1 {
+		d = "1 call"
+	}
+	d += " since " + r.Since.UTC().Format("15:04:05Z") + ": " + strings.Join(r.Names, ", ")
+	if more := r.Now - len(r.Names); more > 0 {
+		d += fmt.Sprintf(" and %d more", more)
+	}
+	return []alarm.Condition{{ID: id, Detail: d}}
 }

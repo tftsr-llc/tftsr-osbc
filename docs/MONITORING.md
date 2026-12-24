@@ -55,6 +55,8 @@ scrape_configs:
 | `osbc_signalling_quiesced` | gauge | | 1 while the signalling service refuses new calls (a quiesce), 0 while it takes them (left out when not known) |
 | `osbc_signalling_memory_used_percent` | gauge | | the share of the signalling service's shared memory in use; at 100 calls fail (left out when it could not be read) |
 | `osbc_media_relay_ports_used_percent` | gauge | | the share of the media relay's ports that are bound (left out when it could not be read, and on a host whose relay is elsewhere) |
+| `osbc_media_source_unexpected_total` | counter | | calls in which audio came from more than one source, or from another than the side is held to (alarm `media.source.unexpected`); left out when there is no current report |
+| `osbc_media_source_changed_total` | counter | | calls whose far media address changed and nothing was signalled (alarm `media.source.changed`) |
 | `osbc_ha_active` | gauge | | 1 while this node is the active node of its pair, 0 while it is the standby (only on a node of a pair whose role is known) |
 | `osbc_ha_term` | gauge | | the term this node has in its pair: it grows with each change of the active node (only with `osbc_ha_active`) |
 | `osbc_ha_peer_path_up` | gauge | `path` | 1 while heartbeats of the peer arrive on the path: `link` (the HA link) or `second` (the management network) (only with `osbc_ha_active`) |

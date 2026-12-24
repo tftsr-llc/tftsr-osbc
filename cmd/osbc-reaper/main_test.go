@@ -62,7 +62,7 @@ func lab(t *testing.T, dialogs []string, ports int) (args []string, f *fakeRelay
 	if err := os.WriteFile(conf, []byte("[rtpengine]\nlisten-ng = 127.0.0.1:2223\nlisten-tcp-ng = 127.0.0.1:2223\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return []string{"-dialogs", d, "-status", s, "-relay-conf", conf}, f
+	return []string{"-dialogs", d, "-status", s, "-relay-conf", conf, "-media-dir", dir}, f
 }
 
 func exec(args []string, f *fakeRelay, euid int) (int, string, string) {
@@ -215,5 +215,57 @@ func TestTheReaperClosesItsConnectionToTheRelayAtTheEndOfARun(t *testing.T) {
 	}
 	if rl.closed != 1 {
 		t.Errorf("closed %d times", rl.closed)
+	}
+}
+
+// mediaRelay is a relay in whose call "live" two sources send at once.
+type mediaRelay struct {
+	*fakeRelay
+	n int64
+}
+
+func (m *mediaRelay) MediaOf(_ context.Context, id string) (relay.MediaCall, error) {
+	m.n += 50
+	s := relay.MediaStream{Far: "a", Packets: m.n * 2, Sources: map[string]int64{"1": m.n}}
+	if id == "live" {
+		s.Sources["2"] = m.n
+	}
+	return relay.MediaCall{Streams: map[string]relay.MediaStream{"t/1": s}}, nil
+}
+
+// The watch over the sources of media does not depend on the listing of the dialogs, which only the release needs.
+func TestTheSourcesOfMediaAreWatchedWithOrWithoutTheDialogs(t *testing.T) {
+	args, f := lab(t, []string{"live"}, 10)
+	m := &mediaRelay{fakeRelay: f}
+	var so, se bytes.Buffer
+	do := func() int {
+		return run(args, &so, &se, func(string) relay.Relay { return m }, func() time.Time { return now }, 1000)
+	}
+	if code := do(); code != 0 || se.Len() != 0 {
+		t.Fatalf("%d %s", code, se.String())
+	}
+	file := filepath.Join(args[len(args)-1], "media.json")
+	r, err := sigstatus.ReadMedia(file, now)
+	if err != nil || r.Unexpected.Total != 1 || r.Unexpected.Names[0] != "live" {
+		t.Fatalf("%+v %v", r, err)
+	}
+	if err := os.Remove(args[1]); err != nil { // the listing
+		t.Fatal(err)
+	}
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if code := do(); code != 1 {
+		t.Errorf("code %d", code)
+	}
+	if r, err = sigstatus.ReadMedia(file, now); err != nil || r.Unexpected.Total != 1 {
+		t.Errorf("the state of the last run was not used: %+v %v", r, err)
+	}
+	// a directory that is not there is told, and keeps nothing from being released
+	args[len(args)-1] = filepath.Join(t.TempDir(), "none")
+	se.Reset()
+	do()
+	if !strings.Contains(se.String(), "not looked at") {
+		t.Errorf("%q", se.String())
 	}
 }

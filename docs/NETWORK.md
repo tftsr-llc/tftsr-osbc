@@ -136,6 +136,48 @@ the service link shows its SIP ports and the media range and nothing else, the m
 nothing, a connection the SBC starts itself gets its answer, ping is answered on every link, and with the table deleted the scan finds everything open again. The rules of
 a model with IPv6 are checked by nft (the lab's networks are IPv4).
 
+## Where media may come from
+
+A media port of a call is open to the whole network the link is on, and by default the relay takes what comes to it: it has to, because many parties send from another
+address than the one they signal. So somebody who finds the port can send audio into the call, and when he sends before the party has sent anything, he also gets the other
+side's audio. SRTP that the relay decrypts is not affected: packets without the call's key are thrown away first. Text (MSRP) has a check of its own.
+
+Two settings limit this, for each trunk and, in `security`, for the callers that are no trunk. **Neither is on by default, and both can silence a party they do not fit.**
+
+**1. `media_networks` closes the ports to everybody else** and is the one to use first: it stops a stranger in every part of the call, for RTP and RTCP, and a party may still change its address inside the
+networks. The firewall is one rule for each media address, so it is limited only when **every** trunk that can use the address has a list, and `security.media_networks` too when there are `allowed_sources`
+or a classification rule that admits calls. Otherwise the ports stay open to all and the note `media_ports_open` says for whom. It needs `interfaces` (without them the SBC writes no firewall), and somebody who can send with a false sender address from
+inside such a network is not stopped. An address the relay already sends to is let in even when it is missing from the list, as the answer to an open flow. A recording server's reports (RTCP) come in the same way once the relay has sent it its own.
+
+**2. `media_source` tells the relay which address of a call counts:**
+
+| `media_source` | The relay takes a side's packets | Fits | Goes silent |
+|---|---|---|---|
+| `any` | from anywhere, and sends to the address it learned (to the signalled one until then) | every peer; the only choice for one that is not known well | nobody who is heard today |
+| `learned` | from the address it learned, until the next offer or answer | a peer behind NAT that keeps its address for the whole call, **with** `media_networks` | a party whose address or port changes without a re-INVITE: both directions. And a party for whom a stranger sent first: both directions |
+| `signalled` | from exactly the address and port in the SDP | a carrier or gateway with fixed media addresses that sends from the port it receives on | a party behind NAT, or one that sends from another port or address than it signals: both directions, from the start |
+| `follow` | from anywhere, and sends to where the last packet came from | a peer that roams without a re-INVITE | nobody, but a stranger takes over the audio while he sends |
+
+What a stranger who reaches the port can still do (plain RTP, or SRTP that is passed on as it is):
+
+| When he sends | `any` | `learned` | `signalled` | `follow` |
+|---|---|---|---|---|
+| before the party's first packet, or after a re-INVITE while it is silent | hears the other side and is heard | hears and is heard | nothing | hears and is heard |
+| while the party has been silent for more than 3 s | the same, and the party does not hear the other side afterwards | the same, and the party is silent both ways | nothing | hears and is heard until the party sends |
+| in the first seconds, in mid-call, after a pause | is heard | nothing | nothing | is heard, and takes part of the audio |
+| RTCP in mid-call | gets through | nothing | nothing | gets through |
+
+The choice goes with every offer and answer of its side, also after a re-INVITE, and is copied to the other node of a pair with the call. A call that comes in is taken for a trunk's by its address; trunks that send from the same
+address and have different choices get `any`. A change of the setting is for new calls. These tables are measured with the relay this product ships (`internal/relay/mediasource_integration_test.go`), and through the whole SBC
+(`internal/render/mediasource_integration_test.go`), with forwarding in user space; with the kernel module they were not measured.
+
+**Before you leave `any`:** ask the carrier in writing for its media networks, whether it sends from the address and port in its SDP, and whether it can move media without a re-INVITE. Try the setting on a trunk that carries no emergency
+calls, and watch `media.source.unexpected`: with `learned` and `signalled` it also tells of a real party that is refused.
+
+**What is seen.** `osbc-reaper` asks the relay about each call once a minute (`list`, then `query` for one call at a time: about 3 s for 6000 calls) and raises `media.source.unexpected` and `media.source.changed`
+([ALARMS.md](ALARMS.md)). With `any` the relay does not count packets from a foreign address; two streams that grow at the same time are what shows it. A stranger who copies the stream number (SSRC) of the party is therefore not seen, nor is
+one who is gone within a minute. An exact count would need a change in the relay.
+
 ## Slice 3: the host's network (built)
 
 **Decided: NetworkManager** (the default on Rocky Linux 9). The SBC writes a keyfile for each link, `osbc-<name>.nmconnection`, mode 0600, in

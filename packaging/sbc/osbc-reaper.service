@@ -4,6 +4,9 @@
 #
 # It is a user of its own with no group: the listing is a file anyone can read, and the relay's control socket is on the loopback. The relay's protocol has
 # no authentication, so this is the only thing it may do with it: ask, and release sessions.
+#
+# In the same run it asks where the media of each call comes from and publishes what it saw to /run/osbc-reaper/media.json, for the alarms
+# media.source.unexpected and media.source.changed (docs/ALARMS.md).
 
 [Unit]
 Description=OSBC release of media relay sessions that have no dialog
@@ -17,6 +20,8 @@ Group=osbc-reaper
 SupplementaryGroups=ngcp-rtpengine
 TimeoutStartSec=60
 ExecStart=/usr/sbin/osbc-reaper
+# the directory is made by tmpfiles (osbc.conf), as that of osbc-sigstatus; without it the release of sessions still works
+ReadWritePaths=-/run/osbc-reaper
 UMask=0077
 
 CapabilityBoundingSet=

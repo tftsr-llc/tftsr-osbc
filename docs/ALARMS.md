@@ -126,6 +126,8 @@ unknown or damaged file stops the service from starting instead of being ignored
 | `media.ports.high` | major | 70% or more of the media relay's ports are in use: a leaked session holds its ports for hours, and at 100% every new call is refused |
 | `media.ports.critical` | critical | 90% or more of the media relay's ports are in use: new calls, emergency calls too, are about to be refused |
 | `media.reaper.stalled` | major | The dialogs of the signalling service have not been listed for some minutes, so no media relay session without a dialog is released |
+| `media.source.unexpected` | major | Audio of a call comes from more than one source at the same time, or from an address the side is not allowed to send from: a stranger may be sending into the call, or a party sends in a way its media_source does not fit |
+| `media.source.changed` | warning | The far media address of a call changed and nothing was signalled: a party that roams or a carrier that moved its media, or somebody who took over the audio |
 | `signalling.counters.unknown` | major | The signalling service is running but its counters cannot be read, so refused calls and TLS trunks are not watched |
 | `signalling.status.unknown` | major | The state of the signalling service is not known: its status is missing or out of date |
 | `invite.refused` | major | Calls were refused with a 503 over a trunk's call limit or rate of calls |
@@ -283,6 +285,10 @@ alarms as they were, like the other alarms of the status. They end when LoST is 
 - `lost.unmapped_uri` (major): the outcome `unmapped-uri` rose: the server answered with a mapping whose URIs are not a configured trunk (a change at the PSAP's side, or a trunk that is missing here). Held for 30 minutes
   after the last rise. The alarm never names the URI: the sidecar does not export it, so look in the server's answer, the configuration and the sidecar's log.
 - `msrp.text.declined` (major): the signalling service's counter `text_declined` rose: a call offered audio and MSRP text and was carried with the audio alone (the trunk does not take MSRP, the relay refused or did
+- `media.source.unexpected` (major) and `media.source.changed` (warning): `osbc-reaper` looks at every call once a minute and, when one is in doubt, a second time two seconds later
+  ([NETWORK.md](NETWORK.md#where-media-may-come-from)). The detail names up to three Call-IDs (emergency calls first), the number of calls and the time of the first; a call stays in it for 10 minutes after the last
+  time, so the alarm does not come and go. First ask who the call was with: a party that sends two streams at once (tones in a stream of their own, for one) also raises `unexpected`, and one that is held to the
+  wrong address by `media_source` does too, and is silent. What lasts less than about a minute may not be seen, and RTCP is not looked at.
   not answer, the far end declined the stream, or a text session ended under a call that went on). Counted once for a call. Held for 10 minutes after the last rise. See [MSRP](MSRP.md), "Audio with text beside it".
 
 **Why the alarms are aggregated:** a LoST server that is down sends every emergency call to the default trunk, and a minute of that is hundreds of calls. There is one alarm for each id, never one for a call, and its detail names the

@@ -2957,6 +2957,10 @@ func main() {
 		fmt.Println("RESULT " + e.tlsMedia(parts[1], parts[2], parts[3], after))
 		return
 	}
+	if number, ok := strings.CutPrefix(os.Args[2], "media-source:"); ok { // see mediasource.go
+		fmt.Println("RESULT " + e.mediaSource(number))
+		return
+	}
 	if rest, ok := strings.CutPrefix(os.Args[2], "codec-call:"); ok { // codec-call:OFFER:ANSWER, see codec.go
 		offer, rest, _ := strings.Cut(rest, ":")
 		answer, reinvite, _ := strings.Cut(rest, ":")

@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package config
+
+import (
+	"net/netip"
+	"slices"
+	"strings"
+)
+
+// The choices of media_source: from where the media relay takes the packets of a side of a call. What each gives and costs was measured at the relay this
+// product ships (internal/relay, TestMediaSourceAtTheRelay) and is told in docs/NETWORK.md. No choice is right for every peer, and all but the first can silence
+// one it does not fit, so the default is any.
+const (
+	// MediaSourceAny takes them from anywhere. The relay learns where the party really is and sends there.
+	MediaSourceAny = "any"
+	// MediaSourceLearned takes them only from the address that was learned, until the next description of the media (a re-INVITE).
+	MediaSourceLearned = "learned"
+	// MediaSourceSignalled takes them only from the address and port the party signalled; nothing is learned.
+	MediaSourceSignalled = "signalled"
+	// MediaSourceFollow takes them from anywhere and sends to wherever the last came from.
+	MediaSourceFollow = "follow"
+)
+
+// MaxMediaNetworks bounds media_networks, of a trunk and of the security section.
+const MaxMediaNetworks = 64
+
+// MediaSourceFlags are the words that make the choice at the media relay. They speak for the side that sent the message they go with, so they belong in every
+// message with a description that comes from that side, and in none from the other.
+func MediaSourceFlags(choice string) string {
+	switch choice {
+	case MediaSourceLearned:
+		return "strict-source"
+	case MediaSourceSignalled:
+		return "endpoint-learning-off strict-source"
+	case MediaSourceFollow:
+		return "media-handover"
+	}
+	return ""
+}
+
+func validMediaSource(s string) bool {
+	return s == "" || s == MediaSourceAny || s == MediaSourceLearned || s == MediaSourceSignalled || s == MediaSourceFollow
+}
+
+// UsesMediaSource says whether any side of any call has a choice other than any.
+func (c Config) UsesMediaSource() bool {
+	return MediaSourceFlags(c.Security.MediaSource) != "" || slices.ContainsFunc(c.Trunks, func(t Trunk) bool { return MediaSourceFlags(t.MediaSource) != "" })
+}
+
+// CallerMediaFlags are the words for a call that comes in from the trunk. Trunks that send from the same address (on the same listener) cannot be told apart: when
+// they do not agree, their calls are taken from anywhere, because a wrong choice silences a party.
+func (c Config) CallerMediaFlags(t Trunk) string {
+	words := MediaSourceFlags(t.MediaSource)
+	addresses := t.StaticAddresses()
+	multi := len(c.Listen.All()) > 1
+	for _, o := range c.Trunks {
+		if o.Name == t.Name || (multi && o.Local(c.Listen) != t.Local(c.Listen)) || MediaSourceFlags(o.MediaSource) == words {
+			continue
+		}
+		if slices.ContainsFunc(o.StaticAddresses(), func(a string) bool { return slices.Contains(addresses, a) }) {
+			return ""
+		}
+	}
+	return words
+}
+
+func validMediaNetworks(who string, list []string, family func(v6 bool) bool) error {
+	if len(list) > MaxMediaNetworks {
+		return bad("%s has more than %d media_networks", who, MaxMediaNetworks)
+	}
+	seen := map[string]bool{}
+	for _, s := range list {
+		n, _, err := parseSource(s)
+		if err != nil || n == nil {
+			return bad("%s: media network %q must be an IP address or a CIDR with no host bits set", who, s)
+		}
+		if ones, _ := n.Mask.Size(); ones == 0 {
+			return bad("%s: media network %q is every address: leave the list empty for that", who, s)
+		}
+		if !family(n.IP.To4() == nil) {
+			return bad("%s: media network %q is of an address family its media does not use", who, s)
+		}
+		if seen[n.String()] {
+			return bad("%s lists media network %q twice", who, s)
+		}
+		seen[n.String()] = true
+	}
+	return nil
+}
+
+func (c Config) validateMediaSource() error {
+	if !validMediaSource(c.Security.MediaSource) {
+		return bad("security.media_source must be any, learned, signalled or follow")
+	}
+	v4, v6 := c.Listen.families()
+	if err := validMediaNetworks("security", c.Security.MediaNetworks, func(six bool) bool { return (six && v6) || (!six && v4) }); err != nil {
+		return err
+	}
+	for _, t := range c.Trunks {
+		if !validMediaSource(t.MediaSource) {
+			return bad("trunk %q media_source must be any, learned, signalled or follow", t.Name)
+		}
+		own := isV6(t.Local(c.Listen))
+		if err := validMediaNetworks("trunk \""+t.Name+"\"", t.MediaNetworks, func(six bool) bool { return six == own }); err != nil {
+			return err
+		}
+		if MediaSourceFlags(c.Security.MediaSource) != "" && len(t.StaticAddresses()) == 0 {
+			// its calls could not be told from those of the other callers, and would get a choice nobody made for them
+			return bad("security.media_source %s needs the addresses of every trunk: trunk %q has a host name and no sources", c.Security.MediaSource, t.Name)
+		}
+	}
+	return nil
+}
+
+// otherCallersAt says whether a caller that is no trunk can have its media at the media address.
+func (c Config) otherCallersAt(media string) bool {
+	at := func(listener string) bool { return c.MediaAddressFor(listener) == media }
+	if len(c.Security.AllowedSources) > 0 && slices.ContainsFunc(c.Listen.All(), at) {
+		return true
+	}
+	return slices.ContainsFunc(c.Classification, func(r ClassificationRule) bool {
+		if r.Action != ClassAllow {
+			return false
+		}
+		if r.LocalAddress != "" {
+			return at(CanonicalHost(r.LocalAddress))
+		}
+		return slices.ContainsFunc(c.Listen.All(), at)
+	})
+}
+
+// MediaPeers are the networks the media at one of the relay's addresses may come from, sorted, none inside another, and what keeps that from being known: trunks
+// and callers that use the address and have no networks. Only when open is empty are the networks all of them; both are empty for an address nobody uses.
+func (c Config) MediaPeers(media string) (networks, open []string) {
+	six := isV6(media)
+	var nets []netip.Prefix
+	add := func(list []string) (some bool) {
+		for _, s := range list {
+			n, _, err := parseSource(s)
+			if err != nil || n == nil || (n.IP.To4() == nil) != six {
+				continue
+			}
+			if p, err := netip.ParsePrefix(n.String()); err == nil {
+				nets, some = append(nets, p), true
+			}
+		}
+		return some
+	}
+	for _, t := range c.Trunks {
+		// the trunk's side of a call that goes to it, and of one that comes from it (that is at the media address of the listener it came in on)
+		if t.MediaOf(c) != media && c.MediaAddressFor(t.Local(c.Listen)) != media {
+			continue
+		}
+		if !add(t.MediaNetworks) {
+			open = append(open, "trunk "+t.Name)
+		}
+	}
+	if c.otherCallersAt(media) && !add(c.Security.MediaNetworks) {
+		open = append(open, "the callers that are no trunk (security.media_networks)")
+	}
+	slices.SortFunc(nets, func(a, b netip.Prefix) int {
+		if a.Bits() != b.Bits() {
+			return a.Bits() - b.Bits()
+		}
+		return a.Addr().Compare(b.Addr())
+	})
+	var kept []netip.Prefix
+	for _, p := range nets { // wide ones first: nftables refuses a set whose networks overlap
+		if !slices.ContainsFunc(kept, func(k netip.Prefix) bool { return k.Contains(p.Addr()) }) {
+			kept = append(kept, p)
+		}
+	}
+	slices.SortFunc(kept, func(a, b netip.Prefix) int { return a.Addr().Compare(b.Addr()) })
+	for _, p := range kept {
+		networks = append(networks, p.String())
+	}
+	return networks, open
+}
+
+// mediaWarnings tell where media_networks do not limit the ports although somebody wrote them, and where learned can fix on a stranger.
+func (c Config) mediaWarnings() []Warning {
+	var out []Warning
+	asked := len(c.Security.MediaNetworks) > 0 || slices.ContainsFunc(c.Trunks, func(t Trunk) bool { return len(t.MediaNetworks) > 0 })
+	exposed := map[string]bool{} // media addresses that are open to everybody
+	var why []string
+	for _, m := range c.Realms() {
+		_, open := c.MediaPeers(m)
+		exposed[m] = len(open) > 0
+		for _, o := range open {
+			if !slices.Contains(why, o) {
+				why = append(why, o)
+			}
+		}
+	}
+	if asked && len(why) > 0 {
+		out = append(out, Warning{Code: WarnMediaPortsOpen, Level: LevelNote,
+			Text: "Some media ports stay open to every address although media_networks are written, because these use the same media address and have none: " + strings.Join(shorten(why), ", ") + ".",
+			Do:   "Write media_networks for them too, when the networks their media comes from are known (for the callers that are no trunk: security.media_networks). Otherwise leave it: a network that is missing silences a call."})
+	}
+	var learned []string
+	for _, t := range c.Trunks {
+		if t.MediaSource == MediaSourceLearned && (exposed[t.MediaOf(c)] || exposed[c.MediaAddressFor(t.Local(c.Listen))]) {
+			learned = append(learned, "trunk "+t.Name)
+		}
+	}
+	if c.Security.MediaSource == MediaSourceLearned && slices.ContainsFunc(c.Realms(), func(m string) bool { return exposed[m] && c.otherCallersAt(m) }) {
+		learned = append(learned, "the callers that are no trunk")
+	}
+	if len(learned) > 0 {
+		out = append(out, Warning{Code: WarnMediaLearnedOpen, Level: LevelWarning,
+			Text: "media_source learned is set for " + strings.Join(shorten(learned), ", ") + ", and the media ports are open to every address: a stranger that sends before the party does is taken for the party, which then has no audio in either direction.",
+			Do:   "Write media_networks for everybody on that media address, or use signalled where the media always comes from the signalled address, or any."})
+	}
+	return out
+}
+
+func shorten(l []string) []string {
+	if len(l) > 5 {
+		return append(slices.Clone(l[:5]), "and others")
+	}
+	return l
+}

@@ -28,6 +28,10 @@ const (
 	WarnEmergencyElsewhere = "emergency_not_by_rule"
 	// WarnEmergencyNoFallback: an emergency call that fails on its first trunk does not move on to some other trunk.
 	WarnEmergencyNoFallback = "emergency_no_fallback"
+	// WarnMediaPortsOpen: media_networks are written for some, and the media ports stay open to everybody because others have none.
+	WarnMediaPortsOpen = "media_ports_open"
+	// WarnMediaLearnedOpen: media_source learned with ports that are open to everybody.
+	WarnMediaLearnedOpen = "media_learned_open"
 )
 
 // Warning is something that is legal in the configuration but worth a person's eye. Everyone who may see the state of the SBC sees it, so it is made of the names
@@ -175,9 +179,13 @@ func origins(classes []sourceClass, addresses []string) []string {
 
 func anySource(r RoutingRule) bool { return len(r.FromTrunks)+len(r.FromRules) == 0 }
 
-// Warnings are what is legal in the configuration but worth a person's eye; they never stop it from being used. A configuration with fewer than two trunks
-// has none: there is no choice to make for an emergency call.
+// Warnings are what is legal in the configuration but worth a person's eye; they never stop it from being used.
 func (c Config) Warnings() []Warning {
+	return append(c.emergencyWarnings(), c.mediaWarnings()...)
+}
+
+// emergencyWarnings are those about emergency calls. A configuration with fewer than two trunks has none: there is no choice to make for such a call.
+func (c Config) emergencyWarnings() []Warning {
 	if len(c.Trunks) < 2 {
 		return nil
 	}
