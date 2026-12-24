@@ -232,7 +232,7 @@ func (x *worldNode) boot() {
 		x.n.Fence = x.powerOffOther
 	}
 	x.n.Memory = OpenPairRecord(x.path, worldKey(x.key), rt)
-	x.n.Off = simOff(x.path, x.starts, worldKey(x.key), rt, x.crash && !x.noNote, w.now)
+	x.n.Off = simOff(x.path, x.starts, worldKey(x.key), rt, x.crash && !x.noNote, func() time.Time { return w.now })
 	x.n.Crashes, x.crash = simNote{x.crash && !x.noNote}, false
 	x.n.Recent = &worldNote{x: x, was: !x.last.IsZero() && w.now.Sub(x.last) <= activeNoteFor}
 	x.ctx, x.kill = context.WithCancel(context.Background())

@@ -46,6 +46,8 @@ type Wiring struct {
 	CrashPath string
 	// OffPath, when set, is the file that remembers over a crash that the peer was confirmed off (peeroff.go). It needs CrashPath.
 	OffPath string
+	// Uptime is how long the machine runs, for the age of the note at OffPath.
+	Uptime func() (time.Duration, error)
 	// Boot is the id of this start of the machine, for the notes that count for this start only.
 	Boot string
 }
@@ -64,6 +66,9 @@ func (w *Wiring) fill(rt Runtime) {
 	}
 	if w.Listen == nil {
 		w.Listen = listenUDP
+	}
+	if w.Uptime == nil {
+		w.Uptime = func() (time.Duration, error) { return uptimeOf(uptimeFile) }
 	}
 	if w.Boot == "" {
 		w.Boot = bootID()
@@ -177,7 +182,7 @@ func Assemble(rt Runtime, w Wiring) (*Service, io.Closer, error) {
 		}
 	}
 	if w.OffPath != "" {
-		off := OpenOffNote(w.OffPath, w.Boot, w.Key, rt, n.Crashes != nil && n.Crashes.Crashed() && n.Crashes.Why() == "", w.Now())
+		off := OpenOffNote(w.OffPath, w.Boot, w.Key, rt, n.Crashes != nil && n.Crashes.Crashed() && n.Crashes.Why() == "", w.Uptime)
 		n.Off = off
 		if why := off.Why(); why != "" {
 			w.Logf("osbc-ha: the note that node %d was confirmed powered off does not count: %s", n.PeerID, why)

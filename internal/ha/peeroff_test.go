@@ -20,13 +20,18 @@ func offRuntime() Runtime {
 	return rt
 }
 
-// offFile is the note of a node that knew from a person that its peer is off, at the time.
-func offFile(t *testing.T, at time.Time) string {
+// upAt is a clock of the machine that stands.
+func upAt(d time.Duration) func() (time.Duration, error) {
+	return func() (time.Duration, error) { return d, nil }
+}
+
+// offFile is the note of a node that knew from a person that its peer is off, that long after the start of the machine.
+func offFile(t *testing.T, up time.Duration) string {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "run")
 	must(t, os.Mkdir(dir, 0o700))
 	path := filepath.Join(dir, "peer-off")
-	must(t, OpenOffNote(path, "boot-a", key, offRuntime(), false, at).Keep(offHand, at))
+	must(t, OpenOffNote(path, "boot-a", key, offRuntime(), false, upAt(up)).Keep(offHand))
 	return path
 }
 
@@ -36,7 +41,7 @@ func exists(path string) bool {
 }
 
 func TestWhatTheNoteOfAPeerThatIsOffCountsFor(t *testing.T) {
-	at := time.Unix(1_800_000_000, 0)
+	const at = 5000 * time.Second
 	otherKey := append([]byte{key[0] + 1}, key[1:]...)
 	for name, c := range map[string]struct {
 		change  func(path string, rt *Runtime)
@@ -82,7 +87,7 @@ func TestWhatTheNoteOfAPeerThatIsOffCountsFor(t *testing.T) {
 		if c.key == nil {
 			c.key = key
 		}
-		o := OpenOffNote(path, c.boot, c.key, rt, !c.stopped, at.Add(c.after))
+		o := OpenOffNote(path, c.boot, c.key, rt, !c.stopped, upAt(at+c.after))
 		if got := o.Kept() != ""; got != c.counts || c.counts != (o.Why() == "") {
 			t.Errorf("%s: %q, why %q", name, o.Kept(), o.Why())
 		}
@@ -98,17 +103,138 @@ func TestWhatTheNoteOfAPeerThatIsOffCountsFor(t *testing.T) {
 		bad := append([]byte(nil), b...)
 		bad[i] ^= 1
 		must(t, os.WriteFile(path, bad, 0o600)) //nolint:gosec // a file of the test
-		if o := OpenOffNote(path, "boot-a", key, offRuntime(), true, at); o.Kept() != "" {
+		if o := OpenOffNote(path, "boot-a", key, offRuntime(), true, upAt(at)); o.Kept() != "" {
 			t.Fatalf("byte %d changed (%q), and it counts", i, bad)
 		}
 	}
 	// nothing is written once the service was asked to end
-	o := OpenOffNote(path, "boot-a", key, offRuntime(), true, at)
-	must(t, o.Keep(offHand, at))
+	o := OpenOffNote(path, "boot-a", key, offRuntime(), true, upAt(at))
+	must(t, o.Keep(offHand))
 	must(t, o.End())
-	must(t, o.Keep(offHand, at))
+	must(t, o.Keep(offHand))
 	if exists(path) {
 		t.Error("the note is there after the end")
+	}
+	// a machine that does not say how long it runs: nothing is written that could count, and nothing counts
+	bad := func() (time.Duration, error) { return 0, errors.New("no clock") }
+	if o := OpenOffNote(offFile(t, at), "boot-a", key, offRuntime(), true, bad); o.Kept() != "" || !strings.Contains(o.Why(), "no clock") || exists(o.path) {
+		t.Errorf("%q, %q", o.Kept(), o.Why())
+	}
+	if o := OpenOffNote(path, "boot-a", key, offRuntime(), true, bad); o.Keep(offHand) == nil || exists(path) {
+		t.Error("a note without its time")
+	}
+}
+
+// What /proc/uptime holds, which the time of day has no part in.
+func TestHowLongTheMachineRuns(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "uptime")
+	for in, want := range map[string]time.Duration{"812345.67 1624691.34\n": 812345670 * time.Millisecond, "0.05 0.00\n": 50 * time.Millisecond, "": -1, "x 1\n": -1, "-1.00 1\n": -1, "NaN 1\n": -1, "+Inf 1\n": -1, "1e300 1\n": -1} {
+		must(t, os.WriteFile(path, []byte(in), 0o600))
+		if got, err := uptimeOf(path); (err != nil) != (want < 0) || err == nil && (got-want).Abs() > time.Millisecond {
+			t.Errorf("%q: %v, %v", in, got, err)
+		}
+	}
+	if _, err := uptimeOf(path + "-x"); err == nil {
+		t.Error("no file")
+	}
+}
+
+// A person or a time server sets the clock back or forward while the service is away: what counts is how long nobody listened.
+func TestTheTimeOfDayDoesNotMakeANoteYounger(t *testing.T) {
+	dir := t.TempDir()
+	must(t, os.Chmod(dir, 0o700)) //nolint:gosec // a folder
+	rt, err := RuntimeFrom(fullConfig(t))
+	must(t, err)
+	service := func(day time.Time, up time.Duration) *Service {
+		w := wiring(t, &listenLog{})
+		w.CrashPath, w.OffPath, w.Boot = filepath.Join(dir, "crashes"), filepath.Join(dir, "peer-off"), "boot-a"
+		w.Now, w.Uptime = func() time.Time { return day }, upAt(up)
+		svc, closer, err := Assemble(rt, w)
+		must(t, err)
+		t.Cleanup(func() { _ = closer.Close() })
+		return svc
+	}
+	day := time.Unix(1_800_000_000, 0)
+	for name, c := range map[string]struct {
+		day, up time.Duration
+		counts  bool
+	}{
+		"nobody listened for an hour, and the clock was set back": {time.Second, time.Hour, false},
+		"it was set back a day, after a crash":                    {-24 * time.Hour, time.Second, true},
+		"it was set forward a day, after a crash":                 {24 * time.Hour, time.Second, true},
+	} {
+		must(t, service(day, time.Hour).Node.Off.Keep(offHand))
+		if got := service(day.Add(c.day), time.Hour+c.up).Node.Off.Kept() != ""; got != c.counts {
+			t.Errorf("%s: it counts: %v", name, got)
+		}
+	}
+}
+
+// A crash note that is damaged says nothing about how the service before this one ended: it may have been a stop, and then nobody listened. So a good note of the peer
+// does not count either.
+func TestADamagedNoteOfTheCrashTakesTheOneOfThePeerWithIt(t *testing.T) {
+	dir := t.TempDir()
+	must(t, os.Chmod(dir, 0o700)) //nolint:gosec // a folder
+	rt, err := RuntimeFrom(fullConfig(t))
+	must(t, err)
+	crashes, path := filepath.Join(dir, "crashes"), filepath.Join(dir, "peer-off")
+	service := func() *Service {
+		w := wiring(t, &listenLog{})
+		w.CrashPath, w.OffPath, w.Boot = crashes, path, "boot-a"
+		svc, closer, err := Assemble(rt, w)
+		must(t, err)
+		t.Cleanup(func() { _ = closer.Close() })
+		return svc
+	}
+	must(t, service().Node.Off.Keep(offHand))
+	must(t, os.WriteFile(crashes, []byte("x"), 0o600))
+	n := service().Node
+	if !n.Crashes.Crashed() || n.Crashes.Why() == "" || n.Off.Kept() != "" || exists(path) {
+		t.Errorf("crashed %v (%q), kept %q, the file %v", n.Crashes.Crashed(), n.Crashes.Why(), n.Off.Kept(), exists(path))
+	}
+}
+
+// The answer "off" is about the moment of the question. A peer that gave a sign of life after that may have been switched on, so nothing is remembered.
+func TestAnAnswerThatIsOlderThanASignOfLifeIsNotRemembered(t *testing.T) {
+	for name, c := range map[string]struct {
+		sign time.Duration // after the question began (negative: none)
+		want bool
+	}{"no sign": {-1, true}, "in the same moment": {0, false}, "while it is asked": {4 * time.Second, false}} {
+		r, f := offRig(t, 1, offHand, &bmc{})
+		ask := r.n.Fence
+		var asked time.Time
+		before := 0
+		r.n.Fence = func(ctx context.Context) error {
+			asked, before = r.now, len(f.kept)
+			err := ask(ctx)
+			if c.sign >= 0 {
+				r.life.sign = r.now.Add(c.sign)
+			}
+			r.now = r.now.Add(6 * time.Second)
+			return err
+		}
+		for i := 0; i < 20 && asked.IsZero(); i++ {
+			_ = r.step(500 * time.Millisecond)
+		}
+		if got := r.n.off.how != ""; got != c.want || got && !r.n.off.since.Equal(asked) {
+			t.Errorf("%s: remembered %v, since %v after the question", name, got, r.n.off.since.Sub(asked))
+		}
+		if n := len(f.kept) - before; (n > 0) != c.want {
+			t.Errorf("%s: written %d times", name, n)
+		}
+	}
+	// an order is dated from its end: the peer may have spoken until it went off
+	r, f := handNode(t, 1, true, &bmc{on: true}), &fakeOff{}
+	r.n.Off = f
+	order := r.n.Fence
+	r.n.Fence = func(ctx context.Context) error {
+		err := order(ctx)
+		r.life.sign = r.now.Add(time.Second)
+		r.now = r.now.Add(5 * time.Second)
+		return err
+	}
+	if r.run(4 * time.Second); r.n.off.how != offController || len(f.kept) == 0 {
+		t.Errorf("after an order: %+v", r.n.off)
 	}
 }
 
@@ -120,7 +246,7 @@ type fakeOff struct {
 }
 
 func (f *fakeOff) Kept() string { return f.how }
-func (f *fakeOff) Keep(how string, _ time.Time) error {
+func (f *fakeOff) Keep(how string) error {
 	f.kept = append(f.kept, how)
 	return f.keepErr
 }
@@ -302,7 +428,7 @@ func TestTheServiceRemembersThatThePeerIsOff(t *testing.T) {
 		t.Cleanup(func() { _ = closer.Close() })
 		return svc
 	}
-	must(t, service().Node.Off.Keep(offHand, time.Now()))
+	must(t, service().Node.Off.Keep(offHand))
 	svc := service()
 	if svc.Node.Off.Kept() != offHand {
 		t.Fatal("the service after a crash does not know it")

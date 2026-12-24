@@ -114,7 +114,7 @@ When the power of a site comes back and the two nodes do not hear each other (a 
 A node that runs alone hears nobody after a crash of its HA service. Its fence confirms again that the other node is off, and it is active after some seconds. But when the controller of the other node gives no answer, or there is no fence, it would wait for a person with `hold`, and no calls are taken, 911 calls too. So it remembers what was confirmed (owner, 2026-12-23):
 
 - **What is remembered:** that the controller confirmed the other node off, or that a person said so and this node became active on it. Not that the site chose `promote`, and not that the other node is only silent.
-- **After the crash** the node listens for one dead time. Then it **asks the controller first**, with no order to power off. "Off" confirms it. "On" ends what was remembered, and the node does what it does with any silent peer. With no answer (up to 10 seconds for each question), or no fence, what was remembered counts as the statement of a person, and the node takes the role: after about 3 seconds with no fence, and up to about 15 with a controller that is silent. Node 2 does not wait the 51 s. `ha.failover` says why it is active.
+- **After the crash** the node listens for one dead time. Then it **asks the controller first**, with no order to power off. "Off" confirms it, as it was when the question was asked: after a sign of life in the time since then it is not remembered. "On" ends what was remembered, and the node does what it does with any silent peer. With no answer (up to 10 seconds for each question), or no fence, what was remembered counts as the statement of a person, and the node takes the role: after about 3 seconds with no fence, and up to about 15 with a controller that is silent. Node 2 does not wait the 51 s. `ha.failover` says why it is active.
 - **It ends at any sign of life of the other node**: a heartbeat with the key of the pair on any path, in one direction too, whatever role it says. The note is deleted in the same step. After that the usual rules hold.
 - **It does not go into another situation:**
 
@@ -122,19 +122,21 @@ A node that runs alone hears nobody after a crash of its HA service. Its fence c
   |---|---|
   | the machine starts again | gone: the note is in `/run`, with the id of this start of the machine |
   | a stop or a restart of the service that a person asks for, or one for new settings | deleted when the stop is asked for: nobody listens meanwhile. After a restart take over again |
-  | the service is away for more than a minute, whatever the reason (the clock of the machine went on or back, too) | does not count: the note says when this node last listened, every 2 s |
+  | the service is away for more than a minute | does not count: the note says when this node last listened, every 2 s, in the time since the start of the machine. To set the clock changes nothing |
   | another key, node id, address of a heartbeat path, or machine behind the fence | does not count. A fence that is removed changes nothing |
   | this node is quiesced and a standby | deleted, as a statement of a person ends too. A quiesced **active** node keeps it, but after a crash it is a quiesced standby and takes no role |
-  | the note is damaged, or others may write it or its folder | does not count |
+  | the note is damaged, or others may write it or its folder, or it is not known how the service before this one ended | does not count |
+  | a new address of a heartbeat path is committed and waits for a restart of the service | a crash is that restart: the new process has the new address, so the note does not count, and a lone node waits for a person. Take over again |
 
 - **The note** is `/run/osbc-ha/peer-off` (`osbc-ha run -peer-off-note`). Only root and the user `osbc-ha` can write there, and a code made with the key of the pair is over its content.
 - **Nothing was confirmed when the active node only stayed active.** A node that is active when its peer dies fences nobody and asks nobody. If its service crashes then, and the controller is silent, there is nothing to remember: it waits for a person **once**. After that takeover it is remembered.
-- **What the owner accepted:** the other node is switched on in just that moment, while both heartbeat paths are down and its controller gives no answer. Nothing tells this node, and it takes the role. The other one does not take it by itself unless its fence or its site says so.
+- **What the owner accepted:** the other node is switched on in just that moment, while both heartbeat paths are down and its controller gives no answer. Nothing tells this node, and it takes the role. The other one does not take it by itself unless its fence or its site says so, or a person takes over there. Then both are active until a path is back: they hear each other and one gives the role up.
 
 What was tried in a simulation of two nodes: crashes of a node that runs alone, once, days later and in a loop, on either node, with and without a fence; the other node switched on at each moment from 6 s before to 8 s after the crash, with one path cut or none; and random runs with crashes, stops, power failures, cut paths, dead controllers and gateways. Never two active nodes for longer than 1.5 s.
 
 ### Known limits
 
+- **Node 2 in a crash loop does not take over.** When its service lives for 1 to 8 s each time and node 1 dies, node 2 never gets the role as long as the loop lasts: each new process begins the wait of a start again (51 s), because it has not heard node 1 itself. `ha.service.crashed` on node 2 says so before. With node 1 as the one that loops, it takes the role when it lives long enough for a dead time and its fence.
 - **The wait of node 2 makes "no node left" rare, not impossible.** It needs both paths cut at the start, two controllers that work, and two orders that overlap:
   - Node 1 is ready later than node 2 (it starts later, or its own gateway answers later) by more than about 48 s less the time a power off takes.
   - The controllers answer only some time after the start. The first try of node 1 then fails, and its next one can fall together with the first of node 2.

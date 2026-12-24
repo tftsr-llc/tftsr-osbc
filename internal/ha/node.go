@@ -526,6 +526,7 @@ func (n *Node) Step(ctx context.Context) error {
 		} else {
 			fctx = withPowerOffCheck(fctx, n.powerOffCheck(n.listenFirst()))
 		}
+		asked := n.Now()
 		err := n.Fence(fctx)
 		if n.fenceOn = errors.Is(err, errPeerOn); n.fenceOn && n.takeoverStands() {
 			n.endTakeover(n.Now(), fmt.Sprintf("the controller of node %d says that it is powered on: power it off first", n.PeerID))
@@ -556,8 +557,10 @@ func (n *Node) Step(ctx context.Context) error {
 			n.fence, n.fenceFails, n.fenceCause, n.fenceHeard = FenceDone, 0, "", false
 			if act == FenceThenPromote {
 				n.offAt = n.Now()
+				n.confirmOff(offController, n.Now()) // it was on until the order worked, and may have spoken until then
+			} else if n.lastSign().Before(asked) { // an answer says how it was when it was asked
+				n.confirmOff(offController, asked)
 			}
-			n.confirmOff(offController, n.Now())
 			n.logf("osbc-ha: node %d is powered off: its controller confirms it", n.PeerID)
 		}
 		if err := ctx.Err(); err != nil {

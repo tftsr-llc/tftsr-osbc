@@ -153,7 +153,7 @@ func (s *crashSim) start(x *crashNode) {
 		}
 	}
 	x.n.Memory = OpenPairRecord(x.path, key, rt)
-	x.n.Off = simOff(x.path, x.boot, key, rt, x.crashed, s.now)
+	x.n.Off = simOff(x.path, x.boot, key, rt, x.crashed, func() time.Time { return s.now })
 	if s.notes {
 		x.n.Crashes = OpenCrashNote(x.crashes(), "boot-a", s.now)
 	}
@@ -166,15 +166,22 @@ func (s *crashSim) start(x *crashNode) {
 // disk.
 type simOffNote struct {
 	*OffNote
-	how   string // empty: nothing waits for the file
-	at    time.Time
+	how   string        // empty: nothing waits for the file
+	at    time.Duration // when that was so
+	clock *simClock
+	now   func() time.Time
 	there bool // the file
 }
 
 var simOffs sync.Map // the last note of a path
 
-func (o *simOffNote) Keep(how string, now time.Time) error {
-	o.how, o.at = how, now
+// simClock is how long the machine of a simulation runs.
+type simClock struct{ up time.Duration }
+
+func (c *simClock) read() (time.Duration, error) { return c.up, nil }
+
+func (o *simOffNote) Keep(how string) error {
+	o.how, o.at = how, o.now().Sub(time.Unix(1_800_000_000, 0))
 	return nil
 }
 
@@ -192,14 +199,16 @@ func (o *simOffNote) End() error {
 }
 
 // simOff is the note beside the record of a node.
-func simOff(record string, boot int, k []byte, rt Runtime, crashed bool, now time.Time) *simOffNote {
+func simOff(record string, boot int, k []byte, rt Runtime, crashed bool, now func() time.Time) *simOffNote {
 	path := filepath.Join(filepath.Dir(record), "peer-off")
 	if b, ok := simOffs.Load(path); ok {
 		if o := b.(*simOffNote); o.how != "" {
-			_ = o.OffNote.Keep(o.how, o.at) // nothing after its End
+			o.clock.up = o.at
+			_ = o.OffNote.Keep(o.how) // nothing after its End
 		}
 	}
-	o := &simOffNote{OffNote: OpenOffNote(path, fmt.Sprint("boot-", boot), k, rt, crashed, now)}
+	c := &simClock{up: now().Sub(time.Unix(1_800_000_000, 0))}
+	o := &simOffNote{OffNote: OpenOffNote(path, fmt.Sprint("boot-", boot), k, rt, crashed, c.read), clock: c, now: now}
 	_, err := os.Stat(path)
 	o.there = err == nil
 	simOffs.Store(path, o)

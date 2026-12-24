@@ -30,16 +30,17 @@ const (
 
 // OffMemory is what a node uses to remember over a crash that its peer was confirmed off.
 type OffMemory interface {
-	Kept() (how string)                   // what the service before this one knew, when that counts for this one (empty: nothing)
-	Keep(how string, now time.Time) error // it is so now
-	Clear() error                         // it is not so any more
-	End() error                           // the service was asked to end: nothing is kept, and nothing is written after this
+	Kept() (how string)    // what the service before this one knew, when that counts for this one (empty: nothing)
+	Keep(how string) error // it is so now
+	Clear() error          // it is not so any more
+	End() error            // the service was asked to end: nothing is kept, and nothing is written after this
 }
 
 // OffNote is the file, in /run. A code made with the key of the pair is over all of it, over the id of this node and over the addresses of both paths; the machine
 // that the fence powers off has a code of its own, because a fence that is taken out does not make another peer (heard.go).
 type OffNote struct {
 	path, boot    string
+	up            func() (time.Duration, error) // how long the machine runs: a clock that nobody sets
 	machine, ends string
 	code          func(what, of string) string
 	how, why      string
@@ -50,8 +51,8 @@ type OffNote struct {
 }
 
 // OpenOffNote reads the note. It counts only when the service before this one is known to have crashed (crashed): what does not count is taken away.
-func OpenOffNote(path, boot string, key []byte, rt Runtime, crashed bool, now time.Time) *OffNote {
-	o := &OffNote{path: path, boot: boot, replace: replaceFile, ends: pathEnds(rt.Link) + " " + pathEnds(rt.Second),
+func OpenOffNote(path, boot string, key []byte, rt Runtime, crashed bool, up func() (time.Duration, error)) *OffNote {
+	o := &OffNote{path: path, boot: boot, up: up, replace: replaceFile, ends: pathEnds(rt.Link) + " " + pathEnds(rt.Second),
 		code: func(what, of string) string { return pairCode(key, rt.NodeID, what, of) }}
 	o.machine = o.code("off-machine", rt.fencedMachine())
 	s, err := readPairRecord(path)
@@ -72,8 +73,13 @@ func OpenOffNote(path, boot string, key []byte, rt Runtime, crashed bool, now ti
 	case rt.Fence != nil && !hmac.Equal([]byte(f[4]), []byte(o.machine)):
 		o.why = "there is another machine behind the fence"
 	default:
-		sec, err := strconv.ParseInt(f[2], 10, 64)
-		if age := now.Sub(time.Unix(sec, 0)); err != nil || age < 0 || age > activeNoteFor {
+		at, err := strconv.ParseInt(f[2], 10, 64)
+		now, uerr := up()
+		if uerr != nil {
+			o.why = "it is not known how long this node did not listen: " + oneLine(uerr.Error())
+			break
+		}
+		if sec := int64(now / time.Second); err != nil || at > sec || sec-at > int64(activeNoteFor/time.Second) {
 			o.why = "its time is in the future, or this node did not listen for too long since"
 			break
 		}
@@ -96,20 +102,41 @@ func (o *OffNote) Kept() string { return o.how }
 // Why says why a note that was there does not count (empty: it does, or there was none).
 func (o *OffNote) Why() string { return o.why }
 
-// Keep writes that the peer is confirmed off and not heard since, at now.
-func (o *OffNote) Keep(how string, now time.Time) error {
+// Keep writes that the peer is confirmed off and not heard since.
+func (o *OffNote) Keep(how string) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.boot == "" || o.ended {
 		return nil
+	}
+	now, err := o.up()
+	if err != nil {
+		return err
 	}
 	d, err := openDir(filepath.Dir(o.path))
 	if err != nil {
 		return err
 	}
 	defer func() { _ = d.Close() }()
-	at := strconv.FormatInt(now.Unix(), 10)
+	at := strconv.FormatInt(int64(now/time.Second), 10)
 	return o.replace(d, filepath.Base(o.path), strings.Join([]string{offHead, o.boot, at, how, o.machine, o.seal(o.boot, at, how, o.machine)}, " ")+"\n")
+}
+
+// uptimeFile says how long the machine runs, the time in which it was suspended too (CLOCK_BOOTTIME). A time server or a person who sets the clock does not change it, so
+// a service that was away for an hour cannot look as if it was away for seconds.
+const uptimeFile = "/proc/uptime"
+
+func uptimeOf(path string) (time.Duration, error) {
+	b, err := os.ReadFile(path) //nolint:gosec // the path is a constant
+	if err != nil {
+		return 0, err
+	}
+	first, _, _ := strings.Cut(string(b), " ")
+	s, err := strconv.ParseFloat(first, 64)
+	if err != nil || !(s >= 0 && s < 1e9) { // not a number is neither
+		return 0, fmt.Errorf("ha: %s does not say how long the machine runs", path)
+	}
+	return time.Duration(s * float64(time.Second)), nil
 }
 
 // Clear takes the note away.
@@ -212,7 +239,7 @@ func (n *Node) noteOff(now time.Time) {
 		return
 	default:
 		n.off.next = now.Add(activeNoteEvery)
-		err = n.Off.Keep(n.off.how, now)
+		err = n.Off.Keep(n.off.how)
 	}
 	if err != nil && !n.off.said {
 		n.logf("osbc-ha: the note that node %d is confirmed powered off could not be written or taken away: %s", n.PeerID, oneLine(err.Error()))
