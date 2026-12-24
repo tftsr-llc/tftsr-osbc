@@ -56,7 +56,9 @@ type Manifest struct {
 	MinFrom  string `json:"min_from"` // the oldest version this one can be upgraded from
 	Arch     string `json:"arch"`
 	Released string `json:"released"`
-	Files    []File `json:"files"`
+	// Test marks a medium that is signed with a key in a file and may carry the keys of development. The release key never signs one.
+	Test  bool   `json:"test,omitempty"`
+	Files []File `json:"files"`
 
 	// what Open and Stage say of the medium they verified (not part of the document): the hash of the manifest and which key signed it
 	ManifestSHA256 string `json:"-"`
@@ -64,6 +66,12 @@ type Manifest struct {
 
 	raw, sig []byte // the signed bytes and the signature, kept so a staged copy can be verified again
 }
+
+// TestMark is how every tool begins to name a test medium.
+const TestMark = "TEST MEDIUM"
+
+// ErrTestMedium is a test medium on a host that runs a release, and nobody said that it is wanted.
+var ErrTestMedium = errors.New("upgrade: " + TestMark + ": it can carry the keys of development, and this host runs a release. On a host that is for tests, run osbc-upgrade as root with -test-medium")
 
 // Version is a release: three numbers.
 type Version [3]uint32
@@ -211,7 +219,7 @@ func shorten(s string) string {
 }
 
 // manifestKeys are the keys a manifest may have, spelled exactly so: encoding/json would take another case and the last of two equal keys.
-var manifestKeys = map[string]bool{"format": true, "product": true, "version": true, "min_from": true, "arch": true, "released": true, "files": true}
+var manifestKeys = map[string]bool{"format": true, "product": true, "version": true, "min_from": true, "arch": true, "released": true, "test": true, "files": true}
 var fileKeys = map[string]bool{"path": true, "sha256": true, "size": true}
 
 // checkKeys refuses a key of another case, and a key twice in one object, before the document is decoded: what a host acts on is what a person reading it sees.

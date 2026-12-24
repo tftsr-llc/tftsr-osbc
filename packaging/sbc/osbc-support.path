@@ -1,0 +1,11 @@
+# Installed as /usr/lib/systemd/system/osbc-support.path and enabled in the image: starts osbc-support.service when a request for a support bundle lies in the spool
+# (docs/SUPPORT-BUNDLE.md). It does not need the management service: the console asks in the same way.
+[Unit]
+Description=OSBC support bundle: a request is waiting
+
+[Path]
+PathExists=/var/spool/osbc-support/request.json
+Unit=osbc-support.service
+
+[Install]
+WantedBy=multi-user.target

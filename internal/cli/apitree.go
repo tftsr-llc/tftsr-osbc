@@ -45,12 +45,13 @@ var (
 	apiSecretRe   = regexp.MustCompile(`(?i)pass|pwd|secret|token|key|credential|private|bearer|cookie|session|auth|otp|jwt|psk|hmac|mfa|pw|(^|[^a-z])pin($|[^a-z])`)
 )
 
-// apiAlwaysWithheld are the operations of a session, which have commands of their own, and one that gives a file.
+// apiAlwaysWithheld are the operations of a session, which have commands of their own, and those that give a file.
 var apiAlwaysWithheld = map[string]string{
 	"login":                  "a password: use `login`",
 	"logout":                 "the session: use `logout`",
 	"password.change":        "a password: use `password`",
 	"console.files.download": "a file: use the web interface",
+	"support.download":       "a file: use `support download`",
 }
 
 var apiMethods = map[string]string{"get": "GET", "post": "POST", "put": "PUT", "patch": "PATCH", "delete": "DELETE"}
@@ -414,7 +415,7 @@ func (s *Shell) apiList(ctx context.Context, args []string, _ string) error {
 			ids = append(ids, id)
 		}
 		sort.Strings(ids)
-		s.outf("withheld (they carry a secret, which a command line must not): %s\n", strings.Join(ids, ", "))
+		s.outf("withheld (they carry a secret, which a command line must not, or a file, and have commands of their own): %s\n", strings.Join(ids, ", "))
 	}
 	s.outln("Reads may be shortened (api us li); a command that writes must be typed in full and asks at a terminal. A query is typed as ?name=value&name=value, a body as JSON.")
 	return nil

@@ -55,6 +55,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/siprec"
 	"github.com/tftsr-llc/tftsr-osbc/internal/snmpagent"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sso"
+	"github.com/tftsr-llc/tftsr-osbc/internal/support"
 	"github.com/tftsr-llc/tftsr-osbc/internal/trace"
 	"github.com/tftsr-llc/tftsr-osbc/internal/upgradeweb"
 )
@@ -119,6 +120,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			out(stdout, "released: (development build: the period of a perpetual license is not checked)")
 		} else {
 			out(stdout, "released:", buildinfo.ReleaseDate)
+		}
+		if buildinfo.TestRelease == "1" {
+			out(stdout, "test release: it can carry the keys of development and is not for an SBC in service")
 		}
 		out(stdout, "license:", buildinfo.SPDX)
 		out(stdout, "source code:", buildinfo.SourceURL)
@@ -244,6 +248,8 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 	i3File := fs.String("i3-status-file", "/run/osbc-i3log/status.json", "the status of the i3 logging service (osbc-i3log), from which the i3log.* alarms are raised when the configuration has i3 logging")
 	siprecURL := fs.String("siprec-control", "http://"+config.SIPRECControl, "the control address of the recording client (osbc-siprec), which the recordings routes ask when the configuration has a siprec section")
 	cdrDir := fs.String("cdr-dir", "/var/lib/osbc-cdr", "the store of the call detail records (osbc-cdr writes it; this service only reads it)")
+	supportSpool := fs.String("support-spool", support.DefaultSpool, "the directory in which requests for a support bundle are left for the root helper (osbc-support); a host without it has none")
+	supportState := fs.String("support-state", support.DefaultState, "the directory in which that helper leaves the bundle and its status")
 	traceSock := fs.String("trace-sock", trace.SocketPath, "the socket of the trace service (osbc-trace, docs/TRACE.md)")
 	cdrFile := fs.String("cdr-status-file", cdr.StatusFile, "the status of the call detail record service (osbc-cdr), from which the cdr.* alarms are raised")
 	siprecFile := fs.String("siprec-status-file", config.SIPRECStatusFile, "the status of the recording client (osbc-siprec), from which the siprec.* alarms are raised when the configuration has a siprec section")
@@ -433,7 +439,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 	}
 	api.AuditConfigEvents(cs, st.log, func(f string, a ...any) { out(stderr, fmt.Sprintf(f, a...)) })
 	records := &consoleTrouble{now: time.Now}
-	srv, err := api.New(api.Deps{ConsoleRecords: records.lines, SSO: ssoMgr, GUI: gui.HandlerFraming(grafanaOriginOf(cs.Running)), GrafanaURL: grafanaBaseOf(cs.Running), DemoHistory: demoHistoryOf(cs.Running), CDR: cdrs.stores, Trace: trace.NewClient(*traceSock), IsTrunk: isTrunkOf(cs.Running), Freeze: freezeOf(gate, cs.Running), CDRStatus: func() (cdr.Status, error) { return cdr.ReadStatus(*cdrFile, time.Now()) }, Switchover: switchoverOf(cs.Running, *haCtlSock, *haUser, uidOf, ha.AskSwitchover), Maintenance: maintenance, PeerMaintenance: peerMaintenanceOf(*haSyncSock, *haUser, uidOf, ha.LocalCall), Upgrade: upgradeStagerOf(*upgradeSpool), Files: filesClientOf(*filesSpool), FilesNet: filesClientOf(*filesNetSpool), ChannelsFile: *alarmFile, ChannelsState: *state, FileInUse: inUseAny(func() []any { return []any{ssoMgr.Settings()} }, fileInUseBy(cs), channelsName(*alarmFile)), Auth: st.auth, BootOpen: bootOpen, NotChecked: func() []string { return spool.ReadTrouble(spool.TroubleFile) }, NotTakenBack: func() []string { return spool.ReadTrouble(spool.StuckFile) }, ConsoleWaits: func() string { return spool.Waits(spool.WaitFile) }, UpgradeWaits: func() string { return spool.BeforeUpgrade(spool.WaitFile, cs.Settled) }, SSHKeyUse: sshKeyUse, ConsoleFiles: spool.Files{Captures: spool.CaptureDir, Backups: spool.BackupDir}, AdminKeys: &adminKeys{list: spool.AdminKeysFile, ask: spool.RemoveKeyFile, wait: 15 * time.Second}, Audit: st.log, AuditDir: st.auditDir, AuditKey: st.key, Allow: prefixes, Version: version, Extra: api.ConfigRoutes(cs, func() string { return spool.TakingBack(spool.WaitFile) }), ConfigWarnings: api.RunningWarnings(cs, func(f string, a ...any) { out(stderr, "osbc-api: "+fmt.Sprintf(f, a...)) }), AuditForward: forwardStatus(fwd), Alarms: eng, CertLacks: unnamedManagementVIP(cs.Running, cert), ServedCert: cert, Signalling: func() (sigstatus.Status, error) { return sigstatus.Read(*sigFile, time.Now()) }, HA: haStatus(cs, *haFile), Role: overviewRoleOf(cs.Running, newReplicationRole(replicationOpts{statusFile: *haFile, haUser: *haUser, uidOf: uidOf})), HAInfo: haInfoOf(cs.Running, nodeStatusReader(replicationOpts{statusFile: *haFile, haUser: *haUser, uidOf: uidOf})), I3: i3Status(cs, *i3File), MSRP: msrpStatus(cs, *msrpFile), SIPREC: siprecStatus(cs, *siprecFile), SNMP: snmpStatus(cs, *snmpFile), SNMPApply: cs.ApplySNMP, SNMPRevision: snmpRevision(cs), SNMPTrunks: snmpTrunksOf(cs.Running), Recorder: recorderOf(cs, &siprec.ControlClient{Base: *siprecURL}), Replica: replConds, TLSTrunks: tlsTrunkNames(cs), CRLContexts: crlContextNames(cs), OCSPCerts: ocspCertNames(cs), OCSPInstall: func() (ocsp.InstallStatusDoc, error) { return ocsp.ReadInstallStatus(*ocspInstallFile, time.Now()) }, CRLFetch: func() (crl.FetchStatus, error) { return crl.ReadFetchStatus(*crlFetchFile, time.Now()) }, CRLInstall: func() (crl.InstallStatus, error) { return crl.ReadInstallStatus(*crlInstallFile, time.Now()) }, Reapply: cs.Reapply, License: publishedLicense(*licenseStatus), AckClock: clockAcker(*clockAckDir), DiskPaths: []api.DiskPath{{Name: "state", Path: *state}, {Name: "log", Path: "/var/log"}},
+	srv, err := api.New(api.Deps{ConsoleRecords: records.lines, SSO: ssoMgr, GUI: gui.HandlerFraming(grafanaOriginOf(cs.Running)), GrafanaURL: grafanaBaseOf(cs.Running), DemoHistory: demoHistoryOf(cs.Running), CDR: cdrs.stores, Trace: trace.NewClient(*traceSock), IsTrunk: isTrunkOf(cs.Running), Freeze: freezeOf(gate, cs.Running), CDRStatus: func() (cdr.Status, error) { return cdr.ReadStatus(*cdrFile, time.Now()) }, Switchover: switchoverOf(cs.Running, *haCtlSock, *haUser, uidOf, ha.AskSwitchover), Maintenance: maintenance, PeerMaintenance: peerMaintenanceOf(*haSyncSock, *haUser, uidOf, ha.LocalCall), Upgrade: upgradeStagerOf(*upgradeSpool), Support: supportClientOf(*supportSpool, *supportState), Files: filesClientOf(*filesSpool), FilesNet: filesClientOf(*filesNetSpool), ChannelsFile: *alarmFile, ChannelsState: *state, FileInUse: inUseAny(func() []any { return []any{ssoMgr.Settings()} }, fileInUseBy(cs), channelsName(*alarmFile)), Auth: st.auth, BootOpen: bootOpen, NotChecked: func() []string { return spool.ReadTrouble(spool.TroubleFile) }, NotTakenBack: func() []string { return spool.ReadTrouble(spool.StuckFile) }, ConsoleWaits: func() string { return spool.Waits(spool.WaitFile) }, UpgradeWaits: func() string { return spool.BeforeUpgrade(spool.WaitFile, cs.Settled) }, SSHKeyUse: sshKeyUse, ConsoleFiles: spool.Files{Captures: spool.CaptureDir, Backups: spool.BackupDir}, AdminKeys: &adminKeys{list: spool.AdminKeysFile, ask: spool.RemoveKeyFile, wait: 15 * time.Second}, Audit: st.log, AuditDir: st.auditDir, AuditKey: st.key, Allow: prefixes, Version: version, Extra: api.ConfigRoutes(cs, func() string { return spool.TakingBack(spool.WaitFile) }), ConfigWarnings: api.RunningWarnings(cs, func(f string, a ...any) { out(stderr, "osbc-api: "+fmt.Sprintf(f, a...)) }), AuditForward: forwardStatus(fwd), Alarms: eng, CertLacks: unnamedManagementVIP(cs.Running, cert), ServedCert: cert, Signalling: func() (sigstatus.Status, error) { return sigstatus.Read(*sigFile, time.Now()) }, HA: haStatus(cs, *haFile), Role: overviewRoleOf(cs.Running, newReplicationRole(replicationOpts{statusFile: *haFile, haUser: *haUser, uidOf: uidOf})), HAInfo: haInfoOf(cs.Running, nodeStatusReader(replicationOpts{statusFile: *haFile, haUser: *haUser, uidOf: uidOf})), I3: i3Status(cs, *i3File), MSRP: msrpStatus(cs, *msrpFile), SIPREC: siprecStatus(cs, *siprecFile), SNMP: snmpStatus(cs, *snmpFile), SNMPApply: cs.ApplySNMP, SNMPRevision: snmpRevision(cs), SNMPTrunks: snmpTrunksOf(cs.Running), Recorder: recorderOf(cs, &siprec.ControlClient{Base: *siprecURL}), Replica: replConds, TLSTrunks: tlsTrunkNames(cs), CRLContexts: crlContextNames(cs), OCSPCerts: ocspCertNames(cs), OCSPInstall: func() (ocsp.InstallStatusDoc, error) { return ocsp.ReadInstallStatus(*ocspInstallFile, time.Now()) }, CRLFetch: func() (crl.FetchStatus, error) { return crl.ReadFetchStatus(*crlFetchFile, time.Now()) }, CRLInstall: func() (crl.InstallStatus, error) { return crl.ReadInstallStatus(*crlInstallFile, time.Now()) }, Reapply: cs.Reapply, License: publishedLicense(*licenseStatus), AckClock: clockAcker(*clockAckDir), DiskPaths: []api.DiskPath{{Name: "state", Path: *state}, {Name: "log", Path: "/var/log"}},
 		Logf: func(f string, a ...any) { out(stderr, "osbc-api: "+fmt.Sprintf(f, a...)) }})
 	if err != nil {
 		out(stderr, "osbc-api:", err)
@@ -738,6 +744,14 @@ func clockAcker(dir string) func(by string) error {
 
 // maintenanceOf is how this host quiesces: through the spool of its root helper. Without a usable spool nothing can be asked, and the
 // state is still watched, so that an SBC left quiesced goes on alarming.
+// supportClientOf asks for support bundles: nil (404 on its routes) when the host has no spool for the helper.
+func supportClientOf(spool, state string) *support.Client {
+	if fi, err := os.Stat(spool); err != nil || !fi.IsDir() {
+		return nil
+	}
+	return &support.Client{Spool: spool, State: state, Run: support.DefaultRun}
+}
+
 // upgradeStagerOf is the staging of release images for the web upgrade: nil (no routes) when the host has no spool for the helper.
 func upgradeStagerOf(spool string) *upgradeweb.Stager {
 	if spool == "" {

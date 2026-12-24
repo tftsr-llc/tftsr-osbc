@@ -49,6 +49,7 @@ const maxRepairs = 3
 
 // Env is what Apply does to the host. Everything that touches the host is here, so that the order of the steps and every way back can be tested.
 type Env struct {
+	TakeTest      bool   // a test medium is taken: this host runs a test release, or a person said so on the command line
 	StageRoot     string // the state folder: root-owned, mode 0700, under folders nobody else can write; holds `previous` (the packages of the release that runs now)
 	Run           Run
 	Mountinfo     func() ([]byte, error) // /proc/self/mountinfo
@@ -185,6 +186,12 @@ func apply(iso string, keys []ed25519.PublicKey, host, arch string, env Env) err
 	}
 	m, err := stageIf(iso, keys, staging, func(m Manifest) error {
 		info = []string{"manifest=" + m.ManifestSHA256, "key=" + m.KeyID, "to=" + m.Version}
+		if m.Test {
+			info = append(info, "medium=test")
+			if !env.TakeTest {
+				return refusal("test", ErrTestMedium)
+			}
+		}
 		if err := CheckApplicable(m, host, arch); err != nil {
 			return refusal("version", err)
 		}

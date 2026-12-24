@@ -48,7 +48,7 @@ func TestATestImageIsNeverARelease(t *testing.T) {
 	if !strings.Contains(iso, `[ "$test_image" = 0 ] || [ -z "${SIGN_VAULT_KEY:-}" ] || die`) {
 		t.Error("a test image can be signed with the key of the releases")
 	}
-	if !strings.Contains(iso, `[ -n "${SIGN_VAULT_KEY:-}" ] || name=osbc-$OSBC_VERSION-test.iso`) || !strings.Contains(build, "name=$name-test") {
+	if !strings.Contains(iso, `[ "$test_image" = 0 ] || OSBC_TEST_RELEASE=1`) || !strings.Contains(iso, `[ "$OSBC_TEST_RELEASE" != 1 ] || name=osbc-$OSBC_VERSION-test.iso`) || !strings.Contains(build, "name=$name-test") {
 		t.Error("the name does not say that it is for tests")
 	}
 	if !strings.Contains(check, `check "the image is a release, or a test image`) {

@@ -1,0 +1,65 @@
+# Installed as /usr/lib/systemd/system/osbc-support.service. It makes the encrypted support bundle of this node (docs/SUPPORT-BUNDLE.md): it reads the state, the logs
+# and the records of the SBC as root, takes secrets out, and writes one sealed file. Started by osbc-support.path; never enabled by itself.
+#
+# Calls come first: it gets the processor and the disk only when nothing else wants them, at most half a processor, and a memory of its own that cannot push others out;
+# when memory is short on the SBC, it is the first to be ended. It writes its two folders and nothing else, and reaches no network but this computer (the time service).
+[Unit]
+Description=OSBC support bundle
+Documentation=file:///usr/share/doc/osbc/SUPPORT-BUNDLE.md
+After=local-fs.target
+StartLimitIntervalSec=60
+StartLimitBurst=20
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/osbc-support run -owner osbc
+# when it was ended from outside, this says so in the status and deletes the half of a file
+ExecStopPost=/usr/sbin/osbc-support clean
+# (its own limit is 10 minutes, so that it ends the file in order)
+TimeoutStartSec=14min
+
+Nice=19
+CPUSchedulingPolicy=idle
+IOSchedulingClass=idle
+CPUWeight=1
+IOWeight=1
+CPUQuota=50%
+MemoryMax=512M
+MemorySwapMax=0
+OOMScoreAdjust=900
+TasksMax=64
+LimitCORE=0
+
+# the spool is of the group osbc; the socket of the trace service of the group osbc-trace
+SupplementaryGroups=osbc osbc-trace
+UMask=0027
+# it is there while the helper works, and gone when it ended, also after a loss of power: a bundle that "is being made" without it was interrupted
+RuntimeDirectory=osbc-support
+RuntimeDirectoryMode=0755
+# to read the files of the other services, and the rules of the firewall
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_NET_ADMIN
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/spool/osbc-support /var/lib/osbc-support
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+IPAddressDeny=any
+IPAddressAllow=localhost
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+KeyringMode=private
+PrivateIPC=yes
