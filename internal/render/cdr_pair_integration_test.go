@@ -172,8 +172,7 @@ func (s *sbc) endAllDialogs() {
 	s.kamcmd("dlg.end_dlg", entry[1], id[1])
 }
 
-// The cap on the length of a call: the node that took the call over ends it. The old node is there again (or never went) and its own copy of the timer fires as well: what both
-// write is one record.
+// The cap on the length of a call that has moved: whichever node ends it, and if both do, there is one record of it in the end.
 func TestACallThatReachesItsTimeLimitOnBothNodesIsOneRecord(t *testing.T) {
 	short := func(_ int, f Files) {
 		k := regexp.MustCompile(`modparam\("dialog", "default_timeout", \d+\)`).ReplaceAllString(f["kamailio.cfg"], `modparam("dialog", "default_timeout", 9)`)
@@ -187,12 +186,21 @@ func TestACallThatReachesItsTimeLimitOnBothNodesIsOneRecord(t *testing.T) {
 	heldBy(t, b)
 	a.moveCallsTo(b)
 	result() // the script lets go of the call at the limit and tells the ends nothing, on every node: this is about the record
-	r := b.oneRecord(30 * time.Second)
-	complete(t, a, r, "node2", cdr.CauseMaxDuration, started)
-	for _, o := range a.records() {
-		if o.ID != r.ID {
-			t.Errorf("the other node wrote a record of its own identifier: %+v", o)
+	all := func() []cdr.Record { return append(a.records(), b.records()...) }
+	wait(t, 30*time.Second, "a node has the record", func() bool { return len(all()) > 0 })
+	time.Sleep(3 * time.Second) // the timers of the two nodes are not of one second
+	rs := all()
+	if len(rs) > 2 || len(a.records()) > 1 || len(b.records()) > 1 {
+		t.Fatalf("%d records: %+v", len(rs), rs)
+	}
+	for _, r := range rs {
+		if r.ID != rs[0].ID {
+			t.Errorf("two records of one call have two identifiers: %+v", rs)
 		}
+		complete(t, a, r, r.Node, cdr.CauseMaxDuration, started)
+	}
+	if n := a.stat("cdr_unmade") + b.stat("cdr_unmade"); n != 0 {
+		t.Errorf("%d records are counted as lost", n)
 	}
 }
 
@@ -296,5 +304,58 @@ func TestACallThatEndsWhereItWasMadeLeavesNothingOnTheOtherNode(t *testing.T) {
 	}
 	if rs := b.records(); len(rs) != 0 {
 		t.Errorf("the other node wrote records: %+v", rs)
+	}
+}
+
+// The data of a call that rings is kept for as long as a call may ring; the answer makes that as long as a call may last, on both nodes.
+func TestTheRecordDataOfAnAnsweredCallOutlivesTheRinging(t *testing.T) {
+	a, b := movedPair(t, func(_ int, f Files) {
+		was := f["kamailio.cfg"]
+		f["kamailio.cfg"] = regexp.MustCompile(`(\$shtex\(cdrl=>\$var\(cdr_pk\)\)) = \d+;`).ReplaceAllString(was, "$1 = 6;")
+		if f["kamailio.cfg"] == was {
+			t.Error("the life of the entry of a call that rings was not found")
+		}
+	})
+	started := time.Now()
+	result := a.probeAsync("moved-caller")
+	a.waitFor("established", 20*time.Second)
+	heldBy(t, b)
+	time.Sleep(12 * time.Second)
+	for _, n := range []*sbc{a, b} {
+		if c := strings.Count(n.kamcmd("htable.dump", "cdrl"), "name:"); c != 1 {
+			t.Errorf("%s keeps the data of %d calls, want 1", n.name, c)
+		}
+	}
+	a.killKamailio()
+	a.moveCallsTo(b)
+	if got := result(); got != "OK" {
+		t.Fatal(got)
+	}
+	complete(t, a, b.oneRecord(10*time.Second), "node2", cdr.CauseCallerHangup, started)
+}
+
+// Whoever has seen the INVITE of an emergency call can send one with the same Call-ID, tag, CSeq and branch. That it is refused is a record of its own, one for the two times it came, and the call keeps its record.
+func TestTheRefusalOfACopiedINVITEDoesNotTakeTheRecordOfTheCall(t *testing.T) {
+	s := startSBCConfig(t, func(c *config.Config) {
+		c.Routes = append(c.Routes, config.Route{Name: "emergency", Prefix: "9", Trunk: "carrier-a"})
+	}, nil)
+	got := s.probe("replay-from-stranger")
+	if !strings.HasSuffix(got, "bye=OK") || strings.Count(got, "SIP/2.0 4") != 2 {
+		t.Errorf("the probe: %s", got)
+	}
+	var call, refused int
+	wait(t, 10*time.Second, "two records", func() bool { return len(s.records()) >= 2 })
+	for _, r := range s.records() {
+		switch {
+		case r.CalledNumberOriginal == "911" && r.Emergency && r.Answered && r.EndCause == cdr.CauseCallerHangup:
+			call++
+		case r.CalledNumberOriginal == "777" && !r.Emergency && !r.Answered:
+			refused++
+		default:
+			t.Errorf("a record of what did not happen: %+v", r)
+		}
+	}
+	if call != 1 || refused != 1 {
+		t.Errorf("%d records of the call and %d of the refusal, want one of each", call, refused)
 	}
 }

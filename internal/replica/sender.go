@@ -80,6 +80,9 @@ type Sender struct {
 	CDR func(afterEnd int64, max int) ([]cdr.Record, error)
 	// CDRHistory starts a look at all the records this node made, from the newest to the oldest: the standby is asked which it lacks. Nil: CDR is told from the oldest on.
 	CDRHistory func() *cdr.Walk
+	// CDRLack says which records the copy of the other node's records lacks, and CDRAdopt takes them into it: the active node fetches what only the standby has. Nil: it does not.
+	CDRLack  func([]cdr.Mark) ([]bool, error)
+	CDRAdopt func([]cdr.Record) error
 	// Settings tells this node's HA service that the standby holds the configuration that runs, whose HA settings have the sum: the service then hands the role
 	// over and starts again if it runs on other settings (internal/ha/settings.go). done: it runs on them. Nil: not told, and new settings wait.
 	Settings func(ctx context.Context, run config.Config, sum string) (done bool, err error)
@@ -120,6 +123,7 @@ type Sender struct {
 	cdrNext      time.Time // not before, after a failure
 	cdrFail      bool
 	hist         cdrHistory
+	pull         cdrPull
 	setSum       string           // the settings of what runs
 	setDone      string           // the settings the HA service said it runs on
 	setNext      time.Time        // it is told again not before
@@ -146,6 +150,7 @@ func (s *Sender) Step(ctx context.Context) {
 	}
 	run, ok := s.Running()
 	if err == nil && role == "active" && ok && run.HA != nil {
+		defer s.pullHistory(ctx) // last: what this node has goes out first
 		defer s.pushHistory(ctx)
 		defer s.pushCDR(ctx)
 		defer s.pushSSHKeys(ctx) // after the users they belong to
@@ -157,6 +162,7 @@ func (s *Sender) Step(ctx context.Context) {
 		s.alarmSent, s.alarmAt, s.alarmNext, s.alarmFail = "", time.Time{}, time.Time{}, false
 		s.authSent, s.authHave, s.authAt, s.authNext, s.authFail = [sha256.Size]byte{}, false, time.Time{}, time.Time{}, false
 		s.sshSent, s.sshAt, s.sshNext, s.sshFail = [sha256.Size]byte{}, time.Time{}, time.Time{}, false
+		s.pull = cdrPull{}
 		if s.CDRHistory != nil {
 			s.cdrAfter, s.cdrTold, s.cdrNext, s.hist = 0, nil, time.Time{}, cdrHistory{} // what the other node holds is not known when this node is active again
 		}

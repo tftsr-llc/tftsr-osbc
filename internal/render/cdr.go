@@ -288,6 +288,13 @@ route[CDR_ID] {
 	$var(cdr_id) = $(var(cdr_k){s.md5}{s.substr,0,24});
 }
 
+# route[CDR_ID_R]: the identifier of a refusal that has no dialog, in $var(cdr_id). It is of a kind of its own: whoever has seen the INVITE of a call can send one with the same Call-ID, tag, CSeq and branch, and the
+# record of its refusal must not stand in the place of the call's. The source and the Request-URI are in it too, so that one refusal does not hide another; an INVITE sent again has them all the same.
+route[CDR_ID_R] {
+	$var(cdr_k) = "r|" + $si + "|" + $sp + "|" + $(ru{s.md5}) + "|" + $ci + "|" + $ft + "|" + $cs + "|" + $via0(branch);
+	$var(cdr_id) = $(var(cdr_k){s.md5}{s.substr,0,24});
+}
+
 # route[CDR_SFX]: the end of a record, in $var(cdr_sfx): from the head ($var(cdr_h)) and what the call went to: the URI sent to ($var(cdr_du)), the egress trunk
 # ($var(cdr_out)), whether it is recorded ($var(cdr_rec), 0 or 1). $var(cdr_mv) says what of it may have changed since on the other node (route[CDR_MOVES]): "?" is written for that.
 route[CDR_SFX] {
@@ -399,7 +406,7 @@ route[CDR_OVER] {
 	b.WriteString(`	if ($var(cdr_n) >= $var(cdr_cap)) {
 		$var(cdr_over) = 1;
 		# an INVITE sent again, of a refusal that has its record: nothing is lost, and nothing is counted
-		route(CDR_ID);
+		route(CDR_ID_R);
 		if ($sht(cdrdone=>$var(cdr_id)) != $null) {
 			$var(cdr_over) = 2;
 		}
@@ -446,6 +453,7 @@ route[CDR_SL] {
 		}
 		$var(cdr_tid) = $var(trunkid);
 		route(CDR_HEAD);
+		route(CDR_ID_R);
 		$var(cdr_tr) = "-";
 		$var(cdr_du) = "";
 		$var(cdr_out) = $var(trunkid);
@@ -512,7 +520,7 @@ route[CDR_FAIL] {
 	$var(cdr_c) = "408";
 	$var(cdr_r) = "Request Timeout";
 	if ($dlg_var(cdr_fc) != $null) {
-		$var(cdr_cause) = $dlg_var(cdr_fc);
+		$var(cdr_cause) = "" + $dlg_var(cdr_fc);
 		$var(cdr_c) = $dlg_var(cdr_st);
 		$var(cdr_r) = $dlg_var(cdr_rs);
 	}
@@ -568,10 +576,10 @@ route[CDR_FIND] {
 	}
 	# the entry itself is asked, not a variable it was read into: a variable that is given nothing holds 0, which is not null
 	if ($sht(cdrl=>$var(cdr_pk)) != $null) {
-		$var(cdr_p) = $sht(cdrl=>$var(cdr_pk));
+		$var(cdr_p) = "" + $sht(cdrl=>$var(cdr_pk));
 	} else if ($var(cdr_own) == 1) {
 		if ($dlg_var(cdr_v) != $null) {
-			$var(cdr_p) = $dlg_var(cdr_v);
+			$var(cdr_p) = "" + $dlg_var(cdr_v);
 		} else if ($dlg_var(cdr_id) != $null) {
 			route(CDR_KNOWN);
 		} else if ($sht(cdrdone=>$var(cdr_pk)) == $null) {

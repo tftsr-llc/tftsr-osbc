@@ -248,7 +248,7 @@ route[PV_CLAIM_%[1]d] {
 		return;
 	}
 	$var(pk) = "%[1]d_" + $var(pvk);
-	$var(qc) = $sht(pvd=>$var(pk)_c);
+	$var(qc) = "" + $sht(pvd=>$var(pk)_c);
 	$var(qq) = $sht(pvd=>$var(pk)_q);
 	$var(qk) = "" + $sht(pvd=>$var(pk)_k);
 	# the call slot is held while the call lives: an entry whose slot is gone is a call that has ended

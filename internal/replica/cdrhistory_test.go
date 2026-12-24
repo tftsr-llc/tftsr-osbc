@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,6 +19,11 @@ import (
 type histRig struct {
 	*rig
 	own, peer *cdr.Store
+	theirs    *cdr.Store // what the standby made itself
+	copied    *cdr.Store // the copy of it on this node
+	walk      *cdr.Walk
+	asked     []string // the operations the standby was asked, but for the live stream
+	cut       int      // the most records an answer holds; 0: a batch
 	order     []string // the identifiers the standby was sent as old, in order
 	live      []string // ... and as live
 	asks      int
@@ -41,20 +48,21 @@ func newHistRig(t *testing.T, n int) *histRig {
 		t.Cleanup(s.Close)
 		return s
 	}
-	h.own, h.peer = open(), open()
+	h.own, h.peer, h.theirs, h.copied = open(), open(), open(), open()
 	for i := n; i > 0; i-- {
 		h.add(t, callRec(i, h.now.Add(-time.Duration(i)*10*time.Second)))
 	}
-	h.s.CDR, h.s.CDRHistory = h.own.Since, h.own.Walk
+	h.s.CDR, h.s.CDRHistory, h.s.CDRLack = h.own.Since, h.own.Walk, h.copied.Lack
+	h.s.CDRAdopt = func(r []cdr.Record) error { _, err := h.copied.AdoptOld(r, "node2"); return err }
 	h.answer = func(op string) ([]byte, error) {
 		m := h.calls[len(h.calls)-1]
-		if h.fail != nil && (op == "cdr" || op == "cdrold" || op == "cdrlack") {
+		if h.fail != nil && slices.Contains([]string{"cdr", "cdrold", "cdrlack", "cdrown", "cdrgive"}, op) {
 			return nil, h.fail
 		}
 		var recs []cdr.Record
 		_ = json.Unmarshal(m["cdr"], &recs)
 		if h.oldPeer {
-			if op == "cdrlack" {
+			if op == "cdrlack" || op == "cdrown" {
 				return nil, &ha.SyncRefused{Reason: PeerPrefix + "the request is not a replication request"}
 			}
 			for _, r := range recs {
@@ -63,7 +71,36 @@ func newHistRig(t *testing.T, n int) *histRig {
 				}
 			}
 		}
+		if op != "cdr" {
+			h.asked = append(h.asked, op)
+		}
 		switch op {
+		case "cdrown":
+			var start bool
+			_ = json.Unmarshal(m["start"], &start)
+			if start {
+				h.walk = h.theirs.Walk()
+			}
+			marks, err := h.walk.Next(cdr.MaxMarks)
+			if err != nil {
+				return nil, err
+			}
+			return json.Marshal(map[string]any{"status": "told", "marks": cdr.MarkBytes(marks)})
+		case "cdrgive":
+			var b []byte
+			_ = json.Unmarshal(m["marks"], &b)
+			marks, err := cdr.ParseMarks(b)
+			if err != nil {
+				return nil, err
+			}
+			recs, err := h.theirs.Walk().Fetch(marks, slices.Repeat([]bool{true}, len(marks)))
+			if h.cut > 0 && len(recs) > h.cut {
+				recs = recs[:h.cut]
+			}
+			if err != nil {
+				return nil, err
+			}
+			return json.Marshal(map[string]any{"status": "told", "cdr": recs})
 		case "cdr":
 			for _, r := range recs {
 				h.live = append(h.live, r.ID)
@@ -280,5 +317,175 @@ func TestALiveStreamThatFallsBehindGoesOnAtTheNewest(t *testing.T) {
 	h.steps(10)
 	if n := h.missing(t); n != 0 {
 		t.Errorf("%d records are missing", n)
+	}
+}
+
+func (h *histRig) made(t *testing.T, recs ...cdr.Record) {
+	t.Helper()
+	if n, err := h.theirs.Append(recs); err != nil || n != len(recs) {
+		t.Fatal(n, err)
+	}
+}
+
+// uncopied is how many of the standby's own records the active node lacks.
+func (h *histRig) uncopied(t *testing.T) int {
+	t.Helper()
+	n := 0
+	for w := h.theirs.Walk(); ; {
+		marks, err := w.Next(cdr.MaxMarks)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(marks) == 0 {
+			return n
+		}
+		lack, err := h.copied.Lack(marks)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, l := range lack {
+			if l {
+				n++
+			}
+		}
+	}
+}
+
+// The standby has records that the active node does not (they ended on it in the last seconds it was active, or after): the active node fetches them, once, and finds one that comes later.
+func TestTheActiveNodeFetchesTheRecordsThatOnlyTheStandbyHas(t *testing.T) {
+	h := newHistRig(t, 10)
+	h.cut = 70 // an answer that holds fewer than were asked for: the rest is asked for again
+	for i := range 9000 {
+		h.made(t, callRec(500000+i, h.now.Add(-time.Duration(i)*10*time.Second)))
+	}
+	h.steps(1)
+	if lack, err := h.copied.Lack([]cdr.Mark{{ID: fmt.Sprintf("%024x", 500000), End: h.now.Add(-Tick).Unix()}}); err != nil || lack[0] {
+		t.Errorf("the newest record did not come first: %v", err)
+	}
+	h.steps(12)
+	if n := h.uncopied(t); n != 0 {
+		t.Fatalf("%d records are only on the standby", n)
+	}
+	h.asked = nil
+	h.steps(12)
+	if len(h.asked) != 0 {
+		t.Errorf("asked again though all is there: %v", h.asked)
+	}
+	h.made(t, callRec(600000, h.now))
+	h.now = h.now.Add(ReofferEvery)
+	h.steps(2)
+	if n := h.uncopied(t); n != 0 {
+		t.Errorf("the record that came later is only on the standby (%d)", n)
+	}
+	if n := len(h.asked); n > 8 {
+		t.Errorf("%d requests for one record", n)
+	}
+	// what was fetched is not told back
+	for _, id := range append(h.live, h.order...) {
+		if id >= fmt.Sprintf("%024x", 500000) {
+			t.Fatalf("%s went back to the node it is from", id)
+		}
+	}
+}
+
+// A record that the standby removed between the two questions is not asked for again; a failure skips nothing; a standby asks for nothing.
+func TestTheFetchGoesOnAfterAFailureAndPastWhatIsGone(t *testing.T) {
+	h := newHistRig(t, 1)
+	h.made(t, callRec(500001, h.now), callRec(500002, h.now.Add(-time.Second)))
+	h.role = "standby"
+	h.steps(2)
+	if len(h.asked) != 0 {
+		t.Fatalf("a standby asked: %v", h.asked)
+	}
+	h.role = "active"
+	h.fail = errors.New("no route")
+	h.steps(3)
+	h.fail = nil
+	h.steps(12)
+	if n := h.uncopied(t); n != 0 {
+		t.Errorf("%d records are only on the standby after a failure", n)
+	}
+	h.s.pull.again, h.s.pull.walking = h.now.Add(time.Hour), true
+	h.s.pull.want = []cdr.Mark{{ID: fmt.Sprintf("%024x", 700000), End: h.now.Unix()}}
+	h.asked = nil
+	h.steps(4)
+	if n := len(slices.DeleteFunc(h.asked, func(op string) bool { return op != "cdrgive" })); n != 1 {
+		t.Errorf("a record that is gone was asked for %d times", n)
+	}
+}
+
+// A standby of the release before does not know the question: that is no failure, and it is asked again later.
+func TestAStandbyOfTheReleaseBeforeIsNotAskedForItsOwnRecords(t *testing.T) {
+	h := newHistRig(t, 1)
+	h.made(t, callRec(500001, h.now))
+	var logs []string
+	h.s.Logf = func(f string, a ...any) { logs = append(logs, fmt.Sprintf(f, a...)) }
+	h.oldPeer = true
+	h.steps(5)
+	if len(logs) != 0 {
+		t.Errorf("the log: %q", logs)
+	}
+	h.oldPeer = false
+	h.now = h.now.Add(ReofferEvery)
+	h.steps(2)
+	if n := h.uncopied(t); n != 0 {
+		t.Errorf("the upgraded standby was not asked (%d)", n)
+	}
+}
+
+// The role is looked at again before each request: a node that lost it in the middle of a step tells and asks nothing more.
+func TestANodeThatLosesItsRoleInTheMiddleOfAStepStops(t *testing.T) {
+	for _, op := range []string{"cdr", "cdrold", "cdrown"} {
+		h := newHistRig(t, 3000)
+		for i := range 600 {
+			h.made(t, callRec(500000+i, h.now.Add(-time.Duration(i)*time.Second)))
+		}
+		if op == "cdr" { // more than one batch in the live stream
+			for i := range 900 {
+				h.add(t, callRec(800000+i, h.now))
+			}
+		}
+		before := h.answer
+		after := 0
+		h.answer = func(o string) ([]byte, error) {
+			if h.role != "active" && strings.HasPrefix(o, "cdr") {
+				after++
+			}
+			if o == op {
+				h.role = "standby"
+			}
+			return before(o)
+		}
+		h.step()
+		if h.role == "active" {
+			t.Fatalf("%s was never sent", op)
+		}
+		if after != 0 {
+			t.Errorf("%d requests after the role was lost during %s", after, op)
+		}
+	}
+}
+
+// An end that is seen after the record said that nobody saw it is told too.
+func TestTheRealEndIsToldAfterALostOne(t *testing.T) {
+	for _, off := range []time.Duration{time.Second, -20 * time.Second} { // told as it ends; found by the look at the newest
+		h := newHistRig(t, 1)
+		lost := callRec(900001, h.now)
+		lost.EndCause, lost.Unknown = cdr.CauseError, []string{cdr.UnknownDuration, cdr.UnknownEnd}
+		h.add(t, lost)
+		h.steps(1)
+		found := callRec(900001, h.now)
+		found.StartTime, found.AnswerTime, found.EndTime = lost.StartTime, lost.AnswerTime, lost.EndTime.Add(off)
+		h.add(t, found)
+		h.live = nil
+		h.steps(2)
+		if off > 0 && !slices.Contains(h.live, lost.ID) {
+			t.Error("the end was not told as it was written")
+		}
+		h.now = h.now.Add(ReofferEvery)
+		h.steps(2)
+		if r, ok, err := h.peer.Get(lost.ID); err != nil || !ok || r.EndCause != cdr.CauseCallerHangup {
+			t.Errorf("%v: the standby has %+v, %v", off, r, err)
+		}
 	}
 }

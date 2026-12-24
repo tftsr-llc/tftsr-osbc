@@ -483,7 +483,9 @@ func ParseQueueValue(v string) (Record, error) {
 		unknown[UnknownEnd], unknown[UnknownStatus] = true, !r.Answered
 		r.TotalSeconds = 0
 	}
-	if r.Answered && (unknown[UnknownEnd] || r.AnswerTime == nil) {
+	// The answer and the end can be of the clocks of two nodes: a call that ends before its answer, or that is longer than any call may be, has no duration that can be told.
+	odd := ta != nil && (te.Before(*ta) || te.Sub(*ta) > maxCall)
+	if r.Answered && (unknown[UnknownEnd] || r.AnswerTime == nil || odd) {
 		unknown[UnknownDuration] = true
 	}
 	if r.AnswerTime != nil && !unknown[UnknownDuration] {

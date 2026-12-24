@@ -1965,8 +1965,8 @@ route[MSRP_MOVE] {
 	$dlg_var(msg_t) = $null;
 	$dlg_var(msg_tt) = $null;
 	$dlg_var(mix_moved) = "1";
-	$var(msgdoc) = $dlg_var(mix_doc);
-	$var(msgfp) = $dlg_var(mix_c);
+	$var(msgdoc) = "" + $dlg_var(mix_doc);
+	$var(msgfp) = "" + $dlg_var(mix_c);
 	$var(msgsec) = "";
 	route(MSRP_TRY);
 	if ($dlg_var(msrp_mix) == "1") {
@@ -2025,10 +2025,10 @@ route[MSRP_MIX] {
 	}
 	if ($var(msgfrom) == "c") {
 		if ($dlg_var(mix_to_t) != $null) {
-			$var(msgsec) = $dlg_var(mix_to_t);
+			$var(msgsec) = "" + $dlg_var(mix_to_t);
 		}
 	} else if ($dlg_var(mix_to_c) != $null) {
-		$var(msgsec) = $dlg_var(mix_to_c);
+		$var(msgsec) = "" + $dlg_var(mix_to_c);
 	}
 }
 
@@ -2115,9 +2115,9 @@ route[MSRP_MIX_REPLY] {
 		return;
 	}
 	if ($var(msgfrom) == "t") {
-		$var(msgsec) = $dlg_var(mix_to_c);
+		$var(msgsec) = "" + $dlg_var(mix_to_c);
 	} else if ($dlg_var(mix_to_t) != $null) {
-		$var(msgsec) = $dlg_var(mix_to_t);
+		$var(msgsec) = "" + $dlg_var(mix_to_t);
 	}
 }
 
@@ -2306,7 +2306,7 @@ route[TOPO_OUT] {
 	$var(tvrest) = "";
 	if ($avp(tvia) =~ ",") {
 		$var(tvn) = $(var(tv1){s.len}) + 1;
-		$var(tvrest) = $(avp(tvia){s.substr,$var(tvn),0});
+		$var(tvrest) = "" + $(avp(tvia){s.substr,$var(tvn),0});
 	}
 	$var(tv1) = $(var(tv1){re.subst,/;[ ]*(received|rport)([ ]*=[^;]*)?//gi});
 	$var(tpu) = "UDP";
@@ -2327,6 +2327,10 @@ route[TOPO_OUT] {
 		$avp(tviar) = $avp(tviar) + "," + $var(tvrest);
 	}
 	$avp(trr) = $(hdr(Record-Route)[*]);
+	if ($avp(trr) =~ "\"") {
+		# a name in quotes may hold a comma, and the lines are told apart by theirs: the names are left out, they mean nothing to a route
+		$avp(trr) = $(avp(trr){re.subst,/"([^"\\]|\\.)*"[ ]*</</g});
+	}
 	if ($hdr(Contact) != $null) {
 		$var(tcu) = $(hdr(Contact)[0]{nameaddr.uri});
 		# only a request that sets the target of the dialog (RFC 3261, 12.2.2) gives the contact it will be reached at
@@ -2437,7 +2441,7 @@ route[TOPO_IN] {
 	$var(tl) = $var(tcr);
 	route(TOPO_APPEND);
 	$var(tln) = "Via";
-	$var(tl) = $avp(tvia);
+	$var(tl) = "" + $avp(tvia);
 	route(TOPO_APPEND);
 	# What a copy of the first answer that comes later (route[TOPO_LATE]) is given: the transaction is gone by then and tm cannot say.
 	if ($var(ok) == 1 && status =~ "^2" && is_method("INVITE")) {
@@ -3418,13 +3422,13 @@ route[FORK_WIN] {
 	$var(fki) = $T_branch_idx;
 	$var(fkw) = "";
 	if ($var(fki) == 0) {
-		$var(fkw) = $(dlg_var(fkl){s.select,0,,});
+		$var(fkw) = "" + $(dlg_var(fkl){s.select,0,,});
 	} else if ($var(fki) == 1) {
-		$var(fkw) = $(dlg_var(fkl){s.select,1,,});
+		$var(fkw) = "" + $(dlg_var(fkl){s.select,1,,});
 	} else if ($var(fki) == 2) {
-		$var(fkw) = $(dlg_var(fkl){s.select,2,,});
+		$var(fkw) = "" + $(dlg_var(fkl){s.select,2,,});
 	} else if ($var(fki) == 3) {
-		$var(fkw) = $(dlg_var(fkl){s.select,3,,});
+		$var(fkw) = "" + $(dlg_var(fkl){s.select,3,,});
 	}
 	$var(trunkid) = "";
 {{.ForkWinner}}	if ($var(trunkid) == "") {

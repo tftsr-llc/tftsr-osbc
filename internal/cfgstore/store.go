@@ -168,6 +168,8 @@ type Store struct {
 	cdrAdopter      func(recs []cdr.Record) error          // takes the records of calls of the active node, sealed (replica.go)
 	cdrLack         func(marks []cdr.Mark) ([]bool, error) // says which records of the active node this node lacks
 	cdrOldAdopter   func(recs []cdr.Record) error          // takes those
+	cdrOwn          func(start bool) ([]cdr.Mark, error)   // the marks of this node's own records, for the active node (SetCDRSource)
+	cdrGive         func([]cdr.Mark) ([]cdr.Record, error) // ... and the records
 
 	pathsUnchecked atomic.Bool // the commit that is made changes a heartbeat path with nobody to ask (commitMu)
 	journalFailed  atomic.Bool // the last apply could not make journald take a new log retention (see RetentionDetail)

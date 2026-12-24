@@ -29,6 +29,8 @@
 //	nena-final-<code>  the trunk refuses with a final answer that carries Geolocation-Error and other i3 headers (424, 486, 480, 603)
 //	topology         a call between a caller and a trunk that each have internal addresses (a second Via, a Record-Route, a Contact): prints what each side saw of the
 //	                 other's (topology.go)
+//	replay-from-stranger  a call to 911, and a copy of its INVITE from an address that is no trunk (replay.go)
+//	topology-proxies, topology-quoted  the same call with three proxies in front of the caller, and with one whose name holds a comma (topology.go)
 //	topology-contacts  the same call with a Contact that is more than one, in a request and in its answers (topology.go)
 //	topology-forged  the same call, then requests with masked values that were made up, and requests that name a victim (topology.go)
 //	reinvite-reject  a re-INVITE the trunk refuses must not delete the call's media session
@@ -288,6 +290,7 @@ type env struct {
 	caller, trunk, victim, attack  *peer
 	lastOK200Anchored              bool
 	estFail                        string // the step of establish that did not happen
+	topoRR                         string // the Record-Route lines of the caller of the topology call, in place of the one it has
 	trunkNoCL                      bool   // the trunk's answers of the topology scenarios carry no Content-Length
 	lastTrunkInvite, lastCaller200 string // the INVITE the trunk received, and the 200 the caller received, of the last call established
 	lastTrunkMsg                   string // the last message the trunk sent, verbatim (what an on-path attacker could replay)
@@ -3026,6 +3029,15 @@ func main() {
 		res = e.redirect()
 	case "redirect-reinvite":
 		res = e.redirectReinvite()
+	case "topology-proxies": // three proxies in front of the caller, two of them in one line
+		p := "<sip:" + topoCallerProxy
+		e.topoRR = "Record-Route: " + p + ";lr>\r\nRecord-Route: " + p + ":5061;lr>, " + p + ":5062;lr>\r\n"
+		res = e.topologyCall()
+	case "topology-quoted": // a proxy with a name that holds a comma and an escaped quote
+		e.topoRR = "Record-Route: \"a, \\\"b\\\", c\" <sip:" + topoCallerProxy + ";lr>\r\n"
+		res = e.topologyCall()
+	case "replay-from-stranger":
+		res = e.replayed()
 	case "topology":
 		res = e.topologyCall()
 	case "topology-contacts":

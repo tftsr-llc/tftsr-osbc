@@ -93,8 +93,8 @@ route[I3_END] {
 	}
 	$var(i3key) = $dlg_var(i3key);
 	$var(i3ci) = $dlg_var(i3ci);
-	$var(i3c) = $dlg_var(i3c);
-	$var(i3i) = $dlg_var(i3i);
+	$var(i3c) = "" + $dlg_var(i3c);
+	$var(i3i) = "" + $dlg_var(i3i);
 	$var(i3from) = $dlg_var(i3from);
 	$var(i3to) = $dlg_var(i3to);
 	$var(i3tok) = $dlg_var(i3tok);

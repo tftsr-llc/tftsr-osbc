@@ -105,7 +105,7 @@ recorded as `max_duration`.
 
 Every lost record is counted, and `cdr.records.lost` says how many and why ([ALARMS.md](ALARMS.md#call-detail-records)). The counters of the signalling service: `cdr_dropped` (over the
 budget), `cdr_unmade` (a call ended here and nothing about it was on this node) and `cdr_expired` (the entry waited in the queue as long as it may). `osbc-cdr` counts the entries that were not records
-(`bad` in its status). An identifier that is not one is stopped in the script and counted as `cdr_unmade`: it never reaches the queue.
+(`bad` in its status). The record of a call that is refused before it has a dialog has an identifier of a kind of its own (the source and the Request-URI are in it too): a copy of the INVITE of a call that stands, sent by somebody else, is a record of its own and does not take the place of the call's. An identifier that is not one is stopped in the script and counted as `cdr_unmade`: it never reaches the queue.
 
 Why not the syslog or a SIP trace: both lose records under load and cannot be told apart from other lines; the queue is acknowledged, checked and bounded.
 
@@ -119,7 +119,7 @@ Limits, in the `cdr` section of the configuration ([CONFIG.md](CONFIG.md)): `ret
 first, the open file never), `file_mb` (default 16), `fsync` (`batch`, the default: one fsync after each step of up to 2000 records; `always`: after each record;
 `none`). `enabled: false` switches the records off (the script then has no CDR code at all).
 At about 400 bytes a record the defaults hold roughly a million calls. **The disk is bounded by `max_total_mb`; a full disk never blocks a call**: the write
-fails, the entries wait in memory for two minutes, and the alarm `cdr.write.failing` is raised.
+fails, the entries wait in memory for two minutes (one below 128 MB of shared memory), and the alarm `cdr.write.failing` is raised.
 
 ### Personal data and retention
 
@@ -141,10 +141,23 @@ record and removes the entry on both nodes. So a call that was answered on one n
 time limit, an emergency call that needed the place. (A transfer by REFER is refused by the SBC, so a transferred call ends by a BYE like any other.) The identifier is made from the INVITE, so it is the same wherever the record is written:
 
 - after two takeovers (there and back) there is one record: the entry goes back with the call;
-- when the old node still knows the call and its timer ends it there too, both nodes write a record under one identifier. The page, the detail and the export show **one**, the one that knows the
-  end best: an end that a party caused, before the time limit, before `forced`, before an end that is not known; then the earlier end;
+- when the old node still knows the call and its timer ends it there too, both nodes write a record under one identifier. One is shown (next section);
 - a call that rang at the takeover and is answered later belongs to no node: a takeover does not carry a call that is not answered yet. When its entry runs out (the time a call may ring, and 30 seconds), its record is written with status 408,
   end cause `error` and `end_time` and `status` in `unknown`.
+
+#### Two records of one call
+
+The page, the detail and the export show **one** record for an identifier. The record of the other node is a claim: the link is authenticated, but a node that is faulty must not rewrite the history of this one. The order, the first rule that decides:
+
+1. **The same call?** Start, Call-ID, calling number, both called numbers and the emergency mark must agree. If they do not, this node's own record is shown, and the conflict is counted and written to the log of `osbc-api` once an hour when there are new ones.
+2. A record that knows how the call ended goes before one that does not (end cause `error`, or `end_time` in `unknown`).
+3. A record of an answered call goes before one of a call that was not answered.
+4. An end that a party or the script made goes before a node that ended its own copy of the call (`forced`, `max_duration`).
+5. If both nodes ended their own copy, the earlier end is the end of the call: the later one ended what was over. Which of the two causes it is does not matter.
+6. Otherwise this node's own record stays, whatever the other one says of the times.
+
+What the other node can still do: add records of calls this node has none of, and, for a call this node ended itself or saw no end of, say how it ended. A record of it with the identifier of one of this node's and another start can stand at its own place on another page; this node's own is never hidden or changed.
+The store itself takes a second record for an identifier only when the first does not know the end and the new one does.
 
 **What a takeover can lose.** Never the identifier, the start, the numbers, the direction, the source, the ingress trunk or the emergency mark of a call whose copy arrived at all. Named in `unknown`, and never guessed:
 
@@ -156,7 +169,7 @@ time limit, an emergency call that needed the place. (A transfer by REFER is ref
 | Nothing about the call is on the node (it was never copied) | there is no record. Counted in `cdr_unmade`, alarm `cdr.records.lost` |
 
 **Clocks.** Start, ring and answer are of the clock of the node that answered, the end is of the node on which the call ended. If the two clocks differ by three seconds, the duration is wrong by three seconds; an
-end that would lie before the answer is set to the answer (duration 0). Give both nodes the same time servers.
+end that would lie before the answer is set to the answer. When the end is before the answer, or the call would be longer than any call may be (48 hours and one for the end to come), `duration_seconds` is named in `unknown` and is not a number. A record of the other node that ends more than a day ahead of this node's clock is refused. Give both nodes the same time servers.
 
 **Cost.** Four short messages a call on the link between the nodes (the INVITE two, the answer one, the end one), 0.7 to 1.6 KB each with an entry. 6000 calls that are up hold 4 to 10 MB of the shared memory of each
 node; at 30 new calls a second it is about 120 messages a second. A standby that starts is given the table once by Kamailio (about 5 MB at 6000 calls). These numbers are calculated from the size of the entries; the lab is to measure them.
@@ -174,7 +187,7 @@ most 200 records or 128 KiB, in two streams:
 
 The standby keeps them in a separate store (`/var/lib/osbc/cdr-peer`) marked `source_node`, never sends them
 back, and every record is checked again as untrusted input. The page, the detail and the export read both stores and give each record once. The copy is pruned every hour by `osbc-api` with the limits of the configuration that is running at that time (the section switched off does not keep what was kept), and its open files are closed when they are a day old.
-What a node wrote after its last batch (up to 5 seconds) stays on its own disk, also after a planned switchover, because only the active node tells: the other node gets it when this one is active again. See [HA-REPLICATION.md](HA-REPLICATION.md).
+What a node wrote after its last batch, and what it wrote as the standby, **the active node fetches from it**: it asks the standby for the identifiers of the standby's own records, the newest first, looks which of them its copy lacks, and asks for those. It does so when it becomes active, and looks at the newest 4000 again every 5 minutes. Records past the retention are not taken. See [HA-REPLICATION.md](HA-REPLICATION.md).
 
 Why this and not a merge on read or a shared disk: the standby cannot read the other node's disk, and a query across the nodes would fail exactly when the
 active one is down, which is when the history is wanted. The channel exists, is authenticated, and the volume is small.

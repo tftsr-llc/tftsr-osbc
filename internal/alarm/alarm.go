@@ -126,7 +126,7 @@ var Catalogue = []Def{
 	{"snmp.users.missing", Minor, "A user of the SNMPv3 agent has no usable password files on this node, and cannot ask it"},
 	{"snmp.setup.failed", Minor, "The SNMPv3 agent could not be set up with the configuration and the passwords of this SBC: a change is not in effect for it"},
 	{"snmp.auth.failed", Warning, "The SNMPv3 agent refused messages of an allowed source: a user or a password that it does not know, or no encryption"},
-	{"cdr.write.failing", Major, "The call detail record store cannot be written, or its queue cannot be read: finished calls are lost after two minutes"},
+	{"cdr.write.failing", Major, "The call detail record store cannot be written, or its queue cannot be read: finished calls are lost after two minutes (one with less than 128 MB of shared memory)"},
 	{"cdr.records.lost", Major, "Call detail records were lost (calls that ended with no data of the call on this node after a takeover, a flood over the limit, records that waited too long in the queue, or queue entries that were not records): some calls have no record"},
 	{"cdr.status.unknown", Major, "The status of the call detail record service is missing or not current: it may not be running, and finished calls may not be recorded"},
 	{"lost.default_routing", Major, "Calls went to the default trunk because LoST could not answer (a timeout, an unreachable or failing server, a refusal, an overload, or no answer from the sidecar)"},
