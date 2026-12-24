@@ -185,16 +185,27 @@ func TestEveryNameOfASecretPassesTheGate(t *testing.T) {
 
 // Whoever can write into a log line must not be able to keep the helper busy: the time grows with the length and not with its square.
 func TestALongLineOfNamesTakesNoTime(t *testing.T) {
-	begin := time.Now()
-	for _, unit := range []string{"token_id=a}", "password=[removed]}", "password=a}", "token_id=a,b=c ", "password=a,", "token_id=[removed]}"} {
-		l := strings.Repeat(unit, 200<<10/len(unit)) + "\n"
-		Scrub(nil, l)
-		var k Secrets
-		k.AddFile([]byte(l), false)
+	took := func(size int) time.Duration {
+		begin := time.Now()
+		for _, unit := range []string{"token_id=a}", "password=[removed]}", "password=a}", "token_id=a,b=c ", "password=a,", "token_id=[removed]}"} {
+			l := strings.Repeat(unit, size/len(unit)) + "\n"
+			Scrub(nil, l)
+			var k Secrets
+			k.AddFile([]byte(l), false)
+		}
+		return time.Since(begin)
 	}
-	if d := time.Since(begin); d > 20*time.Second { // well under a second each; it was minutes
-		t.Errorf("%v", d)
+	// Compared with itself, so that a slow machine and the race detector make no difference. Eight times the length is 8 times the time, or 64 times with the
+	// square. The shortest of three counts: another program can only make it longer.
+	took(2 << 10)
+	short, long := time.Duration(1<<62), time.Duration(1<<62)
+	for range 3 {
+		short, long = min(short, took(2<<10)), min(long, took(16<<10))
+		if long < 24*short {
+			return
+		}
 	}
+	t.Errorf("2 KiB: %v, 16 KiB: %v", short, long)
 }
 
 // Whoever calls the SBC can write the beginning of a key into a header: it must not hide what comes after it.
