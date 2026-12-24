@@ -18,6 +18,7 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -30,9 +31,17 @@ import (
 // hostile is what a far end could send to take over a terminal.
 const hostile = "\x1b]0;owned\x07\x1b[2J\x1bP1$r\x9b31m220 ftp\r\n\x00$(reboot)`id`"
 
+// patience is how long a test waits for what has to come: a loaded machine takes long for little. Where nothing comes the test says soon, and
+// aWhile where something comes after a first wait that has to pass.
+const (
+	patience = time.Minute
+	soon     = 300 * time.Millisecond
+	aWhile   = 2 * time.Second
+)
+
 func newTool(q Request) (*tool, *bytes.Buffer) {
 	var b bytes.Buffer
-	return &tool{Request: q, out: &b, pace: time.Millisecond, wait: 300 * time.Millisecond}, &b
+	return &tool{Request: q, out: &b, pace: time.Millisecond, wait: patience}, &b
 }
 
 func clean(t *testing.T, s string) {
@@ -130,6 +139,9 @@ func TestPortCheckUDP(t *testing.T) {
 		want string
 	}{{echoes, udpAnswers}, {silent, udpSilent}, {closedPort(t), "closed"}} {
 		tl, out := newTool(Request{Host: "127.0.0.1", Port: c.port, UDP: true})
+		if c.port == silent {
+			tl.wait = soon
+		}
 		if err := tl.portCheck(t.Context()); err != nil {
 			t.Fatal(err)
 		}
@@ -150,6 +162,7 @@ func TestASilentPortIsAskedTwice(t *testing.T) {
 		return nil
 	})
 	tl, out := newTool(Request{Host: "127.0.0.1", Port: port, UDP: true})
+	tl.wait = aWhile
 	if err := tl.portCheck(t.Context()); err != nil || !strings.Contains(out.String(), udpAnswers) {
 		t.Fatal(err, out.String())
 	}
@@ -173,6 +186,7 @@ func TestNoUDPToTheMediaPortsOfAPeer(t *testing.T) {
 	}
 	q.SIPPorts = []int{port}
 	tl, _ = newTool(q)
+	tl.wait = soon
 	if err := tl.portCheck(t.Context()); err != nil {
 		t.Fatal("its SIP port:", err)
 	}
@@ -197,30 +211,38 @@ func TestScan(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	tl, _ = newTool(Request{Host: "192.0.2.0/28", Ports: "1-100"})
-	start := time.Now()
-	if err := tl.scan(ctx); err == nil || time.Since(start) > time.Second {
+	var asked atomic.Int32
+	tl.dial = func(context.Context, string) (net.Conn, error) { asked.Add(1); return nil, syscall.ECONNREFUSED }
+	if err := tl.scan(ctx); err == nil || asked.Load() > 32 {
 		t.Fatal("it goes on after the login has ended", err)
 	}
 }
 
 func TestAScanIsNoFlood(t *testing.T) {
 	var now, most, all atomic.Int32
+	full, once := make(chan struct{}), sync.Once{}
 	tl, _ := newTool(Request{Host: "192.0.2.1", Ports: "1-50"})
 	tl.dial = func(context.Context, string) (net.Conn, error) {
 		n := now.Add(1)
 		for m := most.Load(); n > m && !most.CompareAndSwap(m, n); m = most.Load() {
 		}
-		time.Sleep(700 * time.Millisecond)
+		if n == 32 {
+			once.Do(func() { close(full) }) // one more than that would come now
+		}
+		select {
+		case <-full:
+		case <-time.After(patience):
+		}
+		time.Sleep(100 * time.Millisecond)
 		now.Add(-1)
 		all.Add(1)
 		return nil, syscall.ECONNREFUSED
 	}
-	start := time.Now()
 	if err := tl.scan(t.Context()); err != nil || all.Load() != 50 {
 		t.Fatal(err, all.Load())
 	}
-	if most.Load() != 32 || time.Since(start) < 1100*time.Millisecond {
-		t.Errorf("%d connections at once, %s", most.Load(), time.Since(start))
+	if most.Load() != 32 {
+		t.Errorf("%d connections at once", most.Load())
 	}
 }
 
@@ -260,6 +282,7 @@ func TestSIPCheck(t *testing.T) {
 	}
 	silent := listenUDP(t, func([]byte) []byte { return nil })
 	tl, out = newTool(Request{Host: "127.0.0.1", Port: silent})
+	tl.wait = soon
 	if err := tl.sipCheck(t.Context()); err != nil || !strings.Contains(out.String(), udpSilent) {
 		t.Fatal(err, out)
 	}
@@ -276,11 +299,13 @@ func TestNoSIPCheckOnAMediaPortOfAPeer(t *testing.T) {
 	} {
 		q.Host, q.Port = "127.0.0.1", port
 		tl, _ := newTool(q)
+		tl.wait = soon
 		if err := tl.sipCheck(t.Context()); err == nil || !strings.Contains(err.Error(), "nothing was sent") {
 			t.Errorf("%s: %v", name, err)
 		}
 		q.UDP = true
 		tl, _ = newTool(q)
+		tl.wait = soon
 		if err := tl.portCheck(t.Context()); err == nil {
 			t.Errorf("%s: port-check", name)
 		}
@@ -289,6 +314,7 @@ func TestNoSIPCheckOnAMediaPortOfAPeer(t *testing.T) {
 		t.Fatal("a datagram arrived")
 	}
 	tl, _ := newTool(Request{Host: "127.0.0.1", Port: port, SIPPorts: []int{port}, Peers: []string{"127.0.0.1", "peer.invalid"}, NoPeers: true})
+	tl.wait = soon
 	if err := tl.sipCheck(t.Context()); err != nil {
 		t.Error("its SIP port:", err)
 	}
@@ -331,6 +357,7 @@ func TestOnlyTheAnswerCounts(t *testing.T) {
 			return []byte(m)
 		})
 		tl, out = newTool(Request{Host: "127.0.0.1", Port: port})
+		tl.wait = aWhile / 2
 		if err := tl.sipCheck(t.Context()); err != nil || !strings.Contains(out.String(), udpSilent) || !strings.Contains(out.String(), want) {
 			t.Fatal(err, out)
 		}
@@ -345,7 +372,7 @@ func TestOnlyTheAnswerCounts(t *testing.T) {
 	})
 	tl, out = newTool(Request{Host: "127.0.0.1", Port: port})
 	to := netip.MustParseAddr("127.0.0.1")
-	tl.SIP = true
+	tl.SIP, tl.wait = true, aWhile
 	if what, _, took, err := tl.udp(t.Context(), to, port); err != nil || what != udpAnswers || took >= tl.wait {
 		t.Error(what, took, err, out)
 	}

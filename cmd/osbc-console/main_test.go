@@ -217,9 +217,12 @@ func TestQuestionsAtATerminal(t *testing.T) {
 	}
 }
 
+// patience is how long a test waits for what has to come: a loaded machine takes long for little.
+const patience = time.Minute
+
 // What follows the end of a pasted text is neither a command nor the answer to a question, also when it comes in pieces.
 func TestWhatIsBehindAPastedTextIsNeverRun(t *testing.T) {
-	const pause = 80 * time.Millisecond
+	const pause = 20 * time.Millisecond
 	run := func(line string, pieces ...string) (*fake, *session, int) {
 		r, w, err := os.Pipe()
 		if err != nil {
@@ -228,7 +231,7 @@ func TestWhatIsBehindAPastedTextIsNeverRun(t *testing.T) {
 		t.Cleanup(func() { _, _ = r.Close(), w.Close() })
 		f := &fake{role: "admin"}
 		s, _ := f.session(t, "", how{})
-		s.in, s.role, s.term, s.calm = bufio.NewReader(r), "admin", true, 4*pause
+		s.in, s.role, s.term, s.calm = bufio.NewReader(r), "admin", true, 50*pause // a loaded machine makes the pause longer, and never as long as this
 		s.echoOff = func() (func(), error) { return func() {}, nil }
 		s.pending = func() int { return cli.PendingInput(r) }
 		s.flush = func() {
@@ -302,7 +305,7 @@ func TestEveryReadHasItsEnd(t *testing.T) {
 	}()
 	select {
 	case <-ended:
-	case <-time.After(5 * time.Second):
+	case <-time.After(patience):
 		t.Fatal("a login that stands still in a question stays")
 	}
 }

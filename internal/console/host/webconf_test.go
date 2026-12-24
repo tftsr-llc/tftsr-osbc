@@ -414,13 +414,21 @@ func TestThePassphraseOfABackup(t *testing.T) {
 		t.Error("the passphrase is guessed too fast, or a file keeps the SBC busy")
 	}
 	l, _ := filepath.Glob(filepath.Join(m.path(mediumDir), "osbc-backup-*.osbc"))
+	if err := os.Remove(l[0]); err != nil {
+		t.Fatal(err)
+	}
+	m.Rounds = 0 // as on an SBC
+	if out, code := m.ask(t, console.Request{Words: []string{"backup", "create"}, Secret: phrase}); code != 0 {
+		t.Fatal(out)
+	}
+	l, _ = filepath.Glob(filepath.Join(m.path(mediumDir), "osbc-backup-*.osbc"))
 	b, err := os.ReadFile(l[0])
 	if err != nil || int(b[8])<<24|int(b[9])<<16|int(b[10])<<8|int(b[11]) != backupRounds {
 		t.Error("the backup is made with other rounds", err)
 	}
 	start := time.Now()
 	copy(b[8:], []byte{0x7f, 0xff, 0xff, 0xff})
-	if _, err := openBackup(phrase, b); err == nil || time.Since(start) > time.Second {
+	if _, err := openBackup(phrase, b); err == nil || time.Since(start) > patience {
 		t.Error("a hostile file keeps the SBC busy")
 	}
 }

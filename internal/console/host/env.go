@@ -79,6 +79,8 @@ type Env struct {
 	Pause *time.Duration
 	// Cut is where the tests let the power go, before each change of a file (nil: on an SBC).
 	Cut func(op, path string) error
+	// Rounds is the work of the passphrase of a backup that is made (0: backupRounds). Only the tests have less.
+	Rounds int
 	// Free is the room on the disk of a folder (nil: it is asked).
 	Free func(dir string) (uint64, error)
 	// WatchEvery is how often the right to a command that runs is looked at, and ReplyWait how long a reader may take nothing (0: 5 and 30 seconds).
@@ -232,8 +234,8 @@ func (e *Env) writeFile(path string, b []byte, mode os.FileMode, owner string) e
 	if err == nil {
 		err = e.Chown(f, uid, gid)
 	}
-	if err == nil && e.Cut == nil {
-		err = f.Sync()
+	if err == nil {
+		err = e.sync(f)
 	}
 	if cerr := f.Close(); err == nil {
 		err = cerr

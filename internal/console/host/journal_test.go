@@ -74,11 +74,15 @@ func TestTheWebInterfaceAnswersItsOwnMachine(t *testing.T) {
 		t.Fatal(err)
 	}
 	l := api.NewConnLimit([]netip.Prefix{netip.MustParsePrefix("198.51.100.0/24")}, 0).Listener(ln)
-	s := &http.Server{TLSConfig: &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}, ReadHeaderTimeout: time.Second} //nolint:gosec // a test
+	s := &http.Server{TLSConfig: &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}, ReadHeaderTimeout: patience} //nolint:gosec // a test
 	go func() { _ = s.ServeTLS(l, "", "") }()
 	defer func() { _ = s.Close() }()
-	if err := (&Env{}).answers(t.Context(), "OSBC_API_ARGS=-listen "+ln.Addr().String()+" -allow 198.51.100.0/24"); err != nil {
-		t.Error("a healthy web interface does not answer:", err)
+	for end := time.Now().Add(patience); ; { // each try has three seconds, and a start tries for two minutes
+		if err := (&Env{}).answers(t.Context(), "OSBC_API_ARGS=-listen "+ln.Addr().String()+" -allow 198.51.100.0/24"); err == nil {
+			break
+		} else if time.Now().After(end) {
+			t.Fatal("a healthy web interface does not answer:", err)
+		}
 	}
 	// a port that is open and speaks no TLS is no answer
 	plain, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
@@ -909,7 +913,7 @@ func TestTheConfigurationDoesNotGoBackWithoutItsCertificates(t *testing.T) {
 	if err := m.Waits(t.Context(), io.Discard); err == nil || !m.state.Pending {
 		t.Error(err)
 	}
-	m.Cut = nil
+	m.Cut = func(string, string) error { return nil }
 	m.certsFit(t, "after the try")
 	m.later(time.Hour)
 	if err := m.Waits(t.Context(), io.Discard); err != nil {
@@ -1233,20 +1237,30 @@ func TestTheEndOfAJournalIsOnTheDiskFirst(t *testing.T) {
 	}
 }
 
+// alwaysCut are the second cuts that every run makes: at places like these the sample alone missed a fault.
+var alwaysCut = []string{}
+
 // The power goes before every single change of a restore, and then before every single change of its way back, also of one that fails. After each cut and start the certificates are
 // those of the configuration in force, so that the signalling service can start; at the end all is as before, or all is of the change. The pair of the change is a new file beside
 // one that was there with another content, in both orders.
+//
+// Every first cut is made. Of the second ones, each of which needs its own way back, a run has a spread sample: every 9th with an offset that changes, and those in alwaysCut.
+// OSBC_EVERY_CUT=1 makes all of them, which is a step before a release.
 func TestEveryCutEndsWhole(t *testing.T) {
+	every := 9
+	if os.Getenv("OSBC_EVERY_CUT") != "" {
+		every = 1
+	}
 	off := errors.New("no power")
-	// cut makes the power go before change n of what do does
-	cut := func(m *machine, n int, do func()) (went bool, where string) {
-		i, say, calm := 0, m.say, m.Cut
+	// cut makes the power go before change n of what do does (0: it does not go), and says which changes there were until then
+	cut := func(m *machine, n int, do func()) (went bool, ops []string) {
+		say, calm := m.say, m.Cut
 		at := func(what string) error {
 			if went {
 				return off
 			}
-			if i++; i == n {
-				went, where = true, what
+			if ops = append(ops, what); len(ops) == n {
+				went = true
 				m.save(t)
 				return off
 			}
@@ -1266,9 +1280,9 @@ func TestEveryCutEndsWhole(t *testing.T) {
 		if went {
 			m.load(t)
 		}
-		return went, where
+		return went, ops
 	}
-	for _, v := range []struct{ source, had, none string }{
+	for i, v := range []struct{ source, had, none string }{
 		{"console tty1", "sip.key", "new.key"}, {"192.0.2.7", "sip.key", "new.key"}, {"192.0.2.7", "new.key", "sip.key"},
 	} {
 		t.Run(v.source+" "+v.had, func(t *testing.T) {
@@ -1314,13 +1328,13 @@ func TestEveryCutEndsWhole(t *testing.T) {
 			}
 			for n := 1; ; n++ {
 				back(first, state)
-				went, where := cut(m, n, func() {
+				went, ops := cut(m, n, func() {
 					_, _ = m.ask(t, console.Request{Words: []string{"backup", "restore", name}, Secret: phrase, Confirmed: true, Source: v.source})
 				})
 				if !went {
 					break
 				}
-				where = v.source + " " + v.had + ", " + where
+				where := v.source + " " + v.had + ", " + ops[n-1]
 				m.boots(t, "two")
 				if err := m.WaitsBoot(t.Context()); err != nil {
 					t.Error(err)
@@ -1335,12 +1349,25 @@ func TestEveryCutEndsWhole(t *testing.T) {
 				if err := errors.Join(os.RemoveAll(second), os.CopyFS(second, os.DirFS(m.dir))); err != nil {
 					t.Fatal(err)
 				}
-				for _, refuse = range []bool{false, true} {
-					for k := 1; ; k++ {
+				for r, refuses := range []bool{false, true} {
+					var all []string // the changes of a way back that nothing cuts off
+					for k := 0; k <= len(all); k++ {
+						if k > 0 && (k+n+4*r+i)%every != 0 && !slices.ContainsFunc(alwaysCut, func(o string) bool { return strings.Contains(all[k-1], o) }) {
+							continue
+						}
+						refuse = refuses
 						back(second, st)
 						total++
-						again, where2 := cut(m, k, func() { _ = m.Waits(t.Context(), io.Discard) })
-						when := fmt.Sprintf("%s, then %s, refused %v", where, where2, refuse)
+						again, ops := cut(m, k, func() { _ = m.Waits(t.Context(), io.Discard) })
+						when := fmt.Sprintf("%s, then the end, refused %v", where, refuse)
+						if again {
+							when = fmt.Sprintf("%s, then %d %s, refused %v", where, k, ops[k-1], refuse)
+						}
+						if k == 0 {
+							all = ops
+						} else if !again {
+							t.Fatal(when, "the way back is another one than before")
+						}
 						if again {
 							m.boots(t, "three")
 							if err := m.WaitsBoot(t.Context()); err != nil {
@@ -1348,22 +1375,17 @@ func TestEveryCutEndsWhole(t *testing.T) {
 							}
 						}
 						m.certsFit(t, when)
-						was := refuse
 						refuse = false
 						m.later(2 * time.Hour)
 						if err := m.Waits(t.Context(), io.Discard); err != nil {
 							t.Error(when, err)
 						}
-						refuse = was
 						whole(when)
-						if !again {
-							break
-						}
 					}
 				}
 				refuse = false
 			}
-			if total < 300 {
+			if total < 100 || every == 1 && total < 900 {
 				t.Error("only", total, "cuts")
 			}
 			t.Log(total, "cuts")

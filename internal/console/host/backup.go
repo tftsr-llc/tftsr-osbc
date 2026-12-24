@@ -168,7 +168,11 @@ func backupCreate(ctx context.Context, j *job) error {
 	if err := errors.Join(t.Close(), z.Close()); err != nil {
 		return err
 	}
-	b, err := sealBackup(j.secret, plain.Bytes(), backupRounds)
+	rounds := j.Rounds
+	if rounds == 0 {
+		rounds = backupRounds
+	}
+	b, err := sealBackup(j.secret, plain.Bytes(), rounds)
 	if err != nil {
 		return err
 	}

@@ -211,6 +211,14 @@ func (e *Env) syncDir(dir string) {
 	}
 }
 
+// sync gives a file to the disk. In a test there is none behind it, and a slow one makes the tests slow.
+func (e *Env) sync(f *os.File) error {
+	if e.Cut != nil {
+		return nil
+	}
+	return f.Sync()
+}
+
 func (e *Env) cut(op, path string) error {
 	if e.Cut == nil {
 		return nil

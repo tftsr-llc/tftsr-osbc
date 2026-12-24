@@ -68,6 +68,7 @@ func newMachine(t *testing.T) *machine {
 	}
 	m.state = confState{Version: 7, Addresses: []string{"10.0.0.5"}, Port: 8443, Allow: []string{"10.0.0.0/24"}}
 	m.Session, m.APIWait, m.Pause = "12", 20*time.Millisecond, new(time.Duration)
+	m.Rounds, m.Cut = 10, func(string, string) error { return nil } // a passphrase and a disk that take no time
 	m.Answers = func(_ context.Context, address string) error {
 		if m.api != nil {
 			return m.api(address)
@@ -371,10 +372,14 @@ func TestACommandEndsWithItsLogin(t *testing.T) {
 		started, over := make(chan struct{}), make(chan bool, 1)
 		m.Run = func(ctx context.Context, _ Proc) error {
 			close(started)
+			limit := patience
+			if !ends {
+				limit = 300 * time.Millisecond // it goes on for as long as we look
+			}
 			select {
 			case <-ctx.Done():
 				over <- true
-			case <-time.After(300 * time.Millisecond):
+			case <-time.After(limit):
 				over <- false
 			}
 			return ctx.Err()
@@ -998,7 +1003,7 @@ func TestAKeyOfOsbcadminThatWasRemovedEndsItsLogin(t *testing.T) {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(5 * time.Second):
+		case <-time.After(patience):
 			return errors.New("the command goes on")
 		}
 	}

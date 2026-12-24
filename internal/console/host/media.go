@@ -235,7 +235,7 @@ func (j *job) toUSB(ctx context.Context, name string, write func(w io.Writer) er
 		}
 		err = write(f)
 		if err == nil {
-			err = f.Sync()
+			err = j.sync(f)
 		}
 		if cerr := f.Close(); err == nil {
 			err = cerr

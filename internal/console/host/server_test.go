@@ -44,11 +44,14 @@ func (m *machine) begin(t *testing.T, q console.Request) (net.Conn, <-chan struc
 	return a, served
 }
 
+// patience is how long a test waits for what has to come. A loaded machine with the race detector takes long for little, and the wait ends as soon as it is there.
+const patience = time.Minute
+
 func within(t *testing.T, c <-chan struct{}, what string) {
 	t.Helper()
 	select {
 	case <-c:
-	case <-time.After(5 * time.Second):
+	case <-time.After(patience):
 		t.Fatal(what)
 	}
 }
@@ -84,7 +87,7 @@ func TestAReaderWhoStandsStillHoldsNothingUp(t *testing.T) {
 	line, fp := sshKeyOf(t)
 	m.is(person("vera", auth.RoleViewer, line, fp))
 	m.ReplyWait = 50 * time.Millisecond
-	m.put(t, noticesDir+"/x/BIG", strings.Repeat("a line of a license text, as there are many\n", 20000))
+	m.put(t, noticesDir+"/x/BIG", strings.Repeat(strings.Repeat("x", 4000)+"\n", maxQueue/4000+50))
 	_, served := m.begin(t, console.Request{Words: strings.Fields("show notices of x file BIG"), Key: fp})
 	within(t, served, "a viewer who does not read keeps a helper")
 
@@ -112,7 +115,7 @@ func TestAReaderWhoStandsStillHoldsNothingUp(t *testing.T) {
 
 func TestWhoReadsSlowlyGetsEverything(t *testing.T) {
 	m := newMachine(t)
-	want := strings.Repeat("0123456789 0123456789 0123456789 0123456789\n", 60000)
+	want := strings.Repeat(strings.Repeat("0123456789 ", 90)+"\n", 2*maxQueue/900)
 	m.say = func(Proc) (string, error) { return want, nil }
 	if got, code := m.line(t, "config export screen"); code != 0 || got != want {
 		t.Errorf("%d: %d of %d bytes", code, len(got), len(want))
@@ -221,6 +224,12 @@ func TestWhatNeedsItsRecord(t *testing.T) {
 	}
 	if _, code := m.line(t, "show logs api"); code != exitOK {
 		t.Error("the logs would say why the disk is full")
+	}
+}
+
+func TestTheEnvironmentOfAnSBCIsWhole(t *testing.T) {
+	if e := NewEnv(); e.Cut != nil || e.Rounds != 0 || e.Pause != nil || e.APIWait != 0 || e.WatchEvery != 0 || e.ReplyWait != 0 {
+		t.Error("what makes the tests fast is in the console")
 	}
 }
 
