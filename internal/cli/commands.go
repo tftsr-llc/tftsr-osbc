@@ -32,7 +32,7 @@ func (s *Shell) cmdLogin(ctx context.Context, args []string, _ string) error {
 	if name == "" {
 		return errors.New("usage: login USER")
 	}
-	pw, err := s.Password("Password: ")
+	pw, err := s.lastPassword("Password: ")
 	if err != nil {
 		return err
 	}
@@ -93,6 +93,7 @@ func (s *Shell) cmdPassword(ctx context.Context, args []string, _ string) error 
 	if len(args) != 0 {
 		return errors.New("usage: password")
 	}
+	s.distrust()
 	oldPW, err := s.Password("Current password: ")
 	if err != nil {
 		return err

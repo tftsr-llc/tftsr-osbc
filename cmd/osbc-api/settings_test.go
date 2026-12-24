@@ -5,9 +5,14 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net"
+	"os"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 )
@@ -112,7 +117,9 @@ func TestAStandbyWhoseRoleIsNotKnownForAMomentIsStillTheStandby(t *testing.T) {
 }
 
 func TestAChangeOfAPathIsAskedAgainWhileTheServiceStartsAndAllowedWhenItNeverAnswers(t *testing.T) {
-	silent := errors.New("no socket")
+	silent := &net.OpError{Op: "dial", Net: "unix", Err: os.NewSyscallError("connect", syscall.ENOENT)}
+	refuses := &net.OpError{Op: "dial", Net: "unix", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}
+	slow := fmt.Errorf("%w (i/o timeout)", ha.ErrOutcomeUnknown)
 	ended, end := context.WithCancel(context.Background())
 	end()
 	for name, x := range map[string]struct {
@@ -122,21 +129,26 @@ func TestAChangeOfAPathIsAskedAgainWhileTheServiceStartsAndAllowedWhenItNeverAns
 		ok      bool
 		logged  bool
 		ctx     context.Context
+		fresh   bool
 	}{
-		"yes":                    {[]error{nil}, true, 1, true, false, context.Background()},
-		"no":                     {[]error{nil}, false, 1, false, false, context.Background()},
-		"it starts, and then no": {[]error{silent, silent, nil}, false, 3, false, false, context.Background()},
-		"it never answers: a wrong address can be what stops it": {[]error{silent}, false, 11, true, true, context.Background()},
-		"it runs and has not had the time to hear its peer":      {[]error{ha.ErrStarting}, false, 11, false, false, context.Background()},
-		"this process ends": {[]error{silent}, false, 1, false, false, ended},
+		"yes":                    {[]error{nil}, true, 1, true, false, context.Background(), true},
+		"no":                     {[]error{nil}, false, 1, false, false, context.Background(), false},
+		"it starts, and then no": {[]error{silent, silent, nil}, false, 3, false, false, context.Background(), false},
+		"it never answers: a wrong address can be what stops it": {[]error{silent}, false, 11, true, true, context.Background(), false},
+		"its socket refuses":                                {[]error{refuses}, false, 11, true, true, context.Background(), false},
+		"no socket, and its status is fresh: it runs":       {[]error{silent}, false, 11, false, false, context.Background(), true},
+		"it takes the question and does not answer":         {[]error{slow}, false, 11, false, false, context.Background(), false},
+		"another user serves the socket":                    {[]error{errors.New("ha: the socket is served by user 7, not 8")}, false, 11, false, false, context.Background(), false},
+		"it runs and has not had the time to hear its peer": {[]error{ha.ErrStarting}, false, 11, false, false, context.Background(), false},
+		"this process ends":                                 {[]error{silent}, false, 1, false, false, ended, false},
 	} {
 		now, asked, logged := time.Unix(1000, 0), 0, false
 		err := pathsReady(x.ctx, func() (bool, error) {
 			e := x.answers[min(asked, len(x.answers)-1)]
 			asked++
 			return e == nil && x.may, e
-		}, func() time.Time { return now }, func(d time.Duration) { now = now.Add(d) }, func(string, ...any) { logged = true })
-		if (err == nil) != x.ok || asked != x.asked || logged != x.logged {
+		}, func() bool { return x.fresh }, func() time.Time { return now }, func(d time.Duration) { now = now.Add(d) }, func(string, ...any) { logged = true })
+		if (err == nil || errors.Is(err, cfgstore.ErrPathsUnchecked)) != x.ok || errors.Is(err, cfgstore.ErrPathsUnchecked) != x.logged || asked != x.asked || logged != x.logged {
 			t.Errorf("%s: %v, asked %d, logged %v", name, err, asked, logged)
 		}
 	}

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/license"
+	"github.com/tftsr-llc/tftsr-osbc/internal/testimage"
 )
 
 // TestTheManagementServiceRunsUnderSystemdFromTheImage starts the image with systemd as PID 1 and checks what the shipped units, tmpfiles
@@ -29,8 +30,8 @@ func TestTheManagementServiceRunsUnderSystemdFromTheImage(t *testing.T) {
 	defer cancel()
 	name := fmt.Sprintf("osbc-api-systemd-%d", time.Now().UnixNano())
 	if out, err := exec.CommandContext(ctx, "docker", "run", "-d", "--rm", "--name", name, "--privileged", "--cgroupns=host", //nolint:gosec // constants
-		"-v", "/sys/fs/cgroup:/sys/fs/cgroup:rw", "-v", "/dev/null:/etc/systemd/system/systemd-sysctl.service", "osbc-sbc:dev", "/sbin/init").CombinedOutput(); err != nil {
-		t.Skipf("this Docker cannot run systemd in a container: %v\n%s", err, out)
+		"-v", "/sys/fs/cgroup:/sys/fs/cgroup:rw", "-v", "/dev/null:/etc/systemd/system/systemd-sysctl.service", testimage.Need(t), "/sbin/init").CombinedOutput(); err != nil {
+		testimage.Missing(t, "this Docker cannot run systemd in a container: %v\n%s", err, out)
 	}
 	t.Cleanup(func() { _, _ = exec.Command("docker", "rm", "-f", name).CombinedOutput() }) //nolint:gosec,noctx // cleanup must run after the context ended
 	ex := func(script string) (string, error) {
@@ -38,7 +39,7 @@ func TestTheManagementServiceRunsUnderSystemdFromTheImage(t *testing.T) {
 		return string(out), err
 	}
 	if out, err := ex(`i=0; until systemctl is-system-running 2>/dev/null | grep -qE 'running|degraded'; do i=$((i+1)); [ $i -le 60 ] || { systemctl is-system-running; exit 1; }; sleep 1; done`); err != nil {
-		t.Skipf("systemd did not come up in the container: %v\n%s", err, out)
+		testimage.Missing(t, "systemd did not come up in the container: %v\n%s", err, out)
 	}
 	out, err := ex(`set -eu
 ip=$(hostname -i | cut -d' ' -f1)
@@ -75,6 +76,10 @@ echo "commit-through-systemd"
 i=0; until systemctl is-active --quiet kamailio; do i=$((i+1)); [ $i -le 20 ] || { systemctl status kamailio --no-pager | tail; exit 1; }; sleep 1; done
 echo "kamailio-restarted"
 [ "$(api https://$ip:8443/v1/audit/verify -H "Authorization: Bearer $t")" = 200 ] && grep -q '"ok":true' /tmp/body && echo "audit-verifies"
+systemctl start osbc-console.socket
+` + askConsole + `
+i=0; until [ -z "$(ls -A /var/spool/osbc-console)" ]; do i=$((i+1)); [ $i -le 20 ] || { ls -la /var/spool/osbc-console; journalctl -u osbc-api --no-pager | tail; exit 1; }; sleep 1; done
+[ "$(api https://$ip:8443/v1/audit?limit=20 -H "Authorization: Bearer $t")" = 200 ] && grep -q '"console.show.version"' /tmp/body && grep -q '"console.refused"' /tmp/body && ! grep -q 'audit.console.refused' /tmp/body && echo "console-recorded"
 pid=$(systemctl show osbc-api -p MainPID --value)
 [ "$(awk '/^Uid:/ {print $2 }' /proc/$pid/status)" = "$(id -u osbc)" ] && echo "runs-as-osbc"
 for f in /etc/osbc/x /etc/passwd.x /usr/sbin/x /etc/kamailio/x /etc/sysconfig/x; do if nsenter -t "$pid" -m -- sh -c ": > $f" 2>/dev/null; then echo "WRITABLE: $f inside the service"; exit 1; fi; done
@@ -91,7 +96,7 @@ systemctl show osbc-api -p ActiveState -p NoNewPrivileges -p ProtectSystem -p Pr
 		t.Fatalf("starting the management service under systemd failed: %v", err)
 	}
 	t.Run("license", func(t *testing.T) { licensePhase(t, ctx, name) })
-	for _, want := range []string{"api-answers", "state-private", "key-kept", "commit-through-systemd", "kamailio-restarted", "audit-verifies", "state-writable", "sandbox-ok", "runs-as-osbc", "no-systemd-for-the-service-user", "helper-applied", "CapEff: 0000000000000000", "CapBnd: 0000000000000000", "ActiveState=active", "NoNewPrivileges=yes", "ProtectSystem=strict", "PrivateTmp=yes", "ProtectHome=yes"} {
+	for _, want := range []string{"api-answers", "state-private", "key-kept", "commit-through-systemd", "kamailio-restarted", "audit-verifies", "console-recorded", "state-writable", "sandbox-ok", "runs-as-osbc", "no-systemd-for-the-service-user", "helper-applied", "CapEff: 0000000000000000", "CapBnd: 0000000000000000", "ActiveState=active", "NoNewPrivileges=yes", "ProtectSystem=strict", "PrivateTmp=yes", "ProtectHome=yes"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q", want)
 		}
@@ -164,12 +169,54 @@ grep -c 'emergency' /etc/kamailio/routes.cfg /etc/kamailio/kamailio.cfg | head -
 	}
 }
 
+// askConsole asks the helper of the console, as osbcadmin and under its own unit, for a command and for a line that is none.
+const askConsole = `ask='
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.connect("/run/osbc-console/helper.sock")
+s.sendall((json.dumps({"source": "console tty1", "words": sys.argv[1:]}) + "\n").encode())
+while s.recv(4096):
+    pass
+'
+runuser -u osbcadmin -- python3 -c "$ask" show version
+runuser -u osbcadmin -- python3 -c "$ask" id
+`
+
+// The real helper writes a record under its own unit, and the user of the management service reads it.
+func TestTheManagementServiceCanReadTheRecordsOfTheConsole(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	name := fmt.Sprintf("osbc-console-systemd-%d", time.Now().UnixNano())
+	if out, err := exec.CommandContext(ctx, "docker", "run", "-d", "--rm", "--name", name, "--privileged", "--cgroupns=host", //nolint:gosec // constants
+		"-v", "/sys/fs/cgroup:/sys/fs/cgroup:rw", "-v", "/dev/null:/etc/systemd/system/systemd-sysctl.service", testimage.Need(t), "/sbin/init").CombinedOutput(); err != nil {
+		testimage.Missing(t, "this Docker cannot run systemd in a container: %v\n%s", err, out)
+	}
+	t.Cleanup(func() { _, _ = exec.Command("docker", "rm", "-f", name).CombinedOutput() }) //nolint:gosec,noctx // cleanup must run after the context ended
+	ex := func(script string) (string, error) {
+		out, err := exec.CommandContext(ctx, "docker", "exec", name, "sh", "-c", script).CombinedOutput() //nolint:gosec // constants
+		return string(out), err
+	}
+	if out, err := ex(`i=0; until systemctl is-system-running 2>/dev/null | grep -qE 'running|degraded'; do i=$((i+1)); [ $i -le 60 ] || { systemctl is-system-running; exit 1; }; sleep 1; done`); err != nil {
+		testimage.Missing(t, "systemd did not come up in the container: %v\n%s", err, out)
+	}
+	out, err := ex(`set -eu
+systemd-tmpfiles --create
+systemctl start osbc-console.socket
+` + askConsole + `cd /var/spool/osbc-console
+stat -c '%a %U:%G %n' *.json
+runuser -u osbc -- cat -- *.json
+`)
+	if err != nil || !strings.Contains(out, `"console.show.version"`) || !strings.Contains(out, `"console.refused"`) || strings.Contains(out, "Permission denied") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+}
+
 // TestTheImageCarriesNoMachineID: the license is bound to the host id, which comes from the machine id. An image that carries one makes every
 // SBC built from it the same host, so one license would work on all of them.
 func TestTheImageCarriesNoMachineID(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "docker", "run", "--rm", "osbc-sbc:dev", "sh", "-c", "test -e /etc/machine-id && ! test -s /etc/machine-id && echo empty").CombinedOutput() //nolint:gosec // constants
+	out, err := exec.CommandContext(ctx, "docker", "run", "--rm", testimage.SBC(), "sh", "-c", "test -e /etc/machine-id && ! test -s /etc/machine-id && echo empty").CombinedOutput() //nolint:gosec // constants
 	if err != nil || !strings.Contains(string(out), "empty") {
 		t.Fatalf("/etc/machine-id of the image is not empty: %v %s", err, out)
 	}
@@ -184,8 +231,8 @@ func TestTheClockGuardRunsUnderSystemdAndAnAcknowledgementIsTaken(t *testing.T) 
 	defer cancel()
 	name := fmt.Sprintf("osbc-clock-systemd-%d", time.Now().UnixNano())
 	if out, err := exec.CommandContext(ctx, "docker", "run", "-d", "--rm", "--name", name, "--privileged", "--cgroupns=host", //nolint:gosec // constants
-		"-v", "/sys/fs/cgroup:/sys/fs/cgroup:rw", "-v", "/dev/null:/etc/systemd/system/systemd-sysctl.service", "osbc-sbc:dev", "/sbin/init").CombinedOutput(); err != nil {
-		t.Skipf("this Docker cannot run systemd in a container: %v\n%s", err, out)
+		"-v", "/sys/fs/cgroup:/sys/fs/cgroup:rw", "-v", "/dev/null:/etc/systemd/system/systemd-sysctl.service", testimage.Need(t), "/sbin/init").CombinedOutput(); err != nil {
+		testimage.Missing(t, "this Docker cannot run systemd in a container: %v\n%s", err, out)
 	}
 	t.Cleanup(func() { _, _ = exec.Command("docker", "rm", "-f", name).CombinedOutput() }) //nolint:gosec,noctx // cleanup must run after the context ended
 	ex := func(script string) (string, error) {
@@ -193,7 +240,7 @@ func TestTheClockGuardRunsUnderSystemdAndAnAcknowledgementIsTaken(t *testing.T) 
 		return string(out), err
 	}
 	if out, err := ex(`i=0; until systemctl is-system-running 2>/dev/null | grep -qE 'running|degraded'; do i=$((i+1)); [ $i -le 60 ] || { systemctl is-system-running; exit 1; }; sleep 1; done`); err != nil {
-		t.Skipf("systemd did not come up in the container: %v\n%s", err, out)
+		testimage.Missing(t, "systemd did not come up in the container: %v\n%s", err, out)
 	}
 	out, err := ex(`set -eu
 systemd-tmpfiles --create

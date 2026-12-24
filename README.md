@@ -204,7 +204,7 @@ This is the open list; the roadmap has the detail.
 - [Licensing and free tier](docs/LICENSING.md)
 - [Network interfaces and their roles](docs/NETWORK.md)
 - [Configuration](docs/CONFIG.md), [Emergency calls](docs/EMERGENCY.md), [LoST routing](docs/LOST.md), [NENA i3 logging](docs/I3-LOGGING.md), [SIPREC recording](docs/SIPREC.md), [MSRP relay](docs/MSRP.md), [Capture feed](docs/CAPTURE.md)
-- [Web interface](docs/GUI.md), [API](docs/API.md), [CLI](docs/CLI.md), [Single sign-on](docs/SSO.md), [Operations](docs/OPERATIONS.md)
+- [Web interface](docs/GUI.md), [API](docs/API.md), [CLI](docs/CLI.md), [Single sign-on](docs/SSO.md), [Operations](docs/OPERATIONS.md), [Console of the SBC](docs/CONSOLE.md)
 - [Installing an SBC from the ISO](docs/INSTALL.md)
 - [High availability replication](docs/HA-REPLICATION.md), [Maintenance](docs/MAINTENANCE.md) and [Upgrading from a mounted ISO](docs/UPGRADE.md)
 - [Call history (CDR)](docs/CDR.md)

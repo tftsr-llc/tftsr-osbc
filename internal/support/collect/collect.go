@@ -354,7 +354,7 @@ type run struct {
 
 // collectors has the function of each part of support.Contents.
 var collectors = map[string]func(*run){
-	"request": (*run).request, "node": (*run).node, "services": (*run).services, "system": (*run).system, "alarms": (*run).alarms, "status": (*run).status, "license": (*run).license,
+	"request": (*run).request, "node": (*run).node, "services": (*run).services, "system": (*run).system, "alarms": (*run).alarms, "status": (*run).status, "console": (*run).console, "license": (*run).license,
 	"features": (*run).features, "config": (*run).config, "network": (*run).network, "certificates": (*run).certificates, "upgrades": (*run).upgrades, "trace": (*run).trace,
 	"calls": (*run).calls, "audit": (*run).audit, "metrics": (*run).charts, "journal": (*run).journal,
 }

@@ -301,7 +301,7 @@ func TestAPICompletionOffersTheWordsOfTheLoadedTree(t *testing.T) {
 	if _, c := s.Complete("api us"); len(c) != 1 || c[0] != "users" {
 		t.Errorf("%v", c)
 	}
-	if _, c := s.Complete("api users "); strings.Join(c, ",") != "create,delete,list,reset,update" && strings.Join(c, ",") != "delete,list,update" {
+	if _, c := s.Complete("api users "); strings.Join(c, ",") != "create,delete,list,reset,update" && strings.Join(c, ",") != "delete,list,sshkeys,update" {
 		t.Errorf("%v", c)
 	}
 }

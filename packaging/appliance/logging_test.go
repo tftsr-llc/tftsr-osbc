@@ -84,7 +84,7 @@ func nonComment(t *testing.T, file string) []string {
 }
 
 // The journal is for root. Rocky 9's /usr/lib/tmpfiles.d/systemd.conf (systemd 252) gives the groups adm and wheel read access to the journal with ACLs
-// (a+ lines for /run/log/journal and /var/log/journal), which let the administrator, who is in wheel, read it without sudo. The image's own file of
+// (a+ lines for /run/log/journal and /var/log/journal), which would let a member of them read it. The image's own file of
 // the same name takes the place of the vendor's, without those lines.
 func TestTheJournalIsNotReadableByTheAdmAndWheelGroups(t *testing.T) {
 	c, _ := os.ReadFile("Containerfile")
@@ -137,24 +137,6 @@ func TestTheBuildRemovesTheACLsThatAreOnTheJournal(t *testing.T) {
 	// after the directory is made and before the image is closed
 	if strings.Index(c, "setfacl -R -b /var/log/journal") < strings.Index(c, "install -d -m 2755 -o root -g systemd-journal /var/log/journal") {
 		t.Error("the ACLs are removed before the directory is made")
-	}
-}
-
-// The administrator is in the group wheel (sudo) and in no group that reads the journal: cloud-init replaces the list of groups of its default user, it
-// does not add to it (verified with cloud-init of Rocky 9, whose own default is adm and systemd-journal).
-func TestTheAdministratorReadsTheJournalWithSudoOnly(t *testing.T) {
-	lines := nonComment(t, "cloud-init-osbc-appliance.cfg")
-	joined := "\n" + strings.Join(lines, "\n") + "\n"
-	if !strings.Contains(joined, "\ngroups: [wheel]\n") {
-		t.Error("the groups of the default user are not exactly [wheel]")
-	}
-	for _, bad := range []string{"adm", "systemd-journal"} {
-		if regexp.MustCompile(`\b` + bad + `\b`).MatchString(joined) {
-			t.Errorf("the default user is in %s", bad)
-		}
-	}
-	if !strings.Contains(joined, `sudo: ["ALL=(ALL) NOPASSWD:ALL"]`) {
-		t.Error("the administrator has no sudo")
 	}
 }
 

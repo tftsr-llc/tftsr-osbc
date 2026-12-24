@@ -158,7 +158,11 @@ func newEnv(o options) upgrade.Env {
 	}
 	repairSteps(o, &env)
 	env.Settle = func() error {
-		if _, err := o.Run("osbc-settle"); err != nil {
+		if out, err := o.Run("osbc-settle"); err != nil {
+			// its last line is the reason, and the page Upgrade is the only place where an operator can read it
+			if l := strings.TrimSpace(string(out)); l != "" {
+				return fmt.Errorf("the ownership, the folders or the units could not be put right: %s", upgrade.CleanLine(l[strings.LastIndexByte(l, '\n')+1:], 600))
+			}
 			return fmt.Errorf("the ownership, the folders or the units could not be put right: %w", err)
 		}
 		clearDamaged(o.Root) // the packages are whole again: the services of the calls may start

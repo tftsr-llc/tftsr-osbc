@@ -29,4 +29,12 @@ func TestPendingInputCountsWhatWasReceivedAndNotRead(t *testing.T) {
 	if n := PendingInput(r); n != 7 {
 		t.Errorf("7 bytes are left: %d", n)
 	}
+	gone, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = gone.Close()
+	if n := PendingInput(gone); n != -1 {
+		t.Errorf("a terminal that cannot say: %d", n)
+	}
 }

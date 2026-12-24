@@ -36,7 +36,7 @@ osbcAlarmId OBJECT-TYPE
     SYNTAX      SnmpAdminString
     MAX-ACCESS  accessible-for-notify
     STATUS      current
-    DESCRIPTION "The identifier of the alarm in the catalogue, for example license.grace."
+    DESCRIPTION "The identifier of the alarm in the catalogue, for example license.grace, system.boot.open, system.close.unchecked or config.takeback.failed."
     ::= { osbcAlarmObjects 1 }
 
 osbcAlarmKey OBJECT-TYPE

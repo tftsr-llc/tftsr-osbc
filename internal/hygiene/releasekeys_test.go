@@ -94,12 +94,12 @@ func TestNoTargetBuildsAReleaseWithTheKeysOfDevelopment(t *testing.T) {
 			return run(nil, "make", append([]string{"-n", target}, args...)...)
 		}
 		for _, args := range [][]string{version, append(version[:4:4], "SIGN_VAULT_KEY=osbc-transit/release"), append(version[:4:4], "SIGN_VAULT_KEY=osbc-transit/release", "SIGN_KEY=k"),
-			append(version[:4:4], "SIGN_VAULT_KEY=osbc-transit/release", "OSBC_TEST_RELEASE=1"), {"SIGN_VAULT_KEY=osbc-transit/release"}} {
+			append(version[:4:4], "SIGN_VAULT_KEY=osbc-transit/release", "OSBC_TEST_RELEASE=1"), append(version[:4:4], "SIGN_VAULT_KEY=osbc-transit/release", "OSBC_TEST_ACCESS=1"), {"SIGN_VAULT_KEY=osbc-transit/release"}} {
 			if out, err := dry(run, args...); err == nil || strings.Contains(out, "docker build") {
 				t.Errorf("make %s %v: not refused: %s", target, args, out)
 			}
 		}
-		for _, args := range [][]string{append(version[:4:4], "SIGN_KEY=k"), append(version[:4:4], "OSBC_TEST_RELEASE=1")} {
+		for _, args := range [][]string{append(version[:4:4], "SIGN_KEY=k"), append(version[:4:4], "OSBC_TEST_RELEASE=1"), append(version[:4:4], "OSBC_TEST_ACCESS=1")} {
 			if out, err := dry(run, args...); err != nil || !strings.Contains(out, "OSBC_TEST_RELEASE=1") {
 				t.Errorf("make %s %v: a test medium is not built, or is not marked: %v %s", target, args, err, out)
 			}

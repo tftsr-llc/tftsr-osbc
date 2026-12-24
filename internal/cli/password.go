@@ -45,7 +45,7 @@ func ReadPassword(f *os.File, r *bufio.Reader, w io.Writer, prompt string) (stri
 		_, _ = fmt.Fprintln(w)
 	}()
 	_, _ = fmt.Fprint(w, prompt)
-	line, err := ReadLine(r)
+	line, err := ReadAnswer(r)
 	if err != nil && (!errors.Is(err, io.EOF) || line == "") {
 		return "", err
 	}

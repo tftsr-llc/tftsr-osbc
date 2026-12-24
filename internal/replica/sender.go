@@ -73,6 +73,8 @@ type Sender struct {
 	// Auth gives the document of the users, API tokens and sessions to tell the standby (secret: it is sent only in the sealed class) and what to call once the
 	// standby has taken it; nil sends none.
 	Auth func() (doc []byte, sent func(), err error)
+	// SSHKeys gives the document of the SSH keys of the users; nil keeps them out. They are sent once the standby has the users.
+	SSHKeys func() ([]byte, error)
 	// CDR gives the records of calls that ended at or after the time (Unix seconds), oldest first, at most max, that this node made (not the ones it took from the
 	// other node); the active node tells them to the standby, one batch at a time, in the sealed class. Nil: not told.
 	CDR func(afterEnd int64, max int) ([]cdr.Record, error)
@@ -106,6 +108,10 @@ type Sender struct {
 	authAt       time.Time
 	authNext     time.Time // not before, after a failure
 	authFail     bool
+	sshSent      [sha256.Size]byte
+	sshAt        time.Time // when the standby last took the SSH keys; zero: it has not
+	sshNext      time.Time
+	sshFail      bool
 	callsNext    time.Time // the count of dialogs is told again not before
 	callsFail    bool      // a failure was logged and no send has worked since
 	cdrAfter     int64     // the end time (Unix seconds) the next batch is asked from; 0: from the oldest
@@ -138,6 +144,7 @@ func (s *Sender) Step(ctx context.Context) {
 	run, ok := s.Running()
 	if err == nil && role == "active" && ok && run.HA != nil {
 		defer s.pushCDR(ctx)
+		defer s.pushSSHKeys(ctx) // after the users they belong to
 		defer s.pushAuth(ctx)
 		defer s.pushAlarms(ctx)
 		defer s.pushCalls(ctx)
@@ -145,6 +152,7 @@ func (s *Sender) Step(ctx context.Context) {
 		s.callsNext, s.callsFail = time.Time{}, false
 		s.alarmSent, s.alarmAt, s.alarmNext, s.alarmFail = "", time.Time{}, time.Time{}, false
 		s.authSent, s.authHave, s.authAt, s.authNext, s.authFail = [sha256.Size]byte{}, false, time.Time{}, time.Time{}, false
+		s.sshSent, s.sshAt, s.sshNext, s.sshFail = [sha256.Size]byte{}, time.Time{}, time.Time{}, false
 	}
 	if err != nil || role != "active" || !ok || run.HA == nil {
 		// not the active node of a pair: nothing to push, nothing to alarm on; and what the other node holds is not known when this node is active again
@@ -356,6 +364,44 @@ func (s *Sender) pushAuth(ctx context.Context) {
 	if sent != nil {
 		sent()
 	}
+}
+
+// sshRetry is how long after a refusal of the SSH keys they are offered again: a standby of a release without them refuses every time.
+const sshRetry = time.Minute
+
+// pushSSHKeys tells the standby the SSH keys of the users when they changed, or after ReofferEvery, in the sealed class. defer runs it before pushAuth, so it waits until the
+// users were taken: a key of a user the standby does not know opens nothing there.
+func (s *Sender) pushSSHKeys(ctx context.Context) {
+	if s.SSHKeys == nil || !s.authHave {
+		return
+	}
+	now := s.Now()
+	if now.Before(s.sshNext) {
+		return
+	}
+	doc, err := s.SSHKeys()
+	sum := sha256.Sum256(doc)
+	if err == nil {
+		if !s.sshAt.IsZero() && sum == s.sshSent && now.Sub(s.sshAt) < ReofferEvery {
+			return
+		}
+		if role, rerr := s.Role(); rerr != nil || role != "active" {
+			return
+		}
+		var b []byte
+		if b, err = json.Marshal(map[string]any{"op": "sshkeys", "ssh_keys": json.RawMessage(doc)}); err == nil {
+			_, err = s.Call(ctx, append([]byte{ha.SealedClass}, b...))
+		}
+	}
+	if err != nil {
+		s.sshNext = now.Add(sshRetry)
+		if !s.sshFail {
+			s.Logf("replica: the SSH keys of the users could not be told to the standby (a standby of an earlier release does not know them): %s", clean(err.Error()))
+		}
+		s.sshFail = true
+		return
+	}
+	s.sshSent, s.sshAt, s.sshNext, s.sshFail = sum, now, time.Time{}, false
 }
 
 // pushCalls tells the standby how many dialogs this node holds, every CallsEvery. A failure raises no alarm of its own (the push of the configuration alarms for a

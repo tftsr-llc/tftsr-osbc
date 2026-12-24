@@ -1,0 +1,39 @@
+# Installed as /usr/lib/systemd/system/osbc-console-keys.service. Writes /etc/osbc-console/authorized_keys, the one file of keys that sshd reads, from the keys of osbcadmin and of the
+# users of the web interface. In it each key opens the console and nothing else. It reads the users and writes that folder, and has no network.
+[Unit]
+Description=OSBC console: the SSH keys
+After=local-fs.target systemd-tmpfiles-setup.service
+Before=sshd.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/osbc-console-helper sync-keys
+TimeoutStartSec=60
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/osbc-console /run/osbc-console /var/lib/osbc-console
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+IPAddressDeny=any
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER
+
+[Install]
+WantedBy=multi-user.target

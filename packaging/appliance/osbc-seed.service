@@ -1,0 +1,19 @@
+# Installed as /usr/lib/systemd/system/osbc-seed.service in the image of the appliance. A virtual machine that is not set up yet takes its host name, its address and the SSH keys of
+# osbcadmin from the drive the hypervisor gave it (NoCloud, the label cidata), and nothing else (docs/CONSOLE.md). An SBC that is set up reads no drive.
+[Unit]
+Description=OSBC first start: the address and the SSH key of the hypervisor
+ConditionPathExists=!/etc/osbc-api/osbc-api.conf
+After=local-fs.target systemd-tmpfiles-setup.service systemd-udev-settle.service
+Wants=systemd-udev-settle.service network-pre.target
+Before=network-pre.target NetworkManager.service osbc-hostnet-boot.service sshd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/osbc-console-helper seed
+TimeoutStartSec=90
+UMask=0077
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

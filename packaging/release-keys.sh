@@ -17,7 +17,7 @@ development=80d47728e5ca377cc367748f15feea44a9fe4c383f08902503f9a4478cd9f2f5
 die() { echo "release-keys.sh: $*" >&2; exit 1; }
 
 if [ "${OSBC_TEST_RELEASE:-}" = 1 ]; then
-    [ -z "${SIGN_VAULT_KEY:-}" ] || die "a test medium is not signed with the release key: give SIGN_KEY, or leave OSBC_TEST_RELEASE out"
+    [ -z "${SIGN_VAULT_KEY:-}" ] || die "a test medium is not signed with the release key: give SIGN_KEY, or leave OSBC_TEST_RELEASE and OSBC_TEST_ACCESS out"
     exit 0
 fi
 

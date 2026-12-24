@@ -104,7 +104,7 @@ feeds are for troubleshooting; the i3 service is the record.
 
 ## Tests
 
-Unit and render tests run with `go test ./...`. The integration tests (`go test -tags integration ./internal/render -run Capture`) run the real SBC image against a HEP v3
+Unit and render tests run with `go test ./...`. The integration tests (`go test -count=1 -tags integration ./internal/render -run Capture`) run the real SBC image against a HEP v3
 receiver written for the test (`test/heprecv`): they decode the chunks (capture id, protocol, timestamps, payload type, payload, correlation id), and prove that a PIDF-LO
 and an SDP do not reach a feed by default and do with `include_bodies`; and that a dead feed does not slow a call. `TestRTCPOfACallReachesTheFeed` sends RTP and RTCP sender reports through the media relay of a call and checks that the receiver gets RTCP chunks (HEP payload type 5, RTCP JSON as RTPEngine emits it) whose correlation id is the call's Call-ID.
 

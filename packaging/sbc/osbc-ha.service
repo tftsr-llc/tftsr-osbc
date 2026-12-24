@@ -20,6 +20,8 @@ Description=OSBC high availability (heartbeats, active node, virtual addresses, 
 After=network-online.target osbc-hostnet-boot.service osbc-firewall.service
 Wants=network-online.target
 ConditionPathExists=/etc/osbc-ha-runtime/runtime.json
+# a node that left the pair with the command ha leave stays out of it, also after a restart, until ha join (docs/CONSOLE.md)
+ConditionPathExists=!/etc/osbc-console/ha-left
 
 [Service]
 # not when the firewall failed to load (After= alone does not depend on it; a skipped firewall is not a failed one)

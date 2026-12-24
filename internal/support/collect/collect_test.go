@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tftsr-llc/tftsr-osbc/internal/audit"
 	"github.com/tftsr-llc/tftsr-osbc/internal/cdr"
 	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
@@ -352,6 +353,11 @@ func TestNoSecretIsInABundle(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.put("/var/lib/osbc-upgrade/upgrade.journal", all)
+	consoleOf(h, all, all)
+	h.put("/var/lib/osbc-console/not-checked", all)
+	h.put("/run/osbc-console/lockdown-failed", all)
+	h.put("/var/spool/osbc-upgrade/status.json", string(js))
+	h.put("/var/spool/osbc-console/"+strings.Repeat("7", 20)+"-00000000000000cc.json", `{"actor":"a","action":"console.x","target":"password=`+forms[0]+`","result":"ok","detail":{"reason":"`+values[0]+` token: `+forms[1]+`"}}`)
 	h.put("/etc/resolv.conf", all)
 	h.env.Trace = fakeTrace{calls: []trace.Call{{CallInfo: trace.CallInfo{ID: "1", CallID: "x", Caller: all}}}}
 	h.ask(func(r *support.Request) { r.What = "it says password=" + forms[0] + " and " + values[0] })
@@ -396,6 +402,7 @@ var noSecrets = map[string]string{
 	"/var/lib/osbc-crl-staging": "public lists", "/var/lib/osbc-firstboot": "the first configuration, which holds no secret", "/var/lib/osbc-ha": "a number", "/var/lib/osbc-hostnet": "links and addresses",
 	"/var/lib/osbc-i3log": "events that wait: calls, no keys", "/var/lib/osbc-logfwd": "a position in the journal", "/var/lib/osbc-maint": "what was asked", "/var/lib/osbc-ocsp-sources": "addresses and public certificates",
 	"/var/lib/osbc-ocsp-staging": "public answers", "/var/lib/osbc-support": "the sealed bundle", "/var/lib/osbc-upgrade": "packages, the journal, and copies of the configuration, which holds no secret",
+	"/etc/osbc-console": "public SSH keys", "/run/osbc-esp": "the mounted start partition, when a first lockdown is undone", "/run/osbc-console": "a socket, locks and the mounted medium of a command", "/var/lib/osbc-console": "the state of the console, captures, sealed backups, and what was there before the first lockdown, of which a bundle takes only the state",
 	"/var/lib/osbc-upgrade-web": "a release image", "/var/lib/osbc-upgrading": "a file: the marker of a roll", "/var/lib/osbc-snmp": "the engine ID and a count of starts, both sent in the clear",
 }
 
@@ -891,5 +898,94 @@ func TestABundleGoesAfterItsTimeOrByHand(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(h.state, tmpBundle)); err == nil {
 		t.Error("the half of one is still there")
+	}
+}
+
+// consoleOf puts the state of a console with everything in it on the host.
+func consoleOf(h *host, comment, conf string) {
+	js := func(v any) string { b, _ := json.Marshal(v); return string(b) }
+	h.put("/var/lib/osbc-console/closed", "")
+	h.put("/var/lib/osbc-console/not-taken-back", "carrier-a.crt is not as before\nuse network revert\n")
+	h.put("/var/lib/osbc-console/waits.json", js(map[string]any{"format": 2, "conf": conf, "version": 6, "made": 7, "boot": "b-1", "tries": 5, "gave_up": true, "files": []any{map[string]any{"path": "/etc/osbc/tls/pbx.key"}},
+		"prior": map[string]any{"format": 2, "conf": conf, "version": 5}}))
+	h.put("/var/lib/osbc-console/admin-keys.json", js(map[string]any{"keys": []any{map[string]any{"fingerprint": "SHA256:abc", "type": "ssh-ed25519", "comment": comment, "by": "alice"}}}))
+	h.put("/var/lib/osbc-console/last-use.json", js(map[string]any{"SHA256:abc": map[string]any{"at": now, "from": "192.0.2.7"}}))
+	h.put("/etc/osbc-console/osbcadmin.keys", "ssh-ed25519 AAAA "+comment+"\n")
+	h.put("/var/lib/osbc-console/before/restore", comment)
+	h.put("/var/lib/osbc-console/captures/osbc-capture-sbc-20261223-100000.pcap", "what a caller said "+comment)
+	h.put("/var/lib/osbc-console/backups/osbc-backup-sbc-20261223-100000.osbc", "sealed "+comment)
+	for i, w := range []string{"show logs", "network web-allow"} {
+		h.put(fmt.Sprintf("/var/spool/osbc-console/%020d-00000000000000a%d.json", now.Add(-time.Duration(10-i)*time.Minute).UnixNano(), i), js(audit.Event{Actor: "alice", Action: "console." + strings.ReplaceAll(w, " ", "."), Target: w, Result: "ok"}))
+	}
+	h.put("/var/spool/osbc-console/.00-half", comment)
+	h.put("/var/spool/osbc-console/"+strings.Repeat("9", 20)+"-00000000000000ff.json", `{"actor":"x","action":"y","more":"`+comment+`"}`)
+	h.put("/var/spool/osbc-upgrade/status.json", `{"state":"failed","op":"apply","detail":"the checks failed"}`)
+}
+
+// Without a shell the bundle is the only way to see how far a restore, a change of the network, the lockdown or an upgrade came.
+func TestABundleHoldsTheStateOfTheConsole(t *testing.T) {
+	h := full(t)
+	const comment, conf = "tel-0151-privately", "OSBC_API_ARGS=-listen 10.0.0.5:8443"
+	consoleOf(h, comment, conf)
+	if err := os.Symlink("/etc/passwd", filepath.Join(h.env.Root, "/var/spool/osbc-console", strings.Repeat("8", 20)+"-00000000000000ee.json")); err != nil {
+		t.Fatal(err)
+	}
+	h.ask(nil)
+	got, st := h.made()
+	for name, want := range map[string][]string{
+		"console/state.json": {`"closed": true`, "carrier-a.crt is not as before", "use network revert", `"boot_menu_open": false`}, "console/change.json": {"/etc/osbc/tls/pbx.key", `"gave_up": true`, `"tries": 5`, `"version": 5`},
+		"console/keys.json": {"SHA256:abc", "alice"}, "console/last-use.json": {"192.0.2.7"}, "console/files.json": {"captures/osbc-capture-sbc-20261223-100000.pcap", "backups/osbc-backup-sbc"},
+		"console/waiting-records.jsonl": {`"written":"2026-12-23T11:50:00Z"`, "console.show.logs", "network web-allow"}, "upgrades/web.json": {"the checks failed"},
+	} {
+		for _, w := range want {
+			if !strings.Contains(got[name], w) {
+				t.Errorf("%s lacks %s:\n%s", name, w, got[name])
+			}
+		}
+	}
+	for name, text := range got {
+		if strings.Contains(text, comment) || strings.Contains(text, "10.0.0.5:8443") {
+			t.Errorf("%s holds what is not meant to be in a bundle:\n%s", name, text)
+		}
+	}
+	for _, p := range st.Parts {
+		if p.ID == "console" && (len(p.Notes) != 1 || !strings.Contains(p.Notes[0], "2 files among the records that wait are no records")) {
+			t.Errorf("%q", p.Notes)
+		}
+	}
+}
+
+// An SBC whose console has nothing to tell says that in one file, and a damaged record of a change is told and not given.
+func TestAConsoleWithNothingToTell(t *testing.T) {
+	h := full(t)
+	h.put("/var/lib/osbc-console/waits.json", "{damaged")
+	h.ask(nil)
+	got, st := h.made()
+	n := 0
+	for name := range got {
+		if strings.HasPrefix(name, "console/") {
+			n++
+		}
+	}
+	if n != 1 || !strings.Contains(got["console/state.json"], `"closed": false`) {
+		t.Errorf("%d files: %s", n, got["console/state.json"])
+	}
+	for _, p := range st.Parts {
+		if p.ID == "console" && (len(p.Notes) != 1 || !strings.Contains(p.Notes[0], "waits.json cannot be read: it is damaged")) {
+			t.Errorf("%q", p.Notes)
+		}
+	}
+}
+
+func TestTheNewestRecordsThatWaitStay(t *testing.T) {
+	h := full(t)
+	for i := range maxWaiting + 3 {
+		h.put(fmt.Sprintf("/var/spool/osbc-console/%020d-00000000000000aa.json", now.UnixNano()+int64(i)), fmt.Sprintf(`{"actor":"a","action":"console.x","target":"n-%d-","result":"ok"}`, i))
+	}
+	h.ask(nil)
+	got, _ := h.made()
+	text := got["console/waiting-records.jsonl"]
+	if n := strings.Count(text, "\n"); n != maxWaiting || strings.Contains(text, "n-2-") || !strings.Contains(text, "n-3-") || !strings.Contains(text, fmt.Sprintf("n-%d-", maxWaiting+2)) {
+		t.Errorf("%d lines", n)
 	}
 }

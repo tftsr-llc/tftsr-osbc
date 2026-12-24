@@ -3,6 +3,7 @@
 import { h, table } from './dom.js';
 import { accountsBanner } from './overview.js';
 import { refreshNow } from './pair.js';
+import { openKeys, adminKeysPanel } from './keys.js';
 import { ROLES, plain, filterRecords, detailText, listOf, errorText, formatTime, parseScalar } from './lib.js';
 
 const notice = (kind, text) => h('p', { class: kind, role: kind === 'error' ? 'alert' : 'status' }, text);
@@ -32,7 +33,7 @@ function confirmPanel(text, doLabel, action, msg) {
 
 // ---- users
 
-function userRow(ctx, u, msg) {
+function userRow(ctx, u, keys, msg) {
   const sel = roleSelect(`role-${u.name}`, u.role);
   sel.setAttribute('aria-label', `Role of ${u.name}`);
   const setRole = h('button', {
@@ -80,8 +81,9 @@ function userRow(ctx, u, msg) {
       }, msg)),
     },
   }, 'Delete…');
+  const ssh = h('button', { type: 'button', class: 'secondary', 'aria-label': `SSH keys of ${u.name}`, on: { click: () => openKeys(ctx, msg.parentNode, u.name, ssh) } }, 'SSH keys…');
   return h('tr', null, h('td', null, u.name), h('td', null, sel, ' ', setRole), h('td', null, u.must_change_password ? 'must change at next login' : ''),
-    h('td', null, formatTime(u.created)), h('td', null, formatTime(u.password_changed)), h('td', null, reset, ' ', del));
+    h('td', null, formatTime(u.created)), h('td', null, formatTime(u.password_changed)), h('td', null, String(keys)), h('td', null, ssh, ' ', reset, ' ', del));
 }
 
 function createUserForm(ctx, msg) {
@@ -169,17 +171,18 @@ export async function usersView(ctx) {
   if (issued.value) body.push(issuedPanel(ctx));
   body.push(h('h2', null, 'Users'));
   if (u.status !== 200 || !u.body) body.push(notice('error', errorText(u.status, u.body)));
-  else body.push(table(['Name', 'Role', 'Password', 'Created', 'Password changed', ''], listOf(u.body.users).map(x => userRow(ctx, x, msg)), 'No users.'));
+  else body.push(table(['Name', 'Role', 'Password', 'Created', 'Password changed', 'SSH keys', 'Actions'], listOf(u.body.users).map(x => userRow(ctx, x, (u.body.ssh_keys && u.body.ssh_keys[x.name]) || 0, msg)), 'No users.'));
   const external = u.status === 200 && u.body ? listOf(u.body.external) : [];
   if (external.length) {
     body.push(h('h3', null, 'Signed in through a provider'),
       h('p', { class: 'help' }, 'These users are not kept here: they sign in at OpenID Connect or a directory, and their role comes from their groups there. A change of role is made in the settings of single sign-on or at the provider. The list is of those who signed in since the service started.'),
       table(['Name', 'Provider', 'Role', 'Role came from', 'Last signed in'], external.map(x => h('tr', null, h('td', null, plain(x.name)), h('td', null, plain(x.realm)), h('td', null, plain(x.role)), h('td', { class: 'wrap' }, plain(x.role_source)), h('td', null, formatTime(x.last_login)))), 'Nobody.'));
   }
+  body.push(h('h2', null, 'SSH keys of osbcadmin'), adminKeysPanel(ctx));
   const addUser = h('div', null, h('h3', null, 'Add a user'), createUserForm(ctx, msg));
   body.push(h('h2', null, 'API tokens'));
   if (t.status !== 200 || !t.body) body.push(notice('error', errorText(t.status, t.body)));
-  else body.push(table(['Name', 'Owner', 'Role', 'Created', 'Expires', ''], listOf(t.body.tokens).map(x => tokenRow(ctx, x, msg)), 'No tokens.'));
+  else body.push(table(['Name', 'Owner', 'Role', 'Created', 'Expires', 'Actions'], listOf(t.body.tokens).map(x => tokenRow(ctx, x, msg)), 'No tokens.'));
   const issueToken = h('div', null, h('h3', null, 'Issue a token'), createTokenForm(ctx, msg));
   body.push(h('div', { class: 'formgrid' }, addUser, issueToken));
   ctx.shell('users', body);

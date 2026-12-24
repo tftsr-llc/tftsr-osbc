@@ -55,7 +55,7 @@ export function table(head, rows, empty) {
   return h('div', { class: 'table-wrap' }, h('table', null, h('thead', null, h('tr', null, head.map(t => h('th', { scope: 'col' }, t)))), h('tbody', null, rows)));
 }
 
-// download hands a text to the browser as a file. The address is made here, from the text, and given up at once.
+// download hands a text, or a Blob, to the browser as a file. The address is made here, from the text, and given up at once.
 export function download(name, text, type) {
   const url = URL.createObjectURL(new Blob([text], { type }));
   const a = document.createElement('a');

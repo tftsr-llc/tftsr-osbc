@@ -20,7 +20,7 @@ const argsFile = "osbc-api.conf"
 var startFiles = []string{argsFile, "api.key", "api.crt"}
 
 // ErrStartFile is what the operator reads who wants to change one.
-var ErrStartFile = errors.New("that file decides how the management service starts: it is changed on the host (docs/OPERATIONS.md), not here")
+var ErrStartFile = errors.New("that file decides how the management service starts: it is changed in the console of the SBC (certificate, network web-address), not here")
 
 // StartFile says whether a name is one of these, whatever its case. The helper also refuses the files that the arguments of the service name (guardStart).
 func StartFile(area, name string) bool {

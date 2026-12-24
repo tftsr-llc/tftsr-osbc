@@ -94,6 +94,27 @@ func (s *Store) SetAuthAdopter(f func(doc []byte) error) {
 	s.authAdopter = f
 }
 
+// SetSSHKeysAdopter sets what takes the SSH keys of the users of the active node ("sshkeys" requests), as SetAuthAdopter does for the users.
+func (s *Store) SetSSHKeysAdopter(f func(doc []byte) error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sshAdopter = f
+}
+
+func (s *Store) adoptSSHKeys(doc []byte) error {
+	s.mu.Lock()
+	f := s.sshAdopter
+	standby := s.isStandbyLocked()
+	s.mu.Unlock()
+	switch {
+	case f == nil:
+		return errors.New("the request is of a kind this node does not know")
+	case !standby:
+		return ErrNotStandby
+	}
+	return f(doc)
+}
+
 // adoptAuth hands the document of users to the adopter if this node is the standby.
 func (s *Store) adoptAuth(doc []byte) error {
 	s.mu.Lock()
@@ -398,6 +419,8 @@ type replicaMsg struct {
 	Alarms json.RawMessage `json:"alarms,omitempty"`
 	// Auth is the document of users, API tokens and sessions ("auth"); it is secret and comes only in the sealed class.
 	Auth json.RawMessage `json:"auth,omitempty"`
+	// SSHKeys are the SSH keys of the users ("sshkeys"); they say who may log in, so they come only in the sealed class.
+	SSHKeys json.RawMessage `json:"ssh_keys,omitempty"`
 	// CDR is a batch of the records of calls ("cdr"); secret (numbers), it comes only in the sealed class.
 	CDR json.RawMessage `json:"cdr,omitempty"`
 	// Release is the release the active node runs ("offer"); empty from a node of before this field.
@@ -447,7 +470,7 @@ func ReplicaHandler(s *Store, actor string, logf func(format string, args ...any
 		if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 			return nil, errors.New("the request has data after its document")
 		}
-		if sealedOp := m.Op == "auth" || m.Op == "cdr"; sealed != sealedOp {
+		if sealedOp := m.Op == "auth" || m.Op == "sshkeys" || m.Op == "cdr"; sealed != sealedOp {
 			if sealedOp {
 				return nil, errors.New(m.Op + ": this data is accepted only in an encrypted frame")
 			}
@@ -466,6 +489,18 @@ func ReplicaHandler(s *Store, actor string, logf func(format string, args ...any
 				}
 				logf("replication: the users: %v", err)
 				return nil, errors.New("the users were not taken (see the standby's log)")
+			}
+			return answer("adopted")
+		case "sshkeys":
+			if len(m.SSHKeys) == 0 {
+				return nil, errors.New("an sshkeys request holds the keys")
+			}
+			if err := s.adoptSSHKeys(m.SSHKeys); err != nil {
+				if errors.Is(err, ErrNotStandby) || strings.HasPrefix(err.Error(), "auth: ") || err.Error() == "the request is of a kind this node does not know" {
+					return nil, err
+				}
+				logf("replication: the SSH keys: %v", err)
+				return nil, errors.New("the SSH keys were not taken (see the standby's log)")
 			}
 			return answer("adopted")
 		case "cdr":

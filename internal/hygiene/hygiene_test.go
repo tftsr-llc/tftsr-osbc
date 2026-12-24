@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -788,5 +789,30 @@ func TestTheContainerfileRequiresGoSum(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "go.sum")); err != nil {
 		t.Error("go.sum is missing")
+	}
+}
+
+// The check of a release makes every cut of power, where the normal run of the tests has a sample. The workflow of a release tag runs that target.
+func TestTheReleaseCheckMakesEveryCut(t *testing.T) {
+	_, recipe, _ := strings.Cut(read(t, "Makefile"), "\nrelease-check:\n")
+	var steps []string
+	for _, l := range strings.Split(recipe, "\n") {
+		if !strings.HasPrefix(l, "\t") {
+			break
+		}
+		steps = append(steps, strings.TrimPrefix(l, "\t"))
+	}
+	if !slices.Contains(steps, "OSBC_EVERY_CUT=1 go test -count=1 -run '^TestEveryCutEndsWhole$$' ./internal/console/host") {
+		t.Errorf("make release-check does not make every cut: %q", steps)
+	}
+	// a -run that finds no test is no failure, and neither is a variable that nothing reads
+	test := read(t, "internal/console/host/journal_test.go")
+	for _, want := range []string{"\nfunc TestEveryCutEndsWhole(t *testing.T) {\n", `os.Getenv("OSBC_EVERY_CUT")`} {
+		if !strings.Contains(test, want) {
+			t.Errorf("journal_test.go lacks %q", want)
+		}
+	}
+	if strings.Contains(read(t, ".gitea/workflows/release-check.yml"), "continue-on-error") {
+		t.Error("a release goes on when its check fails")
 	}
 }

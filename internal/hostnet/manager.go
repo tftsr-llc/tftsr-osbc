@@ -171,7 +171,7 @@ func (m *Manager) readMarker() (marker, bool, error) {
 		if rerr := os.Rename(path, aside); rerr != nil {
 			return marker{}, false, fmt.Errorf("hostnet: the pending marker is damaged and could not be moved aside: %w", rerr)
 		}
-		return marker{}, false, fmt.Errorf("hostnet: the pending marker was damaged: it is kept as %s; check the network by hand", aside)
+		return marker{}, false, fmt.Errorf("hostnet: the pending marker was damaged: it is kept as %s; check the network with show links and show addresses in the console of the SBC", aside)
 	}
 	return mk, true, nil
 }

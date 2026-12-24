@@ -121,7 +121,7 @@ type Call struct {
 
 // mustRecord says whether a call of the route is refused when it cannot be recorded: every change, and the reads that name the people of the calls.
 func mustRecord(rt Route) bool {
-	return rt.Method != http.MethodGet || rt.OperationID == "cdrs.export" || rt.OperationID == "trace.call" || rt.OperationID == "support.download"
+	return rt.Method != http.MethodGet || rt.OperationID == "cdrs.export" || rt.OperationID == "trace.call" || rt.OperationID == "console.files.download" || rt.OperationID == "support.download"
 }
 
 // Note adds a detail to the audit record of the call. Never put a secret in one (the audit log masks by name, but do not rely on it).
@@ -242,12 +242,30 @@ type Deps struct {
 	Alarms *alarm.Engine
 	// CertLacks, when set, gives the management address of the pair when the certificate in use does not name it, and "" otherwise: the alarm tls.cert.name.
 	CertLacks func() string
+	// BootOpen, when set, says that the lockdown of the system found a boot menu it does not know and left it open: the alarm system.boot.open.
+	BootOpen func() bool
+	// NotChecked, when set, gives what the last lockdown of a closed system could not check or close: the alarm system.close.unchecked.
+	NotChecked func() []string
+	// ConsoleRecords, when set, gives what keeps the records of the console out of the audit log: the alarm audit.console.records.
+	ConsoleRecords func() []string
+	// NotTakenBack, when set, gives what is left of a change of the console that could not be taken back: the alarm config.takeback.failed.
+	NotTakenBack func() []string
+	// ConsoleWaits, when set, says which change of the console has not come to its end ("": none). Its earlier files may go back, so nobody else changes them meanwhile.
+	ConsoleWaits func() string
+	// UpgradeWaits, when set, says which change of the console has to end before this node is upgraded ("": none, or one that could not be taken back).
+	UpgradeWaits func() string
 	// ServedCert is the certificate, with its chain, that the service serves until it is started again: the alarms tls.cert.web.* follow its end.
 	ServedCert tls.Certificate
 	// DiskPaths are the directories whose filesystems are watched for being full (the state directory, the log directory): see diskalarm.go.
 	DiskPaths []DiskPath
 	// diskStatfs replaces the reading of a filesystem (tests only).
 	diskStatfs func(path string) (diskUse, error)
+	// ConsoleFiles, when set, is what the console of this node made for a person to take away.
+	ConsoleFiles ConsoleFiles
+	// AdminKeys, when set, is the SSH keys of osbcadmin on this node.
+	AdminKeys AdminKeyStore
+	// SSHKeyUse, when set, gives the last login on this node with each SSH key, by its fingerprint.
+	SSHKeyUse func() map[string]time.Time
 	// AckClock, when set, asks the helper that keeps the license clock guard to acknowledge a clock rollback for the user by (the helper is another
 	// process: the request is carried out within a minute or so).
 	AckClock func(by string) error
@@ -377,6 +395,7 @@ type Server struct {
 	doc    []byte
 
 	inflight sync.WaitGroup
+	download sync.Mutex // held while a file is downloaded
 
 	bundle   sync.Mutex // held while a support bundle is downloaded
 	teller   teller     // records the ends of the support bundles
@@ -489,7 +508,7 @@ func New(d Deps) (*Server, error) {
 	if d.diskStatfs != nil {
 		s.disk.statfs = d.diskStatfs
 	}
-	s.routes = append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(s.baseRoutes(), s.mibRoutes()...), s.alarmRoutes()...), s.metricsRoutes()...), s.historyRoutes()...), s.dashboardRoutes()...), s.maintenanceRoutes()...), s.peerMaintenanceRoutes()...), s.cdrRoutes()...), s.traceRoutes()...), s.freezeRoutes()...), s.recordingRoutes()...), s.haRoutes()...), s.overviewRoutes()...), s.upgradeRoutes()...), append(s.filesRoutes(), s.supportRoutes()...)...), s.ssoRoutes()...), d.Extra...)
+	s.routes = append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(s.baseRoutes(), s.mibRoutes()...), s.sshKeyRoutes()...), append(s.adminKeyRoutes(), s.consoleFileRoutes()...)...), s.alarmRoutes()...), s.metricsRoutes()...), s.historyRoutes()...), s.dashboardRoutes()...), s.maintenanceRoutes()...), s.peerMaintenanceRoutes()...), s.cdrRoutes()...), s.traceRoutes()...), s.freezeRoutes()...), s.recordingRoutes()...), s.haRoutes()...), s.overviewRoutes()...), s.upgradeRoutes()...), append(s.filesRoutes(), s.supportRoutes()...)...), s.ssoRoutes()...), d.Extra...)
 	seen := map[string]bool{}
 	for _, rt := range s.routes {
 		if err := checkRoute(rt); err != nil {
@@ -915,7 +934,7 @@ func (s *Server) wrap(rt Route) http.HandlerFunc {
 				return
 			}
 		}
-		if rt.OperationID == "trace.call" || rt.OperationID == "support.download" { // each call or file that is opened is a record that must be written: with no limit, one account could fill the audit log
+		if rt.OperationID == "trace.call" || rt.OperationID == "console.files.download" || rt.OperationID == "support.download" { // each call or file that is opened is a record that must be written: with no limit, one account could fill the audit log
 			if wait, ok := s.takeWrite(rt.OperationID + ":" + writeKey(c.P)); !ok {
 				_ = s.record(c, rt, audit.ResultDenied, "rate_limited")
 				w.Header().Set("Retry-After", strconv.Itoa(int(wait/time.Second)+1))
@@ -976,7 +995,13 @@ func (s *Server) wrap(rt Route) http.HandlerFunc {
 			return
 		}
 		if st, ok := res.(Stream); ok {
-			st.send(w)
+			st.send(w, func() bool { // the session, the user and their role as they are now
+				if rt.Auth == AuthNone {
+					return true
+				}
+				p, err := s.deps.Auth.Authenticate(c.Token)
+				return err == nil && (rt.Auth != AuthPermission || !p.MustChange && p.Role.Has(rt.Permission))
+			})
 			return
 		}
 		if t, ok := res.(Text); ok {
@@ -998,9 +1023,9 @@ func (s *Server) wrap(rt Route) http.HandlerFunc {
 func (s *Server) record(c *Call, rt Route, result, why string) error {
 	// before anything is throttled: a lock and a change of users are alarms, whether or not the audit line is written
 	switch {
-	case (isLoginOp(rt.OperationID) || rt.OperationID == "password.change") && result != audit.ResultOK && why == "locked":
+	case (isLoginOp(rt.OperationID) || rt.OperationID == "password.change" || rt.OperationID == "users.sshkeys.add" || rt.OperationID == "users.sshkeys.remove") && result != audit.ResultOK && why == "locked":
 		s.authAl.noteLocked(s.deps.Now())
-	case result == audit.ResultOK && (rt.OperationID == "users.create" || rt.OperationID == "users.update" || rt.OperationID == "users.delete" || rt.OperationID == "users.reset" || rt.OperationID == "tokens.create"):
+	case result == audit.ResultOK && (rt.OperationID == "users.create" || rt.OperationID == "users.update" || rt.OperationID == "users.delete" || rt.OperationID == "users.reset" || rt.OperationID == "users.sshkeys.add" || rt.OperationID == "users.sshkeys.remove" || rt.OperationID == "console.keys.remove" || rt.OperationID == "tokens.create"):
 		// (an API token is a way in that outlives a session: its owner and role are in the alarm; its label and id are in the audit log)
 		s.authAl.noteChange(s.deps.Now(), rt.OperationID, c.actor, c.target, c.detail["role"])
 	}
@@ -1013,7 +1038,7 @@ func (s *Server) record(c *Call, rt Route, result, why string) error {
 		if !s.admit(&s.authed, nonEmpty(c.actor, c.Source)) {
 			return nil
 		}
-	case rt.OperationID == "cdrs.export" || rt.OperationID == "trace.call" || rt.OperationID == "support.download":
+	case rt.OperationID == "cdrs.export" || rt.OperationID == "trace.call" || rt.OperationID == "console.files.download" || rt.OperationID == "support.download":
 		// never left out for a budget: an export has a limit of its own, the calls of a trace are opened at the pace of changes (takeWrite), and neither is shown when it cannot be recorded
 	case rt.Method == http.MethodGet && rt.OperationID == "config.export":
 		if !s.admit(&s.exports, nonEmpty(c.actor, c.Source)) {

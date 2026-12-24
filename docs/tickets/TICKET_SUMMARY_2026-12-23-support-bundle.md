@@ -6,7 +6,7 @@ A customer who needs help had to collect the version, alarms, configuration, cal
 
 ## Acceptance Criteria
 
-- An administrator makes, downloads and deletes a bundle in the web interface, over the API and with `osbc-cli`; root can make one on the SBC when `osbc-api` is down.
+- An administrator makes, downloads and deletes a bundle in the web interface, over the API and with `osbc-cli`; in the console of the SBC one can be made, copied to a USB medium and deleted when `osbc-api` is down. No shell is needed for it.
 - The person sees what it holds, and that it holds telephone numbers and locations of callers, before making it.
 - Only the holder of the private key can open it; a changed, cut or mixed file is refused.
 - No secret planted in any part comes through.
@@ -91,7 +91,7 @@ If the key is lost, no bundle can be opened again, by anybody.
 2. **No host name in the file name or the clear header.** The customer has to say which file is of which node; inside, the bundle says so.
 3. **A new bundle replaces the old one,** and one is kept for 24 hours.
 4. **Administrators only.** Operators cannot make one.
-5. **A bundle made on the console is not in the audit log,** only in the journal and the status, because the audit log belongs to `osbc-api`.
+5. **A bundle made in the console** is in the audit log as the command (`console.support.make`, with the person); its SHA-256 is in the status and the journal only.
 6. **The private half of the test key is in the repository on purpose.** Secret scanners may report `internal/support/testdata/support-test.key`. Bundles of development builds can be opened by anybody; the page says so.
 
 ## Text for the manual: "What to send to support"

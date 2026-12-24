@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
+	"github.com/tftsr-llc/tftsr-osbc/internal/testimage"
 )
 
 // The rig of the takeover tests: one container of the SBC image, with no network or right of its own, in which this test binary runs again and starts the
@@ -30,10 +31,7 @@ func rig(t *testing.T) bool {
 	if os.Getenv(inRig) != "" {
 		return true
 	}
-	image := os.Getenv("OSBC_SBC_IMAGE")
-	if image == "" {
-		image = "osbc-sbc:dev"
-	}
+	image := testimage.Need(t)
 	run := func(name string, env []string, args ...string) string {
 		t.Helper()
 		cmd := exec.CommandContext(context.Background(), name, args...) //nolint:gosec // a test

@@ -16,3 +16,9 @@ de35b74d9196c8379215d5f700bf2b378a8aba51:internal/hygiene/rpminputs_test.go:gene
 b5ff24a71e199de557bdb75236f9249b187390e6:internal/ha/proxmox_test.go:generic-api-key:22
 # The word SECRET, twenty times over, in the test that no secret or place of a call is shown by a trace (#274): here as the cell id of a P-Access-Network-Info header.
 adb353b5cd023dadc8587b10fe55cebfa47e63e0:internal/trace/redact_test.go:generic-api-key:164
+# The support bundle: the beginning of a key as a caller could write it into a header (text of a test), and the private half of the TEST key, which is public on purpose. It opens the bundles of
+# development builds only, and packaging/release-keys.sh refuses it in a release.
+dae077f1af2ceda9b79dc9e96a5120bd29d0ba86:internal/support/scrub_test.go:private-key:152
+470321e165c71895d4679bc93173b782f1d28655:internal/support/testdata/support-test.key:private-key:2
+# The head of an empty OpenSSH key file (the magic word in base64), in the test that a private key is refused: no key.
+d848b241b6fa2e508f089f84f6d26a8ab126894b:internal/api/sshkeys_test.go:generic-api-key:118

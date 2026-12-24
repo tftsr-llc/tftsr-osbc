@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
+	"github.com/tftsr-llc/tftsr-osbc/internal/console"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 	"github.com/tftsr-llc/tftsr-osbc/internal/replica"
 )
@@ -177,10 +179,34 @@ func (s *Server) SyncAlarms() error {
 	}
 	conds = append(conds, webCertConditions(s.deps.ServedCert, s.deps.Now())...)
 	managed = append(managed, webCertIDs...)
+	if s.deps.BootOpen != nil {
+		if s.deps.BootOpen() {
+			conds = append(conds, alarm.Condition{ID: "system.boot.open", Detail: "the boot menu is not the one of the SBC: install the SBC again from the ISO, and restore a backup"})
+		}
+		managed = append(managed, "system.boot.open")
+	}
+	if s.deps.NotChecked != nil {
+		if l := s.deps.NotChecked(); len(l) > 0 {
+			conds = append(conds, alarm.Condition{ID: "system.close.unchecked", Detail: console.CleanLine(strings.Join(l, "; "), 500)})
+		}
+		managed = append(managed, "system.close.unchecked")
+	}
+	if s.deps.ConsoleRecords != nil {
+		if l := s.deps.ConsoleRecords(); len(l) > 0 {
+			conds = append(conds, alarm.Condition{ID: "audit.console.records", Detail: console.CleanLine(strings.Join(l, " "), 500)})
+		}
+		managed = append(managed, "audit.console.records")
+	}
+	if s.deps.NotTakenBack != nil {
+		if l := s.deps.NotTakenBack(); len(l) > 0 {
+			conds = append(conds, alarm.Condition{ID: "config.takeback.failed", Detail: console.CleanLine(strings.Join(l, " "), 500)})
+		}
+		managed = append(managed, "config.takeback.failed")
+	}
 	if s.deps.CertLacks != nil {
 		if a := s.deps.CertLacks(); a != "" {
 			conds = append(conds, alarm.Condition{ID: "tls.cert.name", Detail: "the certificate of the web interface and the API does not name the management address " + a +
-				": clients that verify it refuse the connection there (osbc-api cert request makes a request that names it)"})
+				": clients that verify it refuse the connection there (certificate request in the console of the SBC makes a request that names it)"})
 		}
 		managed = append(managed, "tls.cert.name")
 	}

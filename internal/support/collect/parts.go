@@ -290,6 +290,7 @@ func (r *run) certificatesIn(dir string, depth int, out *[]certificate) {
 
 func (r *run) upgrades() {
 	r.stream("upgrade.txt", "/var/lib/osbc-upgrade/upgrade.journal")
+	r.copied("web.json", "/var/spool/osbc-upgrade/status.json", maxJSON)
 }
 
 // stream adds a file of any size, up to the limit of the part.
