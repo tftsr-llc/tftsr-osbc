@@ -54,6 +54,8 @@ type Service struct {
 	Max int
 	// Ports bounds the media ports recording takes. Nil is no bound.
 	Ports *PortBudget
+	// Logf writes to the journal what is no alarm by itself. Nil writes nothing.
+	Logf func(format string, args ...any)
 
 	mu    sync.Mutex
 	recs  map[string]*entry
@@ -74,6 +76,9 @@ type Stats struct {
 	// are emergency calls.
 	NotRecorded          int `json:"not_recorded"`
 	NotRecordedEmergency int `json:"not_recorded_emergency"`
+	// Unheard is the recordings that stand of calls that use a codec no recording server took (Service.CheckHeard).
+	Unheard          int `json:"unheard"`
+	UnheardEmergency int `json:"unheard_emergency"`
 	// Ports is the media ports that recording holds and PortsMax the most it may; PortsFull says that it may take no more now.
 	Ports     int  `json:"ports"`
 	PortsMax  int  `json:"ports_max"`
@@ -90,6 +95,14 @@ func (s *Service) Stats() Stats {
 	st.Active = len(s.recs)
 	st.Ports, st.PortsMax, st.PortsFull = s.Ports.Held(), s.Ports.Max(), s.Ports.Room(true) != nil
 	st.PortsUnknown = s.Ports.Unknown()
+	for _, e := range s.recs {
+		if e.unheard != "" {
+			st.Unheard++
+			if e.status.Emergency {
+				st.UnheardEmergency++
+			}
+		}
+	}
 	return st
 }
 
@@ -98,6 +111,8 @@ type entry struct {
 	recs   []Recording
 	ready  chan struct{} // closed when the dial has finished
 	gone   chan struct{} // closed when the entry leaves the table
+	// unheard is the codec of the call that no recording server took ("": none is known).
+	unheard string
 }
 
 // lostSignaller is a recording that can say its server ended the session.

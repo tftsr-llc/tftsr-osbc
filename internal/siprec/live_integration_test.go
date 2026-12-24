@@ -62,6 +62,12 @@ func rtp(seq int, payload byte) []byte {
 // send a re-INVITE with that SDP to who sent it the last INVITE; the answer comes in the list of the INVITEs.
 func recorderServer(t *testing.T, media1, media2 *net.UDPConn) (addr string, invites func() []string) {
 	t.Helper()
+	return recorderTaking(t, media1, media2, "")
+}
+
+// recorderTaking is recorderServer with the formats the server takes ("0 8"). Empty: the first that is offered.
+func recorderTaking(t *testing.T, media1, media2 *net.UDPConn, formats string) (addr string, invites func() []string) {
+	t.Helper()
 	pc := udp(t)
 	var (
 		mu  sync.Mutex
@@ -108,7 +114,9 @@ func recorderServer(t *testing.T, media1, media2 *net.UDPConn) (addr string, inv
 				mu.Unlock()
 				client, session = from, hdr("Call-ID")
 				format := "0" // the first the offer has
-				if _, m, ok := strings.Cut(msg, "\r\nm=audio "); ok {
+				if _, m, ok := strings.Cut(msg, "\r\nm=audio "); formats != "" {
+					format = formats
+				} else if ok {
 					format = strings.Fields(m)[2]
 				}
 				body = "v=0\r\no=- 2 2 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\n" +

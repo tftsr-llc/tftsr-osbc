@@ -76,7 +76,7 @@ func realMain(ctx context.Context, args []string, _, stderr io.Writer) int {
 	}
 	if mode == "check" {
 		// the files of a tls transport are read here too, so that an apply that cannot work is refused before the service is restarted
-		if _, err := siprec.NewDialer(cfg, nil); err != nil {
+		if _, err := siprec.NewDialer(cfg, nil, nil); err != nil {
 			_, _ = fmt.Fprintln(stderr, "osbc-siprec:", err)
 			return 2
 		}
@@ -88,7 +88,7 @@ func realMain(ctx context.Context, args []string, _, stderr io.Writer) int {
 		return u.Used, err
 	}}
 	media := &siprec.Subscriber{Client: &relay.Client{Addr: cfg.NG}, Pair: cfg.Pair, Ports: ports}
-	dialer, err := siprec.NewDialer(cfg, media)
+	dialer, err := siprec.NewDialer(cfg, media, logger.Printf)
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "osbc-siprec:", err)
 		return 2
@@ -101,6 +101,7 @@ func realMain(ctx context.Context, args []string, _, stderr io.Writer) int {
 		},
 		Max:   cfg.MaxRecordings,
 		Ports: ports,
+		Logf:  logger.Printf,
 	}
 	lookup := siprec.LookupClient{Path: cfg.Lookup}
 	role := &siprec.Role{}
@@ -115,6 +116,7 @@ func realMain(ctx context.Context, args []string, _, stderr io.Writer) int {
 			case <-sweeps.C:
 				svc.Sweep(ctx, func(c context.Context, id string) error { _, err := lookup.FindContext(c, id); return err })
 				media.Flush(ctx)
+				svc.CheckHeard(ctx, media.Unheard)
 			}
 		}
 	}()

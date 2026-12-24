@@ -2963,6 +2963,14 @@ func main() {
 		fmt.Println("RESULT " + e.codecCall(offer, answer, reinvite, strings.HasPrefix(os.Args[2], "hold-")))
 		return
 	}
+	if rest, ok := strings.CutPrefix(os.Args[2], "record-call:"); ok { // record-call:OFFER:ANSWER:TAKES, see record.go
+		p := strings.Split(rest, ":")
+		if len(p) != 3 {
+			os.Exit(2)
+		}
+		fmt.Println("RESULT " + e.recordCall(p[0], p[1], p[2]))
+		return
+	}
 	if count, ok := strings.CutPrefix(os.Args[2], "hold-many:"); ok {
 		n, err := strconv.Atoi(count)
 		if err != nil || n < 1 || n > 20000 {

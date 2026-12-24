@@ -42,6 +42,7 @@ func ofTheRelay(err error) bool {
 //     session database has no such SDP (docs/SIPREC.md, "After a takeover"): the relay then refuses the request, keeps the ports it opened for it, and forgets the
 //     media protocol of the CALL as it does so. A call between an SRTP side and a plain one loses its encryption, and its audio, by that request. So it is not
 //     sent for a session that may be a restored one.
+//     An answer that takes only some of the codecs is completed first (wholeAnswer): the relay would refuse it.
 //   - "create", "create answer" and "connect", for a session that may be a restored one: two legs of our own are made in the call, described by the codec the
 //     relay sees on the call, and connected as listeners to its two sides. Nothing the call has is written.
 //
@@ -72,6 +73,11 @@ type copyState struct {
 	from  []string   // the tags of the call that are copied, one for each leg
 	codec []legCodec // of each leg (create and connect)
 	old   []string   // legs of an earlier run, or of the node that was active before: taken away when this copy stands
+
+	callID string
+	offer  string     // what the recording server is offered
+	stands bool       // the server answered and the relay took it
+	missed [][]string // the codecs of each audio stream that the server did not take
 }
 
 // Subscription is the relay's offer for a recording: the SDP to send the recording server, and the tag that names the subscription.
@@ -290,6 +296,7 @@ func (s *Subscriber) subscribePlain(ctx context.Context, callID string, st *copy
 	if err := s.Ports.take(tag, portsOf(len(st.from))); err != nil {
 		return Subscription{}, err
 	}
+	st.callID = callID
 	s.keep(tag, st)
 	tags := make([]any, len(st.from))
 	for i, t := range st.from {
@@ -307,6 +314,7 @@ func (s *Subscriber) subscribePlain(ctx context.Context, callID string, st *copy
 		return Subscription{}, fmt.Errorf("%w: subscribe request: %w", ErrMedia, err)
 	}
 	s.Ports.set(tag, portsOf(strings.Count("\n"+str(m, "sdp"), "\nm=")))
+	st.offer = str(m, "sdp")
 	return Subscription{SDP: str(m, "sdp"), Tag: tag}, nil
 }
 
@@ -316,6 +324,7 @@ func (s *Subscriber) subscribeLegs(ctx context.Context, callID string, st *copyS
 	if err := s.Ports.take(tag, portsOf(len(st.from))); err != nil {
 		return Subscription{}, err
 	}
+	st.callID = callID
 	s.keep(tag, st)
 	head, body := "", ""
 	for i, leg := range legTags(tag) {
@@ -339,7 +348,8 @@ func (s *Subscriber) subscribeLegs(ctx context.Context, callID string, st *copyS
 		_ = s.remove(ctx, callID, tag, false)
 		return Subscription{}, ErrNoSession
 	}
-	return Subscription{SDP: head + body, Tag: tag}, nil
+	st.offer = head + body
+	return Subscription{SDP: st.offer, Tag: tag}, nil
 }
 
 // gone says whether the relay holds a session of that name with none of the sides in it: the call has ended, and the session is one that a leg of ours made
@@ -400,14 +410,24 @@ func (s *Subscriber) Answer(ctx context.Context, callID, tag, sdp string) error 
 	s.mu.Lock()
 	st := s.open[tag]
 	s.mu.Unlock()
+	whole, missed := sdp, [][]string(nil)
+	if st != nil {
+		var err error
+		if whole, missed, err = wholeAnswer(st.offer, sdp); err != nil {
+			return err
+		}
+	}
 	if legs := legTags(tag); len(legs) > 1 {
 		if err := s.answerLegs(ctx, callID, legs, st, sdp); err != nil {
 			return err
 		}
-	} else if _, err := s.Client.Do(ctx, map[string]any{"command": "subscribe answer", "call-id": callID, "to-tag": tag, "sdp": sdp, "flags": fixedAddress}); err != nil {
+	} else if _, err := s.Client.Do(ctx, map[string]any{"command": "subscribe answer", "call-id": callID, "to-tag": tag, "sdp": whole, "flags": fixedAddress}); err != nil {
 		return fmt.Errorf("siprec: subscribe answer: %w", err)
 	}
 	if st != nil {
+		s.mu.Lock()
+		st.stands, st.missed = true, missed
+		s.mu.Unlock()
 		// what the node that was active before, or an earlier run of this service, still sends to a recording server ends now that this copy stands
 		for _, old := range st.old {
 			_ = s.drop(ctx, callID, old, nil, false)

@@ -12,6 +12,7 @@ Cause: RTPEngine mr26.3.1.5 does not write the SDP parameters of a call (`media-
 - An alarm says in plain words how many calls are not recorded.
 - A call that is up after a takeover is recorded again, with no change to its audio, also when a side has SRTP.
 - Nobody but the recording server gets the audio, whoever sends to the media ports.
+- A recording server that takes only some of the codecs of a call, or not its digits, records it, and a call in a codec it did not take is alarmed.
 - No caller avoids the recording without an alarm, and no emergency call waits for the recordings of other calls.
 
 ## Work Implemented
@@ -22,19 +23,25 @@ Cause: RTPEngine mr26.3.1.5 does not write the SDP parameters of a call (`media-
 - `internal/siprec/{group,service,control,client}.go`, `internal/api/recordings.go`: a failure of the relay is told apart from one of the recording servers (`no_media`, `no_audio`, `no_ports`).
 - The relay sends a copy only to the address of the recording server's answer (`asymmetric` in `subscribe answer` and `create answer`). Before, a stranger who sent UDP to the media ports got the audio. This was so before this work too.
 - After the review: the round of the watcher locks nothing while a recording ends, and does not wait for its dials; places of their own for emergency calls; a listed call that is not found as listed counts as not recorded; a Call-ID of 1024 bytes of any kind can be looked up; a 911 call without ports raises the critical alarm once; all declared codecs are offered; the list of a re-INVITE counts with its 2xx; `DELETE` takes away the copies of the other node; a session that only our own legs are in is removed; `Flush` goes on after a leg it cannot take away.
+- After the closing review: the relay refused every answer of a recording server that lacked a codec of the offer, the digits too ("Failed to process subscription answer"), for calls that were never taken over; this was so before this work. `internal/siprec/heard.go` gives the relay the server's answer with the codecs of the offer; the relay forwards the packets as they are. The flag `allow transcoding` was tried and not taken: the same today (the relay is built without transcoding, processor time the same within the noise), and silent transcoding in a relay built with it.
+- `siprec.calls.not_recorded` also counts the calls that use a codec no recording server took (`unheard`, `unheard_emergency` in the status), for both ways of copying.
+- A request of a recording server that is refused with 488 (a re-INVITE) is in the journal, once for a recording.
+- `test/siprobe/record.go`, `internal/render/siprec_codecs_integration_test.go`: a call with audio through the real script, relay and recording client, to a recording server that takes one codec of two.
 - `internal/render/kamailio_integration_test.go`: the wait for the relay is a minute, and a failure shows what the relay wrote.
 - Notice `siprec.ports.unknown` (minor) and `ports_unknown` in the status when the ports in use cannot be counted.
 - Alarm `siprec.calls.not_recorded` (major); the status has the number of calls not recorded and the ports held.
 - `internal/render/siprec.go`: `pair` in the service's configuration.
 - Tests in containers without the host's network (`internal/siprec/rig_integration_test.go`); the older live test runs there too.
+- Documented: more than eight emergency calls at once wait for the dials when all recording servers are dead; a recording server that moves its media may be lost with no alarm.
 - Docs: SIPREC, ALARMS, HA-REPLICATION, API.
 
 ## Testing Needed
-- Unit and integration tests are in the repository (`go test -tags integration -run 'Takeover|TakenOver|OldNode|RestoredSession|CopyOfEach|Stranger|WhileItsRecording|WrongWord' ./internal/siprec`).
+- Unit and integration tests are in the repository (`go test -tags integration -run 'Takeover|TakenOver|OldNode|RestoredSession|CopyOfEach|Stranger|WhileItsRecording|WrongWord|OfTheCodecs|DidNotTake' ./internal/siprec`, `-run ACallIsRecordedAtAServer ./internal/render`).
 - Image: `/proc/self/net/udp` can be read under the unit's sandbox (status: `ports_max` 24576, no `ports_full` and no `ports_unknown` on an idle node).
 - Lab pair, with the relay's kernel forwarding, which the containers do not have: a marked plain call and a marked TLS/SRTP call, power off the active node; both are recorded within about 10 s, audio in both directions without a gap, listen to the recording. Then the same with the BYE lost: no growth of the ports in an hour.
 - A wireless call (AMR-WB, EVS) through a takeover, listened to at the recording server.
 - A recording server away for ten minutes with calls up, then back.
 - A real recording server: it takes the offer of a call that was taken over, with all its codecs, and sends its media from and to the address and port of its answer (a server behind NAT gets nothing).
 - With the relay's kernel forwarding: UDP sent to the media ports of a recording from another machine changes nothing (no packet to the sender, the server goes on getting the audio).
+- A real recording server set to take PCMU only, a call that offers PCMU, PCMA and digits: recorded, both streams of the call and of the copy still marked `kernelized` in the relay's `query`, no `transcoding` flag. Then a call in PCMA: `siprec.calls.not_recorded` within half a minute.
 - Switch back (a second takeover), and a restart of `osbc-siprec` with calls up.

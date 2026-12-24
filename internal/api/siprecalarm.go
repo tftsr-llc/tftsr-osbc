@@ -55,7 +55,7 @@ func (r *siprecRun) conditions(now time.Time, st siprec.ServiceStatus, err error
 	if r.refused.note(now, nonNeg(st.Stats.Refused)) || r.refusedBefore.held(now) {
 		out = append(out, alarm.Condition{ID: "siprec.no_server", Detail: "a recording was asked for and no recording server answered, the media relay gave no copy, or the limit of recordings was reached: the call is not recorded"})
 	}
-	if st.Stats.NotRecorded > 0 {
+	if st.Stats.NotRecorded > 0 || st.Stats.Unheard > 0 {
 		out = append(out, alarm.Condition{ID: "siprec.calls.not_recorded", Detail: notRecordedDetail(st.Stats)})
 	}
 	if st.Stats.PortsUnknown {
@@ -73,6 +73,34 @@ func about(n int) string {
 }
 
 func notRecordedDetail(st siprec.Stats) string {
+	switch {
+	case st.Unheard == 0:
+		return missingDetail(st)
+	case st.NotRecorded == 0:
+		return unheardDetail(st)
+	}
+	return missingDetail(st) + "; " + unheardDetail(st)
+}
+
+// unheardDetail is about the recordings of calls that use a codec no recording server took.
+func unheardDetail(st siprec.Stats) string {
+	of := ""
+	if st.Unheard == 1 {
+		if st.UnheardEmergency == 1 {
+			of = " (an emergency call)"
+		}
+		return "1 call that is recorded" + of + " uses a codec that the recording server did not take: its recording may have no sound"
+	}
+	switch n := st.UnheardEmergency; {
+	case n == 1:
+		of = " (1 is an emergency call)"
+	case n > 1:
+		of = " (" + about(n) + " are emergency calls)"
+	}
+	return about(st.Unheard) + " calls that are recorded" + of + " use a codec that the recording server did not take: their recordings may have no sound"
+}
+
+func missingDetail(st siprec.Stats) string {
 	s := about(st.NotRecorded) + " calls that are to be recorded are up and are not recorded"
 	if st.NotRecorded == 1 {
 		s = "1 call that is to be recorded is up and is not recorded"

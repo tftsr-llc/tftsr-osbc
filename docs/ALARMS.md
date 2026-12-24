@@ -144,7 +144,7 @@ unknown or damaged file stops the service from starting instead of being ignored
 | `siprec.status.unknown` | major | The status of the recording client is missing or not current: it may not be running, and calls may not be recorded |
 | `siprec.unrecorded` | critical | An emergency call went on with no recording because no recording server answered, the media relay gave no copy, or there were no media ports for one (fail open) |
 | `siprec.no_server` | major | A recording was asked for and no recording server answered, the media relay gave no copy, or the limit of recordings was reached: the call is not recorded |
-| `siprec.calls.not_recorded` | major | Calls that are to be recorded are up and are not recorded: every try failed, the call could not be found as it is listed, or recording may take no more media ports |
+| `siprec.calls.not_recorded` | major | Calls that are to be recorded are up and are not recorded: every try failed, the call could not be found as it is listed, or recording may take no more media ports; or the recording server did not take the codec a call uses |
 | `siprec.ports.unknown` | minor | The recording client cannot count the media ports in use: it does not see when few are left for calls (it still takes at most half of them) |
 | `snmp.status.unknown` | minor | The status of the SNMPv3 agent is missing or not current: it may not be running, and a monitoring system gets no answer |
 | `snmp.address.unavailable` | minor | The SNMPv3 agent cannot listen on a management address of this node |
@@ -328,6 +328,8 @@ removed. While the status is missing or older than two minutes only `siprec.stat
 - `siprec.calls.not_recorded` (major): how many calls that are up **now** and are to be recorded are not, and how many of them are emergency calls (rounded down above 20). It holds while there is
   one: a call that was given up after its last try counts until it ends. The text says when the cause is that recording may take no more media ports ([SIPREC.md](SIPREC.md#tries-and-media-ports)). Do then: look at the recording
   servers and the journal of `osbc-siprec`; with the ports as the cause, at `osbc-dialog` and the number of calls. A call that has carried no audio since a takeover is not counted: there is nothing to record.
+  It also says how many calls are recorded in a codec that the recording server did not take: the server gets the packets and may not be able to play them. Look at the codecs the recording server is set to take, and at `allowed_codecs`
+  of the trunk ([SIPREC.md](SIPREC.md#the-codecs-the-server-takes)).
   A call that is in the list and cannot be looked up in three rounds (six seconds), or whose dialog is not the one the list names (another From-tag, two answered calls with one Call-ID, a From-tag that is not text), is counted:
   nobody avoids the recording without this alarm. When what kind of call it is cannot be found out, it is counted as an emergency call. The journal of `osbc-siprec` names it.
 - `siprec.ports.unknown` (minor, a notice): the client cannot read the kernel's table of UDP sockets, so it does not know how many media ports are free. Calls are recorded, and recording still holds at most half of the ports, but

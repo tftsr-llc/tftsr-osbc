@@ -43,6 +43,8 @@ type StreamDialer struct {
 	URI func(server string) string
 	// Timeout bounds the connection and the wait for the final answer (default 8 s).
 	Timeout time.Duration
+	// Logf writes to the journal. Nil writes nothing.
+	Logf func(format string, args ...any)
 }
 
 // readMessage reads one SIP message framed by its Content-Length (RFC 3261 section 18.3), with the size of the head and of the body bounded. A missing
@@ -283,7 +285,7 @@ func (d *StreamDialer) Start(ctx context.Context, server string, s Session) (Rec
 	}
 	ok = true
 	_ = sc.conn.SetReadDeadline(time.Time{})
-	r := &streamRecording{server: server, sc: sc, dlg: dlg, media: d.Media, callID: s.CallID, tag: sub.Tag, lost: make(chan struct{}), watching: make(chan struct{}), byeDone: make(chan struct{})}
+	r := &streamRecording{server: server, sc: sc, dlg: dlg, media: d.Media, logf: d.Logf, callID: s.CallID, tag: sub.Tag, lost: make(chan struct{}), watching: make(chan struct{}), byeDone: make(chan struct{})}
 	go r.watch() //nolint:gosec,contextcheck // the reader outlives the context of Start: it ends with the recording
 	return r, nil
 }
@@ -295,6 +297,8 @@ type streamRecording struct {
 	media    Media
 	callID   string
 	tag      string
+	logf     func(format string, args ...any)
+	refused  sync.Once // the first request that was refused is in the journal
 	once     sync.Once
 	err      error
 	lost     chan struct{}
@@ -345,6 +349,7 @@ func (r *streamRecording) watch() {
 		case "BYE", "OPTIONS":
 		default:
 			code = "488 Not Acceptable Here"
+			r.refused.Do(func() { sayRefused(r.logf, method, r.server, r.callID) })
 		}
 		resp := "SIP/2.0 " + code + "\r\n"
 		for _, name := range []string{"Via", "From", "To", "Call-ID", "CSeq"} {
@@ -448,7 +453,7 @@ func TLSConfig(caFile, certFile, keyFile string) (*tls.Config, error) {
 }
 
 // NewDialer makes the dialer of the service's configuration: datagrams for udp, a connection for each recording for tcp and tls.
-func NewDialer(cfg ServiceConfig, media Media) (Dialer, error) {
+func NewDialer(cfg ServiceConfig, media Media, logf func(format string, args ...any)) (Dialer, error) {
 	timeout := time.Duration(cfg.TimeoutSeconds) * time.Second
 	if timeout == 0 {
 		timeout = 8 * time.Second
@@ -456,15 +461,15 @@ func NewDialer(cfg ServiceConfig, media Media) (Dialer, error) {
 	uri := func(server string) string { return "sip:" + server }
 	switch cfg.Transport {
 	case "", "udp":
-		return &UDPDialer{Media: media, Local: cfg.Local, FromURI: cfg.FromURI, Timeout: timeout, URI: uri}, nil
+		return &UDPDialer{Media: media, Local: cfg.Local, FromURI: cfg.FromURI, Timeout: timeout, Logf: logf, URI: uri}, nil
 	case "tcp":
-		return &StreamDialer{Media: media, Transport: "tcp", Local: cfg.Local, FromURI: cfg.FromURI, Timeout: timeout, URI: func(server string) string { return "sip:" + server + ";transport=tcp" }}, nil
+		return &StreamDialer{Media: media, Transport: "tcp", Local: cfg.Local, FromURI: cfg.FromURI, Timeout: timeout, Logf: logf, URI: func(server string) string { return "sip:" + server + ";transport=tcp" }}, nil
 	case "tls":
 		tc, err := TLSConfig(cfg.CAFile, cfg.CertFile, cfg.KeyFile)
 		if err != nil {
 			return nil, err
 		}
-		return &StreamDialer{Media: media, Transport: "tls", TLS: tc, Local: cfg.Local, FromURI: cfg.FromURI, Timeout: timeout, URI: func(server string) string { return "sip:" + server + ";transport=tls" }}, nil
+		return &StreamDialer{Media: media, Transport: "tls", TLS: tc, Local: cfg.Local, FromURI: cfg.FromURI, Timeout: timeout, Logf: logf, URI: func(server string) string { return "sip:" + server + ";transport=tls" }}, nil
 	}
 	return nil, errors.New("siprec: the transport is udp, tcp or tls")
 }
