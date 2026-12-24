@@ -1379,7 +1379,7 @@ func TestTheNetworkToolsKnowTheLastKnownAddresses(t *testing.T) {
 	}
 	st, err := json.Marshal(sigstatus.Status{Version: 1, Time: m.Now(), DNSKnown: true, DNS: map[string]sigstatus.DNSName{
 		"sip.example.com": {State: sigstatus.DNSLastKnown, Addrs: []string{"192.0.2.1", "192.0.2.2"}, Use: "192.0.2.2", Old: "192.0.2.1"},
-		"ok.example.com":  {State: sigstatus.DNSResolved}}})
+		"ok.example.com":  {State: sigstatus.DNSResolved, Addrs: []string{"192.0.2.9"}, Use: "192.0.2.9"}, "none.example.com": {State: sigstatus.DNSNone, Addrs: []string{"192.0.2.9"}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1393,5 +1393,41 @@ func TestTheNetworkToolsKnowTheLastKnownAddresses(t *testing.T) {
 	if ran := m.ran("helper"); code != 0 || len(ran) != 2 || !strings.Contains(ran[0].Stdin, `"host":"Sip.Example.com"`) || !strings.Contains(ran[0].Stdin, known) || !strings.Contains(ran[1].Stdin, `"host":"192.0.2.1"`) ||
 		!strings.Contains(out, "moved") {
 		t.Errorf("%d %s %+v", code, out, ran)
+	}
+}
+
+// What the signalling service knows of the certificate at the address before a move is shown for that address, and not taken from the new one.
+func TestASIPCheckKnowsTheCertificateAtTheOldAddress(t *testing.T) {
+	const bad, good = "The signalling service: esinet has no good answer", "The signalling service: esinet is good"
+	for old, key := range map[string]string{"192.0.2.1": "esinet|192.0.2.1", "2001:db8::1": "esinet|[2001:db8::1]"} {
+		for entry, want := range map[string][2]string{key: {bad, good}, "esinet": {good, bad}} {
+			m := newMachine(t)
+			c := testConfig(t)
+			c.TLSContexts = []config.TLSContext{{Name: "carrier", CAFile: "/etc/osbc/tls/ca.pem", CertificateFile: "/etc/osbc/tls/c.crt", PrivateKeyFile: "/etc/osbc/tls/c.key"}}
+			c.Listen.TLSPort, c.Listen.TLSContext = 5061, "carrier"
+			c.Trunks[0].Host, c.Trunks[0].Alternates, c.Trunks[0].Transport, c.Trunks[0].TLSContext = "sip.example.com", nil, "tls", "carrier"
+			doc, err := configdoc.Export(c, nil, m.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.say = func(p Proc) (string, error) {
+				if p.Prog == "osbc-api" {
+					return string(doc), nil
+				}
+				return "", nil
+			}
+			m.put(t, "/etc/osbc/tls/ca.pem", "a bundle")
+			st, err := json.Marshal(sigstatus.Status{Version: 1, Time: m.Now(), TLSKnown: true, TLSOK: []string{entry}, DNSKnown: true,
+				DNS: map[string]sigstatus.DNSName{"sip.example.com": {State: sigstatus.DNSLastKnown, Use: "192.0.2.2", Old: old}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.put(t, sigstatus.DefaultFile, string(st))
+			out, code := m.line(t, "net sip-check trunk esinet")
+			i, k := strings.Index(out, want[0]), strings.Index(out, want[1])
+			if code != 0 || i < 0 || k < i {
+				t.Errorf("%s, %s: %d %s", old, entry, code, out)
+			}
+		}
 	}
 }

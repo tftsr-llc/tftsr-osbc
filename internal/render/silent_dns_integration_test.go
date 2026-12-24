@@ -633,6 +633,35 @@ func TestACallThatRangDoesNotGoToTheOldAddress(t *testing.T) {
 	}
 }
 
+// The demand for a password is there for the caller also when the rule has more destinations and none of them can take the call: a trunk whose name has no address,
+// and one nothing can be sent to. The caller calls again with the password, and the carrier takes the call.
+func TestTheDemandStaysWhenNoOtherDestinationCanTakeTheCall(t *testing.T) {
+	for _, to := range [][]string{{"one", "two"}, {"one", "two", "away"}} {
+		t.Run(strings.Join(to, ","), func(t *testing.T) {
+			s := newSBCWith(t, "--dns", silentNameServer, "--cap-add", "NET_ADMIN")
+			s.noLabCapture = true
+			s.boot(namedOne(func(c *config.Config) {
+				// (a call to 911 is offered to the trunks that the rule does not name too, so there are no others)
+				c.Trunks, c.Routes = append(c.Trunks[1:], config.Trunk{Name: "two", Host: "two.example.com", Port: 5091, Transport: "udp"}), nil
+				if len(to) > 2 {
+					c.Trunks = append(c.Trunks, config.Trunk{Name: "away", Host: "198.51.100.78", Port: 5091, Transport: "udp"})
+				}
+				c.Routing = append(c.Routing, config.RoutingRule{Name: "sos", Prefix: "911", To: to})
+			}), nil, nil)
+			if out, err := s.exec("ip", "route", "add", "unreachable", "198.51.100.78"); err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			s.movedShortlyBefore("trunk.example.com")
+			for how, want := range map[string]string{"407,404,911": "went=new,old uris=1 final=407 realm=new", "407,silent,911": "went=new,old uris=1 final=407 realm=new",
+				"403,404,911": "went=new,old uris=1 final=404", "407,486,911": "went=new,old uris=1 final=486"} {
+				if got := s.probe("old-address:" + how); got != want {
+					t.Errorf("%s: %q, want %q", how, got, want)
+				}
+			}
+		})
+	}
+}
+
 // A demand for a password from the new address does not end an emergency call, and with no other destination the caller gets it when the old one fails.
 func TestTheCallerIsAskedForThePasswordOfTheNewAddress(t *testing.T) {
 	s := newSBCWith(t, "--dns", silentNameServer)

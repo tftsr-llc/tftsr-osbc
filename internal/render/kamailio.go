@@ -3786,11 +3786,13 @@ failure_route[MEDIA_FAIL] {
 	# A call routed by location whose chosen trunk (and its alternate addresses) answered 408, 500, 503 or 504 (a proxy in front of the PSAP says 500 and 504
 	# for what a PSAP says 503 and 408), or not at all, and has not rung goes to the default trunk, once (route[LOST_MOVE]). A cancelled call is sent nowhere.
 	if ($dlg_var(lovf) == "1" && is_method("INVITE"){{if .MSRP}} && $dlg_var(msrp) != "1"{{end}} && !t_is_canceled() && $dlg_var(progress) == $null && ((t_branch_timeout(){{if not .NoProgMS}} && !t_branch_replied(){{end}}) || t_check_status("408|500|503|504"){{if .NamedTrunks}} || ($avp(dnsauth) != $null && !t_check_status("^3|486|487|600")){{end}})) {
-{{- if .NamedTrunks}}
-		$avp(dnsauth) = $null;
-{{- end}}
 		route(LOST_MOVE);
 		if ($var(ovok) == 1) {
+{{- if .NamedTrunks}}
+			# (from here on the new destination decides; a demand for a password stays the caller's answer only when nothing could be sent to it)
+			$var(demanded) = $avp(dnsauth);
+			$avp(dnsauth) = $null;
+{{- end}}
 			t_on_failure("MEDIA_FAIL");
 			$var(sockok) = 1;
 {{- if .Multi}}
@@ -3803,6 +3805,11 @@ failure_route[MEDIA_FAIL] {
 			if ($var(sockok) == 1 && t_relay()) {
 				exit;
 			}
+{{- if .NamedTrunks}}
+			if ($var(demanded) =~ "^40") {
+				$avp(dnsauth) = $var(demanded);
+			}
+{{- end}}
 			# the new branch could not be sent: the cleanup below frees the call slot and the media session
 		}
 	}
@@ -3811,11 +3818,13 @@ failure_route[MEDIA_FAIL] {
 	# A call with destinations left in its routing rule's list goes to the next one that can take it (route[ROUTE_MOVE]) when this one did not answer,
 	# or answered one of the rule's replies, and has not rung. A cancelled call is sent nowhere.
 	if ($dlg_var(rn1) != $null && is_method("INVITE"){{if .MSRP}} && $dlg_var(msrp) != "1"{{end}} && !t_is_canceled() && $dlg_var(progress) == $null && ((t_branch_timeout(){{if not .NoProgMS}} && !t_branch_replied(){{end}}) || {{.RouteReplies}}{{if .NamedTrunks}} || ($avp(dnsauth) != $null && !t_check_status("^3|486|487|600")){{end}})) {
-{{- if .NamedTrunks}}
-		$avp(dnsauth) = $null;
-{{- end}}
 		route(ROUTE_MOVE);
 		while ($var(ovok) == 1) {
+{{- if .NamedTrunks}}
+			# (from here on the new destination decides; a demand for a password stays the caller's answer only when nothing could be sent to it)
+			$var(demanded) = $avp(dnsauth);
+			$avp(dnsauth) = $null;
+{{- end}}
 			t_on_failure("MEDIA_FAIL");
 			$var(sockok) = 1;
 {{- if .Multi}}
@@ -3828,6 +3837,11 @@ failure_route[MEDIA_FAIL] {
 			if ($var(sockok) == 1 && t_relay()) {
 				exit;
 			}
+{{- if .NamedTrunks}}
+			if ($var(demanded) =~ "^40") {
+				$avp(dnsauth) = $var(demanded);
+			}
+{{- end}}
 			# it could not be sent (a name that does not resolve, no send socket): the next one; with none left the cleanup below frees the call
 			# slot and the media session. A call cancelled meanwhile takes no new branch and is no failure of a destination.
 			if (t_is_canceled()) {

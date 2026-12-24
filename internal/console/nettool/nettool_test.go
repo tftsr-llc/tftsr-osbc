@@ -900,4 +900,9 @@ func TestTheToolsUseTheLastKnownAddressOfAName(t *testing.T) {
 	if err := tl.spare(t.Context(), netip.MustParseAddr("192.0.2.9"), []int{20000}); err != nil {
 		t.Error(err)
 	}
+	// also at the ones that the tool's own lookup, which has an answer, does not give
+	tl, _ = newTool(Request{Peers: []string{"localhost"}, Known: map[string][]string{"localhost": {"192.0.2.8"}}})
+	if err := tl.spare(t.Context(), netip.MustParseAddr("192.0.2.8"), []int{20000}); err == nil || !strings.Contains(err.Error(), "is a peer") {
+		t.Error(err)
+	}
 }

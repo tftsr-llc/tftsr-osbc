@@ -117,7 +117,11 @@ func TestTheProbeOfANamedTLSTrunkGoesToTheAddressOfTheCalls(t *testing.T) {
 	c.TLSContexts = []config.TLSContext{{Name: "carrier", CAFile: "/etc/osbc/tls/ca.pem", CertificateFile: "/etc/osbc/tls/c.crt", PrivateKeyFile: "/etc/osbc/tls/c.key"}}
 	c.Listen.TLSPort, c.Listen.TLSContext = 5061, "carrier"
 	c.Trunks[0].Host, c.Trunks[0].Transport, c.Trunks[0].TLSContext = "pbx.test", "tls", "carrier"
-	probe := block(t, mustRender(t, c)["routes.cfg"], "route[TLSPROBE] {")
+	routes := mustRender(t, c)["routes.cfg"]
+	// the end of an old probe of the address before a move does not remove what a later one has seen there
+	inOrder(t, between(block(t, routes, "event_route[uac:reply] {"), `== "tlso|") {`, "\n\t}\n"), `$var(tk) = $var(tn) + "|" + $(uac_req(evparam){s.select,2,|});`,
+		"if ($uac_req(evtype) == 2 && $sht(tlsok=>$var(tk)) != $null) {", "return;", "route(TLSNAME);", "$sht(tlsok=>$var(tk)) = $null;")
+	probe := block(t, routes, "route[TLSPROBE] {")
 	inOrder(t, probe, `$sht(dnsname=>pbx.test) =~ "[.:]"`, `$uac_req(ruri) = "sip:pbx.test:`, "$var(dnsa) = $sht(dnsname=>pbx.test);", `$uac_req(ouri) = "sip:" + $var(dnsa) + ":`, "uac_req_send();", "$uac_req(ouri) = $null;")
 }
 
@@ -163,7 +167,9 @@ func TestAnEmergencyCallLeavesTheNewAddressAfterAnyRefusal(t *testing.T) {
 		`|| ((isflagset(2) || isflagset(5)) && t_check_status("^[456]") && !t_check_status("486|487|600")))`,
 		`if ((isflagset(2) || isflagset(5)) && t_check_status("401|407")) {`, `$avp(dnsauth) = "" + $T_reply_code;`, "route(DNS_MOVE);",
 		"t_reset_fr();", "if ((isflagset(2) || isflagset(5)) && !t_branch_timeout()) {\n\t\t\tt_set_fr(0, 3000);", "t_relay()", "exit;",
-		"if ($dlg_var(rn1) != $null", ` || ($avp(dnsauth) != $null && !t_check_status("^3|486|487|600")))) {`, "$avp(dnsauth) = $null;", "route(ROUTE_MOVE);",
+		"if ($dlg_var(rn1) != $null", ` || ($avp(dnsauth) != $null && !t_check_status("^3|486|487|600")))) {`,
+		// the demand is dropped only for a destination that can take the call, and is there again when nothing could be sent to it
+		"route(ROUTE_MOVE);\n\t\twhile ($var(ovok) == 1) {", "$var(demanded) = $avp(dnsauth);", "$avp(dnsauth) = $null;", "t_relay()", "exit;", "$avp(dnsauth) = $var(demanded);", "route(ROUTE_MOVE);",
 		`if ($avp(dnsauth) != $null && $avp(dnsdemand) != "" && !t_is_canceled() && $dlg_var(progress) == $null && !t_check_status("^3|401|407|486|487|600")) {`, `t_reply("407"`)
 	// with no_progress_seconds too, an old address that says it is working has the ring time
 	c.Timers.NoProgressSeconds = 5
@@ -189,4 +195,11 @@ func TestATrunkWithoutANameHasNoSecondAddress(t *testing.T) {
 	if begins == 0 {
 		t.Error("no route sets a trunk")
 	}
+}
+
+// The same for a call routed by location that moves to the default trunk.
+func TestTheDemandStaysWhenTheDefaultTrunkCannotTakeTheCall(t *testing.T) {
+	cfg, _ := overflowFiles(t, func(c *config.Config) { c.Trunks[1].Host = "psap.example.org" })
+	inOrder(t, block(t, cfg, "failure_route[MEDIA_FAIL] {"), `$avp(dnsauth) = "" + $T_reply_code;`,
+		"route(LOST_MOVE);\n\t\tif ($var(ovok) == 1) {", "$var(demanded) = $avp(dnsauth);", "$avp(dnsauth) = $null;", "t_relay()", "exit;", "$avp(dnsauth) = $var(demanded);", `t_reply("407"`)
 }

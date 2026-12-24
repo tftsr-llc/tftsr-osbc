@@ -57,7 +57,7 @@ Both nodes run the signalling service and the resolver, so the node that takes o
 
 ### A demand the SBC passes on
 
-The 401 or 407 goes to the caller in a reply the SBC builds: at most 8000 characters of the trunk's headers, and none with a lone carriage return. A line feed ends a header for the parser, a folded line stays folded. When nothing is left of the demand, the old address's answer stands.
+The 401 or 407 goes to the caller in a reply the SBC builds: at most 8000 characters of the trunk's headers, and none with a lone carriage return. A line feed ends a header for the parser, a folded line stays folded. When nothing is left of the demand, the old address's answer stands. The demand also stays when the rule, or the default trunk of a call routed by location, has another destination that cannot take the call (no address for its name, full, or nothing can be sent to it).
 
 ### In the console
 
