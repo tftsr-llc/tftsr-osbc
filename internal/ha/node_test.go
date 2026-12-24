@@ -332,7 +332,7 @@ func TestAHandedOverNodeTakesTheRoleBackWhenThePeerLosesTheGatewayToo(t *testing
 	}
 	found := false
 	for _, c := range r.al.conds {
-		if c.ID == "ha.failover" && strings.Contains(c.Detail, "takes the role back") {
+		if c.ID == "ha.failover" && strings.HasSuffix(c.Detail, "this node takes the role back: the peer did not take it, and says that it has no gateway either") {
 			found = true
 		}
 	}
@@ -1499,6 +1499,15 @@ func TestAnActiveNodeThatHandedOverTakesTheRoleBackWhenTheStandbyDoesNotTakeIt(t
 	_ = r.step(6 * time.Second)
 	if r.n.State().Role != Active {
 		t.Errorf("the pair was left with no active node: %+v", r.n.State())
+	}
+	told := false // what is known, and nothing of the gateway: the peer says that it has one
+	for _, c := range r.al.conds {
+		if c.ID == "ha.failover" {
+			told = strings.HasSuffix(c.Detail, "this node takes the role back: the peer did not take it") && !strings.Contains(c.Detail, "gateway")
+		}
+	}
+	if !told {
+		t.Errorf("the failover alarm: %v", r.al.conds)
 	}
 }
 

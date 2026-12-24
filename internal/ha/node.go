@@ -597,7 +597,10 @@ func (n *Node) Step(ctx context.Context) error {
 					why += "; the controller gives no answer now"
 				}
 			} else if seen && in.HandedOver {
-				why = "this node takes the role back: it handed over and the peer has lost the gateway too"
+				why = "this node takes the role back: the peer did not take it"
+				if p.GatewayKnown && !p.Gateway {
+					why += ", and says that it has no gateway either"
+				}
 			} else if seen {
 				why = "the peer is a standby and this node takes the role"
 			} else if n.fence != FenceDone && in.Takeover {
