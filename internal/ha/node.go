@@ -77,6 +77,7 @@ type Node struct {
 	handedOver   bool
 	yields       bool // after a crash node 1 says that node 2 may have the role (crash.go)
 	waits        bool // and gives it the time to take it
+	peerLed      bool // this process has heard the peer as the active node
 	peerHeard    bool
 	formed       bool          // the two nodes have heard each other on both paths as they are now, in this process or an earlier one (Memory)
 	heardOn      [2]bool       // on which paths, in this process
@@ -309,6 +310,10 @@ func (n *Node) look(now time.Time) (Peer, bool) {
 		}
 		n.peerHeard, n.silent = true, false
 		n.maxTerm = max(n.maxTerm, p.Term)
+		if p.Role == Active {
+			n.peerLed = true
+			n.yields, n.waits = n.givesWay(now) // before this step says anything
+		}
 		if n.handedOver && p.Role == Active && p.Term > n.handoverTerm {
 			n.handedOver = false
 		}

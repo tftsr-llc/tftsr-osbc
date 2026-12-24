@@ -95,9 +95,10 @@ func (s *Service) noteEnd(err error) {
 
 // givesWay says whether node 1 leaves the role to node 2 after a crash (says), and whether it still waits for that (waits). It says so for the dead time in which it
 // takes no role, and one more. Then the other one could not take it, and node 1 may, but only a dead time later: so long may the other one believe the last word,
-// also when both paths have gone since. When the other one says that it cannot (no gateway, quiesced), node 1 does not wait.
+// also when both paths have gone since. When the other one says that it cannot (no gateway, quiesced), node 1 does not wait. Once this process has heard the other one as
+// the active node there is nothing to leave to it: when a switchover then gives the role to node 1, that word would make the other one take it back, and both be active.
 func (n *Node) givesWay(now time.Time) (says, waits bool) {
-	if n.role != Standby || n.ID > n.PeerID || n.Crashes == nil || !n.Crashes.Crashed() {
+	if n.role != Standby || n.ID > n.PeerID || n.peerLed || n.Crashes == nil || !n.Crashes.Crashed() {
 		return false, false
 	}
 	d := now.Sub(n.start)

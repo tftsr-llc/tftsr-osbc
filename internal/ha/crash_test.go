@@ -351,6 +351,63 @@ func TestANodeThatCrashedLeavesTheRoleToItsPeer(t *testing.T) {
 	}
 }
 
+// A node 1 that crashed as the standby has no role to leave: once it has heard node 2 as the active node it does not say that it hands over, and it does not wait
+// when node 2 gives the role up.
+func TestANodeThatCrashedAsTheStandbyHasNothingToHandOver(t *testing.T) {
+	p := seenStandby()
+	p.Role, p.Term = Active, 4
+	r := crashedRig(t, 1, simNote{true}, p)
+	_ = r.step(500 * time.Millisecond)
+	if r.n.State().HandedOver {
+		t.Error("it says that it hands over a role that the other node has")
+	}
+	_ = r.step(r.n.Dead)
+	r.peers.p = seenStandby()
+	r.peers.p.HandedOver, r.peers.p.Term = true, 4
+	if _ = r.step(500 * time.Millisecond); r.n.State().Role != Active || r.n.State().HandedOver {
+		t.Errorf("node 2 hands over to it: %+v", r.n.State())
+	}
+}
+
+// A switchover to node 1 at each moment after its service crashed as the standby: one node is active soon, and never two, also when both paths go in the moment in
+// which node 1 takes the role. (Node 2 still takes a request in the first moments, on the word of the process before; node 1 is not ready, and node 2 takes the role back.)
+func TestASwitchoverToAStandbyThatHasJustCrashed(t *testing.T) {
+	t.Parallel()
+	away, asked, done := unitRestart(t)+timerLate+startTook, 0, 0
+	for _, phase := range []time.Duration{0, 170 * time.Millisecond, 330 * time.Millisecond} {
+		for after := time.Duration(0); after < 10*time.Second; after += 130 * time.Millisecond {
+			for _, cut := range []bool{false, true} {
+				s := newCrashSim(t, 500*time.Millisecond, 3*time.Second, true, HoldOnFenceFailure)
+				s.lead(2, phase)
+				s.run(switchCooldown)
+				s.crash(s.x[0], away)
+				s.run(away + after)
+				if s.x[1].n.RequestSwitchover() != nil {
+					continue
+				}
+				asked++
+				for range 1000 {
+					s.run(10 * time.Millisecond)
+					if s.x[0].vip.held && cut {
+						s.cut = [2]bool{true, true}
+						break
+					}
+				}
+				if s.x[0].vip.held {
+					done++
+				}
+				s.run(2 * time.Second) // less than the dead time: no fence
+				if s.x[0].vip.held == s.x[1].vip.held || s.most != 0 {
+					t.Fatalf("asked %v after the start (phase %v, cut %v): node 1 has the addresses %v, node 2 %v, both for %v", after, phase, cut, s.x[0].vip.held, s.x[1].vip.held, s.most)
+				}
+			}
+		}
+	}
+	if t.Logf("%d switchovers accepted, %d done", asked, done); done < asked*4/5 {
+		t.Error("too few of them gave node 1 the role")
+	}
+}
+
 func TestTheNoteOfACrash(t *testing.T) {
 	dir := t.TempDir()
 	must(t, os.Chmod(dir, 0o700)) //nolint:gosec // a folder
