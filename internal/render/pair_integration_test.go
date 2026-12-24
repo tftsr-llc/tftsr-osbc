@@ -26,6 +26,12 @@ func startPair(t *testing.T) (a, b *sbc) {
 // startPairWith is startPair with a change to the configuration of both nodes.
 func startPairWith(t *testing.T, mutate func(*config.Config)) (a, b *sbc) {
 	t.Helper()
+	return startPairEdited(t, mutate, nil)
+}
+
+// startPairEdited is startPairWith with a change to the generated files of the node id (1 or 2).
+func startPairEdited(t *testing.T, mutate func(*config.Config), edit func(id int, f Files)) (a, b *sbc) {
+	t.Helper()
 	a, b = newSBC(t), newSBC(t)
 	e := license.Free()
 	e.Features = append(e.Features, license.FeatureHA, license.FeatureNENA)
@@ -51,6 +57,9 @@ func startPairWith(t *testing.T, mutate func(*config.Config)) (a, b *sbc) {
 				mutate(c)
 			}
 		}, func(f Files) {
+			if edit != nil {
+				edit(id, f)
+			}
 			for name, text := range f {
 				text = strings.ReplaceAll(text, local, self.ip)
 				text = strings.ReplaceAll(text, peer, other.ip)

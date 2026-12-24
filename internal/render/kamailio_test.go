@@ -1831,7 +1831,7 @@ func haPairConfig() (config.Config, license.Entitlements) {
 	return c, e
 }
 
-// The calls of a node are copied to its peer by Kamailio's own replication over the HA link: dialogs and the call slots, nothing else.
+// The calls of a node are copied to its peer by Kamailio's own replication over the HA link: dialogs, the call slots and what the calls keep for their records, nothing else.
 func TestAPairReplicatesItsDialogsAndCallSlotsOverTheHALink(t *testing.T) {
 	c, e := haPairConfig()
 	f, err := KamailioWith(c, e, Runtime{SessionPassword: testSessionPassword})
@@ -1854,8 +1854,8 @@ func TestAPairReplicatesItsDialogsAndCallSlotsOverTheHALink(t *testing.T) {
 			t.Errorf("lacks %q", want)
 		}
 	}
-	if n := strings.Count(k, "dmqreplicate=1"); n != 1 {
-		t.Errorf("%d tables are replicated, want only the call slots", n)
+	if n := strings.Count(k, "dmqreplicate=1"); n != 2 || !strings.Contains(grepLine(k, `"cdrl=>`), "dmqreplicate=1") {
+		t.Errorf("%d tables are replicated, want only the call slots and the data of the records", n)
 	}
 	if strings.Index(k, `loadmodule "dmq.so"`) > strings.Index(k, `loadmodule "dialog.so"`) || strings.Index(k, `loadmodule "dmq.so"`) > strings.Index(k, `loadmodule "htable.so"`) {
 		t.Error("dmq must be loaded before dialog and htable")

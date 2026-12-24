@@ -716,7 +716,7 @@ route[LOG_BUDGET] {
 			$var(pt) = $Ts - 1;
 			$var(k) = "s" + $var(lp) + ":" + $var(pt);
 			$var(sv) = $sht(rate=>$var(k));
-			if ($var(sv) != $null && $var(sv) > 0) {
+			if ($var(sv) > 0) {
 				xlog("L_WARN", "$var(sv) log lines suppressed in the second before\n");
 			}
 		}
@@ -923,7 +923,7 @@ route[EMERGENCY] {
 	$var(i) = 0;
 	while ($var(strong) == 0 && $var(i) < 3 && $var(i) < $var(hc)) {
 		$var(rph) = $(hdr(Resource-Priority)[$var(i)]{s.tolower});
-		if ($var(rph) != $null && $var(rph) =~ "^[[:space:]]*[a-z0-9_-]+[.][0-9]+([[:space:]]*,[[:space:]]*[a-z0-9_-]+[.][0-9]+)*[[:space:]]*$"
+		if ($var(rph) =~ "^[[:space:]]*[a-z0-9_-]+[.][0-9]+([[:space:]]*,[[:space:]]*[a-z0-9_-]+[.][0-9]+)*[[:space:]]*$"
 				&& $var(rph) =~ "(^|,)[[:space:]]*(esnet|emergency)[.][0-9]") {
 			$var(mark) = 1;
 {{- if .CDR}}
@@ -1636,6 +1636,9 @@ request_route {
 		}
 	}
 {{- end}}
+{{- if and .CDR .DMQ}}
+	route(CDR_OFFER);
+{{- end}}
 	route(RELAY);
 }
 
@@ -1752,7 +1755,7 @@ route[MSG_CUT] {
 # route[MSG_SPLICE]: $var(msgat) says where the side this message goes to had message streams; declined ones are put there. A failure leaves the description
 # without them: the audio goes on.
 route[MSG_SPLICE] {
-	if ($var(msgat) == $null || $var(msgat) == "") {
+	if ($var(msgat) == "") {
 		return;
 	}
 	$var(msgct) = $cT;
@@ -2000,7 +2003,7 @@ route[MSRP_MIX] {
 			}
 			route(MSRP_TRY);
 			if ($var(msgsec) != "") {
-				$var(msgat) = $dlg_var(msg_c); # the trunk is offered the stream where the caller had it
+				$var(msgat) = "" + $dlg_var(msg_c); # the trunk is offered the stream where the caller had it
 			}
 		}
 		return;
@@ -2216,8 +2219,8 @@ route[SDP_PRECHECK] {
 	# address there and RTPEngine leaves it alone) rather than refuse the call: install the new body and apply
 	# it, so the relay reads and rewrites the corrected one.
 	if ($var(egress) == 0 && $var(egressfix) == 1) {
-		$var(ect) = $cT;
-		if ($var(ect) == $null) {
+		$var(ect) = "" + $cT;
+		if ($var(ect) == "") {
 			$var(ect) = "application/sdp";
 		}
 		set_body("$(var(egresshex){s.decode.hexa})", "$var(ect)");
@@ -2320,7 +2323,7 @@ route[TOPO_OUT] {
 	}
 	$var(tv1) = "SIP/2.0/" + $var(tpu) + $(var(tv1){re.subst,/^[ ]*SIP\/2\.0\/[A-Za-z]+//});
 	$avp(tviar) = $var(tv1) + ";received=" + $si + ";rport=" + $sp;
-	if ($var(tvrest) != $null && $var(tvrest) != "") {
+	if ($var(tvrest) != "") {
 		$avp(tviar) = $avp(tviar) + "," + $var(tvrest);
 	}
 	$avp(trr) = $(hdr(Record-Route)[*]);
@@ -2356,10 +2359,10 @@ route[TOPO_OUT] {
 		$var(tl) = "";
 		if ($ft == $dlg(from_tag)) {
 			if ($dlg_var(t_rrt) != $null) {
-				$var(tl) = $dlg_var(t_rrt);
+				$var(tl) = "" + $dlg_var(t_rrt);
 			}
 		} else if ($dlg_var(t_rrc) != $null) {
-			$var(tl) = $dlg_var(t_rrc);
+			$var(tl) = "" + $dlg_var(t_rrc);
 		}
 		if ($var(tl) != "") {
 			$var(tln) = "Route";
@@ -2369,11 +2372,10 @@ route[TOPO_OUT] {
 		# The dialog module takes as many Record-Route lines off the route set it makes of the answer as the INVITE had, and the far side is not given these: a line of
 		# this SBC's own address stands in the place of each (route[TOPO_IN] leaves it out of what the caller gets).
 		$var(tc) = 0;
-		$var(te) = $(avp(trr){s.select,0,,});
-		while ($var(te) != $null && $var(tc) < 32) {
+		$var(tcm) = $(avp(trr){s.count,,});
+		while ($var(tc) <= $var(tcm) && $var(tc) < 32) {
 			append_hf("Record-Route: <sip:{{.TopoHost}}:{{.TopoUDP}};lr;topod>\r\n");
 			$var(tc) = $var(tc) + 1;
-			$var(te) = $(avp(trr){s.select,$var(tc),,});
 		}
 	}
 	if ($var(topoin) == 1 && $tt != $null && $du != $null) {
@@ -2391,7 +2393,7 @@ route[TOPO_OUT] {
 # accepted) and replaced; the Via lines of the request are put back under the one of this SBC (tm takes that one off), and the Record-Route lines are the ones
 # of this SBC and the ones the sender of the request had: those of the other side are left out.
 route[TOPO_IN] {
-	$var(tcu) = $null;
+	$var(tcu) = "";
 	if ($hdr(Contact) != $null) {
 		$var(tcu) = $(hdr(Contact)[0]{nameaddr.uri});
 		$var(tproto) = $T_req($pr);
@@ -2409,8 +2411,9 @@ route[TOPO_IN] {
 		$var(tall) = $(hdr(Record-Route)[*]);
 		$var(tj) = 0;
 		$var(tseen) = 0;
-		$var(te) = $(var(tall){s.select,0,,});
-		while ($var(te) != $null && $var(tj) < 32) {
+		$var(tcm) = $(var(tall){s.count,,});
+		while ($var(tj) <= $var(tcm) && $var(tj) < 32) {
+			$var(te) = $(var(tall){s.select,$var(tj),,});
 			if ($var(te) =~ "^[ ]*<sips?:({{.TopoOurs}})(:[0-9]+)?[;>]") {
 				$var(tseen) = 1;
 				# a line of this SBC's address that is a placeholder (route[TOPO_OUT]) or says another address is not the SBC's own line
@@ -2422,7 +2425,6 @@ route[TOPO_IN] {
 				$var(trev) = $(var(te){s.trim}) + "," + $var(trev);
 			}
 			$var(tj) = $var(tj) + 1;
-			$var(te) = $(var(tall){s.select,$var(tj),,});
 		}
 	}
 	remove_hf("Record-Route");
@@ -2447,7 +2449,7 @@ route[TOPO_IN] {
 			$dlg_var(t_rrc) = $avp(trr);
 		}
 		$dlg_var(t_ct) = $null;
-		if ($var(tcu) != $null) {
+		if ($var(tcu) != "") {
 			$dlg_var(t_ct) = $var(tcuri);
 		}
 	}
@@ -2466,14 +2468,13 @@ route[TOPO_APPEND] {
 		return;
 	}
 	$var(tj) = 0;
-	$var(te) = $(var(tl){s.select,0,,});
-	while ($var(te) != $null && $var(tj) < 32) {
-		$var(te) = $(var(te){s.trim});
+	$var(tcm) = $(var(tl){s.count,,});
+	while ($var(tj) <= $var(tcm) && $var(tj) < 32) {
+		$var(te) = $(var(tl){s.select,$var(tj),,}{s.trim});
 		if ($var(te) != "") {
 			append_hf("$var(tln): $var(te)\r\n");
 		}
 		$var(tj) = $var(tj) + 1;
-		$var(te) = $(var(tl){s.select,$var(tj),,});
 	}
 }
 
@@ -2490,10 +2491,10 @@ route[TOPO_LATE] {
 	}
 	remove_hf("Record-Route");
 	$var(tln) = "Record-Route";
-	$var(tl) = $dlg_var(t_rr);
+	$var(tl) = "" + $dlg_var(t_rr);
 	route(TOPO_APPEND);
 	$var(tln) = "Via";
-	$var(tl) = $dlg_var(t_via);
+	$var(tl) = "" + $dlg_var(t_via);
 	route(TOPO_APPEND);
 	# Without a transaction the core finds the next hop of the answer in the second Via line of the message as it was received: the lines put on it are read
 	# again, or it has none and the answer is dropped.
@@ -2524,15 +2525,15 @@ route[RELAY] {
 	if (is_method("INVITE") && !has_totag()) {
 		$var(ms) = $var(msflags);
 	} else if ($ft == $dlg(from_tag)) {
-		$var(ms) = $dlg_var(msflags);
+		$var(ms) = "" + $dlg_var(msflags);
 	} else if (has_totag()) {
 		# the trunk's own request: only the codec limit of the trunk applies (the media security is what the SBC offers it)
-		$var(ms) = $dlg_var(cflags);
+		$var(ms) = "" + $dlg_var(cflags);
 		if ($dlg_var(cplain) == "1") {
 			$var(ms) = $var(ms) + " transport-protocol=RTP/AVP";
 		}
 	}
-	if ($var(ms) != $null && $var(ms) != "") {
+	if ($var(ms) != "") {
 		$var(rtpflags) = $var(rtpflags) + " " + $var(ms);
 	}
 {{- if .Multi}}
@@ -2652,12 +2653,12 @@ route[RELAY] {
 		}
 {{- end}}
 		# allowed_codecs: an audio stream with no codec the trunk allows is refused (488) before the relay is asked: it would be left empty
-		$var(cdc) = $dlg_var(codecs);
+		$var(cdc) = "" + $dlg_var(codecs);
 		$var(cmode) = 0;
 		if (is_method("INVITE") && !has_totag()) {
 			$var(cdc) = $var(codecs);
 		}
-		if ($var(egress) == 0 && $var(cdc) != $null && $var(cdc) != "") {
+		if ($var(egress) == 0 && $var(cdc) != "") {
 			$var(codecok) = 0;
 			jsdt_run("osbc_codecs");
 			if ($var(codecok) != 1) {
@@ -2692,9 +2693,9 @@ route[RELAY] {
 			$var(msgrpl) = 0;
 			route(MSG_KEEP);
 			if ($var(msgfrom) == "c") {
-				$var(msgat) = $dlg_var(msg_t);
+				$var(msgat) = "" + $dlg_var(msg_t);
 			} else {
-				$var(msgat) = $dlg_var(msg_c);
+				$var(msgat) = "" + $dlg_var(msg_c);
 			}
 {{- if .MSRP}}
 			route(MSRP_MIX);
@@ -2902,9 +2903,9 @@ route[LATE_REPLY] {
 	# It is answered only if it comes from a trunk of a fork, names the call's INVITE, and has not been answered before.
 	if (status =~ "^2" && $rm == "INVITE") {
 		$var(fkk) = $(ci{s.md5});
-		$var(fkw) = $sht(forkwin=>$var(fkk));
+		$var(fkw) = "" + $sht(forkwin=>$var(fkk));
 		route(FORK_SRC);
-		if ($var(fkw) != $null && $ft != $tt && $(var(fkw){s.select,0,|}) != $tt && $(var(fkw){s.select,1,|}) == $cs) {
+		if ($var(fkw) != "" && $ft != $tt && $(var(fkw){s.select,0,|}) != $tt && $(var(fkw){s.select,1,|}) == $cs) {
 			route(FORK_SRC);
 			if ($var(fksrc) == 1) {
 				$var(fkb2) = $var(fkk) + "|" + $tt;
@@ -3145,9 +3146,9 @@ onreply_route[MEDIA_REPLY] {
 			# allowed_codecs: what the trunk offers (a late-offer call) or answers, and what a caller answers to the trunk's own re-INVITE, holds no audio codec the
 			# trunk does not allow; the relay would put a stripped list back, so the SDP is refused here like one it cannot take
 			if ($var(egress) == 0) {
-				$var(cdc) = $dlg_var(codecs);
+				$var(cdc) = "" + $dlg_var(codecs);
 				$var(cmode) = 1;
-				if ($var(cdc) != $null && $var(cdc) != "") {
+				if ($var(cdc) != "") {
 					$var(codecok) = 0;
 					jsdt_run("osbc_codecs");
 					if ($var(codecok) != 1) {
@@ -3218,9 +3219,9 @@ onreply_route[MEDIA_REPLY] {
 				$var(msgrpl) = 1;
 				route(MSG_KEEP);
 				if ($var(msgfrom) == "t") {
-					$var(msgat) = $dlg_var(msg_c);
+					$var(msgat) = "" + $dlg_var(msg_c);
 				} else {
-					$var(msgat) = $dlg_var(msg_t);
+					$var(msgat) = "" + $dlg_var(msg_t);
 				}
 {{- if .MSRP}}
 				route(MSRP_MIX_REPLY);
@@ -4101,8 +4102,9 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	d.MaintTable, d.DrainAnswers = MaintenanceDBTable, drainAnswers()
 	if c.CDR.On() {
 		plan := cdrPlanFor(lim.SharedMemory(), d.EarlySec)
-		d.CDR, d.CDRHead = true, cdrHead(d.EarlySec, d.SlotAfter, plan)
-		d.CDRRoutes = cdrRoutes(c, d.MaxCall, c.EmergencyDialed(), d.Preempt, plan)
+		d.CDR, d.CDRHead = true, cdrHead(d.EarlySec, d.SlotAfter, plan, d.DMQ)
+		d.CDRRoutes = cdrRoutes(c, cdrOpts{MaxCall: d.MaxCall, EarlySec: d.EarlySec, Numbers: c.EmergencyDialed(), Preempt: d.Preempt, Pair: d.DMQ, Plan: plan,
+			Addresses: d.Failover, Overflow: d.LoSTOverflow, List: d.RouteFailover, Fork: d.Fork})
 	}
 	err := mainTmpl.Execute(&main, d)
 	if err != nil {

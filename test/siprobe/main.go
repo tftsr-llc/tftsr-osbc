@@ -72,6 +72,7 @@
 //	routable-invite  initial INVITE for a routable number; prints the first response line
 //
 // lost-*, fake-sidecar:*   LoST routing, see lost.go
+// moved-*  a call that goes on through the other node of a pair, see moved.go
 // msrp-*   MSRP calls through the relay, see msrp.go
 //
 // The attacker is this tool bound to 127.0.0.1, so the SBC sees a different source address.
@@ -869,6 +870,11 @@ func (e *env) trunkBye() string {
 	if !ok {
 		return "FAIL establish"
 	}
+	return e.trunkHangsUp(c, rr)
+}
+
+// trunkHangsUp ends an established call from the trunk's side.
+func (e *env) trunkHangsUp(c *call, rr string) string {
 	bye := fmt.Sprintf("BYE sip:caller@%s:%d SIP/2.0\r\nVia: SIP/2.0/UDP %s:%d;rport;branch=z9hG4bKtrunkbye\r\nMax-Forwards: 70\r\nRoute: %s\r\n"+
 		"From: <sip:callee@%s>;tag=tt%s\r\nTo: <sip:caller@%s>;tag=%s\r\nCall-ID: %s@probe\r\nCSeq: 50 BYE\r\nContent-Length: 0\r\n\r\n",
 		e.ip, callerPort, e.ip, trunkPort, rr, e.ip, c.id, e.ip, c.fromTag, c.id)
@@ -3045,6 +3051,10 @@ func main() {
 		res = e.freshAbuse()
 	case "hold-call":
 		res = e.holdCall()
+	case "moved-caller", "moved-trunk", "moved-sbc", "moved-back-caller", "moved-back-sbc":
+		res = e.movedCall(strings.TrimPrefix(os.Args[2], "moved-"))
+	case "moved-ringing":
+		res = e.movedRinging()
 	case "many-calls":
 		res = e.manyCalls(400)
 	case "call-media":

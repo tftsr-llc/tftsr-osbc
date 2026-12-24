@@ -110,6 +110,16 @@ func (c *cdrSet) adopt(recs []cdr.Record) error {
 	return err
 }
 
+// adoptOld takes the records of the other node's past that the copy lacks.
+func (c *cdrSet) adoptOld(recs []cdr.Record) error {
+	before := c.peer.PeerSkipped()
+	_, err := c.peer.AdoptOld(recs, c.peerName)
+	if n := c.peer.PeerSkipped() - before; n > 0 && c.logf != nil {
+		c.logf("osbc-api: %d old call records of the other node were skipped (a kind this version does not know: is it a newer version?)", n)
+	}
+	return err
+}
+
 // peerNodeName is how the other node's records are marked: its node id as the script writes it, or "peer" outside a pair.
 func peerNodeName(cfg config.Config, ok bool) string {
 	if ok && cfg.HA != nil && (cfg.HA.NodeID == 1 || cfg.HA.NodeID == 2) {

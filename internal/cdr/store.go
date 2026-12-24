@@ -29,6 +29,8 @@ const (
 	DefaultTotalBytes    = 512 << 20
 	DefaultRetentionDays = 90
 	currentName          = "current.jsonl"
+	// oldName is the open file of the records of the other node's past (AdoptOld).
+	oldName = "old.jsonl"
 	// rememberIDs is how many of the latest identifiers a writer keeps to drop a record that comes twice (a replay after a crash, the other node's copy).
 	rememberIDs = 50000
 	// maxSlack is how long after its start a call can end: no call is longer than the longest max_call_seconds the configuration takes (48 h), plus a day.
@@ -148,12 +150,20 @@ type Store struct {
 	torn bool
 	// peerSkipped counts the records of the other node that were not taken (AdoptPeer).
 	peerSkipped atomic.Uint64
+	// name is the open file of this store: currentName, or oldName for the one below.
+	name string
+	// old writes the records of the other node's past beside the others, in the same directory (AdoptOld); nil until there is one.
+	old *Store
+	// indexes are the identifiers of the files that were looked at last (Lack), the one used last at the end.
+	indexes []fileIndex
 	// truncate cuts the open file back (a field so that a test can make it fail).
 	truncate func(*os.File, int64) error
 }
 
 // Open opens (and, unless read only, makes) the store at o.Dir.
-func Open(o Options) (*Store, error) {
+func Open(o Options) (*Store, error) { return openNamed(o, currentName) }
+
+func openNamed(o Options, name string) (*Store, error) {
 	if o.Dir == "" {
 		return nil, errors.New("cdr: the store needs a directory")
 	}
@@ -176,7 +186,7 @@ func Open(o Options) (*Store, error) {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	s := &Store{o: o, ids: map[string]*list.Element{}, order: list.New()}
+	s := &Store{o: o, name: name, ids: map[string]*list.Element{}, order: list.New()}
 	if o.ReadOnly {
 		return s, nil
 	}
@@ -186,13 +196,15 @@ func Open(o Options) (*Store, error) {
 	if err := s.repair(); err != nil {
 		return nil, err
 	}
-	s.remember()
+	if name == currentName {
+		s.remember()
+	}
 	return s, nil
 }
 
 // repair cuts a torn last line off the open file (a write that the power failure cut short).
 func (s *Store) repair() error {
-	p := filepath.Join(s.o.Dir, currentName)
+	p := filepath.Join(s.o.Dir, s.name)
 	f, err := os.OpenFile(p, os.O_RDWR, 0) //nolint:gosec // the store's own file name in its own directory
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -275,6 +287,10 @@ func (s *Store) Close() {
 		_ = s.cur.Close()
 		s.cur = nil
 	}
+	if s.old != nil {
+		s.old.Close()
+		s.old = nil
+	}
 }
 
 type fileInfo struct {
@@ -282,6 +298,7 @@ type fileInfo struct {
 	min, max int64 // the end times it holds; both 0 for the open file (not known)
 	open     bool
 	size     int64
+	mod      time.Time
 }
 
 func closedName(first, last int64) string { return fmt.Sprintf("cdr-%010d-%010d.jsonl", first, last) }
@@ -302,14 +319,14 @@ func parseClosed(name string) (first, last int64, ok bool) {
 	return f, l, true
 }
 
-// files lists the files of the store, oldest first, the open file last.
+// files lists the files of the store, oldest first, the open files last.
 func (s *Store) files() []fileInfo {
 	ents, err := os.ReadDir(s.o.Dir)
 	if err != nil {
 		return nil
 	}
 	var out []fileInfo
-	var cur *fileInfo
+	var open []fileInfo
 	for _, e := range ents {
 		if !e.Type().IsRegular() {
 			continue
@@ -318,21 +335,20 @@ func (s *Store) files() []fileInfo {
 		if err != nil {
 			continue
 		}
-		if e.Name() == currentName {
-			cur = &fileInfo{path: filepath.Join(s.o.Dir, e.Name()), open: true, size: info.Size()}
+		if e.Name() == currentName || e.Name() == oldName {
+			open = append(open, fileInfo{path: filepath.Join(s.o.Dir, e.Name()), open: true, size: info.Size(), mod: info.ModTime()})
 			continue
 		}
 		if f, l, ok := parseClosed(e.Name()); ok {
-			out = append(out, fileInfo{path: filepath.Join(s.o.Dir, e.Name()), min: f, max: l, size: info.Size()})
+			out = append(out, fileInfo{path: filepath.Join(s.o.Dir, e.Name()), min: f, max: l, size: info.Size(), mod: info.ModTime()})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
 		return out[i].max < out[j].max || out[i].max == out[j].max && out[i].path < out[j].path
 	})
-	if cur != nil {
-		out = append(out, *cur)
-	}
-	return out
+	// the file of the newest records last
+	sort.Slice(open, func(i, j int) bool { return open[i].path > open[j].path })
+	return append(out, open...)
 }
 
 func (s *Store) diskBytes() int64 {
@@ -490,7 +506,7 @@ func (s *Store) open(n int) error {
 		}
 	}
 	if s.cur == nil {
-		p := filepath.Join(s.o.Dir, currentName)
+		p := filepath.Join(s.o.Dir, s.name)
 		f, err := os.OpenFile(p, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o640) //nolint:gosec // group read: the management service reads the store through the service's group (docs/CDR.md)
 		if err != nil {
 			return err
@@ -545,7 +561,7 @@ func (s *Store) closeCurrent() error {
 
 // rotateFile closes the open file when no handle is open on it (a file of an earlier run, or one whose write failed): its range is read, and it is renamed.
 func (s *Store) rotateFile() error {
-	st, err := os.Lstat(filepath.Join(s.o.Dir, currentName))
+	st, err := os.Lstat(filepath.Join(s.o.Dir, s.name))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -556,7 +572,7 @@ func (s *Store) rotateFile() error {
 		return errors.New("cdr: the open file is not a file")
 	}
 	s.curSize, s.curFirst, s.curLast = st.Size(), 0, 0
-	_, _ = s.scan(fileInfo{path: filepath.Join(s.o.Dir, currentName)}, func(r Record) bool {
+	_, _ = s.scan(fileInfo{path: filepath.Join(s.o.Dir, s.name)}, func(r Record) bool {
 		e := r.EndTime.Unix()
 		if s.curFirst == 0 || e < s.curFirst {
 			s.curFirst = e
@@ -575,7 +591,7 @@ func (s *Store) renameCurrent() error {
 	if first == 0 {
 		first, last = s.o.Now().Unix(), s.o.Now().Unix()
 	}
-	cur := filepath.Join(s.o.Dir, currentName)
+	cur := filepath.Join(s.o.Dir, s.name)
 	if s.curSize == 0 {
 		return nil
 	}
@@ -601,6 +617,15 @@ func (s *Store) Prune() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	err := s.rotateStale()
+	if err == nil && s.old == nil && s.name == currentName {
+		if _, serr := os.Lstat(filepath.Join(s.o.Dir, oldName)); serr == nil { // of an earlier run
+			s.old, err = openNamed(s.o, oldName)
+		}
+	}
+	if err == nil && s.old != nil {
+		s.old.o = s.o
+		err = s.old.stale()
+	}
 	if perr := s.pruneLocked(); err == nil {
 		err = perr
 	}
@@ -637,7 +662,7 @@ func (s *Store) rotateStale() error {
 		}
 		return nil
 	}
-	st, err := os.Lstat(filepath.Join(s.o.Dir, currentName))
+	st, err := os.Lstat(filepath.Join(s.o.Dir, s.name))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -648,6 +673,13 @@ func (s *Store) rotateStale() error {
 		return nil
 	}
 	return s.rotateFile()
+}
+
+// stale is rotateStale for the store that writes the old records beside this one.
+func (s *Store) stale() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.rotateStale()
 }
 
 func (s *Store) pruneLocked() error {
@@ -748,6 +780,12 @@ func newTopK(want int) *topK { return &topK{want: want, ids: map[string]bool{}} 
 
 func (k *topK) add(r Record) {
 	if k.ids[r.ID] {
+		for i := range k.h {
+			if k.h[i].ID == r.ID && better(r, k.h[i]) {
+				k.h[i] = r
+				heap.Fix(&k.h, i)
+			}
+		}
 		return
 	}
 	if len(k.h) >= k.want {
@@ -868,25 +906,29 @@ func (s *Store) get(ctx context.Context, id string) (Record, bool, error) {
 	return found, ok, nil
 }
 
-// merge gives the want newest records of what each store collected, a record that is in more than one once (from the first).
+// merge gives the want newest records of what each store collected, a record that is in more than one once (the better copy, or the one of the first store).
 func merge(all []Record, want int) []Record {
 	sort.SliceStable(all, func(i, j int) bool { return newer(all[i], all[j]) })
-	seen := map[string]bool{}
+	at := map[string]int{}
 	var out []Record
 	for _, r := range all {
-		if seen[r.ID] {
+		if i, ok := at[r.ID]; ok {
+			if better(r, out[i]) {
+				out[i] = r
+			}
 			continue
 		}
-		seen[r.ID] = true
+		at[r.ID] = len(out)
 		out = append(out, r)
-		if len(out) == want {
-			break
-		}
+	}
+	if len(out) > want {
+		out = out[:want]
 	}
 	return out
 }
 
-// QueryAll is Query over several stores (this node's and the copy of the other node's): a record that is in more than one is given once, from the first. It is one
+// QueryAll is Query over several stores (this node's and the copy of the other node's): a record that is in more than one is given once (fold.go), so a page
+// can hold fewer records than limit though there is a next one. It is one
 // of at most MaxHeavy page or export reads at a time, one for each actor (ErrBusy for the others), ends with ctx and at ReadDeadline.
 func QueryAll(ctx context.Context, stores []*Store, f Filter, cursor string, limit int) (Page, error) {
 	cs, cid, err := decodeCursor(cursor)
@@ -911,7 +953,12 @@ func QueryAll(ctx context.Context, stores []*Store, f Filter, cursor string, lim
 		skipped += sk
 		all = append(all, top...)
 	}
-	return finish(merge(all, limit+1), limit, skipped), nil
+	p := finish(merge(all, limit+1), limit, skipped)
+	p.Records, err = folded(ctx, stores, f, p.Records)
+	if err != nil {
+		return Page{}, err
+	}
+	return p, nil
 }
 
 // GetAll is Get over several stores (a read like QueryAll).
@@ -924,14 +971,25 @@ func GetAll(ctx context.Context, stores []*Store, id string) (Record, bool, erro
 		return Record{}, false, err
 	}
 	defer release()
-	for _, s := range stores {
+	for i, s := range stores {
 		r, ok, err := s.get(ctx, id)
 		if err != nil {
 			return Record{}, false, err
 		}
-		if ok {
-			return r, true, nil
+		if !ok {
+			continue
 		}
+		// the stores before this one do not have it; one after it may have the better copy
+		for _, o := range stores[i+1:] {
+			if err := o.copies(ctx, map[string]bool{id: true}, r.StartTime.Unix(), r.StartTime.Unix(), func(c Record) {
+				if better(c, r) {
+					r = c
+				}
+			}); err != nil {
+				return Record{}, false, err
+			}
+		}
+		return r, true, nil
 	}
 	return Record{}, false, nil
 }
@@ -955,7 +1013,11 @@ func Export(ctx context.Context, stores []*Store, f Filter, max int, fn func(Rec
 		}
 		all = append(all, top...)
 	}
-	for _, r := range merge(all, max) {
+	all, err = folded(ctx, stores, f, merge(all, max))
+	if err != nil {
+		return err
+	}
+	for _, r := range all {
 		if err := fn(r); err != nil {
 			return err
 		}

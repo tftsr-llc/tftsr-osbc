@@ -229,8 +229,8 @@ route[PREEMPT_%[1]d] {
 route[PV_CLAIM_%[1]d] {
 	$var(pvgot) = 0;
 	sht_lock("pv_%[1]d=>$var(pvk)");
-	$var(pvv) = $sht(pv_%[1]d=>$var(pvk));
-	if ($var(pvv) != $null) {
+	if ($sht(pv_%[1]d=>$var(pvk)) != $null) {
+		$var(pvv) = $sht(pv_%[1]d=>$var(pvk));
 		# The state of the call is the one read here, under the lock: a call answered since the scan is ended as an answered call.
 		$var(pvearly) = 0;
 		$var(pvlast) = 0;
@@ -250,9 +250,9 @@ route[PV_CLAIM_%[1]d] {
 	$var(pk) = "%[1]d_" + $var(pvk);
 	$var(qc) = $sht(pvd=>$var(pk)_c);
 	$var(qq) = $sht(pvd=>$var(pk)_q);
-	$var(qk) = $sht(pvd=>$var(pk)_k);
+	$var(qk) = "" + $sht(pvd=>$var(pk)_k);
 	# the call slot is held while the call lives: an entry whose slot is gone is a call that has ended
-	if ($var(qk) == $null || $sht(calls=>$var(qk)) == $null) {
+	if ($var(qk) == "" || $sht(calls=>$var(qk)) == $null) {
 		route(PV_CLR);
 		return;
 	}
@@ -325,12 +325,12 @@ route[PREEMPT_TIMER] {
 }
 
 route[PV_KILL] {
-	$var(qc) = $sht(pvd=>$var(pk)_c);
-	$var(qf) = $sht(pvd=>$var(pk)_f);
-	$var(qt) = $sht(pvd=>$var(pk)_t);
-	$var(qk) = $sht(pvd=>$var(pk)_k);
+	$var(qc) = "" + $sht(pvd=>$var(pk)_c);
+	$var(qf) = "" + $sht(pvd=>$var(pk)_f);
+	$var(qt) = "" + $sht(pvd=>$var(pk)_t);
+	$var(qk) = "" + $sht(pvd=>$var(pk)_k);
 	route(PV_CLR);
-	if ($var(qc) == $null || $var(qf) == $null || $var(qt) == $null || $var(qk) == $null) {
+	if ($var(qc) == "" || $var(qf) == "" || $var(qt) == "" || $var(qk) == "") {
 		xlog("L_ERR", "a call chosen for preemption could not be ended: its details are missing\n");
 		return;
 	}

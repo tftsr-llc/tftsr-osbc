@@ -28,10 +28,10 @@ func TestEveryPathOfAForkLoserMarksItsBYEBeforeItIsSent(t *testing.T) {
 		t.Error("the path of a reply that the transaction still has does not go through route[FORK_LOSER]")
 	}
 	late := block(t, cfg, "route[LATE_REPLY] {")
-	if !strings.Contains(late, `$cs && $var(fkw) != $null`) && !strings.Contains(late, "$ft != $tt") {
+	if !strings.Contains(late, `$cs && $var(fkw) != ""`) && !strings.Contains(late, "$ft != $tt") {
 		t.Error("the late path does not leave out an answer that is of the caller's own tag")
 	}
-	if !regexp.MustCompile(`\$var\(fkw\) != \$null && .*\$ft != \$tt`).MatchString(late) {
+	if !regexp.MustCompile(`\$var\(fkw\) != "" && .*\$ft != \$tt`).MatchString(late) {
 		t.Errorf("the late path has no $ft != $tt:\n%s", late)
 	}
 }

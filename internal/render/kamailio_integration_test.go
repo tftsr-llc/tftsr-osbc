@@ -118,6 +118,8 @@ type sbc struct {
 	name string
 	ip   string
 	dir  string // fixture directory shared with the container as /work
+	// shmMB is the shared memory the signalling service was started with
+	shmMB int
 	// ent is what the host's license carries when it is not the usual one of these tests (a pair needs the HA feature)
 	ent *license.Entitlements
 	// capped keeps the license's bound on the calls held at once; every other test runs without one, as they open more calls than the free tier has
@@ -429,9 +431,8 @@ func (s *sbc) boot(cfg func(*config.Config), post func(Files), prep func(dir, ip
 		t.Fatalf("%v\n%s", err, out)
 	}
 	s.startRTPEngine()
-	if out, err := run(30*time.Second, "", nil, "docker", "exec", "-d", s.name, "sh", "-c", "ulimit -c unlimited; kamailio -m "+strconv.Itoa(c.Security.Limits.SharedMemory())+" -M "+strconv.Itoa(config.PrivateMemoryMB)+" -DD -E -w /work -f /work/kamailio.cfg >/work/kamailio.log 2>&1"); err != nil {
-		t.Fatalf("starting kamailio: %v\n%s", err, out)
-	}
+	s.shmMB = c.Security.Limits.SharedMemory()
+	s.startKamailio()
 	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(500 * time.Millisecond) {
 		// a table that quiesces from the start answers OPTIONS with the refusal
 		if out, err := s.exec("/work/siprobe", s.ip, "options"); err == nil && (strings.Contains(out, "RESULT SIP/2.0 200") || quiesced && strings.Contains(out, "RESULT SIP/2.0 ")) {
@@ -440,6 +441,15 @@ func (s *sbc) boot(cfg func(*config.Config), post func(Files), prep func(dir, ip
 		if time.Now().After(deadline) {
 			t.Fatal("kamailio never answered OPTIONS")
 		}
+	}
+}
+
+// startKamailio starts the signalling service on the configuration in the work directory.
+func (s *sbc) startKamailio() {
+	t := s.t
+	t.Helper()
+	if out, err := run(30*time.Second, "", nil, "docker", "exec", "-d", s.name, "sh", "-c", "ulimit -c unlimited; kamailio -m "+strconv.Itoa(s.shmMB)+" -M "+strconv.Itoa(config.PrivateMemoryMB)+" -DD -E -w /work -f /work/kamailio.cfg >>/work/kamailio.log 2>&1"); err != nil {
+		t.Fatalf("starting kamailio: %v\n%s", err, out)
 	}
 }
 

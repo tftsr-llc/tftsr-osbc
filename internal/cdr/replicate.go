@@ -106,6 +106,9 @@ func validPeer(r Record, peer string) (Record, error) {
 	if h, _, err := net.SplitHostPort(r.Src); err != nil || net.ParseIP(h) == nil {
 		return r, errors.New("cdr: a record of the peer has no source address")
 	}
+	if !validUnknown(r.Unknown) {
+		return r, errors.New("cdr: a record of the peer names an unknown field outside the set")
+	}
 	r.CallID = Clean(r.CallID, MaxCallID)
 	if r.CallID == "" {
 		return r, errors.New("cdr: a record of the peer has no Call-ID")
@@ -123,8 +126,17 @@ func validPeer(r Record, peer string) (Record, error) {
 // AdoptPeer takes a batch of records from the other node of the pair into this (the peer) store, marking each with the node it came from. A record that is not right
 // (it was not made by this software, or by a newer one) is skipped and counted (PeerSkipped); the rest of the batch is taken.
 func (s *Store) AdoptPeer(recs []Record, peerNode string) (int, error) {
+	out, err := s.peerRecords(recs, peerNode)
+	if err != nil {
+		return 0, err
+	}
+	return s.Append(out)
+}
+
+// peerRecords is the records of a batch that are right, marked with the node they came from.
+func (s *Store) peerRecords(recs []Record, peerNode string) ([]Record, error) {
 	if len(recs) > MaxBatchRecords {
-		return 0, errors.New("cdr: the batch of the peer is larger than a batch may be")
+		return nil, errors.New("cdr: the batch of the peer is larger than a batch may be")
 	}
 	out := make([]Record, 0, len(recs))
 	for _, r := range recs {
@@ -136,7 +148,7 @@ func (s *Store) AdoptPeer(recs []Record, peerNode string) (int, error) {
 		}
 		out = append(out, v)
 	}
-	return s.Append(out)
+	return out, nil
 }
 
 // PeerSkipped is how many records of the other node AdoptPeer has skipped since this store was opened.

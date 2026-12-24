@@ -1895,6 +1895,9 @@ export function cdrDuration(seconds, answered) {
   return `${p(Math.floor(seconds / 3600))}:${p(Math.floor(seconds / 60) % 60)}:${p(seconds % 60)}`;
 }
 
+// the text of a field, or that the SBC that wrote the record did not have it (docs/CDR.md): an empty or zero value there is not a value
+export function cdrKnown(rec, field, text) { return isObj(rec) && Array.isArray(rec.unknown) && rec.unknown.includes(field) ? 'not known' : text; }
+
 // the trunk the table shows: where an inbound call came from, else where the call went
 export function cdrTrunkOf(rec) {
   if (!isObj(rec)) return '—';
