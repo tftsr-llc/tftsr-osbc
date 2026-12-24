@@ -410,7 +410,7 @@ func TestSlotsExpireOnTheirOwnAndOutliveTheirDialog(t *testing.T) {
 		`$shtex(calls=>$dlg_var(ckey)) = 46800;`,
 		// in-dialog traffic must not stretch the dialog past the slot
 		`modparam("dialog", "timeout_noreset", 1)`,
-		`modparam("dialog", "default_timeout", 43200)`,
+		`modparam("dialog", "default_timeout", 43440)`,
 		`autoexpire=46800`,
 	} {
 		if !strings.Contains(m, want) {
@@ -498,7 +498,7 @@ func TestRingAndCallLimitsAreConfigurable(t *testing.T) {
 		`modparam("tm", "max_inv_lifetime", 300000)`,   // milliseconds
 		`modparam("dialog", "early_timeout", 360)`,     // seconds: ring + 60
 		`$shtex(calls=>$var(ckey)) = 420;`,             // seconds: ring + 120
-		`modparam("dialog", "default_timeout", 43200)`, // seconds
+		`modparam("dialog", "default_timeout", 43440)`, // seconds
 		`$shtex(calls=>$dlg_var(ckey)) = 46800;`,       // seconds: call cap + 1 h
 		`autoexpire=46800`,
 	} {
@@ -514,7 +514,7 @@ func TestRingAndCallLimitsAreConfigurable(t *testing.T) {
 		`modparam("tm", "max_inv_lifetime", 600000)`,
 		`modparam("dialog", "early_timeout", 660)`,
 		`$shtex(calls=>$var(ckey)) = 720;`,
-		`modparam("dialog", "default_timeout", 86400)`,
+		`modparam("dialog", "default_timeout", 86640)`,
 		`$shtex(calls=>$dlg_var(ckey)) = 90000;`,
 		`autoexpire=90000`,
 	} {

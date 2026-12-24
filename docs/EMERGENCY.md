@@ -235,9 +235,10 @@ PSAP's own policy. The SBC therefore **never releases an emergency call because 
 either side) or, at the last, the cap on its length (`timers.max_call_seconds`, 12 h by default).
 
 **At the cap an emergency call is cut, like any other call, and its two ends are not told.** The SBC drops the dialog and the media session: the
-audio stops, no BYE is sent, and a later request of either side is refused. A regular call gets a BYE on both legs 5 seconds before the cap. A call
+audio stops, no BYE is sent, and a later request of either side is refused. A regular call gets a BYE on both legs. A call
 to an emergency number, a call with an emergency marker and a PSAP's call back get none, because whether the SBC may end such a call at all is a
-decision that is still open. Until then set `max_call_seconds` well above the longest incident (up to 48 h); the log has a warning 5 seconds before.
+decision that is still open. Until then set `max_call_seconds` well above the longest incident (up to 48 h); the log has a warning for each such call.
+On a pair only the active node acts at the cap. If no node is active at that moment, the call goes on, and the node that takes over acts at once.
 
 The media relay cannot be given a timeout for one call, and it removes a call only when none of its streams has had a packet for its `timeout`
 (its `silent-timeout` for streams on hold or inactive). Silence on both sides, a muted call taker with a caller whose phone sends nothing, or a

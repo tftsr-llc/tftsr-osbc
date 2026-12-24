@@ -127,8 +127,8 @@ var callCap = regexp.MustCompile(`modparam\("dialog", "default_timeout", \d+\)`)
 
 // shortCap makes the longest call a few seconds long.
 func shortCap(_ int, f Files) {
-	k := callCap.ReplaceAllString(f["kamailio.cfg"], `modparam("dialog", "default_timeout", 11)`)
-	f["kamailio.cfg"] = regexp.MustCompile(`up=>size=14;autoexpire=\d+;`).ReplaceAllString(k, "up=>size=14;autoexpire=6;")
+	k := callCap.ReplaceAllString(f["kamailio.cfg"], `modparam("dialog", "default_timeout", 60)`)
+	f["kamailio.cfg"] = regexp.MustCompile(`up=>size=14;autoexpire=\d+;`).ReplaceAllString(k, "up=>size=14;autoexpire=7;")
 }
 
 // The cap on the length of a call: both ends are told.
@@ -176,9 +176,60 @@ func TestTheNodeThatHasTheCallEndsItAtTheCap(t *testing.T) {
 			if r := active.oneRecord(10 * time.Second); r.EndCause != cdr.CauseMaxDuration {
 				t.Errorf("the record says %s", r.EndCause)
 			}
+			if n := len(standby.records()); n != 0 {
+				t.Errorf("the standby wrote %d records", n)
+			}
 			wait(t, 15*time.Second, "nothing is held", func() bool { return a.callSlots() == 0 && b.callSlots() == 0 })
 		})
 	}
+}
+
+// The limit passes while no node is active: the node that was the standby has the call, does nothing, and ends it as soon as it is the active one.
+func TestACallWhoseLimitPassedBeforeTheTakeoverEndsAfterIt(t *testing.T) {
+	a, b := movedPairWith(t, func(*config.Config, string) {}, func(id int, f Files) {
+		shortCap(id, f)
+		f["kamailio.cfg"] = strings.Replace(f["kamailio.cfg"], "up=>size=14;autoexpire=7;", "up=>size=14;autoexpire=18;", 1) // the first node is lost before
+	})
+	a.role("active", "standby")
+	b.role("standby", "active")
+	result := a.probeAsyncFor(2*time.Minute, "moved-regular-sbc")
+	a.waitFor("established", 20*time.Second)
+	heldBy(t, b)
+	a.killKamailio()
+	wait(t, 40*time.Second, "the call is at its limit on the standby", func() bool { return strings.Contains(b.kamcmd("htable.dump", "capq"), "name:") })
+	time.Sleep(3 * time.Second)
+	if n := len(b.dialogStates()); n != 1 || b.endedAtTheCap() || len(b.records()) != 0 {
+		t.Fatalf("the standby acted: %d calls, %d records", n, len(b.records()))
+	}
+	b.role("active", "unknown")
+	a.moveCallsTo(b)
+	if got := result(); got != "trunk=BYE caller=BYE" {
+		t.Errorf("the ends of the call: %s", got)
+	}
+	if r := b.oneRecord(10 * time.Second); r.EndCause != cdr.CauseMaxDuration {
+		t.Errorf("the record says %s", r.EndCause)
+	}
+}
+
+// An emergency call on a pair: the active node lets go of it at the limit and the standby does nothing of its own. One record, and the active node has it.
+func TestTheActiveNodeAloneLetsGoOfAnEmergencyCallAtTheCap(t *testing.T) {
+	a, b := movedPairWith(t, func(*config.Config, string) {}, shortCap)
+	a.role("active", "standby")
+	b.role("standby", "active")
+	result := a.probeAsync("moved-sbc")
+	a.waitFor("established", 20*time.Second)
+	heldBy(t, b)
+	a.moveCallsTo(a)
+	if got := result(); got != "trunk=none caller=none" {
+		t.Errorf("the ends of the call: %s", got)
+	}
+	if r := a.oneRecord(10 * time.Second); r.EndCause != cdr.CauseMaxDuration || !r.Emergency {
+		t.Errorf("the record: %+v", r)
+	}
+	if n := len(b.records()); n != 0 {
+		t.Errorf("the standby wrote %d records", n)
+	}
+	wait(t, 10*time.Second, "nothing is held", func() bool { return len(a.dialogStates()) == 0 && len(b.dialogStates()) == 0 })
 }
 
 // An emergency call is dropped at the cap and its ends are told nothing: what is to happen there is not decided (docs/EMERGENCY.md). This says what does.

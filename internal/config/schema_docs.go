@@ -211,7 +211,7 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `300`,
 	},
 	"timers.max_call_seconds": {
-		Help:    "The longest an answered call may last, 3600 to 172800 seconds. 0 means the default of 43200 (12 hours). The SBC sends both ends a BYE 5 seconds before it. An emergency call gets no BYE: it is dropped at the limit and both ends lose the audio, so long incidents need a larger value.",
+		Help:    "The longest an answered call may last, 3600 to 172800 seconds. 0 means the default of 43200 (12 hours). The SBC then sends both ends a BYE. An emergency call gets no BYE: it is dropped at the limit and both ends lose the audio, so long incidents need a larger value.",
 		Example: `43200`,
 	},
 	"timers.no_progress_seconds": {

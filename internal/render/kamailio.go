@@ -245,9 +245,10 @@ modparam("dialog", "early_timeout", {{.EarlySec}})
 # Answered calls: the ACK must arrive within noack_timeout (60 s). The dialog module only
 # enforces it in a sweep that runs every 90 s (not configurable), so in practice an ACK that
 # never comes ends the dialog 70 to 160 s after the answer. The dialog then lasts at most
-# {{.MaxCall}} s from the ACK; in-dialog requests do not stretch it (timeout_noreset).
+# {{.MaxCall}} s from the answer: route[CAP_TIMER] ends it, and this timer only what that did not
+# (in-dialog requests do not stretch it: timeout_noreset).
 modparam("dialog", "noack_timeout", 60)
-modparam("dialog", "default_timeout", {{.MaxCall}})
+modparam("dialog", "default_timeout", {{.DlgTimeout}})
 modparam("dialog", "timeout_noreset", 1)
 {{- if .DMQ}}
 # Dialogs and call slots (the htable below) are copied to the other node as they change, so a call survives a failover. The messages are not
@@ -3930,7 +3931,7 @@ type mainData struct {
 	TLSConfigPath                                                         string
 	IPv6                                                                  bool
 	// Timers, derived from config.Timers. Milliseconds for tm, seconds for dialog and htable.
-	Ring, RingMS, EarlySec, PreSlot, MaxCall, SlotAfter int
+	Ring, RingMS, EarlySec, PreSlot, MaxCall, DlgTimeout, SlotAfter int
 	// NoProgMS is timers.no_progress_seconds in ms (0: off); NoProgFR is what a moving call is given as its INVITE timer, until a provisional reply other than 100.
 	NoProgMS              int
 	NoProgFR, NoProgMoved string
@@ -4001,7 +4002,7 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	d := mainData{
 		RTPEngine: c.RTPEngine.Socket, IPv6: slices.ContainsFunc(c.Listen.All(), func(a string) bool { return strings.Contains(a, ":") }),
 		Ring: ring, RingMS: ring * 1000, EarlySec: ring + 60, PreSlot: ring + 120,
-		MaxCall: maxCall, SlotAfter: maxCall + 3600,
+		MaxCall: maxCall, DlgTimeout: maxCall + capWait, SlotAfter: maxCall + 3600,
 		NoProgMS: c.Timers.NoProgress() * 1000, NoProgFR: "0", NoProgMoved: "0",
 		NulChecked: []string{"ci", "hdr(From)", "hdr(To)", "hdr(Contact)", "ru"},
 	}

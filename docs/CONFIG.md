@@ -130,7 +130,7 @@ Limits: only the called number (the Request-URI) is edited, not the To, From or 
 | Field | Default | Bounds | Effect |
 |---|---|---|---|
 | `ring_seconds` | 300 | 30..3600 | Longest an INVITE may ring before the SBC answers 408 and frees the call slot. |
-| `max_call_seconds` | 43200 | 3600..172800 | Hard cap on an answered call. Both ends get a BYE 5 seconds before it; an emergency call gets none and is dropped at the cap. TCP connections outlive it. |
+| `max_call_seconds` | 43200 | 3600..172800 | Hard cap on an answered call. Both ends get a BYE; on a pair only the active node acts, and if none is active the one that takes over does (a call that nobody ends within 4 minutes is dropped); an emergency call gets none and is dropped at the cap. TCP connections outlive it. |
 | `no_progress_seconds` | 0 (off) | 0, or 2..20 and under `ring_seconds` | How long a destination that answers only `100 Trying` keeps a call that has another destination to go to (see [routing](#routing-ordered-rules-that-pick-a-trunk-max-256)). An older standby refuses a shared config that has it: upgrade the standby first. |
 
 The dialog timer starts at the 200 OK, not the ACK; a call whose ACK never arrives is ended after about 70 to 160 s (Kamailio sweeps every 90 s).

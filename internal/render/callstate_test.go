@@ -52,8 +52,8 @@ func TestTheTableOfTheAnsweredCallsIsCopiedOnAPairOnly(t *testing.T) {
 		t.Error("a node without a peer has something of a pair")
 	}
 	k := callHead(7200, true)
-	if !strings.Contains(k, `"up=>size=14;autoexpire=7195;dmqreplicate=1;"`) {
-		t.Errorf("the entry does not run out just before the longest call:\n%s", k)
+	if !strings.Contains(k, `"up=>size=14;autoexpire=7200;dmqreplicate=1;"`) {
+		t.Errorf("the entry does not run out with the longest call:\n%s", k)
 	}
 }
 
@@ -79,6 +79,28 @@ func TestAnEmergencyCallGetsNoBYEAtTheCap(t *testing.T) {
 	guard, bye := strings.Index(r, `$dlg_var(urgent) == "1" || $dlg_var(emergency) == "1"`), strings.Index(r, "dlg_bye(")
 	if guard < 0 || bye < guard {
 		t.Errorf("no guard before the BYE:\n%s", r)
+	}
+}
+
+// Both nodes of a pair hold the call and what is known of it, and only one acts at the cap: the role is asked before a call is taken off the list, so that the standby still has it when it takes over. The dialog's own
+// timer, which both nodes have, comes later; and the relay waits longer than that.
+func TestOnlyTheActiveNodeActsAtTheCap(t *testing.T) {
+	timer := scriptPart(t, callRoutes(true, false, nil), "route[CAP_TIMER]")
+	asked, taken := strings.Index(timer, haStatusPath), strings.Index(timer, "$sht(capq=>$var(upk)) = $null;")
+	if asked < 0 || taken < asked || !strings.Contains(timer[asked:taken], "return;") {
+		t.Errorf("the standby takes the calls off its list:\n%s", timer)
+	}
+	if strings.Contains(callRoutes(false, false, nil), haStatusPath) {
+		t.Error("a node alone asks for a role")
+	}
+	c := base()
+	c.Timers.MaxCallSeconds = 7200
+	f := mustRender(t, c)
+	if !strings.Contains(f["kamailio.cfg"], `modparam("dialog", "default_timeout", 7440)`) {
+		t.Error("the timer of the dialogs is not later than the cap")
+	}
+	if capWait >= 300 || !strings.Contains(callHead(7200, true), `"capq=>size=8;autoexpire=300;"`) {
+		t.Error("the relay lets go of the call, or the standby forgets it, before the last timer")
 	}
 }
 

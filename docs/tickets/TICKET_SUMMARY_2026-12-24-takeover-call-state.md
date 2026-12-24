@@ -17,13 +17,14 @@ And with or without a takeover:
 - After a takeover the caller and the trunk that has the call can send a re-INVITE and a BYE, whichever way the call came to that trunk.
 - The media session of a late-offer call is released by the node on which the call ends.
 - Both ends of a regular call get a BYE at the cap, from the node that has the addresses and from no other, also after a takeover. The record says `max_duration`.
+- At the cap the standby neither ends the call nor writes a record; a node that takes over after the limit passed ends the call at once.
 - An emergency call is treated at the cap as before, and the documents say how.
 - With a partner of the release before nothing gets worse.
 
 ## Work Implemented
 
 - `internal/render/callstate.go`: one table, `up`, written once at the answer with what the other node lacks, copied, and read into the dialog by a node that did not see the answer, before it judges a request of the call and before the end of the dialog.
-- The entry runs out 5 seconds before the cap. That sends the BYEs. The dialog module's `timeout_bye` is not used: it is not copied to the other node, and the first of the two timers to fire would silence the other node.
+- The entry runs out at the cap, and that ends the call. Only the active node acts (`/run/osbc-ha/status.json`): the standby keeps the calls that got there for five minutes and acts if it takes over. The timer of the dialog module, which both nodes have, comes 4 minutes later and ends only what nobody ended. The dialog module's `timeout_bye` is not used: it is not copied to the other node, and the first of the two timers to fire would silence the other node.
 - The standby sends no BYE: the role is read from `/run/osbc-ha/status.json`. A role that cannot be read does not stop the BYEs.
 - Calls to an emergency number, with an emergency marker, and PSAP call backs get no BYE at the cap; a warning is logged.
 - The registry of preemption stays right for a call that moved to another trunk (its place is in the entry).

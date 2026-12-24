@@ -12,12 +12,13 @@ import (
 // late offer) stays on the node that learned it. So all of it is written once, at the answer, to one table, which is copied; a node that did not see the answer puts it into its copy of
 // the dialog when it first handles something of the call.
 //
-// The entry has a second use, with or without a pair: it runs out capLead seconds before the longest call does, and its end is what sends the BYEs. The dialog module's own BYE at
-// its timer (timeout_bye) is not used: on a pair it is not copied, so a node that took a call over would send none; the standby's copy of the timer may fire first, and tells the
-// other node that the call is over, which then sends none either; and a node that lost the addresses would send BYEs from an address that is not its own.
+// The entry has a second use, with or without a pair: it runs out when the call reaches the cap on its length (max_call_seconds), and its end is what ends the call. Only the active node acts
+// on it: the standby keeps the calls that got there, and acts on them if it takes over (capWait). The timer of the dialog module cannot tell the two nodes apart: both have it, the one that
+// fires first tells the other that the call is over, and the BYEs it can send (timeout_bye) are not sent by a node that took the call over. So it is set later than the cap (capWait), and ends only
+// what nobody ended: a call without an entry (answered by a node of a release that writes none), or one that no node was active for.
 
-// capLead is how long (seconds) before the cap on the length of a call its BYEs are sent: the dialog's own timer, at the cap, is what is left if they are not.
-const capLead = 5
+// capWait is how long (seconds) after the cap the dialog's own timer ends a call that is still there, on every node that holds it. It is shorter than the relay waits (300 s after the cap, rtpEngine).
+const capWait = 240
 
 // haStatusPath is the file in which osbc-ha says which role this node has (cmd/osbc-ha).
 const haStatusPath = "/run/osbc-ha/status.json"
@@ -43,12 +44,12 @@ func callHead(maxCall int, pair bool) string {
 	if pair {
 		copied = "dmqreplicate=1;"
 	}
-	return fmt.Sprintf(`# What is known of a call when it is answered (route[UP_KEEP]), until the cap on its length is near; the calls that got there; and those that are ended for it.
+	return fmt.Sprintf(`# What is known of a call when it is answered (route[UP_KEEP]), until the cap on its length; the calls that got there; and those that are ended for it.
 modparam("htable", "htable", "up=>size=14;autoexpire=%d;%s")
-modparam("htable", "htable", "capq=>size=6;autoexpire=60;")
+modparam("htable", "htable", "capq=>size=8;autoexpire=%d;")
 modparam("htable", "htable", "capm=>size=6;autoexpire=30;")
 modparam("rtimer", "timer", "name=longcalls;interval=1;mode=1;")
-modparam("rtimer", "exec", "timer=longcalls;route=CAP_TIMER;")`, maxCall-capLead, copied)
+modparam("rtimer", "exec", "timer=longcalls;route=CAP_TIMER;")`, maxCall, copied, capWait+60)
 }
 
 // callRoutes is the routes of the table. tls: a trunk is reached over TLS, so a BYE needs its profile. unused: the variables that this configuration does not have (their places stay empty).
@@ -103,13 +104,13 @@ route[UP_SET] {
 	b.WriteString(`	$dlg_var(upok) = "1";
 }
 
-# A call is near the cap on its length. This runs while the table is locked: the call is only noted, and the timer below ends it.
+# A call is at the cap on its length. This runs while the table is locked: the call is only noted, and the timer below ends it.
 event_route[htable:expired:up] {
 	$var(upk) = $shtrecord(key);
 	$sht(capq=>$var(upk)) = $shtrecord(value);
 }
 
-# route[CAP_TIMER]: every second, the calls that are near the cap on their length.
+# route[CAP_TIMER]: every second, the calls that are at the cap on their length. The standby leaves them where they are: it ends them if it takes over.
 route[CAP_TIMER] {
 	$var(capn) = 0;
 	$var(capact) = -1;
@@ -125,13 +126,29 @@ route[CAP_TIMER] {
 		if ($var(upk) == "") {
 			return;
 		}
-		$sht(capq=>$var(upk)) = $null;
+`)
+	if pair {
+		fmt.Fprintf(&b, `		# a role that cannot be read does not keep the call
+		if ($var(capact) == -1) {
+			$var(capact) = 1;
+			$var(capha) = "";
+			if (file_read("%s", "$var(capha)")) {
+				if ($var(capha) =~ "%s") {
+					$var(capact) = 0;
+				}
+			}
+		}
+		if ($var(capact) == 0) {
+			return;
+		}
+`, haStatusPath, strings.ReplaceAll(standbyRe, `"`, `\"`))
+	}
+	b.WriteString(`		$sht(capq=>$var(upk)) = $null;
 		route(CAP_CALL);
 	}
 }
 
-# route[CAP_CALL]: the call $var(upk) is near the cap on its length: both ends are sent a BYE, by the node that has the addresses. An emergency call is not sent one: like before, the
-# dialog's own timer drops it at the cap (docs/EMERGENCY.md).
+# route[CAP_CALL]: the call $var(upk) is at the cap on its length: both ends are sent a BYE. An emergency call is not sent one: it is let go of, as it always was (docs/EMERGENCY.md).
 route[CAP_CALL] {
 	$var(upa) = $(var(upv){s.select,0,|}{s.decode.hexa});
 	$var(upb) = $(var(upv){s.select,1,|}{s.decode.hexa});
@@ -143,32 +160,17 @@ route[CAP_CALL] {
 	if ($dlg_var(upok) == $null) {
 		route(UP_SET);
 	}
-`)
-	if pair {
-		fmt.Fprintf(&b, `	# the standby holds the call too, and leaves it to the node that has the addresses; a role that cannot be read does not stop the BYEs
-	if ($var(capact) == -1) {
-		$var(capact) = 1;
-		$var(capha) = "";
-		if (file_read("%s", "$var(capha)")) {
-			if ($var(capha) =~ "%s") {
-				$var(capact) = 0;
-			}
-		}
-	}
-	if ($var(capact) == 0) {
-		return;
-	}
-`, haStatusPath, strings.ReplaceAll(standbyRe, `"`, `\"`))
-	}
-	b.WriteString(`	if ($dlg_var(urgent) == "1" || $dlg_var(emergency) == "1") {
+	$sht(capm=>$var(upk)) = 1;
+	if ($dlg_var(urgent) == "1" || $dlg_var(emergency) == "1") {
 		route(LOG_OK_G);
 		if ($var(logok) == 1) {
-			xlog("L_WARN", "an emergency call reaches the cap on the length of a call and will be dropped: raise max_call_seconds\n");
+			xlog("L_WARN", "an emergency call reached the cap on the length of a call and is dropped: raise max_call_seconds\n");
 		}
+		# the timer of the dialog ends it with the next second
+		dlg_set_timeout("1");
 		return;
 	}
 `)
-	b.WriteString("\t$sht(capm=>$var(upk)) = 1;\n")
 	if tls {
 		b.WriteString("\troute(TLSCTX);\n")
 	}
