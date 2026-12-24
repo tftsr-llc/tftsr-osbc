@@ -34,7 +34,9 @@ the SDP part of a multipart body. A test holds every call of the relay in the sc
 What happens to a message that is too large:
 
 - a request gets a `488 Not Acceptable Here`; a call that is up goes on as it was;
-- an answer from the trunk goes to the caller without its description, as every answer whose description is refused, and the caller's ACK ends the call on both sides;
+- an answer from the trunk goes to the caller without its description, as every answer whose description is refused. For the call's first INVITE the caller's ACK
+  then ends the call on both sides; this is so for an emergency call too. A refused answer to a later re-INVITE does not make the SBC end the call, but the caller
+  gets no media in it;
 - an ACK cannot be answered: its body does not go to the relay.
 
 ## Emergency calls
@@ -43,7 +45,9 @@ An emergency call is not refused because it has too many sections. The sections 
 largest ones are; the first active audio section always stays. The media relay and the trunk get the sections that are left, and the caller's answer names the others as
 declined (port 0) in their places, as RFC 3264 asks. This is done for up to 64 sections. `sdp_cut_emergency` counts it.
 
-Only an emergency call that has more than 64 sections, or whose audio section is too large by itself, gets a `488`. No telephone makes such a call; it is counted as
+An emergency call still gets a `488` when leaving sections out cannot help: it has more than 64 sections, its audio section is too large by itself (or with the
+number of sections the call had before), it has no active audio section, a media type or protocol is too long, or what would have to go cannot be named again as
+declined (a kind the script does not know). A body of 32,000 bytes or more is refused as before. No telephone makes such a call; it is counted as
 `sdp_too_large_emergency` and raises the alarm `emergency.refused`.
 
 Sections are not simply passed on with port 0: the relay spends nearly as much of its answer on a declined section as on an active one.

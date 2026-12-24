@@ -148,8 +148,16 @@ func TestAnEmergencyCallKeepsItsFirstSectionsAndTheOthersAreDeclined(t *testing.
 		{Name: "a kind that cannot be named again stays, and the one before it goes", Emergency: true, Body: limitHead + nine + audio + "m=control 1 H323 mc\r\n", Answer: limitHead + nine, cut: 1, at: "9:a0",
 			back: limitHead + nine + "m=audio 0 RTP/AVP 0\r\n"},
 	}
+	// the shape of an NG911 call: the description beside a location document
+	mp := func(sdp string) string {
+		return "--b\r\nContent-Type: application/sdp\r\n\r\n" + sdp + "\r\n--b\r\nContent-Type: application/pidf+xml\r\n\r\n<presence/>\r\n--b--\r\n"
+	}
+	cases = append(cases, cutCase{Name: "twelve beside a location document", Emergency: true, CT: "multipart/mixed;boundary=b", Body: mp(limitHead + strings.Repeat(audio, 12)),
+		Answer: limitHead + strings.Repeat(audio, 10), cut: 2, at: "10:a0,11:a0", back: limitHead + strings.Repeat(audio, 10) + strings.Repeat("m=audio 0 RTP/AVP 0\r\n", 2)})
 	for i := range cases {
-		cases[i].CT = "application/sdp"
+		if cases[i].CT == "" {
+			cases[i].CT = "application/sdp"
+		}
 	}
 	var got []struct {
 		Cut                            int
