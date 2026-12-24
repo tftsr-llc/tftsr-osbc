@@ -851,6 +851,9 @@ func TestTheLoginScreenNamesTheProductAlone(t *testing.T) {
 	if s := m.get(t, "/etc/issue"); !strings.Contains(s, "OSBC TEST IMAGE: root can log in") {
 		t.Errorf("a test image does not say so: %q", s)
 	}
+	if s := m.get(t, "/etc/sysctl.d/99-osbc-console.conf"); !strings.Contains(s, "\nkernel.printk = 4 4 1 4\n") {
+		t.Errorf("the kernel writes its notes over the login: %s", s)
+	}
 	const set = "\nOSBC Session Border Controller\nHost name       \\n\nWeb interface   https://10.0.0.5:8443 (as of 2026-12-23)\n\n"
 	m, _ = oldHost(t)
 	m.put(t, "/etc/issue", set)

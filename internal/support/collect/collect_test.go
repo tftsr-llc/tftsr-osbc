@@ -910,7 +910,7 @@ func consoleOf(h *host, comment, conf string) {
 	h.put("/var/lib/osbc-console/waits.json", js(map[string]any{"format": 2, "conf": conf, "version": 6, "made": 7, "boot": "b-1", "tries": 5, "gave_up": true, "files": []any{map[string]any{"path": "/etc/osbc/tls/pbx.key"}},
 		"prior": map[string]any{"format": 2, "conf": conf, "version": 5}}))
 	h.put("/var/lib/osbc-console/admin-keys.json", js(map[string]any{"keys": []any{map[string]any{"fingerprint": "SHA256:abc", "type": "ssh-ed25519", "comment": comment, "by": "alice"}}}))
-	h.put("/var/lib/osbc-console/last-use.json", js(map[string]any{"SHA256:abc": map[string]any{"at": now, "from": "192.0.2.7"}}))
+	h.put("/var/lib/osbc-console/last-use.json", js(map[string]any{"SHA256:abc": map[string]any{"at": now, "from": "192.0.2.7"}, "SHA256:V2MoPPSKDTk0": map[string]any{"at": now, "from": "192.0.2.8"}}))
 	h.put("/etc/osbc-console/osbcadmin.keys", "ssh-ed25519 AAAA "+comment+"\n")
 	h.put("/var/lib/osbc-console/before/restore", comment)
 	h.put("/var/lib/osbc-console/captures/osbc-capture-sbc-20261223-100000.pcap", "what a caller said "+comment)
@@ -935,7 +935,7 @@ func TestABundleHoldsTheStateOfTheConsole(t *testing.T) {
 	got, st := h.made()
 	for name, want := range map[string][]string{
 		"console/state.json": {`"closed": true`, "carrier-a.crt is not as before", "use network revert", `"boot_menu_open": false`}, "console/change.json": {"/etc/osbc/tls/pbx.key", `"gave_up": true`, `"tries": 5`, `"version": 5`},
-		"console/keys.json": {"SHA256:abc", "alice"}, "console/last-use.json": {"192.0.2.7"}, "console/files.json": {"captures/osbc-capture-sbc-20261223-100000.pcap", "backups/osbc-backup-sbc"},
+		"console/keys.json": {"SHA256:abc", "alice"}, "console/last-use.json": {"SHA256:abc", "192.0.2.7", "SHA256:V2MoPPSKDTk0", "192.0.2.8"}, "console/files.json": {"captures/osbc-capture-sbc-20261223-100000.pcap", "backups/osbc-backup-sbc"},
 		"console/waiting-records.jsonl": {`"written":"2026-12-23T11:50:00Z"`, "console.show.logs", "network web-allow"}, "upgrades/web.json": {"the checks failed"},
 	} {
 		for _, w := range want {
