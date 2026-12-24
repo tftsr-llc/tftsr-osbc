@@ -1,7 +1,7 @@
 # Calls that survive a restart of the signalling service
 
 Nearly every commit restarts Kamailio (it reads its script and most tables only when it starts). RTPEngine goes on, so the audio of the calls that are up goes
-on. This document says what happens to their signalling, how they are kept, and what is still lost.
+on. This document says what happened to their signalling, how they are kept, and what a commit still harms.
 
 ## What happened before (measured)
 
@@ -41,12 +41,18 @@ takes 37 KB of shared memory a call for a moment (6,000 calls: 252 of 256 MB).
 
 ## How it works
 
-1. **Kamailio writes its answered calls when it ends** (`dialog`, `db_mode` 3) into `/run/osbc-calls`: a directory of the service's own user, mode 0700, **in
-   memory** (`/run` is a tmpfs). A reboot empties it, which is right: the relay's sessions are gone too. Nothing of a caller reaches the disk, a backup or a support bundle.
-2. **`osbc-keepcalls`** makes a copy of the calls in the same directory every 5 seconds while the service runs (seldom enough that it takes at most a twentieth of the time).
-3. **Before Kamailio starts, `osbc-keepcalls restore`** (`ExecStartPre`) reads what there is and writes the tables Kamailio reads. It never fails the start:
-   whatever it cannot use it sets aside, writes empty tables and says so (alarm `calls.restore`).
-4. **Kamailio reads them before it opens a port.** The restored tables are read once: the next restore knows its own work and does not take it for a save.
+1. **Before a planned stop, `osbc-keepcalls drain`** (`ExecStop` of the unit, so a commit, a rollback, a commit that goes back without its confirmation, an upgrade and `service restart` of the
+   console all have it) waits for a moment in which no call is being set up: up to 20 seconds, up to 60 while a call to 911 or with an emergency marker is among them. After 10 seconds new
+   calls get 503 with Retry-After, so that the moment comes; **never a call to 911**. Then the service stops anyway, and the journal and the answer of the commit say how many calls were
+   cut. Most calls that are answered at all are answered in 20 seconds; a PSAP that is busy answers later, and by 60 seconds a caller has been answered or has given up. No wait on a
+   standby (its calls are copies) and none when the host itself goes down.
+2. **Kamailio writes its answered calls when it ends** (`dialog`, `db_mode` 3) into `/run/osbc-calls`: a directory of the service's own user, mode 0700, **in
+   memory** (`/run` is a tmpfs). A reboot empties it, which is right: the relay's sessions are gone too.
+3. **`osbc-keepcalls watch`** (a unit of its own) makes a copy of the calls in the same directory every 5 seconds while the service runs (more seldom when that takes longer than a
+   twentieth of the time). It also publishes how many calls there are, which is what a person is told before a commit.
+4. **Before Kamailio starts, `osbc-keepcalls restore`** (`ExecStartPre`) reads what there is and writes the tables Kamailio reads. Whatever it cannot use it sets aside,
+   writes empty tables and says so (alarm `signalling.calls.lost`). Kamailio reads them before it opens a port.
+5. **`osbc-keepcalls confirm`** (`ExecStartPost`) waits until the service answers and removes the tables, so nothing of a call stays there that is not needed.
 
 ### What is brought back
 
@@ -56,26 +62,65 @@ takes 37 KB of shared memory a call for a moment (6,000 calls: 252 of 256 MB).
 - On **the standby of a pair**: nothing. Calls end while it is down, and only the active node knows; it sends the calls it has.
 - A call that was not answered never comes back: its transaction is gone.
 
-A save or a copy older than 2 minutes is not used: both sides have given up on what they sent meanwhile, and calls have ended unseen.
+A save or a copy older than 2 minutes is not used: both sides have given up on what they sent meanwhile, and calls have ended unseen. A call keeps its age: the longest call time does not begin
+again, and the record has the time of the answer and the trunk that answered.
 
 ### What is made again from the calls
 
 The other tables that belong to a call are not saved but made from the call's own data, so one rule holds for both sources: the slot (`calls`), the contacts of topology hiding
 (`topo`), the list of the calls a rule records (`recq`), the call's identifiers for i3 logging (`i3call`), the registry of the calls that may be preempted. Counting: the license's number and
 the calls of a capped trunk are the dialog's profiles; they are worked out for the configuration that starts, not the one that ended (a trunk that got a cap counts the calls it already has).
+A call remembers the address of its trunk, so a trunk that the commit renames or removes still ends its calls. New calls from it are refused as from any stranger.
+
+### Callers on TCP and TLS
+
+The connections end with the service. A caller's own request comes on a new one and is taken. To reach the caller the SBC connects to the address of its Contact. A caller that does not listen
+there (a client that only waits on its old connection) is not told when the other side hangs up: the trunk gets 477, and the SBC ends the call all the same: dialog, slot, relay session and
+record are closed. There is no way around it, since SIP has no request the SBC could send without a connection. The number shown before a commit names these calls.
 
 ### When it goes wrong
 
 - A damaged table would keep Kamailio from starting. Kamailio never reads what it wrote itself, only what `restore` wrote. A line that is not whole is left out; a file that is no table is set aside.
-- If Kamailio still does not come up on a restored state, the next start finds the mark that nobody confirmed (`ExecStartPost` does) and starts without calls.
-- More calls than the shared memory can load: the service is started with more for that run (`/run/osbc-calls/memory.env`).
-- The files are root's or the service's; only the service's user and root read them. They hold SDP, with the keys of SRTP in it.
+- If Kamailio does not come up on a restored state, the next start finds the mark that nobody confirmed. A start with another script (the files of before, put back after a commit
+  that failed) tries the same calls again; the same script is started without them.
+- The files are the service's own; only its user and root read them. They hold SDP, with the keys of SRTP in it, so they are in memory only, in no backup, and **not in the support bundle**.
+  SELinux: the directory is made by systemd below `/run` for the unit; no rule of our own is needed for it in the image's policy (to verify on an enforcing host).
 
-## What is still lost
+## A pair
 
-- **A call that rings or is being set up** at the restart (alone and in a pair).
-- **TCP and TLS connections**: a side that only waits on its old connection is not reached (the BYE to it gets 477), unless it listens at the address it gave. A trunk that the SBC connects to is reached.
-- After `kill -9`: calls answered in the last 5 seconds, calls without audio, all calls when the relay is on another host.
-- **A trunk or listening address that the commit removes**: its calls keep their audio, but the trunk's requests are refused as from a stranger.
-- A change that restarts **the relay** ends the audio; one that restarts the MSRP relay or the recording client ends the text and the recordings.
-- The first restart after the upgrade from a release without this: the old service saves nothing.
+- **The active node restarts first, the standby after it.** The commit returns when the active node answers again with its calls. Only then, and only when the change does not wait for its
+  confirmation, is the standby offered it. The other order would put a configuration on the standby that may still go back by itself. An upgrade keeps its own order, the standby first.
+- **When the active node lost calls in its restart, the standby is not restarted**: it holds the only copies, and gives them back by itself when the nodes find each other again. The offer waits
+  until the active node has about as many calls as before (2 or 5% may have ended), for a quarter of an hour at most. Meanwhile `signalling.calls.lost` and the state of the replication say why.
+- If the standby does not come back from its restart, nothing waits for it: the active node carries the calls, and the pair's alarms name the standby.
+- **A failover while the active node restarts for a commit:** the other node takes over with the calls and the configuration of before, and **the configuration of the node that is active wins**. It is
+  offered to the first node, whose change ends there, also when it waited for its confirmation; it does not come back when that node is active again. The answer of the commit says
+  so; the change is still in the history of the first node and has to be made again on the active one.
+- A call that was cut while it rang still has a copy on the other node, which gives it back. It is dead, and is counted against the license and the limits until the longest time a call may ring is over
+  (`timers.ring_seconds` plus one to three minutes). It ends by itself.
+- Two nodes on different releases: a node of the release before keeps nothing of its own and gets its calls from the peer, as before.
+
+Measured with two nodes in containers, nine answered calls: the active node alone, the standby alone, one after the other, both at the same moment, both killed. In all five every request of either side
+works afterwards, both nodes count each call once, and a second INVITE with a Call-ID in use gets 482.
+
+## What a person is told
+
+`GET /v1/config/impact`, the question of the console before `commit` and `rollback`, and the panel in the web interface say what the change does to the calls and how many there are now (up,
+being set up, emergency calls, callers that may not be reached). Nothing is ever refused because of it. The answer of the commit says how many go on, could not be kept, and were cut.
+
+## What a commit still does to calls
+
+- **A call that is still being set up** when the wait is over is cut, alone and in a pair.
+- **A change that restarts the media relay** (`rtpengine`, its addresses) ends the audio of every call; one that restarts the MSRP relay or the recording client ends the text or the recordings.
+- **A listening address or port that is closed**: its calls keep their audio, but the far side cannot reach the SBC there.
+- **A change of the role in a pair** (the `ha` section).
+- A caller on TCP or TLS that does not listen at its Contact is not told of the end (above).
+- A TLS trunk that is removed has no TLS profile any more: the SBC cannot open a connection to it, so it is told of the end only on one that it opens itself.
+- Topology hiding switched off: the far side goes on sending to the address it was given; the SBC takes it, a strict peer might not like the change.
+
+Other limits:
+
+- After `kill -9`: calls answered in the last 5 seconds, calls without audio, and all calls when the relay is on another host are lost.
+- A record of a call that ended in the last second before the stop may not have been read yet by `osbc-cdr`, and is then missing (as before).
+- The first restart after the upgrade from a release without this: the old service saves nothing. Drain or quiesce the node, as [UPGRADE.md](UPGRADE.md) does.
+- If a node loses the active role in the very seconds in which it restarts, a call that ends on the other node in those seconds can stay on the first one as a copy until its longest time is over.

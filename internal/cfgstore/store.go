@@ -169,6 +169,7 @@ type Store struct {
 
 	journalFailed atomic.Bool                      // the last apply could not make journald take a new log retention (see RetentionDetail)
 	restart       atomic.Pointer[keepcalls.Report] // what the restart of the last apply did to the calls
+	lastRestart   atomic.Pointer[Restart]          // the last apply that made one
 
 	crashAfterApply bool // tests: the process "dies" after the applier ran, before the state is saved
 	failSave        bool // tests: the state cannot be saved
@@ -828,9 +829,30 @@ func (s *Store) apply(c config.Config) error {
 		s.journalFailed.Store(r.TakeJournalRestartFailed())
 	}
 	if r, ok := s.applier.(restartReporter); ok {
-		s.restart.Store(r.TakeRestartReport())
+		rep := r.TakeRestartReport()
+		s.restart.Store(rep)
+		if rep != nil {
+			s.lastRestart.Store(&Restart{At: time.Now(), Report: *rep})
+		}
 	}
 	return nil
+}
+
+// Restart is a restart of the signalling service that a change of the configuration made (a commit, a rollback, or going back without a confirmation).
+type Restart struct {
+	At time.Time
+	keepcalls.Report
+}
+
+// LastRestart is the last one since this process started, nil when there was none.
+func (s *Store) LastRestart() *Restart { return s.lastRestart.Load() }
+
+// LostRole says that this node is the standby now. A change of the shared part that was made here while it was the active one does not stay: the configuration of the
+// node that took over wins (docs/HA-REPLICATION.md).
+func (s *Store) LostRole() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.isStandbyLocked()
 }
 
 // journalReporter is what an applier offers that restarts journald for a new log retention (cfgstore.SystemApplier, and the spool client for the helper's).

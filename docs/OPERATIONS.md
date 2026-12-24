@@ -10,7 +10,7 @@ and `osbc-apply.path`, the user `osbc` and `/usr/lib/tmpfiles.d/osbc.conf` (`/et
 `/var/spool/osbc-apply` 2770 osbc, `/var/lib/osbc-license` 0700 root (the clock guard), `/var/spool/osbc-license` 2770 osbc (requests to acknowledge a clock rollback); the user osbc has the fixed id 250). The management service runs as **osbc, with no capabilities**;
 it cannot install files, run commands or reach systemd. A configuration commit leaves a request in the spool; the helper `osbc-apply`
 (started as root by `osbc-apply.path` when a request appears, in the group osbc, with no capabilities either) parses the configuration
-again with the strict reader, renders and installs the Kamailio files, runs `kamailio -c`, restarts Kamailio and writes the answer back.
+again with the strict reader, renders and installs the Kamailio files, runs `kamailio -c`, restarts Kamailio (which waits up to a minute for calls that are being set up and keeps those that are up: [KEEP-CALLS.md](KEEP-CALLS.md)) and writes the answer back.
 A service that is taken over can at most ask for a valid configuration, which an administrator can do anyway; the helper applies at most one
 request every 10 s (`-min-interval`, the time of the last is in `/var/lib/osbc-apply`), so it cannot be used to keep Kamailio restarting
 in a loop, and every request is a line in the journal with the digest of its configuration and the outcome, written by a process the

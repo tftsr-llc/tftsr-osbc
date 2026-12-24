@@ -8,11 +8,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/license"
+	"github.com/tftsr-llc/tftsr-osbc/internal/siprec"
 )
 
 // keepcalls runs osbc-keepcalls in the container as the unit does.
@@ -44,6 +47,7 @@ func (s *sbc) restartKamailio(how string) {
 	if strings.HasPrefix(down, "FAIL") {
 		s.t.Fatalf("ending kamailio (%s): %s", how, down)
 	}
+	ctlPipes.Delete(s.name) // the one there is ends with the service it talked to
 	s.launchKamailio()
 	up := s.probe("await-sbc")
 	if strings.HasPrefix(up, "FAIL") {
@@ -355,6 +359,52 @@ func TestCallsGoOnUnderANewConfiguration(t *testing.T) {
 			if got := result(); got != tc.want {
 				t.Errorf("under the new configuration:\n%s\nwant\n%s", got, tc.want)
 			}
+		})
+	}
+}
+
+var dialogTimes = regexp.MustCompile(`(?m)^\s*(start_ts|timeout): (\d+)`)
+
+// A call that is brought back is as old as it is: its longest time does not begin again, and a call that a rule records is still listed for the recording service.
+func TestACallThatIsBroughtBackKeepsItsAgeAndItsRecording(t *testing.T) {
+	for _, how := range []string{"TERM", "KILL"} {
+		t.Run(how, func(t *testing.T) {
+			s := newSBC(t)
+			ent := nenaLicense()
+			ent.Features = append(ent.Features, license.FeatureSIPREC)
+			s.ent = &ent
+			s.boot(recordConfig(true, true), nil, nil)
+			result := s.probeAsyncFor(2*time.Minute, "hold-call")
+			s.waitFor("established", 20*time.Second)
+			s.watchCalls()
+			look := func() (ids []siprec.Pending, start, end int64) {
+				var err error
+				if ids, err = siprec.PendingCalls(s.rpc); err != nil || len(ids) != 1 {
+					t.Fatalf("listed for the recording: %v %v", ids, err)
+				}
+				for _, m := range dialogTimes.FindAllStringSubmatch(s.kamcmd("dlg.list"), -1) {
+					at := map[string]*int64{"start_ts": &start, "timeout": &end}[m[1]]
+					if _, err := fmt.Sscan(m[2], at); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return ids, start, end
+			}
+			ids, start, end := look()
+			if start == 0 || end <= start {
+				t.Fatalf("the times are not in the listing: %d %d", start, end)
+			}
+			time.Sleep(5 * time.Second)
+			s.restartKamailio(how)
+			// the module keeps the end in ticks of its own clock: a second or two of rounding
+			if i, st, e := look(); i[0] != ids[0] || st != start || e < end-2 || e > end+2 {
+				t.Errorf("before: %v %d %d\nafter:  %v %d %d", ids, start, end, i, st, e)
+			}
+			s.signal("continue")
+			if got := result(); got != "OK" {
+				t.Fatal(got)
+			}
+			wait(t, 10*time.Second, "the call leaves the list", func() bool { ids, _ := siprec.PendingCalls(s.rpc); return len(ids) == 0 })
 		})
 	}
 }

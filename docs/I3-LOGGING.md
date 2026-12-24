@@ -49,7 +49,7 @@ write the whole mark). There is no queue (a
 datagram to this host does not wait).
 
 **CallStart and CallEnd.** The script marks them itself, with `start` when a call is admitted and `end` when its dialog ends or fails before an answer, when the SBC refuses it
-without a transaction, or when the SBC itself makes a BYE for it (a mark, not a message: the service makes the event from it; one a call, whatever the number of BYEs). Both name the incoming direction and the caller's address. A Kamailio that is restarted during a call sends no end for it.
+without a transaction, or when the SBC itself makes a BYE for it (a mark, not a message: the service makes the event from it; one a call, whatever the number of BYEs). Both name the incoming direction and the caller's address. A call goes on over a restart of Kamailio and its end is sent; one that was cut while it was set up has no end.
 
 **LostQuery and LostResponse.** `osbc-lost` makes them for every query it puts to a LoST server (the whole documents, the server's address, one
 `queryId` for the pair) and sends each as one datagram to the same port. An answer that cannot be carried (none, not text, over 65507 bytes) is a

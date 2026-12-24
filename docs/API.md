@@ -129,10 +129,11 @@ process owns the directory).
 - **Warnings.** `GET /v1/config`, `GET` and `PUT /v1/config/candidate`, `GET /v1/config/diff`, `POST /v1/config/import`, `commit` and `rollback` answer with `warnings`, always a list:
   `{"code","level","text","do"}`, what is legal in that configuration but worth a person's eye ([EMERGENCY.md](EMERGENCY.md#the-warnings-of-a-configuration)). `level` is `warning` (asks for a change) or `note`; `code` keeps its
   meaning, the words may change. They never refuse a request. `GET /v1/overview` and `GET /v1/status` have `config_warnings`, the ones of level `warning` of the running configuration, absent when there is none.
+- **What it does to the calls.** `GET /v1/config/impact` (the candidate; `?version=N` a rollback to that version) answers `restarts_signalling`, `ends_calls`, `calls` (`up`, `set_up`, `urgent`, `one_way`, with their `time`; absent when not known) and `text`, the same in words. It is for the person who decides and refuses nothing.
 - **Commit.** `POST /v1/config/commit {revision, confirm_seconds?}` makes the candidate live through the applier and records a version.
   The applier (the root helper osbc-apply, asked through the spool; the service itself has no privileges) renders the files (a configuration that needs a license the host lacks is refused, 402 `not_licensed`), installs them all
-  or nothing, runs `kamailio -c`, and **restarts** the signalling service, because Kamailio does not reload its script: **calls in
-  progress are dropped**. If the check or the restart fails, the previous files are put back and the service restarted on them, the answer
+  or nothing, runs `kamailio -c`, and **restarts** the signalling service, because Kamailio does not reload its script: calls that are up go on, a
+  call that is being set up is waited for (20 s, 60 s for an emergency call) and then cut ([KEEP-CALLS.md](KEEP-CALLS.md)). The answer has `restart` (`kept`, `lost`, `cut`, `cut_urgent`, `waited_seconds`) and `calls_text`, the same in words. If the check or the restart fails, the previous files are put back and the service restarted on them, the answer
   is 422 `apply_failed` with the command's output, and the candidate stays for another try. A configuration that changes no file restarts
   nothing. One commit at a time.
 - **A change of `interfaces`** (the links of the host and their roles, [NETWORK.md](NETWORK.md)) **is refused unless the commit has `confirm_seconds`** (422): it can cut the SBC off, and the confirmation also confirms the host's network, which is otherwise reverted by a timer outside the service and at boot. The first configuration, with nothing to go back to, is exempt.
@@ -225,7 +226,7 @@ gives each role exactly the permissions it names, and the document and the table
 | `GET /v1/mibs` | `status.read` | the SNMP MIB modules of the SBC: name, file name, title, the root the SBC uses (`enterprise`), and `registered` (false while that root is the documentation number, which no release has) |
 | `GET /v1/mibs/{name}` | `status.read` | one module as text; `?channel=NAME` gives the alarm module for an SNMPv3 channel with an `enterprise` of its own (404 for a name that is no SNMPv3 channel, 422 when its `enterprise` is not below 1.3.6.1.4.1) |
 | `GET /v1/audit?limit=`, `GET /v1/audit/verify` | `audit.read` | verify reads the whole log and is limited to one run every 5 s |
-| `GET /v1/config`, `GET /v1/config/candidate`, `GET /v1/config/diff`, `GET /v1/config/versions`, `GET /v1/config/export` | `config.read` | the running configuration, the candidate and its revision, the diff, the history, the configuration as an exchange document |
+| `GET /v1/config`, `GET /v1/config/candidate`, `GET /v1/config/diff`, `GET /v1/config/impact`, `GET /v1/config/versions`, `GET /v1/config/export` | `config.read` | the running configuration, the candidate and its revision, the diff, the history, the configuration as an exchange document |
 | `GET /v1/config/freeze` | `config.read` | whether an upgrade freezes the configuration, why, and until when that is lifted; see [UPGRADE.md](UPGRADE.md) |
 | `POST /v1/config/freeze/lift` | `upgrade.manage` (admin) | lift it for an hour: `{"confirm": "CHANGE DURING UPGRADE"}`; 409 `not_frozen`, 422 `invalid`; audited. While frozen, a change answers 409 `frozen` |
 | `PUT /v1/config/candidate`, `DELETE /v1/config/candidate`, `POST /v1/config/import` | `config.edit` | an import only loads the candidate |

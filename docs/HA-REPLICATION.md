@@ -189,6 +189,8 @@ Kamailio copies the dialogs; what the pair adds is a check that the copy keeps u
 - Only a standby takes a count (`ErrNotStandby` otherwise) and a bad count (negative, or beyond 200000, what the helper can list) is refused with a reason that begins `calls: `. A failure to tell it is logged once and raises no alarm of its own.
 - Limits, known: a count that the sender gave up on after 10 s may still reach the standby through the relay (up to about 150 s later) and is then stamped with the time it arrives; the effect is an alarm decided on an older count, nothing else. The check is by counts taken at different moments (the active node's about 10 s old, the standby's up to 75 s), so it is approximate; a node that is told nothing (the active node's service is down, or an older version that does not know the op) raises nothing; and whoever controls the count (a compromised active node, or a process running as the HA user) can hide a loss or raise a false alarm, which is within the trust of the pair and touches neither calls nor configuration.
 
+**Restarts of the two nodes** (a commit) follow each other, and a node that lost calls gets them back before the other restarts; a failover during a commit leaves the configuration of the node that took over: [KEEP-CALLS.md](KEEP-CALLS.md#a-pair).
+
 Still to build: the failover tests with media (M4.7) and the rest of the media sessions (below).
 
 ## Media sessions over Valkey (M4.6c, spike 2026-12-06)

@@ -35,8 +35,7 @@ other node goes on with its requests reaching each side at its real address. The
 request that arrives on the other node before the copy does is relayed with the SBC's own address as its Request-URI, which a trunk that follows the
 dialog by Call-ID and tags answers as always; the call is not lost.
 
-**A restart of the signalling service** forgets the table, as it forgets the dialogs: calls in progress are not kept across a restart of one SBC
-(a pair keeps them on the other node).
+**A restart of the signalling service** keeps the contacts with the calls ([KEEP-CALLS.md](KEEP-CALLS.md)).
 
 What is **not** changed, on purpose:
 
@@ -88,7 +87,7 @@ not hide the topology of a call that goes between networks that cannot.
 - What the SBC does not touch stays as it is: addresses in other headers (`Warning`, `Server` and `User-Agent`, `P-Charging-Vector`, `Diversion`,
   `History-Info`, `Error-Info`, `P-Asserted-Identity`, `Remote-Party-ID`, `Path`, `Reply-To`, `Alert-Info`, `Reason`) and in the bodies other than the SDP. `History-Info` and the rest of the NENA headers are not changed on purpose.
 - A `Via` of a **reply** that the SBC itself makes (a refusal of a request it does not relay) is the sender's own, as always.
-- Turning the section on or off restarts the signalling service like any change of the script: calls in progress are dropped.
+- Turning the section on or off restarts the signalling service like any change of the script. Calls that are up go on; a call that began with hiding and goes on without it is described in [KEEP-CALLS.md](KEEP-CALLS.md).
 
 ## How it is tested
 

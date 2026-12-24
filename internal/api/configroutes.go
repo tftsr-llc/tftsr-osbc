@@ -82,16 +82,21 @@ type CommitResponse struct {
 }
 
 // commitResponse is the answer about a version that runs now.
-func (c *Call) commitResponse(v cfgstore.Version, run config.Config) CommitResponse {
+func (c *Call) commitResponse(v cfgstore.Version, run config.Config, lost bool) CommitResponse {
 	r := CommitResponse{Version: v, Warnings: c.warningsOf(run), Restart: v.Restart}
+	if lost {
+		r.CallsText = []string{lostRoleText}
+	}
 	if v.Restart != nil {
-		r.CallsText = v.Restart.Lines()
+		r.CallsText = append(r.CallsText, v.Restart.Lines()...)
 		c.Note("calls_kept", strconv.Itoa(v.Restart.Kept))
 		c.Note("calls_lost", strconv.Itoa(v.Restart.Lost))
 		c.Note("calls_cut", strconv.Itoa(v.Restart.Cut))
 	}
 	return r
 }
+
+const lostRoleText = "This node lost the active role during the change. The configuration of the other node wins: it replaces this change here within a minute. Commit the change again on the node that is active now."
 
 // ImpactResponse is what a commit of the candidate, or a rollback, does to the calls. It is for the person who decides: nothing is refused because of it.
 type ImpactResponse struct {
@@ -492,7 +497,7 @@ func (h *configHandlers) commit(c *Call) (any, error) {
 		return nil, err
 	}
 	run, _ := h.cs.Running()
-	resp := c.commitResponse(v, run)
+	resp := c.commitResponse(v, run, h.cs.LostRole())
 	if p, ok := h.cs.Pending(); ok {
 		resp.ConfirmBy = &p.Deadline
 	}
@@ -524,7 +529,7 @@ func (h *configHandlers) rollback(c *Call) (any, error) {
 		return nil, err
 	}
 	run, _ := h.cs.Running()
-	return c.commitResponse(v, run), nil
+	return c.commitResponse(v, run, h.cs.LostRole()), nil
 }
 
 func (h *configHandlers) versions(*Call) (any, error) {
