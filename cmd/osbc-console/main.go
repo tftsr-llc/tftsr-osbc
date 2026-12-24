@@ -337,7 +337,7 @@ func (s *session) drop() (some bool) {
 	if s.pending != nil && s.pending() > 0 {
 		some = true
 	}
-	if s.flush != nil {
+	if s.flush != nil { // always: a line without its end is thrown away too, and is not in the number
 		s.flush()
 	}
 	return some
@@ -345,22 +345,31 @@ func (s *session) drop() (some bool) {
 
 // settle waits until nothing comes any more, throws away what does, and says whether there was anything: the rest of a pasted text, which may look like commands.
 func (s *session) settle() (some bool) {
-	if s.raw != nil { // otherwise a line without its end is not seen
+	every := false // every byte is seen, not only a line with its end
+	if s.raw != nil {
 		if back, err := s.raw(); err == nil {
+			every = true
 			defer back()
 		}
 	}
 	start := time.Now()
-	for last := start; time.Since(last) < s.calm; time.Sleep(s.calm / 50) {
-		if s.drop() {
+	for last := start; ; time.Sleep(s.calm / 50) {
+		now := time.Now() // before the look: what comes while this process stands still is found by the next one
+		if every && s.in.Buffered() == 0 && s.pending != nil && s.pending() == 0 {
+			// Nothing is there, and nothing is thrown away: what comes from now on is for the next look. Thrown away here, nobody would know of it.
+			if now.Sub(last) >= s.calm {
+				return some
+			}
+		} else if s.drop() {
 			some, last = true, time.Now()
+		} else if now.Sub(last) >= s.calm {
+			return some
 		}
 		if time.Since(start) > longPaste {
 			s.say("The text does not end: the login does.")
 			end()
 		}
 	}
-	return some
 }
 
 func (s *session) prompt(p string) (string, error) {

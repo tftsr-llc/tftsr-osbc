@@ -293,6 +293,50 @@ func TestWhatIsBehindAPastedTextIsNeverRun(t *testing.T) {
 	}
 }
 
+// The terminal counts only whole lines, but at a paste.
+func TestTypedBeforeAQuestionIsThrownAwayAlsoWithoutALineEnd(t *testing.T) {
+	s, _ := (&fake{role: "admin"}).session(t, "", how{})
+	flushed := 0
+	s.pending, s.flush = func() int { return 0 }, func() { flushed++ } // as the terminal answers for half a line
+	if s.drop(); flushed != 1 {
+		t.Error("half a line is left before the question")
+	}
+}
+
+// The SBC stands still just after it looked for more input, for longer than the calm, and the rest of the paste comes meanwhile: it is looked for once more.
+func TestTheRestOfAPasteThatComesWhileTheSBCStandsStillIsNoCommand(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = r.Close(), w.Close() }()
+	f := &fake{role: "admin"}
+	s, _ := f.session(t, "", how{})
+	s.in, s.role, s.term, s.calm = bufio.NewReader(r), "admin", true, 50*time.Millisecond
+	s.raw = func() (func(), error) { return func() {}, nil }
+	looks := 0
+	s.pending = func() int {
+		n := cli.PendingInput(r)
+		if looks++; looks == 2 {
+			time.Sleep(4 * s.calm)
+			_, _ = w.WriteString("poweroff confirm\n")
+		}
+		return n
+	}
+	s.flush = func() {
+		if n := cli.PendingInput(r); n > 0 {
+			_, _ = r.Read(make([]byte, n))
+		}
+	}
+	_, _ = w.WriteString("LICENSE\n.\n")
+	if code := s.line("license install paste"); code == 0 || len(f.got) != 0 {
+		t.Error("the text was taken")
+	}
+	if n := cli.PendingInput(r); looks < 3 || n != 0 || s.in.Buffered() != 0 {
+		t.Errorf("%d bytes of the paste are left for the prompt after %d looks", n+s.in.Buffered(), looks)
+	}
+}
+
 func TestEveryReadHasItsEnd(t *testing.T) {
 	r, w, err := os.Pipe()
 	if err != nil {
