@@ -157,13 +157,14 @@ func runProgram(ctx context.Context, w io.Writer, program string, args ...string
 	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin", "LC_ALL=C", "SYSTEMD_COLORS=0", "SYSTEMD_PAGER="}
 	var says tail
 	cmd.Stdout, cmd.Stderr, cmd.WaitDelay = w, &says, 5*time.Second
-	if err := cmd.Run(); err != nil {
-		if s := strings.TrimSpace(says.String()); s != "" {
-			return fmt.Errorf("%s: %w: %s", program, err, s)
-		}
-		return fmt.Errorf("%s: %w", program, err)
+	err := cmd.Run()
+	if err != nil {
+		err = fmt.Errorf("%s: %w", program, err)
 	}
-	return nil
+	if s := strings.TrimSpace(says.String()); s != "" && (err != nil || program == "journalctl") {
+		return &collect.Said{Err: err, Text: s}
+	}
+	return err
 }
 
 // tail keeps the beginning of what a program says of an error.

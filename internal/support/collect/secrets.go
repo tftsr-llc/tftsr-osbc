@@ -58,6 +58,10 @@ func (r *run) missed(p string) {
 
 // readSecrets reads what is looked for in every part. A place that is not there holds nothing; one that is there and cannot be read is remembered.
 func (r *run) readSecrets() {
+	r.known.Exists = func(p string) bool {
+		_, err := os.Stat(r.path(path.Clean(p)))
+		return err == nil
+	}
 	for _, d := range wholeFolders {
 		r.secretsIn(d, 0, func(p string) bool { return !settings[p] })
 	}

@@ -12,6 +12,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/support"
@@ -52,13 +53,11 @@ var sources = []source{
 }
 
 func (r *run) journal() {
-	if r.known.Weak > 0 {
-		r.note("%d secrets of this SBC are too short or too ordinary to look for everywhere: they are cut only where a name says that a secret follows", r.known.Weak)
-	}
 	at := func(t time.Time) string { return "@" + strconv.FormatInt(t.Unix(), 10) }
 	base := []string{"--utc", "--no-pager", "--quiet", "--output=short-iso-precise", "--since=" + at(r.req.From), "--until=" + at(r.req.To.Add(time.Second))}
-	r.oldest(append(slices.Clone(base), "--lines=1"))
-	base = append(base, "--reverse")
+	if t, err := time.Parse(stamp, r.first(20*time.Second, base)); err == nil && t.Sub(r.req.From) > journalGap {
+		r.note("the journal of this SBC goes back to %s only, and the time that was asked for begins at %s", t.UTC().Format(time.RFC3339), r.req.From.UTC().Format(time.RFC3339))
+	}
 	for i, s := range sources {
 		if r.stopped() {
 			r.note("%s: left out: %s", s.name, r.over)
@@ -72,34 +71,37 @@ func (r *run) journal() {
 	}
 }
 
-// oldest says so when the journal of this SBC does not go back to the time that is asked for: it has a limit of its own. (--since with --lines=1 gives the first line.)
-func (r *run) oldest(args []string) {
-	ctx, cancel := context.WithTimeout(r.ctx, 20*time.Second)
+// first is when the first line of a query was written, as the journal gives it ("" when it cannot be told). (--since with --lines=1 gives the first line.)
+func (r *run) first(limit time.Duration, args []string) string {
+	ctx, cancel := context.WithTimeout(r.ctx, limit)
 	defer cancel()
 	var b bytes.Buffer
-	if r.Run(ctx, &b, "journalctl", args...) != nil {
-		return
+	err := r.Run(ctx, &b, "journalctl", append(slices.Clone(args), "--lines=1")...)
+	if s := (*Said)(nil); err != nil && (!errors.As(err, &s) || s.Err != nil) {
+		return ""
 	}
-	first, err := time.Parse(time.RFC3339, timeOf(b.Bytes()))
-	if err == nil && first.Sub(r.req.From) > journalGap {
-		r.note("the journal of this SBC goes back to %s only, and the time that was asked for begins at %s", first.Format(time.RFC3339), r.req.From.UTC().Format(time.RFC3339))
-	}
+	return stampOf(b.Bytes())
 }
 
 func (r *run) newestOf(s source, limit time.Duration, args []string) {
 	n := &newest{r: r, s: s, max: min(s.max, r.left), cur: &piece{}, names: map[string]*writer{}}
+	first := r.first(min(limit, 20*time.Second), args)
 	ctx, cancel := context.WithTimeout(r.ctx, limit)
-	err := r.Run(ctx, n, "journalctl", args...)
+	err := r.Run(ctx, n, "journalctl", append(slices.Clone(args), "--reverse")...)
 	over := ctx.Err()
 	cancel()
+	damaged := ""
+	if s := (*Said)(nil); errors.As(err, &s) && (s.Err == nil || n.why != "") {
+		damaged, err = s.Text, s.Err
+	}
 	switch {
 	case n.why != "":
 	case r.stopped():
 		n.why = r.over
 	case over != nil:
 		n.why = "the time for it was over"
-	case err != nil:
-		r.note("%s: not whole: %v", s.name, err)
+	case err != nil: // also when the journal deletes its oldest files while they are read
+		n.lost = err.Error()
 	}
 	n.end(err == nil && n.why == "")
 	defer func() { r.held = 0 }()
@@ -115,6 +117,13 @@ func (r *run) newestOf(s source, limit time.Duration, args []string) {
 		r.note("%s: not whole: %v", s.name, err)
 	}
 	r.cur.Removed += n.cut
+	if n.why == "" && n.lost == "" && later(n.at, first) {
+		n.lost = "the journal gave no more: its oldest files were deleted while it was read"
+	}
+	if damaged != "" && damaged != r.damaged { // most often it is the same for each of the files
+		r.damaged = damaged
+		r.note("%s and the files after it: lines can be missing, because a part of the journal cannot be read: %s", s.name, strings.ReplaceAll(damaged, "\n", "; "))
+	}
 	n.tell()
 }
 
@@ -169,9 +178,12 @@ type newest struct {
 	done        [][]byte
 	lines       int
 	bytes       int64
-	since       string // of the oldest line
+	since       string // when the oldest line was written that is kept,
+	at          string // and the oldest that came, as the journal gives it
 	names       map[string]*writer
 	why         string // it takes no more
+	lost        string // it got no more
+	cutLines    int    // of entries that are too long
 	err         error
 
 	cut, long, keyLines int
@@ -196,6 +208,8 @@ func (n *newest) Write(p []byte) (int, error) {
 		}
 		if len(n.entry)+len(n.line) < journalEntry {
 			n.entry = append(append(n.entry, n.line...), '\n')
+		} else {
+			n.cutLines++
 		}
 		n.line = n.line[:0]
 	}
@@ -215,9 +229,28 @@ func nameOf(e []byte) string {
 	return string(name)
 }
 
-func timeOf(e []byte) string {
+const stamp = "2006-01-02T15:04:05.999999-0700"
+
+func stampOf(e []byte) string {
 	t, _, _ := bytes.Cut(e[:min(len(e), 40)], []byte(" "))
-	at, err := time.Parse("2006-01-02T15:04:05.999999-0700", string(t))
+	if _, err := time.Parse(stamp, string(t)); err != nil {
+		return ""
+	}
+	return string(t)
+}
+
+// later says that the oldest line that came is younger than the first one the journal had: lines are missing. (A first one that is not known says nothing.)
+func later(came, first string) bool {
+	f, err := time.Parse(stamp, first)
+	if err != nil {
+		return false
+	}
+	c, err := time.Parse(stamp, came)
+	return err != nil || c.After(f)
+}
+
+func timeOf(e []byte) string {
+	at, err := time.Parse(stamp, stampOf(e))
 	if err != nil {
 		return ""
 	}
@@ -231,6 +264,9 @@ func (n *newest) take() {
 		return
 	}
 	n.entry = n.entry[:0]
+	if t := stampOf(e); t != "" {
+		n.at = t
+	}
 	lines, size := bytes.Count(e, []byte("\n")), int64(len(e))
 	name := ""
 	if n.s.share {
@@ -299,11 +335,10 @@ func (n *newest) keep(p, older *piece) {
 	}
 	to := &turned{w: io.Discard}
 	s := support.NewScrubber(to, &n.r.known)
+	s.InKey() // also before the older piece: it can be short, or begin in a key itself
 	if older != nil {
 		_ = older.back(s, support.MaxKeyGap)
 		s.Cut, s.Long, s.KeyLines = 0, 0, 0
-	} else {
-		s.InKey()
 	}
 	to.w = z
 	if err = p.back(s, 0); err == nil {
@@ -338,13 +373,17 @@ func (n *newest) give(w io.Writer) error {
 // tell says what is not in the file.
 func (n *newest) tell() {
 	name := n.s.name
+	if n.since == "" {
+		n.since = "a time that is not known"
+	}
 	switch {
+	case n.lost != "" && n.lines == 0:
+		n.r.note("%s: not whole: %s", name, n.lost)
+	case n.lost != "":
+		n.r.note("%s: not whole: %s. It begins at %s: older lines are missing", name, n.lost, n.since)
 	case n.why != "" && n.lines == 0:
 		n.r.note("%s: left out: %s", name, n.why)
 	case n.why != "":
-		if n.since == "" {
-			n.since = "a time that is not known"
-		}
 		n.r.note("%s: it begins at %s: the older lines are left out (%s). Choose a shorter time", name, n.since, n.why)
 	}
 	for _, w := range slices.Sorted(maps.Keys(n.names)) {
@@ -354,6 +393,9 @@ func (n *newest) tell() {
 	}
 	if n.keyLines > 0 {
 		n.r.note("%s: the text of %d lines of private keys was cut", name, n.keyLines)
+	}
+	if n.cutLines > 0 {
+		n.r.note("%s: %d lines of entries with more than 1 MB were left out", name, n.cutLines)
 	}
 	if n.long > 0 {
 		n.r.note("%s: %d lines were too long and were cut", name, n.long)

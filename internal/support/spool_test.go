@@ -5,10 +5,12 @@ package support
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -49,7 +51,7 @@ func TestARequestIsLeftForTheHelperOneAtATime(t *testing.T) {
 	if err != nil || r.ID != id || r.By != "alice" || !r.From.Equal(now.Add(-DefaultWindow)) {
 		t.Fatalf("%+v %v", r, err)
 	}
-	if b, _ := os.ReadFile(filepath.Join(c.Spool, MetricsFile)); string(b) != `{"x":1}` {
+	if b, _ := os.ReadFile(filepath.Join(c.Spool, MetricsFile(id))); string(b) != `{"x":1}` {
 		t.Errorf("%q", b)
 	}
 	if _, err := c.Ask(goodRequest(), nil); !errors.Is(err, ErrBusy) {
@@ -75,6 +77,48 @@ func TestARequestIsLeftForTheHelperOneAtATime(t *testing.T) {
 	c.put(t, StatusFile, Status{State: StateRunning, Started: now.Add(-time.Hour)}) // the power was lost
 	if st, _ := c.Status(); st.State != StateFailed {
 		t.Errorf("%+v", st)
+	}
+}
+
+// Many ask at the same moment, to make one and to delete it: one is taken, and the numbers of the others do not stay.
+func TestOnlyOneOfManyRequestsIsTaken(t *testing.T) {
+	for range 20 {
+		c := testClient(t)
+		var mu sync.Mutex
+		var taken []string
+		var wg sync.WaitGroup
+		for i := range 16 {
+			wg.Go(func() {
+				r, numbers := goodRequest(), []byte(fmt.Sprintf(`{"x":%d}`, i))
+				if i%2 == 1 {
+					r, numbers = Request{Action: ActionDelete, By: "bob"}, nil
+				}
+				id, err := c.Ask(r, numbers)
+				mu.Lock()
+				defer mu.Unlock()
+				if err == nil {
+					taken = append(taken, id)
+				} else if !errors.Is(err, ErrBusy) {
+					t.Error(err)
+				}
+			})
+		}
+		wg.Wait()
+		b, err := os.ReadFile(filepath.Join(c.Spool, RequestFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := ParseRequest(b, now)
+		if err != nil || len(taken) != 1 || r.ID != taken[0] {
+			t.Fatalf("%d taken, %+v there, %v", len(taken), r, err)
+		}
+		want := 1
+		if r.Action == ActionMake {
+			want = 2
+		}
+		if ents, _ := os.ReadDir(c.Spool); len(ents) != want {
+			t.Fatalf("%s: %v", r.Action, ents)
+		}
 	}
 }
 

@@ -59,6 +59,21 @@ type Env struct {
 	Logf        func(format string, a ...any)
 }
 
+// Said is what a program said on its way: Err is nil when it ended well all the same (journalctl passes over a damaged file, says so, and ends well).
+type Said struct {
+	Err  error
+	Text string
+}
+
+func (s *Said) Error() string {
+	if s.Err == nil {
+		return s.Text
+	}
+	return s.Err.Error() + ": " + s.Text
+}
+
+func (s *Said) Unwrap() error { return s.Err }
+
 // ErrNoRequest says that there was nothing to do.
 var ErrNoRequest = errors.New("support: no request is waiting")
 
@@ -120,7 +135,6 @@ func Handle(ctx context.Context, spool, state string, env Env) error {
 	if errors.Is(err, fs.ErrNotExist) {
 		return ErrNoRequest
 	}
-	metrics, merr := take(in, support.MetricsFile, support.MaxMetrics, 0, env.Owner)
 	if err != nil {
 		return err
 	}
@@ -143,7 +157,8 @@ func Handle(ctx context.Context, spool, state string, env Env) error {
 		env.Logf("%s deleted the support bundle", req.By)
 		return writeStatus(out, support.Status{State: support.StateNone, Ends: old.Ends})
 	}
-	if merr != nil {
+	metrics, err := take(in, support.MetricsFile(req.ID), support.MaxMetrics, 0, env.Owner)
+	if err != nil {
 		metrics = nil
 	}
 	return build(ctx, out, state, old, req, metrics, env)
@@ -257,7 +272,7 @@ func sweep(root *os.Root, before time.Time) {
 	ents, _ := d.ReadDir(-1)
 	for _, e := range ents {
 		n := e.Name()
-		if !strings.HasPrefix(n, ".tmp-") && !strings.HasPrefix(n, ".taken-") && n != support.MetricsFile {
+		if !strings.HasPrefix(n, ".tmp-") && !strings.HasPrefix(n, ".taken-") && !support.IsMetricsFile(n) {
 			continue
 		}
 		if fi, err := root.Lstat(n); err == nil && fi.Mode().IsRegular() && (before.IsZero() || fi.ModTime().Before(before)) {
@@ -329,6 +344,7 @@ type run struct {
 	unread   []string // the places of secrets that could not be read
 	reports  []support.PartReport
 	cur      *support.PartReport
+	damaged  string    // what was said last of a journal that cannot be read in full
 	left     int64     // bytes the part may still have
 	held     int64     // bytes that are ready in memory and will be written whatever happens
 	over     string    // why the bundle takes no more
@@ -379,6 +395,10 @@ func (r *run) all() error {
 	}
 	if len(r.unread) > 0 {
 		r.withoutTexts()
+	}
+	if r.known.Weak > 0 { // said of a part that is always there; the last count, because the secrets are read twice
+		r.cur = &r.reports[0]
+		r.note("%d secrets of this SBC are too short or too ordinary to look for everywhere: in the bundle they are cut only where a name says that a secret follows", r.known.Weak)
 	}
 	host, _ := r.read("/proc/sys/kernel/hostname", 1<<10)
 	c := contents{Product: r.Version, Host: strings.TrimSpace(string(host)), Made: r.Now().UTC(), Request: r.req, Parts: r.reports, NeverIn: support.NeverIn(), Secrets: r.known.Len(), TooShort: r.known.Weak}

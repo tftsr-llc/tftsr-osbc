@@ -54,7 +54,7 @@ Sizes are before compression. A part that reaches its limit says so in the bundl
 
 `contents.json`, the last file, lists the parts with their files, sizes, what was cut and what went wrong. The finished file is at most 256 MiB.
 
-**The newest lines stay.** The journal is read from its end, so that what a limit leaves out (lines, size, time, disk) is always the oldest. The bundle then says from when the file really covers and why. Where several programs write into one file (`osbc.txt`, `system.txt`), one of them may take half of it at most, so that a flood of one leaves the lines of the others; the media relay, which writes the most, is read last. The bundle says that too. It also says when the journal of the SBC itself does not go back to the time you chose.
+**The newest lines stay.** The journal is read from its end, so that what a limit leaves out (lines, size, time, disk) is always the oldest. The bundle then says from when the file really covers and why. Where several programs write into one file (`osbc.txt`, `system.txt`), one of them may take half of it at most, so that a flood of one leaves the lines of the others; the media relay, which writes the most, is read last. The bundle says that too. It also says when the journal of the SBC itself does not go back to the time you chose, when its oldest files were deleted while they were read, when a file of it is damaged, and how many lines of an entry with more than 1 MB were left out.
 
 ## How secrets are kept out
 
@@ -70,9 +70,11 @@ Each cut leaves `[removed]` and is counted. The text of a private key is cut in 
 - a value from before a change: only the values that the files hold while the bundle is made are known;
 - a value that is split over two lines of the journal (but for private keys), or that stands inside a larger piece of base64 (such as `user:password`) or inside JSON that is a text in JSON, when it holds a quote or a backslash;
 - the text of a private key in lines of fewer than 40 characters, or more than 400 lines after its beginning (lines of other programs count);
-- a secret that is too short or too ordinary to look for everywhere: under 4 characters, a number under 6 digits, or a word such as `true`, `none`, `admin` or `password`. Cutting it everywhere would cut half of the journal. It is cut only where a name says that a secret follows (`password=`, `requirepass`, a field `auth_password`). The bundle says how many there are. **Choose better ones.**
+- a secret that is too short or too ordinary to look for everywhere: under 4 characters, a number under 6 digits, or a word such as `true`, `none`, `admin` or `password`. Cutting it everywhere would cut half of the journal. It is cut only where a name says that a secret follows (`password=`, `requirepass`, a field `auth_password`). The bundle says how many there are, in the notes of the part `request`, which is always made. **Choose better ones.**
+- a secret in the settings of a program that stands there without quotes and looks like a setting: any number, a value of fewer than 6 characters, or one word of small letters only (also words joined with `_`). These are weak too, and are counted;
+- a password in a line of a settings file that is commented out: comments are not read, so an old password in one is not looked for in the logs. Delete such lines.
 
-Settings files of programs are read without their comments, and an ordinary word or a number behind a name in them is not taken for a secret, so that a setting such as `no-redis-required = true` does not cut each `true` in the bundle. A JSON document stays one that can be read, whatever is cut in it.
+Settings files of programs are read without their comments, and an ordinary word or a number behind a name in them is not taken for a secret, so that a setting such as `no-redis-required = true` does not cut each `true` in the bundle. A value behind such a name that begins with `/` is taken for the path of a file only when it begins with a folder of the system (`/etc`, `/run`, `/var` and so on) and is there; otherwise it is a secret. A JSON document stays one that can be read, whatever is cut in it.
 
 ## Calls come first
 
@@ -93,7 +95,7 @@ That is a light load. A bundle on an SBC at the limit of its calls was not measu
 
 ## How it is built
 
-`osbc-api` (user `osbc`) leaves a request in `/var/spool/osbc-support`. `osbc-support.path` starts the root helper `osbc-support`, which checks the request again, collects, and writes the sealed file and its status to `/var/lib/osbc-support`, which `osbc-api` can read and not change. `osbc-support-clean.timer` deletes the file when its time is over, and what a crash left in the two folders. The packages are `internal/support` (format, contents, check for secrets, spool) and `internal/support/collect`; the console uses the same ones.
+`osbc-api` (user `osbc`) leaves a request in `/var/spool/osbc-support`. Only one can wait there: of several at the same moment, from the web interface or the console, to make a bundle or to delete it, one is taken and the others are told that it is busy. `osbc-support.path` starts the root helper `osbc-support`, which checks the request again, collects, and writes the sealed file and its status to `/var/lib/osbc-support`, which `osbc-api` can read and not change. `osbc-support-clean.timer` deletes the file when its time is over, and what a crash left in the two folders. The packages are `internal/support` (format, contents, check for secrets, spool) and `internal/support/collect`; the console uses the same ones.
 
 **Audit log:** `support.make` (who asked, and for which time), `support.made` (the end, with SHA-256 and size, or the reason why there is none), `support.download` (who took it, with the same SHA-256; no download without this record), `support.delete`. The texts are not in the audit log. Who asked is kept in the spool until the end is recorded, and the helper keeps the last 50 ends in its status: an end is recorded also when `osbc-api` was restarted meanwhile or another request followed at once. After a loss of power the state says at once that the bundle was interrupted. A bundle made on the console is in the journal and the status, and not in the audit log.
 

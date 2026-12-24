@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/support"
+	"github.com/tftsr-llc/tftsr-osbc/internal/support/collect"
 )
 
 var now = time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
@@ -150,6 +152,20 @@ func TestWhatAProgramSaysOfAnErrorIsKept(t *testing.T) {
 	var out bytes.Buffer
 	if err := runProgram(context.Background(), &out, "test", "-c", "echo printed; echo why >&2; exit 3"); err == nil || !strings.Contains(err.Error(), "exit status 3: why") || out.String() != "printed\n" {
 		t.Errorf("%v %q", err, out.String())
+	}
+	// the journal passes over a damaged file, says so and ends well: that is told, and is no failure
+	journal := programs["journalctl"]
+	programs["journalctl"] = "/bin/sh"
+	defer func() { programs["journalctl"] = journal }()
+	var said *collect.Said
+	if err := runProgram(context.Background(), &out, "journalctl", "-c", "echo ignoring file >&2"); !errors.As(err, &said) || said.Err != nil || said.Text != "ignoring file" {
+		t.Errorf("%v", err)
+	}
+	if err := runProgram(context.Background(), &out, "journalctl", "-c", "echo Bad message >&2; exit 1"); !errors.As(err, &said) || said.Err == nil || said.Text != "Bad message" {
+		t.Errorf("%v", err)
+	}
+	if err := runProgram(context.Background(), &out, "test", "-c", "echo a word >&2"); err != nil {
+		t.Errorf("%v", err)
 	}
 	if err := runProgram(context.Background(), &out, "rm"); err == nil {
 		t.Error("a program that is not in the list ran")

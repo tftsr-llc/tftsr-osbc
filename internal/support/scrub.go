@@ -39,7 +39,9 @@ type Secrets struct {
 	by4   map[[4]byte][][]byte
 	first [1 << 16]bool // the first two bytes: most places in a text are settled with it
 	Weak  int           // how many are too short or too ordinary to look for everywhere
-	n     int
+	// Exists says whether a file or a folder is there (nil: nobody can tell). What a name calls a secret and what looks like a place is a place only when it is there.
+	Exists func(path string) bool
+	n      int
 }
 
 // Len is how many values are looked for, each in several forms.
@@ -62,10 +64,17 @@ func isOrdinary(v []byte) bool {
 	return len(v) < minSecret || len(v) < 6 && digits(v) || ordinary[strings.ToLower(string(v))]
 }
 
+// place is how the path of a file begins. (About one of 64 secrets in base64 begins with a slash.)
+var place = regexp.MustCompile(`^/(?:etc|run|var|usr|proc|sys|dev|tmp|opt|home|root|srv|lib|lib64|bin|sbin)(?:/|$)`)
+
+func (s *Secrets) isPlace(v []byte) bool {
+	return place.Match(v) && (s.Exists == nil || s.Exists(string(v)))
+}
+
 // guess adds a value that stands behind a name in the settings of a program, without quotes. It can be a word of the settings themselves: it is looked for everywhere only
 // when it looks like a secret.
 func (s *Secrets) guess(v []byte) {
-	if v = bytes.TrimSpace(v); len(v) == 0 || v[0] == '/' { // a place
+	if v = bytes.TrimSpace(v); len(v) == 0 || s.isPlace(v) {
 		return
 	}
 	if len(v) < 6 || digits(v) || !random(v) && !bytes.ContainsAny(v, "-.!%&#@$*~") {
@@ -191,7 +200,7 @@ func (s *Secrets) AddFile(b []byte, whole bool) {
 			raw := l[m[6]:end]
 			switch v := unquote(raw); {
 			case bytes.IndexByte([]byte(`"'\\`), raw[0]) >= 0: // a text: it is what the name says
-				if len(bytes.TrimSpace(v)) > 0 && !bytes.HasPrefix(v, []byte("/")) {
+				if len(bytes.TrimSpace(v)) > 0 && !s.isPlace(v) {
 					s.Add(v)
 				}
 			case !plainValue(v):

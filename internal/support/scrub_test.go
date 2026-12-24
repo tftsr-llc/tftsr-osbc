@@ -318,6 +318,32 @@ func TestWhatIsSecretInAFile(t *testing.T) {
 	}
 }
 
+// One of 64 secrets in base64 begins with a slash: only what is the path of a file is one.
+func TestASecretThatBeginsWithASlashIsCut(t *testing.T) {
+	there := func(p string) bool { return p == "/etc/osbc-x/y.key" || p == "/run/x/y" }
+	for _, c := range []struct {
+		in     string
+		exists func(string) bool
+		len    int
+	}{
+		{`password = "/Kq83hdZpw92LmQ4tR7v"`, nil, 1}, {`mask_key = /Kq83hdZpw92LmQ4tR7v`, nil, 1}, {`{"auth_password":"/Kq83hdZ/pw92LmQ4tR7v="}`, nil, 1},
+		{`password = "/Kq83hdZpw92LmQ4tR7v"`, there, 1}, {`mask_key = "/etc/Zpw92LmQ4tR7v"`, there, 1}, {`mask_key = /etc/Zpw92LmQ4tR7v`, there, 1}, {`mask_key = "/etcZpw92LmQ4tR7v"`, nil, 1},
+		{`private_key = "/etc/osbc-x/y.key"`, there, 0}, {`private_key = /run/x/y`, there, 0}, {`private_key = "/etc/osbc-x/y.key"`, nil, 0}, {`private_key = /run/x/y`, nil, 0},
+		{`auth_password_file = "/etc/none/such"`, there, 0},
+	} {
+		k := Secrets{Exists: c.exists}
+		k.AddFile([]byte(c.in+"\n"), false)
+		if k.Len() != c.len || k.Weak != 0 {
+			t.Errorf("%s: %d looked for, %d weak", c.in, k.Len(), k.Weak)
+		}
+		_, v, _ := strings.Cut(c.in, "/")
+		v = "a line with /" + strings.TrimRight(v, `"}`)
+		if got, _ := scrubbed(t, &k, v); strings.Contains(got, Removed) != (c.len == 1) || c.len == 0 && got != v {
+			t.Errorf("%s: %s", c.in, got)
+		}
+	}
+}
+
 func TestAVeryLongLineIsCut(t *testing.T) {
 	got, sc := scrubbed(t, nil, strings.Repeat("word ", MaxLine/5)+"password=verysecretvalue\nnext\n")
 	if sc.Long != 1 || !strings.HasSuffix(got, "left out]\nnext\n") || len(got) > MaxLine+100 || strings.Contains(got, "verysecret") {

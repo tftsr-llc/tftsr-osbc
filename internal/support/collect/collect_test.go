@@ -63,6 +63,7 @@ type host struct {
 	says         func(program string, args []string) string
 	free         uint64
 	log          []string
+	oldest       string // the first line of the journal, when it is asked for
 }
 
 func newHost(t *testing.T) *host {
@@ -630,7 +631,7 @@ func TestASecretThatChangesIsLookedForAgain(t *testing.T) {
 	if j := got["journal/osbc.txt"]; j == "" || strings.Contains(j, "planted") {
 		t.Errorf("%q", j)
 	}
-	if n := strings.Join(st.Parts[len(st.Parts)-1].Notes, " "); !strings.Contains(n, "1 secret") || !strings.Contains(n, "too short or too ordinary") {
+	if n := strings.Join(st.Parts[0].Notes, " "); !strings.Contains(n, "1 secret") || !strings.Contains(n, "too short or too ordinary") {
 		t.Errorf("a secret that is too short to look for is not told: %q", n)
 	}
 }
@@ -656,7 +657,7 @@ func TestAKeyInTheJournalIsCountedAndHidesNothing(t *testing.T) {
 
 func TestWhatACrashLeftIsSwept(t *testing.T) {
 	h := full(t)
-	left := []string{h.spool + "/.taken-x", h.spool + "/.tmp-x", h.spool + "/" + support.MetricsFile, h.state + "/.tmp-x"}
+	left := []string{h.spool + "/.taken-x", h.spool + "/.tmp-x", h.spool + "/" + support.MetricsFile("x"), h.state + "/.tmp-x"}
 	put := func(at time.Time) {
 		for _, p := range left {
 			if err := os.WriteFile(p, []byte(`{"dashboards":"stale"}`), 0o600); err != nil {
@@ -812,8 +813,11 @@ func TestOnlyRequestsOfTheServiceAreTaken(t *testing.T) {
 	if err := Handle(context.Background(), h.spool, h.state, h.env); err == nil {
 		t.Error("a link: taken")
 	}
-	if ents, _ := os.ReadDir(h.spool); len(ents) != 0 { // or the path unit would start the helper again and again
-		t.Errorf("left in the spool: %v", ents)
+	ents, _ := os.ReadDir(h.spool)
+	for _, e := range ents { // the numbers of a request that was refused wait for the sweep; anything else would have the path unit start the helper again and again
+		if !support.IsMetricsFile(e.Name()) {
+			t.Errorf("left in the spool: %v", e)
+		}
 	}
 }
 

@@ -23,7 +23,9 @@ const (
 	chronySource   = 15
 	chronyTracking = 33
 	chronyHead     = 28 // of an answer
-	maxTimeSources = 64
+
+	chronyIsCount, chronyIsSource, chronyIsTracking = 2, 3, 5 // the kinds of the answers
+	maxTimeSources                                  = 64
 )
 
 type timeState struct {
@@ -37,7 +39,7 @@ type timeTracking struct {
 	Source         string    `json:"source,omitempty"`
 	Stratum        int       `json:"stratum"`
 	Leap           string    `json:"leap"`
-	ReferenceTime  time.Time `json:"reference_time"`
+	ReferenceTime  time.Time `json:"reference_time,omitzero"`
 	Correction     float64   `json:"correction"`
 	LastOffset     float64   `json:"last_offset"`
 	RMSOffset      float64   `json:"rms_offset"`
@@ -70,7 +72,7 @@ func chronyState(ctx context.Context, addr string) (timeState, error) {
 		return st, err
 	}
 	defer func() { _ = c.Close() }()
-	b, err := chronyAsk(ctx, c, chronyTracking, 0, 76)
+	b, err := chronyAsk(ctx, c, chronyTracking, 0, chronyIsTracking, 76)
 	if err != nil {
 		return st, err
 	}
@@ -79,15 +81,18 @@ func chronyState(ctx context.Context, addr string) (timeState, error) {
 	if high == math.MaxInt32 { // a system without it
 		high = 0
 	}
-	at := time.Unix(high<<32|int64(u32(b[32:])), int64(u32(b[36:])))
+	at := time.Unix(high<<32|int64(u32(b[32:])), int64(u32(b[36:]))).UTC()
+	if at.Year() < 1 || at.Year() > 9999 { // no time that can be written
+		at = time.Time{}
+	}
 	f := func(i int) float64 { return chronyFloat(u32(b[40+4*i:])) }
 	st.Tracking = timeTracking{ReferenceID: fmt.Sprintf("%08X", u32(b)), Source: chronyAddress(b[4:]), Stratum: int(u16(b[24:])), Leap: named(int(u16(b[26:])), "normal", "insert a second", "delete a second", "not synchronised"),
-		ReferenceTime: at.UTC(), Correction: f(0), LastOffset: f(1), RMSOffset: f(2), FrequencyPPM: f(3), ResidualPPM: f(4), SkewPPM: f(5), RootDelay: f(6), RootDispersion: f(7), UpdateInterval: f(8)}
-	if b, err = chronyAsk(ctx, c, chronySources, 0, 4); err != nil {
+		ReferenceTime: at, Correction: f(0), LastOffset: f(1), RMSOffset: f(2), FrequencyPPM: f(3), ResidualPPM: f(4), SkewPPM: f(5), RootDelay: f(6), RootDispersion: f(7), UpdateInterval: f(8)}
+	if b, err = chronyAsk(ctx, c, chronySources, 0, chronyIsCount, 4); err != nil {
 		return st, err
 	}
 	for i := range min(u32(b), maxTimeSources) {
-		if b, err = chronyAsk(ctx, c, chronySource, i, 48); err != nil {
+		if b, err = chronyAsk(ctx, c, chronySource, i, chronyIsSource, 48); err != nil {
 			return st, err
 		}
 		st.Sources = append(st.Sources, timeSource{Address: chronyAddress(b), PollLog2: int(int16(u16(b[20:]))), Stratum: int(u16(b[22:])), //nolint:gosec // a signed number
@@ -105,7 +110,7 @@ func named(i int, names ...string) string {
 }
 
 // chronyAsk sends a command and gives the content of its answer, at least want bytes. A datagram can be lost, also here: it is sent three times.
-func chronyAsk(ctx context.Context, c net.Conn, command uint16, index uint32, want int) ([]byte, error) {
+func chronyAsk(ctx context.Context, c net.Conn, command uint16, index uint32, kind uint16, want int) ([]byte, error) {
 	q := make([]byte, max(20+4+4, chronyHead+want)+64) // (a request is at least as long as its answer, or it is not answered)
 	q[0], q[1] = chronyVersion, 1
 	binary.BigEndian.PutUint16(q[4:], command)
@@ -136,6 +141,9 @@ func chronyAsk(ctx context.Context, c net.Conn, command uint16, index uint32, wa
 			}
 			if s := binary.BigEndian.Uint16(a[8:]); s != 0 {
 				return nil, fmt.Errorf("it refused the question (%d)", s)
+			}
+			if k := binary.BigEndian.Uint16(a[6:]); k != kind {
+				return nil, fmt.Errorf("it gave another answer (%d)", k)
 			}
 			if n < chronyHead+want {
 				return nil, errors.New("its answer is too short")

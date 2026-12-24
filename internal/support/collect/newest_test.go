@@ -67,6 +67,10 @@ func (h *host) journals(give func(ctx context.Context, w io.Writer, file string)
 			_, err := io.WriteString(w, p+"\n")
 			return err
 		}
+		if slices.Contains(args, "--lines=1") && !slices.Contains(args, "--reverse") { // the first line
+			_, err := io.WriteString(w, h.oldest)
+			return err
+		}
 		if !slices.Contains(args, "--reverse") || slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(a, "--lines") || strings.Contains(a, "session-") }) {
 			h.t.Errorf("the journal is asked with %v", args)
 		}
@@ -80,7 +84,7 @@ func (h *host) newestOf(s source, limit time.Duration) (text, notes string) {
 	var b buffer
 	r := &run{Env: h.env, ctx: context.Background(), archive: support.NewArchive(&b), size: &counter{w: io.Discard}, dir: h.state, left: 1 << 30, cur: &support.PartReport{ID: "journal"}}
 	r.readSecrets()
-	r.newestOf(s, limit, append([]string{"--reverse"}, s.what...))
+	r.newestOf(s, limit, s.what)
 	if err := r.archive.Close(); err != nil {
 		h.t.Fatal(err)
 	}
@@ -180,47 +184,145 @@ func TestAJournalThatIsYoungerIsTold(t *testing.T) {
 	}
 }
 
-// A private key whose lines are in two pieces, and one whose beginning is left out.
+// A private key whose lines are in two pieces, which no file of this node has, with the beginning in the older one.
 func TestAKeyOverTheBorderOfAPieceIsCut(t *testing.T) {
-	raw, err := os.ReadFile("../testdata/support-test.key")
-	if err != nil {
-		t.Fatal(err)
-	}
-	key := strings.Split(strings.TrimSpace(string(raw[bytes.Index(raw, []byte("-----BEGIN")):])), "\n")
-	fat := strings.Repeat("words and more ", 20)
+	line := strings.Repeat("Zz9xQ", 12) + "abcd"
 	h := full(t)
-	for _, shift := range []int{0, 7, 20, len(key) - 2} {
-		var all []string
-		for i := range 40000 { // about 14 MB
-			all = append(all, entry(i, "x", fat))
+	for _, newer := range []int{1, 10, 30, 49} { // lines of the key that are in the newer piece
+		var b strings.Builder // the newest first
+		for b.Len() < journalPiece-newer*len(entry(0, "f", line)) {
+			b.WriteString(entry(9, "x", strings.Repeat("words and more ", 20)))
 		}
-		all = append(all[:shift:shift], all[shift:]...)
-		size, at := 0, 0
-		for at = len(all) - 1; size < journalPiece; at-- { // the border of the first piece, counted from the end
-			size += len(all[at])
-		}
-		var mixed []string
-		mixed = append(mixed, all[:at-len(key)+shift]...)
-		for i, l := range key {
-			mixed = append(mixed, entry(at+i, "osbc-files", l))
-		}
-		mixed = append(mixed, all[at-len(key)+shift:]...)
-		mixed = append([]string{entry(0, "osbc-files", key[3]), entry(0, "osbc-files", key[4])}, mixed...) // the rest of a key whose beginning is older than the time asked for
+		plain := strings.Count(b.String(), "\n") + 1000
+		b.WriteString(strings.Repeat(entry(5, "f", line), 50) + entry(5, "f", "-----BEGIN PRIVATE KEY-----") + strings.Repeat(entry(1, "x", "a plain line"), 1000))
 		h.journals(func(_ context.Context, w io.Writer, _ string) error {
-			return long(w, len(mixed), func(i int) string { return mixed[i] })
+			_, err := io.WriteString(w, b.String())
+			return err
 		})
 		got, notes := h.newestOf(sources[1], commandLimit)
-		if n := strings.Count(got, "\n"); n != len(mixed) {
-			t.Errorf("%d lines of %d", n, len(mixed))
+		if n := strings.Count(got, line); n != 0 || !strings.Contains(notes, "the text of 50 lines of private keys was cut") {
+			t.Errorf("%d in the newer piece: %d of 50 lines are there, %q", newer, n, notes)
 		}
-		for _, l := range key[1 : len(key)-1] {
-			if strings.Contains(got, l) {
-				t.Errorf("shift %d: a line of the key is there", shift)
-				break
+		if n := strings.Count(got, "words and more \n") + strings.Count(got, "a plain line\n"); n != plain || !strings.Contains(got, "[private key removed]") {
+			t.Errorf("%d in the newer piece: %d of %d other lines", newer, n, plain)
+		}
+	}
+}
+
+// The beginning of a key is older than what was read: its lines go also when they end a piece and few or no lines are before it.
+func TestAKeyWithoutItsBeginningIsCut(t *testing.T) {
+	line := strings.Repeat("Zz9xQ", 12) + "abcd"
+	h := full(t)
+	for _, older := range []int{0, 3, 50} {
+		var b strings.Builder
+		for b.Len() < journalPiece-30*len(entry(0, "f", line)) {
+			b.WriteString(entry(9, "x", strings.Repeat("words and more ", 20)))
+		}
+		b.WriteString(strings.Repeat(entry(5, "f", line), 30) + strings.Repeat(entry(1, "x", "a plain line"), older))
+		h.journals(func(_ context.Context, w io.Writer, _ string) error {
+			_, err := io.WriteString(w, b.String())
+			return err
+		})
+		got, _ := h.newestOf(sources[1], commandLimit)
+		if n := strings.Count(got, line); n != 0 || strings.Count(got, "a plain line\n") != older {
+			t.Errorf("%d older lines: %d of 30 lines are there", older, n)
+		}
+	}
+}
+
+// One program that floods: half of the bytes at most, and the beginning of a key stays, or the text of the key behind it would not be known as one.
+func TestTheShareOfAProgram(t *testing.T) {
+	h := full(t)
+	s := sources[0]
+	s.max = 1 << 20
+	line, fat := strings.Repeat("Zz9xQ", 12)+"abcd", strings.Repeat("words ", 800)
+	h.journals(func(_ context.Context, w io.Writer, _ string) error {
+		_, err := io.WriteString(w, strings.Repeat(entry(9, "osbc-files", line), 5)+strings.Repeat(entry(8, "osbc-loud", fat), 300)+entry(7, "osbc-loud", "-----BEGIN PRIVATE KEY-----")+entry(6, "osbc-loud", "gone")+entry(5, "osbc-quiet", "still here"))
+		return err
+	})
+	got, notes := h.newestOf(s, commandLimit)
+	if n := strings.Count(got, "osbc-loud") * len(entry(8, "osbc-loud", fat)); n > 1<<19+6000 || n < 1<<19-6000 {
+		t.Errorf("%d bytes of the loud one", n)
+	}
+	if !strings.Contains(got, "[private key removed]") || strings.Contains(got, line) || strings.Contains(got, "gone") || !strings.Contains(got, "still here") || !strings.Contains(notes, "osbc-loud wrote more than half") || strings.Contains(notes, "not whole") {
+		t.Errorf("%.300s\n%s", got, notes)
+	}
+}
+
+// An entry of many lines has 1 MB, and what is left out of it is told.
+func TestAnEntryHasALimit(t *testing.T) {
+	h := full(t)
+	further := "    " + strings.Repeat("words ", 20) + "\n"
+	const n = 10000
+	h.journals(func(_ context.Context, w io.Writer, _ string) error {
+		_, err := io.WriteString(w, entry(2, "x", "the newest")+entry(1, "x", "a long one")+strings.Repeat(further, n)+entry(0, "x", "the oldest"))
+		return err
+	})
+	got, notes := h.newestOf(sources[1], commandLimit)
+	kept := strings.Count(got, further)
+	if kept < 1<<20/len(further)-5 || kept > 1<<20/len(further) || !strings.Contains(got, "the newest") || !strings.Contains(got, "the oldest") || !strings.Contains(notes, fmt.Sprintf("%d lines of entries with more than 1 MB were left out", n-kept)) {
+		t.Errorf("%d lines, %s", kept, notes)
+	}
+}
+
+// journalctl gives fewer lines than there were: its files were deleted while it read them, or are damaged.
+func TestLinesTheJournalLostAreTold(t *testing.T) {
+	first := entry(0, "x", "the first")
+	for name, c := range map[string]struct {
+		first string
+		err   error
+		want  string
+	}{
+		"deleted, with an error": {first, &Said{Err: errors.New("exit status 1"), Text: "Failed to iterate through journal: Bad message"}, "not whole: exit status 1: Failed to iterate through journal: Bad message. It begins at 2026-12-23T10:00:05Z"},
+		"deleted, without one":   {first, nil, "its oldest files were deleted while it was read. It begins at 2026-12-23T10:00:05Z"},
+		"damaged":                {"", &Said{Text: "x.journal is truncated, ignoring file.\ny.journal corrupted, ignoring file."}, "cannot be read: x.journal is truncated, ignoring file.; y.journal"},
+		"whole":                  {entry(5000, "x", "line"), nil, ""},
+		"not known":              {"", nil, ""},
+	} {
+		h := full(t)
+		h.oldest = c.first
+		h.journals(func(_ context.Context, w io.Writer, _ string) error {
+			_, _ = io.WriteString(w, entry(6000, "x", "line")+entry(5000, "x", "line"))
+			return c.err
+		})
+		got, notes := h.newestOf(sources[1], commandLimit)
+		if strings.Count(got, "line") != 2 || !strings.Contains(notes, c.want) || c.want == "" && strings.TrimSpace(notes) != "" {
+			t.Errorf("%s: %q", name, notes)
+		}
+	}
+}
+
+// The disk fills up, or the time is over, while the journal is read: the newest lines are there, and the bundle ends in order.
+func TestTheJournalStopsInOrder(t *testing.T) {
+	for _, why := range []string{"nearly full", "time for a bundle is over"} {
+		h := full(t)
+		clock, lines := now, 0
+		h.env.Now = func() time.Time { return clock }
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		h.journals(func(_ context.Context, w io.Writer, file string) error {
+			if file != "osbc.txt" {
+				return nil
 			}
+			return long(w, 1000, func(i int) string {
+				if lines++; lines == 200 {
+					if why == "nearly full" {
+						h.free = stopFree - 1
+					} else {
+						cancel()
+					}
+				}
+				clock = clock.Add(100 * time.Millisecond)
+				return entry(i, "osbc-api", "line")
+			})
+		})
+		h.ask(nil)
+		if err := Handle(ctx, h.spool, h.state, h.env); err != nil {
+			t.Fatal(err)
 		}
-		if !strings.Contains(notes, "lines of private keys") {
-			t.Error(notes)
+		got, st := h.open()
+		if n := strings.Count(got["journal/osbc.txt"], "\n"); n < 190 || n > 215 || !strings.HasSuffix(got["journal/osbc.txt"], entry(999, "osbc-api", "line")) || got["contents.json"] == "" || !strings.Contains(journalNotes(st), why) {
+			t.Errorf("%s: %d lines, %s", why, n, journalNotes(st))
 		}
 	}
 }
@@ -300,8 +402,8 @@ func TestEveryDocumentCanBeRead(t *testing.T) {
 			t.Errorf("%s: %d places were cut", p.ID, p.Removed)
 		}
 	}
-	if !strings.Contains(journalNotes(st), "3 secrets of this SBC are too short or too ordinary") {
-		t.Error(journalNotes(st))
+	if !strings.Contains(strings.Join(st.Parts[0].Notes, " "), "3 secrets of this SBC are too short or too ordinary") {
+		t.Error(st.Parts[0].Notes)
 	}
 }
 
@@ -361,7 +463,10 @@ func TestTheEndOfEveryRequestIsKept(t *testing.T) {
 }
 
 // timeService answers as chronyd does.
-func timeService(t *testing.T) string {
+func timeService(t *testing.T) string { return timeServiceWith(t, 1, nil) }
+
+// timeServiceWith has so many sources, and an answer can be changed: nil is none at all.
+func timeServiceWith(t *testing.T, sources uint32, change func(command uint16, a []byte) [][]byte) string {
 	t.Helper()
 	var lc net.ListenConfig
 	c, err := lc.ListenPacket(context.Background(), "udp", "127.0.0.1:0")
@@ -400,7 +505,7 @@ func timeService(t *testing.T) string {
 					f(v)
 				}
 			case chronySources:
-				d = be.AppendUint32(d, 1)
+				d = be.AppendUint32(d, sources)
 			case chronySource:
 				addr()
 				for _, v := range []uint16{6, 2, 0, 0, 0, 0o377} {
@@ -414,8 +519,16 @@ func timeService(t *testing.T) string {
 			a := make([]byte, chronyHead)
 			a[0], a[1] = chronyVersion, 2
 			copy(a[4:6], q[4:6])
+			be.PutUint16(a[6:], map[uint16]uint16{chronyTracking: 5, chronySources: 2, chronySource: 3}[be.Uint16(q[4:])])
 			copy(a[16:20], q[8:12])
-			if a = append(a, d...); n >= len(a) {
+			if a = append(a, d...); n < len(a) {
+				continue
+			}
+			all := [][]byte{a}
+			if change != nil {
+				all = change(be.Uint16(q[4:]), a)
+			}
+			for _, a := range all {
 				_, _ = c.WriteTo(a, from)
 			}
 		}
@@ -439,5 +552,103 @@ func TestTheStateOfTheTimeServiceIsRead(t *testing.T) {
 	defer cancel()
 	if _, err := chronyState(ctx, "127.0.0.1:1"); err == nil {
 		t.Error("nobody answers, and no error")
+	}
+}
+
+func TestAnAnswerOfTheTimeServiceIsChecked(t *testing.T) {
+	with := func(at int, v ...byte) func(uint16, []byte) [][]byte {
+		return func(_ uint16, a []byte) [][]byte { copy(a[at:], v); return [][]byte{a} }
+	}
+	for name, c := range map[string]struct {
+		change func(uint16, []byte) [][]byte
+		want   string
+	}{
+		"another kind": {with(6, 0, 9), "another answer (9)"},
+		"refused":      {with(8, 0, 3), "refused the question (3)"},
+		"too short":    {func(_ uint16, a []byte) [][]byte { return [][]byte{a[:len(a)-1]} }, "too short"},
+	} {
+		if _, err := chronyState(context.Background(), timeServiceWith(t, 1, c.change)); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// the answer to another question comes first, and 1000 sources are too many
+	addr := timeServiceWith(t, 1000, func(_ uint16, a []byte) [][]byte {
+		other := bytes.Clone(a)
+		other[16] ^= 1
+		copy(other[chronyHead:], "rubbish")
+		return [][]byte{other, a}
+	})
+	st, err := chronyState(context.Background(), addr)
+	if err != nil || st.Tracking.ReferenceID != "C000027B" || len(st.Sources) != 64 || st.Sources[63].Address != "192.0.2.123" {
+		t.Errorf("%v %+v", err, st)
+	}
+	// a time that cannot be written is left out, and the rest stays
+	for _, high := range [][]byte{{0x7f, 0, 0, 0}, {0xf0, 0, 0, 0}} {
+		st, err = chronyState(context.Background(), timeServiceWith(t, 1, func(command uint16, a []byte) [][]byte {
+			if command == chronyTracking {
+				copy(a[chronyHead+28:], high)
+			}
+			return [][]byte{a}
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b, err := json.Marshal(st); err != nil || strings.Contains(string(b), "reference_time") || !strings.Contains(string(b), "C000027B") {
+			t.Errorf("%s %v", b, err)
+		}
+	}
+}
+
+// Before the old bundle is deleted a failure leaves it as it is; after that, the state says that there is none.
+func TestAFailureAfterTheBeginningIsTheState(t *testing.T) {
+	h := full(t)
+	if err := os.MkdirAll(filepath.Join(h.state, support.BundleFile, "x"), 0o700); err != nil { // it cannot be deleted
+		t.Fatal(err)
+	}
+	if err := writeState(h.state, support.Status{State: support.StateDone, ID: strings.Repeat("a", 32), Expires: now.Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	h.ask(nil)
+	if err := Handle(context.Background(), h.spool, h.state, h.env); err != nil {
+		t.Fatal(err)
+	}
+	st, err := h.client().Status()
+	if err != nil || st.State != support.StateFailed || !strings.Contains(st.Detail, "cannot be deleted") || st.Refused() != nil || len(st.Ends) != 1 {
+		t.Errorf("%+v %v", st, err)
+	}
+	if _, err := os.Stat(filepath.Join(h.state, tmpBundle)); err == nil {
+		t.Error("the new one is still there")
+	}
+}
+
+func TestTheRoomOfTheOldBundleIsCounted(t *testing.T) {
+	h := full(t)
+	h.ask(nil)
+	_, old := h.made()
+	h.free = startFree - uint64(old.Size) - 1 //nolint:gosec // it is not negative
+	h.ask(nil)
+	if _, st := h.made(); st.ID != old.ID || st.Refused() == nil {
+		t.Errorf("one byte too few: %+v", st)
+	}
+	h.free++
+	h.ask(nil)
+	if _, st := h.made(); st.ID == old.ID {
+		t.Errorf("enough with the room of the old one: %+v", st.Refused())
+	}
+}
+
+func TestAFileThatOthersCanWriteIsNotTaken(t *testing.T) {
+	for _, mode := range []os.FileMode{0o620, 0o602} {
+		h := full(t)
+		h.ask(nil)
+		if err := os.Chmod(filepath.Join(h.spool, support.RequestFile), mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := Handle(context.Background(), h.spool, h.state, h.env); err == nil {
+			t.Errorf("%o: taken", mode)
+		}
+		if _, err := os.Lstat(filepath.Join(h.spool, support.RequestFile)); err == nil {
+			t.Errorf("%o: it is still there", mode)
+		}
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -111,7 +112,7 @@ func TestABundleIsMadeAndDownloadedOnTheRecord(t *testing.T) {
 	if got := r.do("POST", "/v1/support/bundle", admin, SupportRequest{}); got.status != 409 || got.errCode(t) != "busy" {
 		t.Errorf("a second one: %d %s", got.status, got.body)
 	}
-	if b, err := os.ReadFile(filepath.Join(r.c.Spool, support.MetricsFile)); err != nil || !strings.HasPrefix(string(b), `{"dashboards":[`) {
+	if b, err := os.ReadFile(filepath.Join(r.c.Spool, support.MetricsFile(got.json(t)["id"].(string)))); err != nil || !strings.HasPrefix(string(b), `{"dashboards":[`) {
 		t.Errorf("the numbers of the charts: %.60s %v", b, err)
 	}
 	body := strings.Repeat("sealed ", 100000) // more than one piece
@@ -223,6 +224,42 @@ func TestNoEndOfABundleIsLost(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.made(want)
+}
+
+// While the audit log takes nothing, who asked stays on the disk: it is recorded when the service starts again.
+func TestARequestWaitsForTheAuditLog(t *testing.T) {
+	r := newSupportRig(t)
+	id := r.do("POST", "/v1/support/bundle", r.login("alice"), SupportRequest{}).json(t)["id"].(string)
+	if err := r.log.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r.finish(support.StateDone, "sealed")
+	time.Sleep(20 * bundlePoll)
+	if b, err := os.ReadFile(filepath.Join(r.c.Spool, askedFile)); err != nil || !strings.Contains(string(b), id) {
+		t.Errorf("who asked is forgotten: %s %v", b, err)
+	}
+}
+
+func TestOneOfManyRequestsAtOnceIsTaken(t *testing.T) {
+	r := newSupportRig(t)
+	admin := r.login("alice")
+	var ok, busy atomic.Int32
+	var wg sync.WaitGroup
+	for range 12 {
+		wg.Go(func() {
+			switch got := r.do("POST", "/v1/support/bundle", admin, SupportRequest{}); got.status {
+			case 200:
+				ok.Add(1)
+			case 409:
+				busy.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	list, err := readAsked(&r.c)
+	if ok.Load() != 1 || busy.Load() != 11 || err != nil || len(list) != 1 {
+		t.Errorf("%d taken, %d refused, %d waiting, %v", ok.Load(), busy.Load(), len(list), err)
+	}
 }
 
 func TestAnEndThatNobodyKnowsIsOnTheRecord(t *testing.T) {

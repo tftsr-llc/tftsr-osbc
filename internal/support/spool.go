@@ -29,10 +29,18 @@ const (
 	DefaultRun   = "/run/osbc-support"       // the RuntimeDirectory of osbc-support.service
 
 	RequestFile = "request.json"
-	MetricsFile = "metrics.json" // the numbers of the charts, which only the management service has
 	StatusFile  = "status.json"
 	BundleFile  = "bundle.osbcsup"
 )
+
+// metricsPrefix begins the names of the files with the numbers of the charts, which only the management service has: each is of one request.
+const metricsPrefix = "metrics-"
+
+// MetricsFile is the file with the numbers of the charts of a request.
+func MetricsFile(id string) string { return metricsPrefix + id + ".json" }
+
+// IsMetricsFile says that a file in the spool is one.
+func IsMetricsFile(name string) bool { return strings.HasPrefix(name, metricsPrefix) }
 
 const (
 	DefaultWindow = 2 * time.Hour
@@ -302,14 +310,18 @@ func (c Client) Ask(r Request, metrics []byte) (string, error) {
 	}
 	defer func() { _ = root.Close() }()
 	if metrics != nil && r.Action == ActionMake && len(metrics) <= MaxMetrics {
-		if err := WriteFile(root, MetricsFile, metrics); err != nil {
+		if err := WriteFile(root, MetricsFile(r.ID), metrics); err != nil {
 			return "", err
 		}
 	}
-	if metrics == nil {
-		_ = root.Remove(MetricsFile) // those of a request that was never made are not of this one
+	if err := writeFile(root, RequestFile, b, true); err != nil {
+		_ = root.Remove(MetricsFile(r.ID))
+		if errors.Is(err, fs.ErrExist) { // another request came at the same moment
+			return "", ErrBusy
+		}
+		return "", err
 	}
-	return r.ID, WriteFile(root, RequestFile, b)
+	return r.ID, nil
 }
 
 // Open opens the finished bundle.
@@ -412,6 +424,11 @@ func ReadFile(root *os.Root, name string, max int64) ([]byte, error) {
 
 // WriteFile makes name hold body: a temporary file, renamed. Mode 0640: the group of the folder reads it.
 func WriteFile(root *os.Root, name string, body []byte) error {
+	return writeFile(root, name, body, false)
+}
+
+// writeFile is WriteFile; alone says that a file that is there stays, and is an error (fs.ErrExist): whoever makes the name first has it.
+func writeFile(root *os.Root, name string, body []byte, alone bool) error {
 	id, err := NewID()
 	if err != nil {
 		return err
@@ -430,7 +447,12 @@ func WriteFile(root *os.Root, name string, body []byte) error {
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
-	if err == nil {
+	if err == nil && alone {
+		if err = root.Link(tmp, name); err == nil {
+			_ = root.Remove(tmp) // (one that stays is swept)
+			return nil
+		}
+	} else if err == nil {
 		err = root.Rename(tmp, name)
 	}
 	if err != nil {
