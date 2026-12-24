@@ -112,6 +112,24 @@ func TestTheServicesOfAConfiguredNodeStartAfterTheNetworkAndTheFirewall(t *testi
 	}
 }
 
+// systemd gives a unit up for good after five starts in ten seconds unless it is told otherwise: a media relay or a signalling service that a few bad messages
+// ended in a row would then stay down until someone came. Both are always started again, with a pause between two starts so that a service that cannot start does
+// not fill the host. (A pause that grows needs systemd 254; the image has 252.)
+func TestTheServicesThatCarryCallsAreAlwaysStartedAgain(t *testing.T) {
+	for f, pause := range map[string]string{"../sbc/osbc-boot-kamailio.conf": "RestartSec=1s", "../sbc/osbc-boot-rtpengine.conf": "RestartSec=2s"} {
+		text := readFile(t, f)
+		u := unitLines(text)
+		for _, want := range []string{"StartLimitIntervalSec=0", pause, "Restart=on-failure"} {
+			if !u[want] {
+				t.Errorf("%s lacks %q", f, want)
+			}
+		}
+		if limit, service := strings.Index(text, "\nStartLimitIntervalSec="), strings.Index(text, "\n[Service]"); limit < 0 || limit > service {
+			t.Errorf("%s: StartLimitIntervalSec belongs in [Unit]; systemd ignores it in [Service]", f)
+		}
+	}
+}
+
 // The statement of the boot behaviour in the operations guide is the one the units and the applier make true.
 func TestTheOperationsGuideStatesTheBootBehaviour(t *testing.T) {
 	doc := readFile(t, "../../docs/OPERATIONS.md")

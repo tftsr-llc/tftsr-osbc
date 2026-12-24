@@ -1731,6 +1731,8 @@ route[MP_FLATTEN] {
 # same side's next description (docs/MSRP.md). Anything this is not sure of is left as it is, and refused by the checks as ever.
 route[MSG_CUT] {
 	$var(msgcut) = 0;
+	$var(msgonly) = 0;
+	$var(limcut) = 0;
 	$var(msgat) = "";
 	$var(msgdoc) = "";
 	$var(msgfp) = "";
@@ -1746,6 +1748,15 @@ route[MSG_CUT] {
 	if ($var(msgcut) == 1 && (!set_body("$(var(msgbody){s.decode.hexa})", "$var(msgct)") || !msg_apply_changes())) {
 		$var(msgcut) = 0;
 		$var(msgat) = "";
+	}
+	if ($var(msgcut) == 1 && $var(limcut) > 0) {
+		# an emergency call has more sections than the media relay can be given: it goes on with the first ones (docs/SDP-LIMITS.md)
+		$var(sk) = "sdp_cut_emergency";
+		route(STAT_INC);
+		route(LOG_OK_T);
+		if ($var(logok) == 1) {
+			xlog("L_WARN", "emergency call $ci from $si: $var(limcut) media sections left out, more than the media relay can be given\n");
+		}
 	}
 }
 
@@ -2001,6 +2012,7 @@ route[MSRP_MIX] {
 			route(MSRP_TRY);
 			if ($var(msgsec) != "") {
 				$var(msgat) = $dlg_var(msg_c); # the trunk is offered the stream where the caller had it
+				$var(msgonly) = 1;
 			}
 		}
 		return;
@@ -2191,6 +2203,7 @@ route[HAS_SDP] {
 route[SDP_PRECHECK] {
 	$var(egress) = 1;
 	$var(egressfix) = 0;
+	$var(sdplim) = 0;
 	if ($(rb{s.len}) == 0) {
 		$var(egress) = 0;
 		return;
@@ -2223,6 +2236,27 @@ route[SDP_PRECHECK] {
 		set_body("$(var(egresshex){s.decode.hexa})", "$var(ect)");
 		if (!msg_apply_changes()) {
 			$var(egress) = 1;
+		}
+	}
+	# How large the relay's own description can get: a small body can make it write one that ends it, and the audio of every call with it (docs/SDP-LIMITS.md).
+	# This is the only way to the relay for a body (a test holds every rtpengine_manage to it). $var(sdplim) stays 1 when the script fails.
+	if ($var(egress) == 0 && $var(nonsdp) != 1) {
+		$var(limkeep) = "";
+		$var(sdplim) = 1;
+		jsdt_run("osbc_limit");
+		if ($var(sdplim) != 0) {
+			$var(egress) = 1;
+			$var(sk) = "sdp_too_large";
+			if ($dlg_var(emergency) == "1") {
+				$var(sk) = "sdp_too_large_emergency";
+			}
+			route(STAT_INC);
+			route(LOG_OK_R);
+			if ($var(logok) == 1) {
+				xlog("L_WARN", "SDP from $si refused ($rm, call $ci): the media relay would write more of it than it can send\n");
+			}
+		} else {
+			$dlg_var(sdplim) = $var(limkeep);
 		}
 	}
 }
@@ -2723,9 +2757,11 @@ route[RELAY] {
 {{- end}}
 			}
 			if ($var(egress) == 1) {
-				route(LOG_OK);
-				if ($var(logok) == 1) {
-					xlog("L_WARN", "SDP from $si refused: it still names a media address other than the relay's\n");
+				if ($var(sdplim) == 0) { # one that is too large has its own line
+					route(LOG_OK);
+					if ($var(logok) == 1) {
+						xlog("L_WARN", "SDP from $si refused: it still names a media address other than the relay's\n");
+					}
 				}
 				sl_send_reply("488", "Not Acceptable Here");
 			} else {
@@ -2879,6 +2915,17 @@ reply_route {
 		route(LOG_OK);
 		if ($var(logok) == 1) {
 			xlog("L_WARN", "unparseable reply from $si dropped\n");
+		}
+		drop;
+	}
+	# The To-tag of a reply goes into the commands to the media relay and comes back in its answers, which have to fit in a datagram: no longer than a tag of a
+	# request may be.
+	if ($(tt{s.len}) > 1024) {
+		$var(sk) = "reply_tag_too_long";
+		route(STAT_INC);
+		route(LOG_OK);
+		if ($var(logok) == 1) {
+			xlog("L_WARN", "reply from $si with a To-tag of $(tt{s.len}) characters dropped\n");
 		}
 		drop;
 	}
