@@ -174,7 +174,7 @@ func TestTheRouteSelectsTheTrunksClientProfileAndName(t *testing.T) {
 		t.Error("a trunk with a server name is selected by that name, not by an id")
 	}
 	// the profile is chosen before the destination is set, in the trunk's own route block
-	if strings.Index(r, `$xavp(tls=>server_name)`) > strings.Index(r, `$du = "sip:pbx.example.com:5071;transport=tls"`) {
+	if strings.Index(r, `$xavp(tls=>server_name)`) > strings.Index(r, `$du = "sip:" + $var(dnsa) + ":5071;transport=tls"`) {
 		t.Error("the TLS profile is selected after the destination")
 	}
 }

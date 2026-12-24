@@ -8,6 +8,7 @@ package main
 //	named-call:PORT     one call for the trunk that has a host name, answered at the port
 //	named-peers:HOW     a call whose two sides name themselves by a host name in their Contact ("contact") or in a Record-Route of their own ("route"); the SBC ends it.
 //	                    With "stolen" both write the host name of a trunk in their Contact, and the call goes on
+//	moved-call:PORT     a call to the trunk that has a host name; after the file "moved" is there, where its second INVITE and its BYE arrive
 //	start-calls:S       a call for 911 every 100 ms for S seconds, each INVITE repeated as over UDP, while the SBC starts: the final answers and how many reached
 //	                    the trunk at 5091
 //	named-911           one call for 911: where it goes and how it ends
@@ -112,6 +113,58 @@ func (e *env) namedCall(port int) string {
 		}
 	}
 	return "at=none final=" + status(e.caller.recvMatching(2*time.Second, finalFor(id)))
+}
+
+// movedCall: the trunk answers at this container's address; then the name gets the loopback address, and the requests inside the call must not follow it.
+func (e *env) movedCall(port int) string {
+	var at []*peer
+	for _, a := range []string{e.ip, "127.0.0.1"} {
+		p, err := listen(a, e.ip, port)
+		if err != nil {
+			return "ERROR " + err.Error()
+		}
+		at = append(at, p)
+	}
+	where := func(method string) (string, *peer, string) {
+		for end := time.Now().Add(3 * time.Second); time.Now().Before(end); {
+			for i, p := range at {
+				if m := p.recvMatching(20*time.Millisecond, isRequest(method)); m != "" {
+					return []string{"own", "loopback"}[i], p, m
+				}
+			}
+		}
+		return "none", nil, ""
+	}
+	c := &call{id: "mc1", fromTag: "fmc1", ip: e.ip}
+	target := fmt.Sprintf("sip:trunk@%s:%d", e.ip, port)
+	var routes []string
+	invite := func(ruri, toTag string, cseq int) string {
+		e.caller.send(sbcPort, c.request("INVITE", ruri, toTag, cseq, routes, ""))
+		w, p, inv := where("INVITE")
+		if p == nil {
+			return w
+		}
+		p.send(sbcPort, fixLength(strings.ReplaceAll(reply(inv, "200 OK", "ttmc1", true), "TRUNKIP", e.ip)))
+		ok200 := e.caller.recvMatching(3*time.Second, isStatus("200"))
+		if ok200 == "" {
+			return w + "-no-200"
+		}
+		if routes == nil {
+			routes = headers(ok200, "Record-Route")
+		}
+		e.caller.send(sbcPort, c.request("ACK", target, "ttmc1", cseq, routes, ""))
+		ack, _, _ := where("ACK")
+		return w + "," + ack
+	}
+	out := "first=" + invite(fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), "", 1)
+	signal("established")
+	if !waitFor("moved", 60*time.Second) {
+		return out + " never moved"
+	}
+	out += " second=" + invite(target, "ttmc1", 2)
+	e.caller.send(sbcPort, c.request("BYE", target, "ttmc1", 3, routes, ""))
+	w, _, _ := where("BYE")
+	return out + " bye=" + w
 }
 
 // startCalls calls 911 while the SBC starts. The trunk answers nothing but a 486, so a call that reached it ends with that.
@@ -247,6 +300,8 @@ func (e *env) silentScenario(name string) (string, bool) {
 		return e.silentDNS(n), true
 	case "named-call":
 		return e.namedCall(n), true
+	case "moved-call":
+		return e.movedCall(n), true
 	case "start-calls":
 		return e.startCalls(time.Duration(n) * time.Second), true
 	case "named-911":

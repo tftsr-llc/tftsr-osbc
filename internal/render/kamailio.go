@@ -4672,7 +4672,7 @@ func trunkBlock(c config.Config, t config.Trunk) string {
 		b.WriteString("\t\treturn;\n\t}\n")
 		return b.String()
 	}
-	fmt.Fprintf(&b, "\t\t$du = \"sip:%s;transport=%s\";\n\t\treturn;\n\t}\n", hostPort(t), t.Transport)
+	fmt.Fprintf(&b, "\t\t$du = %s;\n\t\treturn;\n\t}\n", trunkURI(t))
 	return b.String()
 }
 

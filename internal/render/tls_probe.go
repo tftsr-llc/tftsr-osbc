@@ -168,15 +168,17 @@ func tlsProbeRoutes(c config.Config) string {
 			continue // probed address by address below
 		}
 		uri := fmt.Sprintf("sip:%s;transport=tls", hostPort(t))
-		known := ""
+		known, dest, done := "", "", ""
 		if n := HostKey(t.Host); n != "" { // to the address a call would go to; while none is known there is nobody to ask
 			known = fmt.Sprintf(" && $sht(dnsname=>%s) =~ \"[.:]\"", n)
+			dest = fmt.Sprintf("\t\t$var(dnsa) = $sht(dnsname=>%s);\n\t\t$uac_req(ouri) = %s;\n", n, trunkURI(t))
+			done = "\t\t$uac_req(ouri) = $null;\n"
 		}
 		fmt.Fprintf(&b, "\tif ($sht(tlsprobed=>%s) == $null && $sht(tlsflight=>%s) == $null%s) {\n\t\t$sht(tlsflight=>%s) = 1;\n", t.Name, t.Name, known, t.Name)
 		b.WriteString(tlsSelection(t))
 		b.WriteString(probeSocket(c, t, "\t\t"))
-		fmt.Fprintf(&b, "\t\t$uac_req(method) = \"OPTIONS\";\n\t\t$uac_req(ruri) = \"%s\";\n\t\t$uac_req(furi) = \"sip:osbc-probe@invalid.invalid\";\n\t\t$uac_req(turi) = \"%s\";\n", uri, uri)
-		fmt.Fprintf(&b, "\t\t$uac_req(callid) = \"tlsprobe.\" + $TS;\n\t\t$uac_req(hdrs) = \"Max-Forwards: 1\\r\\n\";\n\t\t$uac_req(evparam) = \"%s\";\n\t\t$uac_req(evroute) = 1;\n\t\tuac_req_send();\n\t\t$xavp(tls) = $null;\n\t}\n", t.Name)
+		fmt.Fprintf(&b, "\t\t$uac_req(method) = \"OPTIONS\";\n\t\t$uac_req(ruri) = \"%s\";\n\t\t$uac_req(furi) = \"sip:osbc-probe@invalid.invalid\";\n\t\t$uac_req(turi) = \"%s\";\n%s", uri, uri, dest)
+		fmt.Fprintf(&b, "\t\t$uac_req(callid) = \"tlsprobe.\" + $TS;\n\t\t$uac_req(hdrs) = \"Max-Forwards: 1\\r\\n\";\n\t\t$uac_req(evparam) = \"%s\";\n\t\t$uac_req(evroute) = 1;\n\t\tuac_req_send();\n%s\t\t$xavp(tls) = $null;\n\t}\n", t.Name, done)
 	}
 	for _, t := range tlsAltTrunks(c) {
 		set := failoverSet(c, t.Name)

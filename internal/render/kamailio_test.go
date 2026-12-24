@@ -113,7 +113,7 @@ func TestDestinations(t *testing.T) {
 	r := mustRender(t, base())["routes.cfg"]
 	for _, want := range []string{
 		`$du = "sip:203.0.113.5:5060;transport=udp";`,
-		`$du = "sip:pbx.example.com:5070;transport=tcp";`,
+		`$du = "sip:" + $var(dnsa) + ":5070;transport=tcp";`,
 		// the trunk must see its own address in the Request-URI, not the SBC's
 		`$ru = "sip:" + $rU + "@203.0.113.5:5060";`,
 		`$ru = "sip:" + $rU + "@pbx.example.com:5070";`,

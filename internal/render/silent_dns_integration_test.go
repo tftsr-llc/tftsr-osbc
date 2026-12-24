@@ -248,6 +248,29 @@ func TestAPeerCannotTakeTheNameOfATrunkInCapitals(t *testing.T) {
 	}
 }
 
+// The address of a trunk's name changes while a call is up: the call stays where it is, new calls follow the name.
+func TestACallStaysAtItsAddressWhenTheNameMoves(t *testing.T) {
+	s := newSBCWith(t, "--dns", silentNameServer)
+	s.hosts(s.ip + " trunk.example.com")
+	s.boot(namedOne(), nil, nil)
+	s.waitDNS("trunk.example.com", "1")
+	result := s.probeAsync("moved-call:5091")
+	s.waitFor("established", 15*time.Second)
+	s.hosts("127.0.0.1 trunk.example.com")
+	for end := time.Now().Add(45 * time.Second); !strings.Contains(s.kamcmd("htable.dump", "dnsname"), "127.0.0.1"); time.Sleep(500 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the name never moved")
+		}
+	}
+	s.signal("moved")
+	if got := result(); got != "first=own,own second=own,own bye=own" {
+		t.Errorf("%q", got)
+	}
+	if got := s.probe("named-call:5091"); !strings.HasPrefix(got, "at=loopback ") {
+		t.Errorf("a new call: %q", got)
+	}
+}
+
 // No call for 911 is refused because the SBC has just started: with the file of the last known addresses, without it, and with a dead name beside the trunk's.
 func TestAnEmergencyCallThroughAStart(t *testing.T) {
 	s := newSBCWith(t, "--dns", silentNameServer)

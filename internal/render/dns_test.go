@@ -49,7 +49,7 @@ func TestATrunkWithoutAnAddressIsNotSentTo(t *testing.T) {
 	c := namedTrunk("192.0.2.1")
 	c.Trunks[0].MaxCalls = 4
 	f := mustRender(t, c)
-	inOrder(t, dispatchBlock(t, f["routes.cfg"], "t"), wait, "route(DNS_WAIT);\n", `sl_send_reply("503", "Service Unavailable");`+"\n\t\t\texit;", gate, "route(DNS_NONE);\n", `sl_send_reply("503", "Service Unavailable");`+"\n\t\t\texit;", "cap", "$du = \"sip:Trunk.example.com:5060;transport=udp\";")
+	inOrder(t, dispatchBlock(t, f["routes.cfg"], "t"), wait, "route(DNS_WAIT);\n", `sl_send_reply("503", "Service Unavailable");`+"\n\t\t\texit;", gate, "route(DNS_NONE);\n", `sl_send_reply("503", "Service Unavailable");`+"\n\t\t\texit;", "cap", "$du = \"sip:\" + $var(dnsa) + \":5060;transport=udp\";")
 
 	// a name that only a capture feed has is looked up for sending alone, and nobody is trusted by it
 	c = namedTrunk("192.0.2.1")
@@ -109,12 +109,12 @@ func TestTheNamesOfTheConfigurationAreGuardedFromTheStart(t *testing.T) {
 	inOrder(t, block(t, f["kamailio.cfg"], "route[PEER_NAME] {"), "{s.tolower}", "if ($sht(dnsown=>$var(pnn)) != $null) {\n\t\treturn;", "dns.add_")
 }
 
-// A TLS trunk with a host name is probed once an address of it is known.
-func TestANamedTLSTrunkIsProbedWhenItHasAnAddress(t *testing.T) {
+// The probe of a TLS trunk goes to the address a call would go to, keeps the name in its URI, and leaves no address behind for the next trunk's probe.
+func TestTheProbeOfANamedTLSTrunkGoesToTheAddressOfTheCalls(t *testing.T) {
 	c := namedTrunk("192.0.2.1")
 	c.TLSContexts = []config.TLSContext{{Name: "carrier", CAFile: "/etc/osbc/tls/ca.pem", CertificateFile: "/etc/osbc/tls/c.crt", PrivateKeyFile: "/etc/osbc/tls/c.key"}}
 	c.Listen.TLSPort, c.Listen.TLSContext = 5061, "carrier"
 	c.Trunks[0].Host, c.Trunks[0].Transport, c.Trunks[0].TLSContext = "pbx.test", "tls", "carrier"
 	probe := block(t, mustRender(t, c)["routes.cfg"], "route[TLSPROBE] {")
-	inOrder(t, probe, `$sht(dnsname=>pbx.test) =~ "[.:]"`, `$uac_req(ruri) = "sip:pbx.test:`, "uac_req_send();")
+	inOrder(t, probe, `$sht(dnsname=>pbx.test) =~ "[.:]"`, `$uac_req(ruri) = "sip:pbx.test:`, "$var(dnsa) = $sht(dnsname=>pbx.test);", `$uac_req(ouri) = "sip:" + $var(dnsa) + ":`, "uac_req_send();", "$uac_req(ouri) = $null;")
 }

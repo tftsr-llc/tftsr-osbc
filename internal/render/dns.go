@@ -106,7 +106,7 @@ func dnsFamilies(c config.Config) []int {
 	return out
 }
 
-// dnsGate is the statement in the setup of a trunk with a host name that passes the call on, or refuses it,
+// dnsGate is the statement in the setup of a trunk with a host name that takes the address calls to it go to, in $var(dnsa), and passes the call on, or refuses it,
 // while none is known. It stands ahead of the limits of the trunk: a call that cannot be sent is not counted against them. A name that was not looked up yet is
 // not one without an address: with no other destination the caller waits for it (route[DNS_WAIT]).
 func dnsGate(c config.Config, t config.Trunk) string {
@@ -122,6 +122,14 @@ func dnsGate(c config.Config, t config.Trunk) string {
 
 // dnsWait is not in the setup of a trunk in a failure route: there the caller has its transaction, and the call goes on or fails.
 const dnsWait = "\t\t\troute(DNS_WAIT);\n"
+
+// trunkURI is the expression of the URI calls to a trunk are sent to: its address, or the one dnsGate took for its name.
+func trunkURI(t config.Trunk) string {
+	if HostKey(t.Host) == "" {
+		return fmt.Sprintf("\"sip:%s;transport=%s\"", hostPort(t), t.Transport)
+	}
+	return fmt.Sprintf("\"sip:\" + $var(dnsa) + \":%d;transport=%s\"", t.Port, t.Transport)
+}
 
 // dnsRoutes are the routes of the resolver's timer and of the refusal, or nothing without host names.
 func dnsRoutes(c config.Config) string {

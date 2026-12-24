@@ -153,7 +153,7 @@ func TestAChosenTrunkThatFailsHandsTheCallOnToTheDefaultTrunk(t *testing.T) {
 	}
 	wantIn(t, "DISPATCH_OVF", ovf, "$var(ovfno) = 0;", "$var(ovfno) = 1;", `$var(rt) = "psap";`, `$var(trunkid) = "psap";`, "$var(retx) = 0;", "$avp(lrt) = $null;")
 	// the default trunk's setup is the same one the dispatcher has
-	if !strings.Contains(dispatchBlock(t, routes, "psap"), `$du = "sip:psap.example.com:5070;transport=tcp";`) || !strings.Contains(ovf, `$du = "sip:psap.example.com:5070;transport=tcp";`) {
+	if !strings.Contains(dispatchBlock(t, routes, "psap"), `$du = "sip:" + $var(dnsa) + ":5070;transport=tcp";`) || !strings.Contains(ovf, `$du = "sip:" + $var(dnsa) + ":5070;transport=tcp";`) {
 		t.Error("the two setups of the default trunk differ")
 	}
 	// a call that rang is not sent on: progress is remembered for these calls too
