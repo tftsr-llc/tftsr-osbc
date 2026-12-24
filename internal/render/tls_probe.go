@@ -5,6 +5,7 @@ package render
 import (
 	"fmt"
 	"net"
+	"net/netip"
 	"slices"
 	"sort"
 	"strconv"
@@ -293,5 +294,23 @@ func tlsDialogRoute(c config.Config) string {
 		fmt.Fprintf(&b, "\tif ($dlg_var(trunk_id) == \"%s\") {\n%s\t\treturn;\n\t}\n", t.Name, tlsSelection(t))
 	}
 	b.WriteString("}\n")
+	b.WriteString("\n# The TLS client profile of a trunk that made the call, for a request that goes back to it when its own connection is gone (it closed it, or this service was\n# restarted). A caller over TLS that is no such trunk cannot be called back: the default profile trusts nobody.\nroute[TLSCALLER] {\n")
+	for _, t := range ts {
+		for _, a := range tlsCallerAddrs(t) {
+			fmt.Fprintf(&b, "\tif ($dlg_var(caller_ip) == \"%s\") {\n%s\t\treturn;\n\t}\n", a, tlsSelection(t))
+		}
+	}
+	b.WriteString("}\n")
 	return b.String()
+}
+
+// tlsCallerAddrs is the addresses a TLS trunk's calls come from, as the script sees them: those the configuration gives as single addresses.
+func tlsCallerAddrs(t config.Trunk) []string {
+	var out []string
+	for _, s := range append([]string{t.Host}, t.Sources...) {
+		if a, err := netip.ParseAddr(s); err == nil && !slices.Contains(out, a.String()) {
+			out = append(out, a.String())
+		}
+	}
+	return out
 }

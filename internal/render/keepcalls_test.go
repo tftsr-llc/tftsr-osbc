@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package render
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
+)
+
+func TestTheScriptReadsTheCallsThatWereKept(t *testing.T) {
+	c := emergencyConfig()
+	c.Trunks[0].MaxCalls, c.Trunks[0].Preemption = 5, true
+	f, err := KamailioFor(c, nenaLicense())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := f["kamailio.cfg"]
+	plan, err := keepcalls.ReadPlan(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Trunks) != 1 || !plan.Trunks[0].Preempt || plan.Licensed != licenseProfile {
+		t.Errorf("%+v", plan)
+	}
+	// every table the plan names is read by the script, and no other of that folder: a table that is not there keeps the service from starting
+	for _, name := range plan.Tables() {
+		if !strings.Contains(s, "dbmode=0;dbtable=../../../run/osbc-calls/"+name+";") {
+			t.Errorf("%s is not read", name)
+		}
+	}
+	if n := strings.Count(s, "/run/osbc-calls/"); n != len(plan.Tables()) {
+		t.Errorf("%d tables are read, %d are made", n, len(plan.Tables()))
+	}
+	for _, want := range []string{`"db_mode", 3)`, `"db_url", "text:///run/osbc-calls")`, `"db_fetch_rows", 0)`} {
+		if !strings.Contains(s, `modparam("dialog", `+want) {
+			t.Errorf("no %s", want)
+		}
+	}
+	// the dialogs are written when the modules end, in the reverse order of this
+	if strings.Index(s, `loadmodule "db_text.so"`) > strings.Index(s, `loadmodule "dialog.so"`) {
+		t.Error("the text database ends before the dialogs are written")
+	}
+}
+
+// Before a restart new calls are refused, a call to 911 never: the statement stands after those that let an emergency call leave the route.
+func TestACallTo911IsNeverRefusedBeforeARestart(t *testing.T) {
+	f, err := KamailioFor(emergencyConfig(), nenaLicense())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, flood, _ := strings.Cut(f["kamailio.cfg"], "\nroute[FLOOD] {")
+	flood, _, _ = strings.Cut(flood, "\n}\n")
+	gate := strings.Index(flood, "$sht(restart=>soon)")
+	if gate < 0 || strings.Count(f["kamailio.cfg"], "$sht(restart=>soon)") != 1 {
+		t.Fatal("no gate, or more than one")
+	}
+	if last := strings.LastIndex(flood[:gate], "setflag(5)"); last < 0 || strings.Index(flood, "setflag(2)") > gate {
+		t.Error("the gate stands before the emergency class")
+	}
+}

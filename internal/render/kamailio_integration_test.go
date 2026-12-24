@@ -40,6 +40,9 @@ func run(timeout time.Duration, dir string, env []string, name string, args ...s
 // image is built by `make sbc-image`: pinned Kamailio plus our RTPEngine RPM. OSBC_SBC_IMAGE names another tag, so that two runs need not share one.
 var image = cmp.Or(os.Getenv("OSBC_SBC_IMAGE"), "osbc-sbc:dev")
 
+// namePrefix begins the names of the containers. OSBC_IT_NAME gives another one, so that two runs on one host can tell theirs apart.
+var namePrefix = cmp.Or(os.Getenv("OSBC_IT_NAME"), "osbc-sbc-test-")
+
 // mkFixtureDir makes a scratch directory under the package directory (a VM-backed Docker, Colima or Docker Desktop, shares only the home
 // directory, so t.TempDir() is no use) and returns its absolute path. It is removed with the test. The containers run with every capability
 // dropped, so even their root user needs real permission to read what is mounted: the directory is 0755 and not MkdirTemp's 0700, which a
@@ -129,6 +132,7 @@ type sbc struct {
 	noLabCapture bool
 	// captureKeys are the passwords of the capture receivers the host read (Runtime.CaptureKeys)
 	captureKeys map[string]string
+	shm         int // the shared memory the signalling service is started with (MB)
 }
 
 func (s *sbc) exec(args ...string) (string, error) {
@@ -325,12 +329,13 @@ func newSBCWith(t *testing.T, dockerArgs ...string) *sbc {
 	}
 
 	// Build the probe for Linux, same architecture as the host's Docker VM.
+	// osbc-keepcalls runs before every start of Kamailio, as in the unit.
 	if out, err := run(120*time.Second, root, append(os.Environ(), "GOOS=linux", "CGO_ENABLED=0"),
-		"go", "build", "-o", filepath.Join(dir, "siprobe"), "./test/siprobe"); err != nil {
-		t.Fatalf("building siprobe: %v\n%s", err, out)
+		"go", "build", "-o", dir+"/", "./test/siprobe", "./cmd/osbc-keepcalls"); err != nil {
+		t.Fatalf("building siprobe and osbc-keepcalls: %v\n%s", err, out)
 	}
 
-	s := &sbc{t: t, dir: dir, name: fmt.Sprintf("osbc-sbc-test-%d", time.Now().UnixNano())}
+	s := &sbc{t: t, dir: dir, name: fmt.Sprintf("%s%d", namePrefix, time.Now().UnixNano())}
 	if out, err := run(60*time.Second, "", nil, "docker", append(append([]string{"run", "-d", "--rm", "--name", s.name, "-v", dir + ":/work"}, dockerArgs...), image, "sleep", "600")...); err != nil {
 		t.Fatalf("starting container: %v\n%s", err, out)
 	}
@@ -432,16 +437,34 @@ func (s *sbc) boot(cfg func(*config.Config), post func(Files), prep func(dir, ip
 		t.Fatalf("%v\n%s", err, out)
 	}
 	s.startRTPEngine()
-	if out, err := run(30*time.Second, "", nil, "docker", "exec", "-d", s.name, "sh", "-c", "ulimit -c unlimited; kamailio -m "+strconv.Itoa(c.Security.Limits.SharedMemory())+" -M "+strconv.Itoa(config.PrivateMemoryMB)+" -DD -E -w /work -f /work/kamailio.cfg >/work/kamailio.log 2>&1"); err != nil {
-		t.Fatalf("starting kamailio: %v\n%s", err, out)
+	s.shm = c.Security.Limits.SharedMemory()
+	s.startKamailio(quiesced)
+}
+
+// launchKamailio starts the signalling service on the files in /work; what it says is added to /work/kamailio.log.
+func (s *sbc) launchKamailio() {
+	s.t.Helper()
+	if out, err := run(30*time.Second, "", nil, "docker", "exec", "-d", s.name, "sh", "-c", "ulimit -c unlimited; mkdir -p -m 700 /run/osbc-calls; "+keepcallsCommand("restore")+" >>/work/keepcalls.log 2>&1; kamailio -m "+strconv.Itoa(s.shm)+" -M "+strconv.Itoa(config.PrivateMemoryMB)+" -DD -E -w /work -f /work/kamailio.cfg >>/work/kamailio.log 2>&1"); err != nil {
+		s.t.Fatalf("starting kamailio: %v\n%s", err, out)
 	}
+}
+
+// keepcallsCommand is osbc-keepcalls as the unit runs it, on the script of the tests.
+func keepcallsCommand(what string) string {
+	return "/work/osbc-keepcalls " + what + " -script /work/kamailio.cfg"
+}
+
+// startKamailio is launchKamailio, and waits until the service answers.
+func (s *sbc) startKamailio(quiesced bool) {
+	s.t.Helper()
+	s.launchKamailio()
 	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(500 * time.Millisecond) {
 		// a table that quiesces from the start answers OPTIONS with the refusal
 		if out, err := s.exec("/work/siprobe", s.ip, "options"); err == nil && (strings.Contains(out, "RESULT SIP/2.0 200") || quiesced && strings.Contains(out, "RESULT SIP/2.0 ")) {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("kamailio never answered OPTIONS")
+			s.t.Fatal("kamailio never answered OPTIONS")
 		}
 	}
 }

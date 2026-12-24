@@ -74,6 +74,8 @@
 // lost-*, fake-sidecar:*   LoST routing, see lost.go
 // msrp-*   MSRP calls through the relay, see msrp.go
 //
+// keep, keep-tcp   calls that are up while the test restarts the signalling service, see keep.go
+//
 // The attacker is this tool bound to 127.0.0.1, so the SBC sees a different source address.
 package main
 
@@ -2901,6 +2903,14 @@ func main() {
 		_, _ = io.Copy(os.Stdout, conn)
 		return
 	}
+	if how, ok := strings.CutPrefix(os.Args[2], "end-kamailio:"); ok {
+		fmt.Println("RESULT " + endKamailio(how))
+		return
+	}
+	if os.Args[2] == "await-sbc" {
+		fmt.Println("RESULT " + awaitSBC(os.Args[1]))
+		return
+	}
 	// the servers of the LoST tests bind no SIP port
 	if os.Args[2] == "lost-server" {
 		fmt.Fprintln(os.Stderr, lostServer(os.Args[1]))
@@ -2936,6 +2946,10 @@ func main() {
 		fmt.Println("RESULT " + res)
 		return
 	}
+	if res, ok := e.keepScenario(os.Args[2]); ok {
+		fmt.Println("RESULT " + res)
+		return
+	}
 	if res, ok := e.forkScenario(os.Args[2]); ok {
 		fmt.Println("RESULT " + res)
 		return
@@ -2948,8 +2962,8 @@ func main() {
 		fmt.Println("RESULT " + e.nenaShape(shape))
 		return
 	}
-	// tls-media:<caller>:<answer>:<reinvite>[:end|:bye]; "end" makes the caller ACK the answer and watch for a BYE from the SBC, "bye" makes it ACK and then hang up
-	if parts := strings.Split(os.Args[2], ":"); (len(parts) == 4 || (len(parts) == 5 && (parts[4] == "end" || parts[4] == "bye"))) && parts[0] == "tls-media" {
+	// tls-media:<caller>:<answer>:<reinvite>[:end|:bye|:restart]; "end" makes the caller ACK the answer and watch for a BYE from the SBC, "bye" makes it ACK and then hang up
+	if parts := strings.Split(os.Args[2], ":"); (len(parts) == 4 || (len(parts) == 5 && (parts[4] == "end" || parts[4] == "bye" || parts[4] == "restart"))) && parts[0] == "tls-media" {
 		after := ""
 		if len(parts) == 5 {
 			after = parts[4]

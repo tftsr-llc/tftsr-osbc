@@ -20,6 +20,7 @@ import (
 	"text/template"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
 	"github.com/tftsr-llc/tftsr-osbc/internal/license"
 )
 
@@ -175,9 +176,10 @@ loadmodule "ctl.so"
 # Replication of the calls to the other node of the pair, over the HA link only. It is loaded before the modules that register with it.
 loadmodule "dmq.so"
 {{- end}}
-loadmodule "dialog.so"
-# The text database module must be loaded (and so initialised) before the module that reads the tables through it.
+# The text database module must be loaded (and so initialised) before the modules that read and write tables through it. Modules end in the reverse order, so the
+# dialogs that the dialog module writes when it ends are still taken.
 loadmodule "db_text.so"
+loadmodule "dialog.so"
 loadmodule "htable.so"
 loadmodule "ipops.so"
 {{- if .Hosts}}
@@ -229,6 +231,16 @@ modparam("ctl", "binrpc_max_body_size", 16384)
 modparam("ctl", "binrpc_struct_max_body_size", 1024)
 # Do not fingerprint Kamailio through the 100 Trying reason phrase.
 modparam("tm", "auto_inv_100_reason", "Trying")
+
+# ---- Calls that survive a restart (docs/KEEP-CALLS.md) -----------------------
+# The dialogs are written when the service ends and read when it starts (db_mode 3), from a folder in memory. osbc-keepcalls runs before every start and writes
+# what is read here: it checks what was saved, takes the copy it made when there is no save (a kill), and makes the other tables of a call (dbtable below).
+{{.KeepPlan}}
+modparam("dialog", "db_mode", 3)
+modparam("dialog", "db_url", "text://{{.KeepDir}}")
+# all rows at once: the text database finds each portion from the beginning again (3000 calls: 10 s instead of 2)
+modparam("dialog", "db_fetch_rows", 0)
+modparam("db_text", "max_result_rows", 4000000)
 
 # ---- Timers ------------------------------------------------------------------
 # Units matter: tm timers are in MILLISECONDS (180 would end every INVITE after 180 ms),
@@ -286,14 +298,14 @@ modparam("htable", "htable", "msrpans=>size=8;autoexpire=60;")
 modparam("htable", "htable", "forkwin=>size=8;autoexpire={{.PreSlot}};")
 modparam("htable", "htable", "forkbye=>size=8;autoexpire={{.PreSlot}};")
 {{- end}}
-modparam("htable", "htable", "calls=>size=14;autoexpire={{.SlotAfter}};{{if .DMQ}}dmqreplicate=1;{{end}}")
+modparam("htable", "htable", "calls=>size=14;autoexpire={{.SlotAfter}};{{.KeepTable "calls"}}{{if .DMQ}}dmqreplicate=1;{{end}}")
 {{- if .CDR}}
 {{.CDRHead}}
 {{- end}}
 {{- if .Topology}}
 # Topology hiding (docs/TOPOLOGY.md): the Contact each side gave, by Call-ID and tag, so that a request of the dialog reaches it at its own address while the other
 # side only ever holds this SBC's. Copied to the other node of a pair with the calls, so that a call that fails over goes on.
-modparam("htable", "htable", "topo=>size=14;autoexpire={{.SlotAfter}};{{if .DMQ}}dmqreplicate=1;{{end}}")
+modparam("htable", "htable", "topo=>size=14;autoexpire={{.SlotAfter}};{{.KeepTable "topo"}}{{if .DMQ}}dmqreplicate=1;{{end}}")
 {{- end}}
 {{- if .OCSP}}
 # The certificates the OCSP answers refuse, by "<context>|<serial in decimal>": a revoked one, or one whose answer has ended. The OCSP service (osbc-ocsp install) fills it
@@ -303,13 +315,15 @@ modparam("htable", "htable", "ocspbad=>size=8;")
 {{- if .Record}}
 # The answered calls a rule or a trunk marked for recording, by the hash of the Call-ID; the recording service lists them (osbc-dialog) and records them.
 # On a pair the list is copied to the other node, whose recording service waits as the standby and records them when its node takes over.
-modparam("htable", "htable", "recq=>size=14;autoexpire={{.SlotAfter}};{{if .DMQ}}dmqreplicate=1;{{end}}")
+modparam("htable", "htable", "recq=>size=14;autoexpire={{.SlotAfter}};{{.KeepTable "recq"}}{{if .DMQ}}dmqreplicate=1;{{end}}")
 {{- end}}
 # Flood counters: one entry per source and second, gone after 3 s. Bans: one entry per unknown source that
 # exceeded its limit, gone after {{.Ban}} s. Neither table can hold a trusted source's ban.
 modparam("htable", "htable", "rate=>size=16;autoexpire=3;")
 modparam("htable", "htable", "ban=>size=16;autoexpire={{.Ban}};")
 modparam("htable", "db_url", "text://{{.RoutesDir}}")
+# The service is about to restart: set by osbc-keepcalls when calls that are being set up keep it from a quiet moment (route[FLOOD]).
+modparam("htable", "htable", "restart=>size=1;autoexpire=120;")
 # Whether the SBC is quiesced, and the answer it then gives: no entry is not quiesced (route[MAINT]). Never replicated to a peer.
 modparam("htable", "htable", "maint=>size=2;dbmode=0;dbtable={{.MaintTable}};")
 # The number of calls the license in force allows, as the license publisher last said it. This node's own: a license is bound to a host.
@@ -589,6 +603,15 @@ route[FLOOD] {
 		}
 		setflag(5);
 		return;
+	}
+	# The service restarts in a few seconds, which ends the calls that are being set up: a new one goes elsewhere or tries again. Never a call to 911 or one with an
+	# emergency marker (those have left this route above, but for a marker from a source that may not mark: flag 4).
+	if ($sht(restart=>soon) != $null && !isflagset(4)) {
+		$var(sk) = "restart_refused";
+		route(STAT_INC);
+		append_to_reply("Retry-After: 1\r\n");
+		sl_send_reply("503", "Service Unavailable");
+		exit;
 	}
 	$var(k) = "t:" + $Ts;
 	route(COUNT);
@@ -1308,6 +1331,8 @@ request_route {
 {{- if .TLSTrunks}}
 			if ($ft == $dlg(from_tag)) {
 				route(TLSCTX);
+			} else {
+				route(TLSCALLER);
 			}
 {{- end}}
 			route(RELAY);
@@ -1507,6 +1532,10 @@ request_route {
 	set_dlg_profile("licensed");
 	$dlg_var(ckey) = $var(ckey);
 	$dlg_var(init_cseq) = $cs;
+	# A call to 911, or with an emergency marker: a restart of the service waits longer for it to be answered (osbc-keepcalls).
+	if (isflagset(2) || isflagset(4) || isflagset(5)) {
+		$dlg_var(urgent) = "1";
+	}
 	# Remember both peers, and where the caller is, for the life of the dialog.
 	$dlg_var(to_trunk) = $du;
 	$dlg_var(to_caller) = $su;
@@ -3846,6 +3875,9 @@ event_route[dialog:failed] {
 include_file "routes.cfg"
 `))
 
+// KeepTable is for the script's text: see keepTable.
+func (mainData) KeepTable(name string) string { return keepTable(name) }
+
 type mainData struct {
 	// DMQ is on for a node of a pair: the calls are copied to the other node over the HA link (this node's address, the peer's, the port).
 	DMQ                       bool
@@ -3901,6 +3933,7 @@ type mainData struct {
 	HTTPTimeoutMS, HTTPMaxData                                            int      // what http_client waits for a sidecar, and the most bytes it keeps of an answer
 	I3ElementRe                                                           string   // the same, as a regular expression
 	I3ElementID                                                           string   // i3 logging: the FQDN of this element in the identifiers it makes
+	KeepPlan, KeepDir                                                     string   // what osbc-keepcalls makes before a start, and where (docs/KEEP-CALLS.md)
 	CapProfiles                                                           string   // the dialog profiles: every call's (licenseProfile) and those of the capped trunks
 	LicenseCap                                                            int      // the calls the license allows at once; 0 is no bound
 	CapSet                                                                string   // the statements that put a call in its trunk's profile
@@ -4098,6 +4131,7 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	d.BlockRedirects = blockRedirects(c)
 	d.DispatcherList = DispatcherListPath
 	d.Routes, d.RoutesDir, d.RoutesTable = len(c.Routes) > 0, RoutesDBDir, RoutesDBTable
+	d.KeepPlan, d.KeepDir = keepPlan(c, d.Topology, d.Record, d.I3ElementID != "", d.DMQ).Line(), keepcalls.StateDir
 	d.MaintTable, d.DrainAnswers = MaintenanceDBTable, drainAnswers()
 	if c.CDR.On() {
 		plan := cdrPlanFor(lim.SharedMemory(), d.EarlySec)

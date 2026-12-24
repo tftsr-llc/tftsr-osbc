@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
 )
 
 // Preemption. A trunk with preemption on (it has max_calls and the emergency class is configured) lets an emergency call that finds
@@ -52,9 +53,9 @@ func preemptTables(c config.Config, slotAfter int, dmq bool) string {
 	var b strings.Builder
 	b.WriteString("# Preemption: the regular calls of each trunk that may be ended for an emergency call (pv_N), their details, the answered ones queued to be ended, and the BYEs that carry the Reason.\n")
 	for _, n := range preemptNumbers(c) {
-		fmt.Fprintf(&b, "modparam(\"htable\", \"htable\", \"pv_%d=>size=10;autoexpire=%d;%s\")\n", n, slotAfter, rep)
+		fmt.Fprintf(&b, "modparam(\"htable\", \"htable\", \"pv_%d=>size=10;autoexpire=%d;%s%s\")\n", n, slotAfter, keepTable(keepcalls.PreemptList(n)), rep)
 	}
-	fmt.Fprintf(&b, "modparam(\"htable\", \"htable\", \"pvd=>size=12;autoexpire=%d;%s\")\n", slotAfter, rep)
+	fmt.Fprintf(&b, "modparam(\"htable\", \"htable\", \"pvd=>size=12;autoexpire=%d;%s%s\")\n", slotAfter, keepTable(keepcalls.PreemptTable), rep)
 	fmt.Fprintf(&b, "modparam(\"htable\", \"htable\", \"pvq=>size=6;autoexpire=%d;\")\n", slotAfter)
 	b.WriteString("modparam(\"htable\", \"htable\", \"pvm=>size=8;autoexpire=30;\")\n")
 	b.WriteString("modparam(\"htable\", \"htable\", \"pvseq=>size=2;\")\n")
@@ -159,6 +160,9 @@ route[PV_ADD_%[1]d] {
 			$var(sk) = "preempt_unregistered";
 			route(STAT_INC);
 			return;
+		}
+		if ($var(pvinit) == 3) {
+			$dlg_var(pvl) = "1";
 		}
 		$dlg_var(pvn) = "%[1]d";
 		$dlg_var(pvs) = $var(pvs);
