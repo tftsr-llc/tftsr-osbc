@@ -4,7 +4,6 @@ package ha
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -91,6 +90,7 @@ func (s simNote) Times() []time.Time {
 	return nil
 }
 func (s simNote) Clean() error { return nil }
+func (s simNote) Why() string  { return "" }
 
 func newCrashSim(t *testing.T, beat, dead time.Duration, fence bool, policy FencePolicy) *crashSim {
 	t.Helper()
@@ -444,8 +444,58 @@ func TestTheNoteOfACrash(t *testing.T) {
 			t.Errorf("%q: %v", bad, c.Times())
 		}
 	}
-	if c = OpenCrashNote(filepath.Join(dir, "no", "such"), "boot-a", at); c.Crashed() {
-		t.Error("what cannot be read is no crash")
+}
+
+// A node that cannot know how the service before it ended counts a crash: to wait for the other node costs some seconds, not to wait in a loop leaves nobody active.
+func TestANoteThatCannotBeUsedCountsAsACrash(t *testing.T) {
+	at := time.Unix(1_800_000_000, 0)
+	for name, spoil := range map[string]func(dir, path string) string{
+		"it cannot be written": func(dir, _ string) string { must(t, os.Chmod(dir, 0o500)); return "boot-a" }, //nolint:gosec // a folder
+		"no folder":            func(dir, _ string) string { must(t, os.RemoveAll(dir)); return "boot-a" },
+		"others may write":     func(_, path string) string { must(t, os.Chmod(path, 0o666)); return "boot-a" }, //nolint:gosec // the fault
+		"damaged":              func(_, path string) string { must(t, os.WriteFile(path, []byte("x"), 0o600)); return "boot-a" },
+		"no id of the start":   func(string, string) string { return "" },
+	} {
+		dir := filepath.Join(t.TempDir(), "run")
+		must(t, os.Mkdir(dir, 0o700))
+		path := filepath.Join(dir, "crashes")
+		must(t, OpenCrashNote(path, "boot-a", at).Clean())
+		boot := spoil(dir, path)
+		c := OpenCrashNote(path, boot, at.Add(time.Minute))
+		if name == "it cannot be written" && os.Geteuid() == 0 {
+			continue // root writes all the same
+		}
+		if !c.Crashed() || c.Why() == "" || len(c.Times()) != 1 {
+			t.Errorf("%s: crashed %v, why %q, times %v", name, c.Crashed(), c.Why(), c.Times())
+		}
+		r := crashedRig(t, 1, c, seenStandby())
+		r.now = at.Add(time.Minute)
+		_ = r.step(500 * time.Millisecond)
+		if d := r.al.detail("ha.service.crashed"); !strings.Contains(d, "it is not known how") || strings.Contains(d, "without being stopped") {
+			t.Errorf("%s: the alarm says %q", name, d)
+		}
+		_ = os.Chmod(dir, 0o700) //nolint:gosec // a folder
+	}
+	dir := t.TempDir()
+	must(t, os.Chmod(dir, 0o700)) //nolint:gosec // a folder
+	if c := OpenCrashNote(filepath.Join(dir, "crashes"), "boot-a", at); c.Crashed() || c.Why() != "" {
+		t.Errorf("a note that is only missing is the first start: %v %q", c.Crashed(), c.Why())
+	}
+}
+
+// It is in the log too.
+func TestANoteThatCannotBeUsedIsLogged(t *testing.T) {
+	rt, err := RuntimeFrom(fullConfig(t))
+	must(t, err)
+	var logs []string
+	w := wiring(t, &listenLog{})
+	w.Logf = func(f string, a ...any) { logs = append(logs, fmt.Sprintf(f, a...)) }
+	w.CrashPath, w.Boot = filepath.Join(t.TempDir(), "no", "crashes"), "boot-a"
+	_, closer, err := Assemble(rt, w)
+	must(t, err)
+	_ = closer.Close()
+	if !strings.Contains(strings.Join(logs, "\n"), "it is not known how the service before this one ended") {
+		t.Errorf("%q", logs)
 	}
 }
 
@@ -475,27 +525,57 @@ type fixedCrashes []time.Time
 func (f fixedCrashes) Crashed() bool      { return true }
 func (f fixedCrashes) Times() []time.Time { return f }
 func (f fixedCrashes) Clean() error       { return nil }
+func (f fixedCrashes) Why() string        { return "" }
 
-type cleanNote struct {
-	simNote
-	n int
+// realNote gives the service of node 1 of a pair over loopback the note in a new folder.
+func realNote(t *testing.T, p *loopPair) string {
+	t.Helper()
+	dir := t.TempDir()
+	must(t, os.Chmod(dir, 0o700)) //nolint:gosec // a folder
+	p.svc[0].Node.Crashes = OpenCrashNote(filepath.Join(dir, "crashes"), "boot-a", time.Now())
+	return dir
 }
 
-func (c *cleanNote) Clean() error { c.n++; return errors.New("no") }
-
-// A service that ends in order says so in its note, and one that ends with an error of its own does not.
-func TestTheServiceNotesThatItEndedInOrder(t *testing.T) {
-	r := newRig(t, 1)
-	c := &cleanNote{}
-	r.n.Crashes = c
-	s := &Service{Node: r.n, Logf: func(string, ...any) {}}
-	s.noteEnd(nil)
-	s.noteEnd(errors.Join(ErrSettingsChanged, errors.New("more")))
-	if c.n != 2 {
-		t.Errorf("%d notes for two ends in order", c.n)
+// A service that was asked to stop is no crash, whatever goes wrong while it stops: the addresses stay on, or systemd ends it because it takes too long.
+func TestAStopThatGoesWrongIsNoCrash(t *testing.T) {
+	p := newLoopPair(t, true)
+	dir := realNote(t, p)
+	p.start(t, 0)
+	time.Sleep(100 * time.Millisecond)
+	p.vip[0].releaseErr.Store(true)
+	p.cancel[0]()
+	if err := <-p.done[0]; err == nil {
+		t.Error("the stop did not fail")
 	}
-	if s.noteEnd(errors.New("the heartbeats stopped")); c.n != 2 {
-		t.Error("an end with an error is one in order")
+	if s := noteFile(t, dir); !strings.HasPrefix(s, "crashes-v1 boot-a ended") {
+		t.Errorf("a stop with an error: %q", s)
+	}
+
+	p = newLoopPair(t, true)
+	dir = realNote(t, p)
+	busy, goOn := make(chan struct{}, 100), make(chan struct{})
+	p.probe[0] = func(context.Context) bool { busy <- struct{}{}; <-goOn; return true }
+	p.start(t, 0)
+	<-busy
+	p.cancel[0]()
+	time.Sleep(200 * time.Millisecond) // the step hangs, and systemd would kill the process now
+	if s := noteFile(t, dir); !strings.HasPrefix(s, "crashes-v1 boot-a ended") {
+		t.Errorf("a stop that takes too long: %q", s)
+	}
+	close(goOn)
+}
+
+// One that ends by itself is a crash: nobody asked it to.
+func TestAServiceThatEndsByItselfIsACrash(t *testing.T) {
+	p := newLoopPair(t, true)
+	dir := realNote(t, p)
+	p.svc[0].Runner.Endpoints = nil
+	p.start(t, 0)
+	if err := <-p.done[0]; err == nil {
+		t.Error("it runs without heartbeats")
+	}
+	if s := noteFile(t, dir); !strings.HasPrefix(s, "crashes-v1 boot-a run") {
+		t.Errorf("%q", s)
 	}
 }
 

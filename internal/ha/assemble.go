@@ -170,6 +170,9 @@ func Assemble(rt Runtime, w Wiring) (*Service, io.Closer, error) {
 	}
 	if w.CrashPath != "" {
 		n.Crashes = OpenCrashNote(w.CrashPath, w.Boot, w.Now())
+		if why := n.Crashes.Why(); why != "" {
+			w.Logf("osbc-ha: it is not known how the service before this one ended, so this start counts as one after a crash: %s", why)
+		}
 	}
 	report := reporter(w.Logf, w.Now)
 	r := &Runner{

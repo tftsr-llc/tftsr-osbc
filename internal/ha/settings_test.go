@@ -368,6 +368,7 @@ func TestTheServiceEndsWithItsOwnErrorWhenTheSettingsChanged(t *testing.T) {
 	writeSettings(t, path, settingsRuntime())
 	p.svc[1].Settings = &Settings{Path: path, Loaded: settingsRuntime()}
 	p.svc[1].Control = &Control{Socket: sockPath(t), UID: 4242, Node: p.svc[1].Node} // it ends with the loop, not only with the signal to stop
+	p.svc[1].Node.Crashes = OpenCrashNote(filepath.Join(dir, "crashes"), "boot-a", time.Now())
 	p.start(t, 0)
 	p.start(t, 1)
 	within(t, "one active, one standby", func() bool {
@@ -383,6 +384,9 @@ func TestTheServiceEndsWithItsOwnErrorWhenTheSettingsChanged(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the service goes on")
+	}
+	if note := noteFile(t, dir); !strings.HasPrefix(note, "crashes-v1 boot-a ended") {
+		t.Errorf("a start for new settings is no crash: %q", note)
 	}
 	if p.svc[0].Node.State().Role != Active {
 		t.Fatal("the active node lost the role")

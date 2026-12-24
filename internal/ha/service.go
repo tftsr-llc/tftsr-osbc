@@ -45,6 +45,14 @@ func (s *Service) Run(ctx context.Context) error {
 	if s.Node.Logf == nil {
 		s.Node.Logf = s.Logf
 	}
+	var once sync.Once
+	ends := func() { once.Do(s.noteEnd) }
+	defer context.AfterFunc(ctx, ends)() // also while a step is busy
+	defer func() {
+		if ctx.Err() != nil {
+			ends() // it has been written when this returns
+		}
+	}()
 	if err := s.Node.Start(ctx); err != nil {
 		return err
 	}
@@ -106,6 +114,7 @@ loop:
 				}
 				if s.Settings != nil && ctx.Err() == nil && s.Settings.Look(s.Node) {
 					out = ErrSettingsChanged
+					ends()
 					break loop
 				}
 			}
@@ -173,7 +182,6 @@ loop:
 			out = errors.Join(out, errors.New("ha: the heartbeats did not stop"))
 		}
 	}
-	s.noteEnd(out)
 	return out
 }
 
