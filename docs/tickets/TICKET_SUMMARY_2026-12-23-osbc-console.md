@@ -137,6 +137,9 @@ Commands of branches that merge later have their place in the table: `ha takeove
 - The records at the end of `support make` and `support export` have the id and the SHA-256 of the bundle; every export has the SHA-256 of its file.
 - The package of a test build is `osbc-X.Y.Z-0.test`, older for rpm than the release X.Y.Z. The build of the package and of the ISO check it.
 - The screen above the login and the greeting of SSH show OSBC and its version, before the set-up too. `check-appliance.sh` refuses an image that names the operating system or its kernel there.
+- The kernel writes only its errors over the login. The rest is in the journal, as before.
+- `last-use.json` of a support bundle is a list. Before, the use of a key was removed when letters of its fingerprint looked like the name of a secret.
+- When the waiting for `support make` is ended (Ctrl-C, a lost login), the record at the end names the bundle that is still being made.
 - Tests that were missing: a file of the console is not sent when its record cannot be written; the names of waiting records; no part `console` in a bundle when a file with secrets cannot be read.
 
 ## Testing Needed
