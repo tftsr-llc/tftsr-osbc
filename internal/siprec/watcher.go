@@ -20,9 +20,10 @@ type Watcher struct {
 	Pending func(ctx context.Context) ([]Pending, error)
 	// Find makes the request for a call; ErrNoCall for one that is not answered (yet, or any more).
 	Find func(ctx context.Context, callID string) (Request, error)
-	// RetryEvery is the wait before a call that was not recorded is dialled again (default 10 s).
+	// RetryEvery is the wait before a call that was not recorded is dialled again (default 10 s). It doubles with each try, up to maxWait.
 	RetryEvery time.Duration
-	// MaxTries is how many times a call that is not an emergency call is dialled before it is left (default 6). An emergency call is dialled for as long as it stands.
+	// MaxTries is how many times a call that is not an emergency call is dialled before it is left (default 6: five minutes). An emergency call is dialled
+	// emergencyTries times (over an hour).
 	MaxTries int
 	// Workers is how many calls are dialled at once (default 4): one slow recording server holds up its own calls, not all of them.
 	Workers int
@@ -36,13 +37,96 @@ type Watcher struct {
 	mu      sync.Mutex
 	state   map[string]*watched
 	lastLog map[string]time.Time
+	// listed is whether the list was read since the node became active. The calls of the first list may have been taken over from the other node, and are kept in
+	// inherited (with the time) also when a list that is short for a moment does not have them.
+	listed    bool
+	inherited map[string]time.Time
+	repeats   []time.Time // the repeated tries of the last minute
 }
 
 type watched struct {
 	fromTag string
-	done    bool // recorded once: a later end of the recording (an administrator, the server) is not undone
+	done    bool // recorded once: a later end of the recording (an administrator, the server) is not undone. Or left after the last try.
 	tries   int
+	looks   int // how often it had nothing to record
 	next    time.Time
+	// missing is whether the call is to be recorded and is not: the last try failed. emergency is what kind of call it is.
+	missing, emergency bool
+}
+
+const (
+	maxWait        = 5 * time.Minute
+	emergencyTries = 20
+	// maxRepeats is the most repeated tries of all calls in a minute. A first try is not held up.
+	maxRepeats = 30
+	// maxLookWait bounds the wait before a call with nothing to record is looked at again (it starts at 2 s): it may speak at any time.
+	maxLookWait = time.Minute
+	// portsWait is the wait after recording had no ports to take.
+	portsWait = 30 * time.Second
+	// inheritedFor is how long a call of the first list is remembered: longer than a call can last (timers.max_call_seconds is at most 48 h).
+	inheritedFor = 49 * time.Hour
+)
+
+// growing is the wait after the n-th of a series of tries.
+func growing(first time.Duration, n int, most time.Duration) time.Duration {
+	d := first
+	for ; n > 1 && d < most; n-- {
+		d *= 2
+	}
+	return min(d, most)
+}
+
+// Fresh says whether a call was set up on this node while it was active: a list without it was read first. One that was not may have been taken over.
+func (w *Watcher) Fresh(callID string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	_, old := w.inherited[callID]
+	return w.listed && !old && w.state[callID] != nil
+}
+
+// NotRecorded is how many calls are up and to be recorded, and are not since every try so far failed, and how many of them are emergency calls.
+func (w *Watcher) NotRecorded() (calls, emergency int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, st := range w.state {
+		if st.missing {
+			calls++
+			if st.emergency {
+				emergency++
+			}
+		}
+	}
+	return calls, emergency
+}
+
+// repeat takes one of the repeated tries of this minute, if there is one. The caller holds w.mu.
+func (w *Watcher) repeat(now time.Time) bool {
+	w.repeats = slices.DeleteFunc(w.repeats, func(t time.Time) bool { return now.Sub(t) >= time.Minute })
+	if len(w.repeats) >= maxRepeats {
+		return false
+	}
+	w.repeats = append(w.repeats, now)
+	return true
+}
+
+// inherit notes the calls of a list that may have been taken over. The caller holds w.mu.
+func (w *Watcher) inherit(ids []Pending, whole bool) {
+	now := w.now()
+	for id, at := range w.inherited {
+		if now.Sub(at) > inheritedFor {
+			delete(w.inherited, id)
+		}
+	}
+	if w.listed {
+		return
+	}
+	if w.inherited == nil {
+		w.inherited = map[string]time.Time{}
+	}
+	for _, p := range ids {
+		w.inherited[p.CallID] = now
+	}
+	w.listed = whole // the calls that did not fit in the list would be taken for new ones
 }
 
 // maxPending bounds the list a Tick takes: a table that large is not one of calls.
@@ -76,6 +160,8 @@ type candidate struct {
 	p   Pending
 	req Request
 	st  *watched
+	// next is when the call was to be tried (st.next is written by the workers)
+	next time.Time
 }
 
 // Tick makes one round.
@@ -86,6 +172,7 @@ func (w *Watcher) Tick(ctx context.Context) {
 		}
 		w.mu.Lock()
 		w.state = nil // what the node takes over is recorded afresh
+		w.listed = false
 		w.mu.Unlock()
 		return
 	}
@@ -93,7 +180,11 @@ func (w *Watcher) Tick(ctx context.Context) {
 	if err != nil {
 		if !strings.Contains(err.Error(), "no such table") && !strings.Contains(err.Error(), "does not exist") {
 			w.say("pending", "siprec: the calls marked for recording could not be listed: %v", err)
+			return
 		}
+		w.mu.Lock()
+		w.inherit(nil, true) // no call is marked
+		w.mu.Unlock()
 		return // nothing is started, and nothing is forgotten
 	}
 	truncated := len(ids) >= maxPending
@@ -104,6 +195,7 @@ func (w *Watcher) Tick(ctx context.Context) {
 	if w.state == nil {
 		w.state = map[string]*watched{}
 	}
+	w.inherit(ids, !truncated)
 	listed := make(map[string]bool, len(ids))
 	for _, p := range ids {
 		listed[p.CallID] = true
@@ -133,11 +225,19 @@ func (w *Watcher) Tick(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if !callIDOK(p.CallID) || !callIDOK(p.FromTag) || w.Svc.Held(p.CallID) {
+		if !callIDOK(p.CallID) || !callIDOK(p.FromTag) {
 			continue
 		}
+		held := w.Svc.Held(p.CallID)
 		w.mu.Lock()
 		st := w.state[p.CallID]
+		if held {
+			if st != nil {
+				st.missing = false // an administrator wants no recording
+			}
+			w.mu.Unlock()
+			continue
+		}
 		if st != nil && st.fromTag != p.FromTag {
 			// the Call-ID is used by a new conversation: the old recording is ended and the call is recorded afresh
 			_ = w.Svc.Stop(ctx, p.CallID)
@@ -147,7 +247,7 @@ func (w *Watcher) Tick(ctx context.Context) {
 			st = &watched{fromTag: p.FromTag}
 			w.state[p.CallID] = st
 		}
-		skip := st.done || now.Before(st.next)
+		skip, next := st.done || now.Before(st.next), st.next
 		w.mu.Unlock()
 		if skip {
 			continue
@@ -164,9 +264,9 @@ func (w *Watcher) Tick(ctx context.Context) {
 		}
 		// a call the dialog does not mark as an emergency call is an ordinary one here, whatever its To header says
 		req.Emergency = req.DialogEmergency
-		todo = append(todo, candidate{p, req, st})
+		todo = append(todo, candidate{p, req, st, next})
 	}
-	// emergency calls first, then dial a few at a time
+	// emergency calls first, then the ones that have waited longest, and a few at a time
 	slices.SortStableFunc(todo, func(a, b candidate) int {
 		switch {
 		case a.req.Emergency && !b.req.Emergency:
@@ -174,7 +274,7 @@ func (w *Watcher) Tick(ctx context.Context) {
 		case !a.req.Emergency && b.req.Emergency:
 			return 1
 		}
-		return 0
+		return a.next.Compare(b.next)
 	})
 	jobs := make(chan candidate)
 	var wg sync.WaitGroup
@@ -201,20 +301,51 @@ func (w *Watcher) Tick(ctx context.Context) {
 }
 
 func (w *Watcher) dial(ctx context.Context, c candidate, every time.Duration, maxTries int) {
+	if c.req.Emergency {
+		maxTries = emergencyTries
+	}
+	if err := w.Svc.Ports.Room(c.req.Emergency); err != nil {
+		// not a try: it is dialled when there are ports
+		w.mu.Lock()
+		c.st.missing, c.st.emergency = true, c.req.Emergency
+		c.st.next = w.now().Add(portsWait)
+		w.mu.Unlock()
+		w.say("ports", "siprec: calls are not recorded: %v", err)
+		return
+	}
+	w.mu.Lock()
+	allowed := c.st.tries == 0 || w.repeat(w.now())
+	w.mu.Unlock()
+	if !allowed {
+		return // the next rounds look again
+	}
 	status, err := w.Svc.Start(ctx, c.req)
+	if err == nil {
+		err = status.why
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	c.st.tries++
-	c.st.next = w.now().Add(every)
+	st, now := c.st, w.now()
+	st.emergency = c.req.Emergency
 	switch {
 	case err == nil && status.Recording:
-		c.st.done = true
-	case err == nil:
-		// an emergency call that goes on with no recording: dialled again for as long as it stands
-	case c.st.tries >= maxTries && !c.req.Emergency:
-		c.st.done = true // left
-		if w.Logf != nil {
-			w.Logf("siprec: the call %s was not recorded after %d tries: %v", c.p.CallID, c.st.tries, err)
+		st.done, st.missing = true, false
+	case nothingToRecord(err):
+		st.missing = false
+		st.looks++
+		st.next = now.Add(growing(2*time.Second, st.looks, maxLookWait))
+	case errors.Is(err, ErrPorts):
+		st.missing = true
+		st.next = now.Add(portsWait)
+	default:
+		st.missing = true
+		st.tries++
+		st.next = now.Add(growing(every, st.tries, maxWait))
+		if st.tries >= maxTries {
+			st.done = true // left
+			if w.Logf != nil {
+				w.Logf("siprec: the call %s was not recorded after %d tries: %v", c.p.CallID, st.tries, err)
+			}
 		}
 	}
 }

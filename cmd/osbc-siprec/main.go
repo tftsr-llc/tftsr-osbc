@@ -22,6 +22,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 	"github.com/tftsr-llc/tftsr-osbc/internal/siprec"
 )
@@ -33,6 +34,9 @@ const (
 	// watchEvery is how often the list of calls marked for recording is read: a marked call is recorded within this time of its answer.
 	watchEvery = 2 * time.Second
 )
+
+// portTables are the kernel's tables of UDP sockets, by the process's own folder: the unit hides the rest of /proc (ProcSubset=pid).
+var portTables = []string{"/proc/self/net/udp", "/proc/self/net/udp6"}
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -77,7 +81,11 @@ func realMain(ctx context.Context, args []string, _, stderr io.Writer) int {
 		return 0
 	}
 	logger := log.New(stderr, "osbc-siprec: ", 0)
-	media := &siprec.Subscriber{Client: &relay.Client{Addr: cfg.NG}}
+	ports := &siprec.PortBudget{Total: config.MediaPortMax - config.MediaPortMin + 1, InUse: func() (int, error) {
+		u, err := relay.PortsInUse(portTables, config.MediaPortMin, config.MediaPortMax)
+		return u.Used, err
+	}}
+	media := &siprec.Subscriber{Client: &relay.Client{Addr: cfg.NG}, Pair: cfg.Pair, Ports: ports}
 	dialer, err := siprec.NewDialer(cfg, media)
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "osbc-siprec:", err)
@@ -89,7 +97,8 @@ func realMain(ctx context.Context, args []string, _, stderr io.Writer) int {
 			Dialer: dialer,
 			Alarm:  func(m string) { logger.Print("ALARM: ", m) },
 		},
-		Max: cfg.MaxRecordings,
+		Max:   cfg.MaxRecordings,
+		Ports: ports,
 	}
 	lookup := siprec.LookupClient{Path: cfg.Lookup}
 	role := &siprec.Role{}
@@ -103,11 +112,13 @@ func realMain(ctx context.Context, args []string, _, stderr io.Writer) int {
 				return
 			case <-t.C:
 				svc.Sweep(ctx, func(c context.Context, id string) error { _, err := lookup.FindContext(c, id); return err })
+				media.Flush(ctx)
 			}
 		}
 	}()
 	// the calls the configuration marks for recording (record on a routing rule or a trunk) are started from the signalling service's list of them
 	watcher := &siprec.Watcher{Svc: svc, Pending: lookup.Pending, Find: lookup.FindContext, Logf: logger.Printf, Standby: role.Standby}
+	media.Fresh = watcher.Fresh
 	go func() {
 		t := time.NewTicker(watchEvery)
 		defer t.Stop()
@@ -132,7 +143,9 @@ func realMain(ctx context.Context, args []string, _, stderr io.Writer) int {
 		if cfg.Status == "" {
 			return
 		}
-		if err := siprec.PublishStatus(cfg.Status, svc.Stats(), time.Now()); err != nil {
+		st := svc.Stats()
+		st.NotRecorded, st.NotRecordedEmergency = watcher.NotRecorded()
+		if err := siprec.PublishStatus(cfg.Status, st, time.Now()); err != nil {
 			logger.Print("the status was not published: ", err)
 		}
 	}
@@ -155,6 +168,7 @@ func realMain(ctx context.Context, args []string, _, stderr io.Writer) int {
 			cancel()
 			ectx, ecancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 			endAll(ectx, svc, logger)
+			media.Flush(ectx)
 			ecancel()
 			publish()
 			return 0

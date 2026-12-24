@@ -3,6 +3,7 @@
 package api
 
 import (
+	"strconv"
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
@@ -10,7 +11,7 @@ import (
 )
 
 // The alarms of the recording client, from the status osbc-siprec publishes (docs/SIPREC.md). A count that rose keeps its alarm as long as those of i3 logging do.
-var siprecIDs = []string{"siprec.status.unknown", "siprec.unrecorded", "siprec.no_server"}
+var siprecIDs = []string{"siprec.status.unknown", "siprec.unrecorded", "siprec.no_server", "siprec.calls.not_recorded"}
 
 type siprecRun struct {
 	seeded                          bool
@@ -49,12 +50,40 @@ func (r *siprecRun) conditions(now time.Time, st siprec.ServiceStatus, err error
 	}
 	var out []alarm.Condition
 	if r.unrecorded.note(now, nonNeg(st.Stats.Unrecorded)) || r.unrecordedBefore.held(now) {
-		out = append(out, alarm.Condition{ID: "siprec.unrecorded", Detail: "an emergency call went on with no recording because no recording server answered (fail open): that call has no recording"})
+		out = append(out, alarm.Condition{ID: "siprec.unrecorded", Detail: "an emergency call went on with no recording because no recording server answered, or the media relay gave no copy (fail open): that call has no recording"})
 	}
 	if r.refused.note(now, nonNeg(st.Stats.Refused)) || r.refusedBefore.held(now) {
-		out = append(out, alarm.Condition{ID: "siprec.no_server", Detail: "a recording was asked for and no recording server answered, or the limit of recordings was reached: the call is not recorded"})
+		out = append(out, alarm.Condition{ID: "siprec.no_server", Detail: "a recording was asked for and no recording server answered, the media relay gave no copy, or the limit of recordings was reached: the call is not recorded"})
+	}
+	if st.Stats.NotRecorded > 0 {
+		out = append(out, alarm.Condition{ID: "siprec.calls.not_recorded", Detail: notRecordedDetail(st.Stats)})
 	}
 	return out, siprecIDs
+}
+
+// about writes a number exactly up to 20 and rounded down above: every new wording of an alarm is written to disk.
+func about(n int) string {
+	if n <= 20 {
+		return strconv.Itoa(n)
+	}
+	return "more than " + strconv.Itoa((n-1)/10*10)
+}
+
+func notRecordedDetail(st siprec.Stats) string {
+	s := about(st.NotRecorded) + " calls that are to be recorded are up and are not recorded"
+	if st.NotRecorded == 1 {
+		s = "1 call that is to be recorded is up and is not recorded"
+	}
+	switch n := st.NotRecordedEmergency; {
+	case n == 1:
+		s += " (1 is an emergency call)"
+	case n > 1:
+		s += " (" + about(n) + " are emergency calls)"
+	}
+	if st.PortsFull {
+		return s + ": recording holds as many media ports as it may, or too few are free (they are kept for calls)"
+	}
+	return s + ": every try so far failed"
 }
 
 // siprecConditions are the alarms of the recording client for this look: none, and all of them ended, when the configuration has no siprec section.

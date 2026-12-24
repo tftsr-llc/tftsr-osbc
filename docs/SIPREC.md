@@ -4,7 +4,7 @@ The SBC is a SIPREC session recording client (SRC, RFC 7866 with the metadata of
 
 ## What starts a recording
 
-Two things, and both are the administrator's: the management API (`POST /v1/recordings`, permission `recordings.manage`, admin role; every request is in the audit log), and **the configuration**. A trunk with `"record": true`, or a routing rule with `"record": true`, has every call it takes recorded from the moment the call is answered: the script marks the dialog, lists the answered call for the recording service, and the service starts the recording within about 2 seconds. The mark is never taken back, so a call that moves to another trunk goes on being recorded. A recording an administrator ends through the API stays ended (the service does not start it again while the call stands); a recording that no server took is tried again every 10 seconds (an emergency call for as long as it stands, any other call 6 times). **Nothing a SIP peer sends can start or end a recording** (the vendor behaviour of starting one by an INFO message is a spoofing vector and is not built): a call is recorded only when the trunk or the rule that took it says so. `record` needs the `siprec` section. On a trunk it marks the calls routed *to* that trunk (not those that arrive from it); a parallel rule takes only its own `record` (the trunk that will answer is not known when the call is marked, so a trunk of a parallel rule may not record). For these recordings a call is an emergency call (no limit on recordings, tried for as long as it stands, the alarm `siprec.unrecorded`) only when the dialog says so: the NENA identifiers or the SBC's own emergency mark, never the To header, which the caller writes. If the recording service restarts, the calls still marked are recorded again, those an administrator had ended included. On a pair the list of marked calls is copied to the other node with the dialogs, and the recording service of the standby waits (the management service tells it the role every 5 seconds; a role not heard for 30 seconds, or reported as unknown, is taken as active, so that a lost word never costs a recording; the price is that a standby whose word is lost for that long dials the marked calls too, which gives the recording server sessions with no audio, and the calls an administrator ended through the API are recorded again by the new active node, because that stop is kept in the memory of one node only): after a switch the new active node records the marked calls that are up, emergency calls first, within a few seconds, and the node that gave up the role ends its recordings. A call is recorded by the new node from the switch on, not from its answer, so the recording at the server is a new session. A restarted node asks its peer for the list (`dmq_init_sync`), and an entry is used only when its From-tag is the dialog's own. A recording attempt that cannot be made is written to the journal at most once a minute.
+Two things, and both are the administrator's: the management API (`POST /v1/recordings`, permission `recordings.manage`, admin role; every request is in the audit log), and **the configuration**. A trunk with `"record": true`, or a routing rule with `"record": true`, has every call it takes recorded from the moment the call is answered: the script marks the dialog, lists the answered call for the recording service, and the service starts the recording within about 2 seconds. The mark is never taken back, so a call that moves to another trunk goes on being recorded. A recording an administrator ends through the API stays ended (the service does not start it again while the call stands); a recording that no server took is tried again after a wait that grows ([Tries and media ports](#tries-and-media-ports)). **Nothing a SIP peer sends can start or end a recording** (the vendor behaviour of starting one by an INFO message is a spoofing vector and is not built): a call is recorded only when the trunk or the rule that took it says so. `record` needs the `siprec` section. On a trunk it marks the calls routed *to* that trunk (not those that arrive from it); a parallel rule takes only its own `record` (the trunk that will answer is not known when the call is marked, so a trunk of a parallel rule may not record). For these recordings a call is an emergency call (no limit on recordings, tried for as long as it stands, the alarm `siprec.unrecorded`) only when the dialog says so: the NENA identifiers or the SBC's own emergency mark, never the To header, which the caller writes. If the recording service restarts, the calls still marked are recorded again, those an administrator had ended included. On a pair the list of marked calls is copied to the other node with the dialogs, and the recording service of the standby waits (the management service tells it the role every 5 seconds; a role not heard for 30 seconds, or reported as unknown, is taken as active, so that a lost word never costs a recording; the price is that a standby whose word is lost for that long dials the marked calls too, which gives the recording server sessions with no audio, and the calls an administrator ended through the API are recorded again by the new active node, because that stop is kept in the memory of one node only): after a switch the new active node records the marked calls that are up, emergency calls first, within a few seconds, and the node that gave up the role ends its recordings. A call is recorded by the new node from the switch on, not from its answer, so the recording at the server is a new session. A restarted node asks its peer for the list (`dmq_init_sync`), and an entry is used only when its From-tag is the dialog's own. A recording attempt that cannot be made is written to the journal at most once a minute.
 
 ```
 POST /v1/recordings            {"call_id": "<Call-ID of an answered call>"}   -> the recording's state
@@ -12,7 +12,7 @@ GET  /v1/recordings            the calls that are held, and the recording server
 DELETE /v1/recordings/{call_id}   ends the recording; the call goes on
 ```
 
-Errors: `404 no_call` (no answered call has that Call-ID, or two do), `404 not_recorded`, `502 no_server` (no recording server answered), `429 limit`, `503 unavailable` (the recording client cannot be reached), `404 not_available` (the running configuration has no `siprec` section).
+Errors: `404 no_call` (no answered call has that Call-ID, or two do), `404 not_recorded`, `502 no_server` (no recording server answered), `502 no_media` (the media relay gave no copy), `409 no_audio` (nothing to record: no audio since this node took the call over, or its media has ended), `429 limit`, `429 no_ports` (recording may take no more media ports), `503 unavailable` (the recording client cannot be reached), `404 not_available` (the running configuration has no `siprec` section).
 
 ## How it works
 
@@ -26,7 +26,7 @@ Three programs, each with the least it needs:
 
 The recording client never reaches the signalling service's control socket, which could end calls: the helper is the only part that holds that group, and it asks `dlg.dlg_list` for one Call-ID and nothing else. Only the management service may connect to the client's control port (a firewall table, `osbc-siprec-guard.nft`).
 
-The media is copied by the relay (RTPEngine `subscribe request`, `subscribe answer` and `unsubscribe`, verified against the pinned release on the lab image): the call's own media is not touched, and ending the recording stops the copy.
+The media is copied by the relay (RTPEngine `subscribe request`, `subscribe answer` and `unsubscribe`; for a call that may have been taken over from the other node of a pair, [another way](#after-a-takeover); verified against the pinned release on the lab image): the call's own media is not touched, and ending the recording stops the copy.
 
 1. `subscribe request` for the From-tag and the To-tag of the call gives an SDP with two send-only streams.
 2. The client labels the streams (`a=label:1`, `a=label:2`) and sends the server an INVITE with a `multipart/mixed` body: that SDP and the metadata (`application/rs-metadata+xml`, `Content-Disposition: recording-session`), with `Require: siprec` and the `+sip.src` feature tag in the Contact.
@@ -38,6 +38,31 @@ The metadata is RFC 7865 `complete` data: the session with its start time, both 
 ## Recording servers
 
 `siprec.servers` is an ordered list. With `mode` `active-standby` (the default) the first server that answers records the call and the others are tried, in order, only when it does not. With `parallel` and `parallel: N` (2 up to the number of servers) the call is recorded at N servers at once, taken in order, a failed one being replaced by the next. A server that does not answer within `timeout_seconds` (default 8) counts as failed (the INVITE is repeated at 500 ms, 1 s, 2 s as RFC 3261 says).
+
+## Tries and media ports
+
+The copy of a call takes as many media ports as the call (four), and a relay with no free port gives a new call no audio. So recording is bounded, and **the audio of calls comes first, before the recording of an emergency call too**:
+
+- **A try that fails leaves nothing.** The client chooses the tag of every leg it asks the relay for (`osbcrec-...`), so it can take it away (`unsubscribe` of that tag) also when the relay refuses, or does not answer. What cannot be taken away at once is taken away later (every 10 seconds). `delete` is never used: it could end the call.
+- **The wait grows**: 10, 20, 40, 80, 160 and then 300 seconds. An emergency call is tried 20 times (over an hour), any other call 6 times (five minutes), then it is left, and counted in `siprec.calls.not_recorded` until it ends. All calls together get 30 repeated tries a minute, emergency calls first; a first try is never held up.
+- **Recording holds at most half of the media ports** (24,576 of 49,152: 6,144 recordings at one server; calls that are not emergency calls get three quarters of that), and takes none that would leave fewer than a quarter of the range free. A call that is not recorded for that reason is looked at again every 30 seconds.
+- A call whose session the relay does not hold, or that has carried no audio since a takeover, is not a try: it is looked at again after 2 seconds up to a minute, with a query that opens nothing.
+
+## After a takeover
+
+The relay of the node that takes over restores its sessions from the session database. RTPEngine (mr26.3.1.5) does not write there the SDP parameters it was given for a call, and `subscribe request` describes the copy from them. For a restored session the request is refused (`Failed to create SDP`, in the relay's log `Unknown media protocol`), **the ports it opened stay open, and the media protocol of the call itself is lost: a side with SRTP then gets its audio in the clear, which it cannot play.** Naming the protocol in the request does not help. So on a pair the client sends that request only for a session that this relay surely made: the call came into the list of marked calls while this node was active, and the relay has written the session to the database (it does so for its own, not for the ones it reads). For any other call it makes two legs of its own in the call:
+
+1. `query` for each side: the codec the relay sees on the audio, and the copies there are.
+2. `create` twice (a leg for each side, two ports each); the client writes the offer from them, with the codec of the call.
+3. When the recording server has answered: `create answer` for each leg, then `connect` with the flag `directional`, which adds the leg as a listener to one side. Nothing of the call is written, and its audio goes on without a gap (`internal/siprec/takeover_integration_test.go`, for a plain call and one with SRTP on a side).
+4. The copy that the other node had made, which the restored session goes on sending, ends when the new one stands, not before. Its four ports are free only when the call ends: the relay does not restore which ports belong to it. That is once for each takeover, not for each try.
+
+What such a recording cannot do:
+
+- **Only codecs with a fixed payload type** (PCMU, PCMA, G.722, G.729, GSM, G.723, G.728) are recorded: the relay tells the name of a codec but not its number. A call with another codec (Opus, AMR, EVS) is not recorded after a takeover, and is counted in `siprec.calls.not_recorded`. The same holds on a pair for the calls that are up when the client restarts.
+- It starts when the call has carried audio since the takeover (a second or two).
+- The offer has no `telephone-event`: digits sent as such packets are copied, and the recording server was not told of them.
+- A side with more than one audio stream is not recorded.
 
 ## Emergency calls: fail open
 
@@ -51,7 +76,7 @@ A recording ends when the call ends (the client asks the signalling service ever
 
 ## Alarms
 
-`siprec.status.unknown`, `siprec.unrecorded`, `siprec.no_server`: see [ALARMS.md](ALARMS.md#recording-client).
+`siprec.status.unknown`, `siprec.unrecorded`, `siprec.no_server`, `siprec.calls.not_recorded`: see [ALARMS.md](ALARMS.md#recording-client).
 
 ## Limits to know
 

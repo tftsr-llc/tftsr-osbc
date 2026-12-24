@@ -54,6 +54,15 @@ func TestTheSIPRECServiceGetsItsOwnConfiguration(t *testing.T) {
 	if sc.Local != c.Listen.Address+":0" || sc.FromURI != "sip:siprec@"+c.Listen.Address {
 		t.Errorf("sends from %q as %q, want the first service address", sc.Local, sc.FromURI)
 	}
+	if sc.Pair {
+		t.Error("one SBC is said to be one of a pair")
+	}
+	// a node of a pair must not ask the relay for a subscription to a session that may be a restored one
+	h := siprecRenderConfig()
+	h.HA = &config.HA{}
+	if doc, err = siprecServiceConfig(h); err != nil || !strings.Contains(doc, `"pair": true`) {
+		t.Errorf("a node of a pair: %v in %s", err, doc)
+	}
 	if sc.Control != config.SIPRECControl || sc.NG == "" || sc.Lookup != config.SIPRECLookupSocket {
 		t.Errorf("%+v", sc)
 	}

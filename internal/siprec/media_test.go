@@ -5,6 +5,7 @@ package siprec
 import (
 	"context"
 	"net"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -52,6 +53,10 @@ func newNG(t *testing.T, rep map[string]string) *ng {
 				}
 			}
 			n.mu.Unlock()
+			if m := legTagIn.FindStringSubmatch(req); m != nil {
+				// the relay names the leg as it was asked to
+				out = strings.Replace(out, "6:to-tag3:sub", "6:to-tag"+m[1]+":"+m[2], 1)
+			}
 			if out == "" {
 				out = "d6:result5:error12:error-reason7:unknowne"
 			}
@@ -60,6 +65,8 @@ func newNG(t *testing.T, rep map[string]string) *ng {
 	}()
 	return n
 }
+
+var legTagIn = regexp.MustCompile(`6:to-tag(\d+):(osbcrec-[sc]-[0-9a-f]{8}-[0-9a-f]{16}(?:-[12])?)`)
 
 func itoaLen(s string) string { return strconv.Itoa(len(s)) }
 
@@ -70,7 +77,7 @@ func TestSubscribeAsksForBothDirectionsAndReturnsTheSDP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sub.SDP != "v=0 offered" || sub.Tag != "sub" {
+	if sub.SDP != "v=0 offered" || !strings.HasPrefix(sub.Tag, "osbcrec-s-") {
 		t.Fatalf("%+v", sub)
 	}
 	req := n.requests()[0]

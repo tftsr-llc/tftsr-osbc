@@ -120,6 +120,15 @@ func (c *Control) start(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, ErrLimit):
 		fail(w, http.StatusTooManyRequests, "limit", err.Error())
 		return
+	case nothingToRecord(err):
+		fail(w, http.StatusConflict, "no_audio", err.Error())
+		return
+	case errors.Is(err, ErrPorts):
+		fail(w, http.StatusTooManyRequests, "no_ports", err.Error())
+		return
+	case errors.Is(err, ErrMedia):
+		fail(w, http.StatusBadGateway, "no_media", err.Error())
+		return
 	case errors.Is(err, ErrNoServer):
 		fail(w, http.StatusBadGateway, "no_server", err.Error())
 		return

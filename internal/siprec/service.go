@@ -37,6 +37,8 @@ type Status struct {
 	Servers   []string  `json:"servers"`
 	Since     time.Time `json:"since"`
 	Emergency bool      `json:"emergency,omitempty"`
+
+	why error // of an emergency call that goes on with no recording: why
 }
 
 // ErrLimit is returned when the most recordings of calls that are not emergency calls stand.
@@ -50,6 +52,8 @@ type Service struct {
 	Group Group
 	// Max is the most recordings of calls that are not emergency calls (0: no limit).
 	Max int
+	// Ports bounds the media ports recording takes. Nil is no bound.
+	Ports *PortBudget
 
 	mu    sync.Mutex
 	recs  map[string]*entry
@@ -66,6 +70,14 @@ type Stats struct {
 	Unrecorded int64 `json:"unrecorded"`
 	Ended      int64 `json:"ended"`
 	Active     int   `json:"active"`
+	// NotRecorded is the calls that are up and to be recorded, and are not: every try so far failed (Watcher.NotRecorded); NotRecordedEmergency is how many of them
+	// are emergency calls.
+	NotRecorded          int `json:"not_recorded"`
+	NotRecordedEmergency int `json:"not_recorded_emergency"`
+	// Ports is the media ports that recording holds and PortsMax the most it may; PortsFull says that it may take no more now.
+	Ports     int  `json:"ports"`
+	PortsMax  int  `json:"ports_max"`
+	PortsFull bool `json:"ports_full"`
 }
 
 // Stats gives the counters.
@@ -74,6 +86,7 @@ func (s *Service) Stats() Stats {
 	defer s.mu.Unlock()
 	st := s.stats
 	st.Active = len(s.recs)
+	st.Ports, st.PortsMax, st.PortsFull = s.Ports.Held(), s.Ports.Max(), s.Ports.Room(true) != nil
 	return st
 }
 
@@ -184,14 +197,25 @@ func (s *Service) Start(ctx context.Context, r Request) (Status, error) {
 	sess := Session{ID: uuid(), CallID: r.CallID, FromTag: r.FromTag, ToTag: r.ToTag, Start: e.status.Since, NENACall: r.NENACall, Incident: r.Incident,
 		Participants: []Participant{{ID: "p1", AOR: r.Caller}, {ID: "p2", AOR: callee}},
 		Streams:      []Stream{{ID: "s1", Label: "1", Sender: "p1"}, {ID: "s2", Label: "2", Sender: "p2"}}}
-	recs, err := s.Group.Start(ctx, sess, r.Emergency)
+	var recs []Recording
+	err := s.Ports.Room(r.Emergency)
+	if err == nil {
+		recs, err = s.Group.start(ctx, sess)
+	}
+	if r.Emergency && goesOn(err) {
+		// an emergency call is never held up by the recording (fail open)
+		s.Group.unrecorded(r.CallID, err)
+		e.status.why, err = err, nil
+	}
 	s.mu.Lock()
 	if err != nil {
 		if s.recs[r.CallID] == e { // not the entry of a newer request for the same call
 			delete(s.recs, r.CallID)
 			close(e.gone)
 		}
-		s.stats.Refused++
+		if !nothingToRecord(err) {
+			s.stats.Refused++
+		}
 		s.mu.Unlock()
 		close(e.ready)
 		return Status{}, err

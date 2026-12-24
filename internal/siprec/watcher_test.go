@@ -5,11 +5,15 @@ package siprec
 import (
 	"context"
 	"errors"
+	"slices"
+	"strconv"
+	"sync"
 	"testing"
 	"time"
 )
 
 type watchRig struct {
+	mu      sync.Mutex
 	f       *fake
 	svc     *Service
 	w       *Watcher
@@ -25,7 +29,7 @@ type watchRig struct {
 
 func newWatchRig() *watchRig {
 	r := &watchRig{f: &fake{}, nocall: map[string]bool{}, emerg: map[string]bool{}, toEmerg: map[string]bool{}, tags: map[string]string{}, now: time.Unix(1_000_000, 0)}
-	r.svc = &Service{Group: Group{Servers: []string{"a"}, Mode: ModeActiveStandby, Dialer: r.f, Alarm: func(m string) { r.alarms = append(r.alarms, m) }}, Max: 10}
+	r.svc = &Service{Group: Group{Servers: []string{"a"}, Mode: ModeActiveStandby, Dialer: r.f, Alarm: func(m string) { r.mu.Lock(); r.alarms = append(r.alarms, m); r.mu.Unlock() }}, Max: 10}
 	r.w = &Watcher{
 		Svc:     r.svc,
 		Pending: func(context.Context) ([]Pending, error) { return r.pending, r.perr },
@@ -92,37 +96,183 @@ func TestACallNotAnsweredYetIsTriedAgain(t *testing.T) {
 	}
 }
 
-// No server answers for an ordinary call: it is tried again after the wait, a few times, and then left.
+// tryTimes runs the watcher every 2 s, as the service does, and gives the times (in seconds from the start) at which a call was dialled.
+func (r *watchRig) tryTimes(d time.Duration) []int {
+	start, n := r.now, len(r.f.calls)
+	var out []int
+	for r.now.Sub(start) <= d {
+		r.w.Tick(context.Background())
+		if len(r.f.calls) != n {
+			n = len(r.f.calls)
+			out = append(out, int(r.now.Sub(start)/time.Second))
+		}
+		r.now = r.now.Add(2 * time.Second)
+	}
+	return out
+}
+
+// No server answers for an ordinary call: it is tried again after a wait that grows, a few times, and then left.
 func TestACallThatNoServerTakesIsRetriedAFewTimes(t *testing.T) {
 	r := newWatchRig()
+	r.w.MaxTries = 0 // the default
 	r.f.failed = map[string]bool{"a": true}
 	r.pending = []Pending{{CallID: "c1", FromTag: "ft"}}
-	for i := 0; i < 8; i++ {
-		r.w.Tick(context.Background())
-		r.w.Tick(context.Background()) // no wait between: the second must not dial
-		r.now = r.now.Add(11 * time.Second)
+	if got, want := r.tryTimes(2*time.Hour), []int{0, 10, 30, 70, 150, 310}; !slices.Equal(got, want) {
+		t.Fatalf("dialled at %v, want %v", got, want)
 	}
-	if len(r.f.calls) != 3 {
-		t.Fatalf("dialled %d times, want 3 (MaxTries)", len(r.f.calls))
+	if n, e := r.w.NotRecorded(); n != 1 || e != 0 {
+		t.Fatalf("%d not recorded, %d emergency calls: a call that was left is still not recorded", n, e)
 	}
 }
 
-// An emergency call goes on without a recording when no server answers (the service says so with Recording false): it is dialled again for as long as it stands.
-func TestAnEmergencyCallWithNoRecordingIsRetriedForAsLongAsItStands(t *testing.T) {
+// An emergency call goes on without a recording when no server answers: it is dialled again for longer, never more often than the wait says, and it is recorded
+// when the server is back.
+func TestAnEmergencyCallWithNoRecordingIsRetriedForLongerButNotForEver(t *testing.T) {
 	r := newWatchRig()
 	r.f.failed = map[string]bool{"a": true}
 	r.pending, r.emerg["c1"] = []Pending{{CallID: "c1", FromTag: "ft"}}, true
-	for i := 0; i < 6; i++ {
-		r.w.Tick(context.Background())
-		r.now = r.now.Add(11 * time.Second)
+	got := r.tryTimes(12 * time.Hour)
+	if len(got) != 20 || !slices.Equal(got[:8], []int{0, 10, 30, 70, 150, 310, 610, 910}) {
+		t.Fatalf("dialled %d times, at %v", len(got), got)
 	}
-	if len(r.f.calls) != 6 {
-		t.Fatalf("dialled %d times, want 6", len(r.f.calls))
+	if n, e := r.w.NotRecorded(); n != 1 || e != 1 {
+		t.Fatalf("%d not recorded, %d emergency calls", n, e)
 	}
+
+	r = newWatchRig()
+	r.f.failed = map[string]bool{"a": true}
+	r.pending, r.emerg["c1"] = []Pending{{CallID: "c1", FromTag: "ft"}}, true
+	r.tryTimes(time.Minute)
 	r.f.failed = nil // the server is back
-	r.w.Tick(context.Background())
+	r.tryTimes(5 * time.Minute)
 	if got := r.svc.Active(); len(got) != 1 || !got[0].Recording {
 		t.Fatalf("not recorded after the server came back: %+v", got)
+	}
+	if n, _ := r.w.NotRecorded(); n != 0 {
+		t.Fatalf("%d not recorded", n)
+	}
+}
+
+// The repeated tries of all calls together are limited, an emergency call before the others; a first try is not held up.
+func TestTheRepeatedTriesOfTheNodeAreLimited(t *testing.T) {
+	r := newWatchRig()
+	r.svc.Max = 0
+	r.f.failed = map[string]bool{"a": true}
+	for i := 0; i < 200; i++ {
+		id := "c" + strconv.Itoa(i)
+		r.pending = append(r.pending, Pending{CallID: id, FromTag: "ft"})
+		r.emerg[id] = i >= 190
+	}
+	r.w.Tick(context.Background())
+	if len(r.f.calls) != 200 {
+		t.Fatalf("%d first tries", len(r.f.calls))
+	}
+	r.now = r.now.Add(11 * time.Second)
+	seen := map[string]int{}
+	r.svc.Group.Dialer = dialFunc(func(s Session) { r.mu.Lock(); seen[s.CallID]++; r.mu.Unlock() }, r.f)
+	r.w.Tick(context.Background())
+	if len(r.f.calls) != 230 {
+		t.Fatalf("%d repeated tries in a round, want 30", len(r.f.calls)-200)
+	}
+	for i := 190; i < 200; i++ {
+		if seen["c"+strconv.Itoa(i)] != 1 {
+			t.Fatalf("the emergency call c%d was held back for ordinary calls", i)
+		}
+	}
+	r.tryTimes(58 * time.Second)
+	if n := len(r.f.calls); n > 230+30 {
+		t.Fatalf("%d repeated tries in about a minute", n-200)
+	}
+	if n, e := r.w.NotRecorded(); n != 200 || e != 10 {
+		t.Fatalf("%d not recorded, %d emergency calls", n, e)
+	}
+}
+
+// A call with no audio since the takeover (its BYE was lost with the other node), or with no session at the relay, is looked at less and less often and is
+// neither a try, nor an alarm, nor a call that is not recorded. When it speaks it is recorded.
+func TestACallWithNothingToRecordIsNotATryAndIsRecordedWhenItSpeaks(t *testing.T) {
+	for _, why := range []error{ErrNoAudio, ErrNoSession} {
+		r := newWatchRig()
+		r.f.err = why
+		r.pending, r.emerg["c1"] = []Pending{{CallID: "c1", FromTag: "ft"}}, true
+		if got := r.tryTimes(time.Hour); len(got) > 70 || len(got) < 50 || got[1] != 2 {
+			t.Fatalf("%v: looked at %d times in an hour: %v", why, len(got), got)
+		}
+		if n, _ := r.w.NotRecorded(); n != 0 || len(r.alarms) != 0 || r.svc.Stats().Unrecorded != 0 || r.svc.Stats().Active != 0 {
+			t.Fatalf("%v: %d not recorded, alarms %v, %+v", why, n, r.alarms, r.svc.Stats())
+		}
+		r.f.err = nil
+		r.tryTimes(62 * time.Second)
+		if got := r.svc.Active(); len(got) != 1 || !got[0].Recording {
+			t.Fatalf("%v: not recorded when it speaks: %+v", why, got)
+		}
+	}
+}
+
+// With no media ports to spare nothing is dialled, for an emergency call neither; the call is counted as not recorded, and recorded when ports are free.
+func TestWithNoPortsToSpareNothingIsDialled(t *testing.T) {
+	r := newWatchRig()
+	used := 90
+	r.svc.Ports = &PortBudget{Total: 100, InUse: func() (int, error) { return used, nil }, Now: func() time.Time { return r.now }}
+	r.pending, r.emerg["c1"] = []Pending{{CallID: "c1", FromTag: "ft"}}, true
+	if got := r.tryTimes(2 * time.Hour); len(got) != 0 {
+		t.Fatalf("dialled at %v", got)
+	}
+	if n, e := r.w.NotRecorded(); n != 1 || e != 1 {
+		t.Fatalf("%d not recorded, %d emergency calls", n, e)
+	}
+	used = 40
+	r.tryTimes(32 * time.Second)
+	if got := r.svc.Active(); len(got) != 1 || !got[0].Recording {
+		t.Fatalf("not recorded with ports free again: %+v", got)
+	}
+}
+
+// Which calls were set up here while this node was active: not those of the first list after a start or a takeover, which may have been taken over.
+func TestACallOfTheFirstListIsNotOneOfThisNode(t *testing.T) {
+	r := newWatchRig()
+	standby := false
+	r.w.Standby = func() bool { return standby }
+	tick := func(ids ...string) {
+		r.pending = nil
+		for _, id := range ids {
+			r.pending = append(r.pending, Pending{CallID: id, FromTag: "ft"})
+		}
+		r.w.Tick(context.Background())
+	}
+	check := func(when string, want map[string]bool) {
+		t.Helper()
+		for id, w := range want {
+			if r.w.Fresh(id) != w {
+				t.Errorf("%s: %s fresh is %v", when, id, !w)
+			}
+		}
+	}
+	r.perr = errors.New("down")
+	tick("old")
+	r.perr = nil
+	tick("old")
+	tick("old", "new")
+	check("after a start", map[string]bool{"old": false, "new": true, "never": false})
+	tick("new")
+	tick("new", "old") // a list that was short for a moment
+	check("back in the list", map[string]bool{"old": false, "new": true})
+	standby = true
+	tick("new", "old")
+	standby = false
+	tick("new", "old", "other")
+	tick("new", "old", "other", "own")
+	check("after a takeover", map[string]bool{"new": false, "old": false, "other": false, "own": true})
+
+	// nothing records yet: the list is empty, and what comes later is ours
+	r = newWatchRig()
+	r.perr = errors.New("500 htable: no such table recq")
+	r.w.Tick(context.Background())
+	r.perr = nil
+	r.pending = []Pending{{CallID: "first", FromTag: "ft"}}
+	r.w.Tick(context.Background())
+	if !r.w.Fresh("first") {
+		t.Error("the first call after an empty list is taken for one of the other node")
 	}
 }
 
@@ -164,7 +314,7 @@ func TestTheToHeaderDoesNotMakeAMarkedCallAnEmergency(t *testing.T) {
 	r.pending, r.toEmerg["c1"] = []Pending{{CallID: "c1", FromTag: "ft"}}, true
 	for i := 0; i < 8; i++ {
 		r.w.Tick(context.Background())
-		r.now = r.now.Add(11 * time.Second)
+		r.now = r.now.Add(5 * time.Minute)
 	}
 	if len(r.f.calls) != 3 {
 		t.Fatalf("dialled %d times, want 3: the call was kept as an emergency", len(r.f.calls))

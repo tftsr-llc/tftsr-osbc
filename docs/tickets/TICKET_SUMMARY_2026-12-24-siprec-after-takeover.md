@@ -1,0 +1,30 @@
+# SIPREC: recording after a takeover, without using up the media ports
+
+## Description
+After a takeover the recording client tried for ever to record the marked calls the node had taken over. RTPEngine refused each `subscribe request` ("Failed to create SDP: Unknown media protocol") and kept the ports it had opened: 36,524 of 49,152 on an idle lab node in under two hours. Calls that were really up were not recorded after a failover.
+
+Cause: RTPEngine mr26.3.1.5 does not write the SDP parameters of a call (`media->sp`) to the session database. `subscribe request` on a restored session takes the protocol from them, finds none, sets the protocol of the new leg **and of the call's own media** to none, opens ports, fails to write the SDP and returns without taking the leg away. The error names no tag, and the client had let the relay choose it, so it could not clean up. One refused request also makes the relay send the audio of an SRTP side in the clear.
+
+## Acceptance Criteria
+- A failed try leaves the relay with the ports it had, and the call's media as it was.
+- Tries are limited: a growing wait, a limit for each call and one for the node. A call with no session or no audio since the takeover is not a try.
+- Recording cannot use up the ports of new calls.
+- An alarm says in plain words how many calls are not recorded.
+- A call that is up after a takeover is recorded again, with no change to its audio, also when a side has SRTP.
+
+## Work Implemented
+- `internal/siprec/media.go`: the client chooses the tag of each leg and takes it away on any failure (again later if the relay did not answer); on a pair, `create`, `create answer` and `connect` in place of `subscribe request` for a session that may be a restored one; the copy of the old node ends when the new one stands.
+- `internal/siprec/ports.go`: recording holds at most half of the media ports and leaves a quarter free.
+- `internal/siprec/watcher.go`: waits of 10 s doubling to 5 min, 6 tries (20 for an emergency call, before: no limit), 30 repeated tries a minute for the node, which calls are this node's own.
+- `internal/siprec/{group,service,control,client}.go`, `internal/api/recordings.go`: a failure of the relay is told apart from one of the recording servers (`no_media`, `no_audio`, `no_ports`).
+- Alarm `siprec.calls.not_recorded` (major); the status has the number of calls not recorded and the ports held.
+- `internal/render/siprec.go`: `pair` in the service's configuration.
+- Tests in containers without the host's network (`internal/siprec/rig_integration_test.go`); the older live test runs there too.
+- Docs: SIPREC, ALARMS, HA-REPLICATION, API.
+
+## Testing Needed
+- Unit and integration tests are in the repository (`go test -tags integration -run 'Takeover|TakenOver|OldNode|RestoredSession|CopyOfEach' ./internal/siprec`).
+- Image: `/proc/self/net/udp` can be read under the unit's sandbox (status: `ports_max` 24576, no `ports_full` on an idle node).
+- Lab pair, with the relay's kernel forwarding, which the containers do not have: a marked plain call and a marked TLS/SRTP call, power off the active node; both are recorded within about 10 s, audio in both directions without a gap, listen to the recording. Then the same with the BYE lost: no growth of the ports in an hour.
+- A real recording server: it takes the offer of a call that was taken over.
+- Switch back (a second takeover), and a restart of `osbc-siprec` with calls up.

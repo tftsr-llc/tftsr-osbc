@@ -7,45 +7,16 @@ package siprec
 import (
 	"context"
 	"net"
-	"os"
-	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 )
 
 // The recording client against the media relay of the image (subscribe request, subscribe answer, unsubscribe) and a recording server that is a UDP socket
 // of the test: a copy of each direction of a call's media must arrive at it, and none after the recording is ended.
-
-func startRelay(t *testing.T) *relay.Client {
-	t.Helper()
-	image := os.Getenv("OSBC_SBC_IMAGE")
-	if image == "" {
-		image = "osbc-sbc:dev"
-	}
-	name := "osbc-siprec-live-" + strconv.FormatInt(time.Now().UnixNano(), 10)
-	out, err := exec.CommandContext(context.Background(), "docker", "run", "-d", "--rm", "--network", "host", "--name", name, image, //nolint:gosec // a test
-		"rtpengine", "--foreground", "--log-stderr", "--table=-1", "--interface=127.0.0.1", "--listen-ng=127.0.0.1:22222", "--port-min=41000", "--port-max=41100").CombinedOutput()
-	if err != nil {
-		t.Fatalf("the relay did not start: %v\n%s", err, out)
-	}
-	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", name).Run() }) //nolint:gosec,noctx // cleanup after the test's context
-	c := &relay.Client{Addr: "127.0.0.1:22222"}
-	for i := 0; i < 100; i++ {
-		if _, err := c.Do(context.Background(), map[string]any{"command": "list", "limit": int64(1)}); err == nil {
-			return c
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	logs, _ := exec.CommandContext(context.Background(), "docker", "logs", name).CombinedOutput() //nolint:gosec // a test
-	t.Fatalf("the relay does not answer:\n%s", logs)
-	return nil
-}
 
 func udp(t *testing.T) *net.UDPConn {
 	t.Helper()
@@ -160,7 +131,10 @@ func expect(t *testing.T, c *net.UDPConn, want byte, within time.Duration) bool 
 }
 
 func TestACopyOfEachDirectionOfACallReachesTheRecordingServerAndStopsWhenItEnds(t *testing.T) {
-	ng := startRelay(t)
+	if !rig(t) {
+		return
+	}
+	ng, _, _ := node(t, 0)
 	ctx := context.Background()
 	caller, callee := udp(t), udp(t)
 	rec1, rec2 := udp(t), udp(t)
