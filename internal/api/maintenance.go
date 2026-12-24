@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -40,6 +41,11 @@ type ForceRequest struct {
 
 const forceConfirmation = "END ALL CALLS"
 
+// EndCallRequest ends the calls with one Call-ID.
+type EndCallRequest struct {
+	CallID string `json:"call_id"`
+}
+
 // MaintenanceResponse is the state of the maintenance of the SBC (maint.Report).
 type MaintenanceResponse maint.Report
 
@@ -55,6 +61,9 @@ func (s *Server) maintenanceRoutes() []Route {
 		{Method: http.MethodPost, Path: "/v1/maintenance/force", OperationID: "maintenance.force",
 			Summary: "End the calls that are left of a quiesce, EMERGENCY CALLS INCLUDED; confirm must be \"" + forceConfirmation + "\"",
 			Auth:    AuthPermission, Permission: auth.PermMaintenance, Request: ForceRequest{}, Response: MaintenanceResponse{}, Audited: true, LongRunning: true, Handler: s.maintenanceForce},
+		{Method: http.MethodPost, Path: "/v1/calls/end", OperationID: "calls.end",
+			Summary: "End the calls with one Call-ID, AN EMERGENCY CALL INCLUDED: a BYE to both sides, or a CANCEL while it rings",
+			Auth:    AuthPermission, Permission: auth.PermMaintenance, Request: EndCallRequest{}, Response: MaintenanceResponse{}, Audited: true, LongRunning: true, Handler: s.callEnd},
 		{Method: http.MethodPost, Path: "/v1/maintenance/cancel", OperationID: "maintenance.cancel", Summary: "Take calls again",
 			Auth: AuthPermission, Permission: auth.PermMaintenance, Response: MaintenanceResponse{}, Audited: true, LongRunning: true, RestoresService: true, Handler: s.maintenanceCancel},
 	}
@@ -142,6 +151,19 @@ func (s *Server) maintenanceForce(c *Call) (any, error) {
 		c.Note("calls", strconv.Itoa(*r.Calls)) // as last counted
 	}
 	return s.maintain(c, m, m.Helper.Force)
+}
+
+func (s *Server) callEnd(c *Call) (any, error) {
+	m, err := s.asking()
+	if err != nil {
+		return nil, err
+	}
+	id := c.Body.(*EndCallRequest).CallID
+	if id == "" || len(id) > 1024 || strings.ContainsFunc(id, func(r rune) bool { return r < 0x21 || r > 0x7e }) {
+		return nil, errf(http.StatusUnprocessableEntity, "invalid", "call_id must be a Call-ID: 1 to 1024 printable characters with no space")
+	}
+	c.Target(id)
+	return s.maintain(c, m, func() error { return m.Helper.EndCall(id) })
 }
 
 func (s *Server) maintain(c *Call, m *Maintenance, do func() error) (any, error) {

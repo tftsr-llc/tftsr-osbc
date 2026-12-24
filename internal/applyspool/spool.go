@@ -108,6 +108,7 @@ const (
 	OpQuiesce = "quiesce"
 	OpResume  = "resume"
 	OpForce   = "force"
+	OpEndCall = "end-call" // Tag: the Call-ID of the call a person ends
 )
 
 // OpReapply asks for the TLS profile of the configuration in the request to be loaded again, without a restart.
@@ -123,6 +124,7 @@ type Maintainer interface {
 	Quiesce(code int) error
 	Resume() error
 	Force() error
+	EndCall(callID string) error
 }
 
 // ErrRefused marks an operation the helper will not do on this host (rather than one that failed).
@@ -321,6 +323,9 @@ func (c *Client) Resume() error { return c.short(Request{Op: OpResume}) }
 // Force asks for the calls that are left of a quiesce to be ended.
 func (c *Client) Force() error { return c.short(Request{Op: OpForce}) }
 
+// EndCall asks the helper to end the calls with this Call-ID.
+func (c *Client) EndCall(callID string) error { return c.short(Request{Op: OpEndCall, Tag: callID}) }
+
 func (c *Client) short(req Request) error {
 	timeout, poll := c.Timeout, c.Poll
 	if timeout <= 0 {
@@ -431,7 +436,7 @@ func Handle(dir string, ap Applier, owner int) (Result, error) {
 	if !idRE.MatchString(req.ID) {
 		return Result{}, errors.New("applyspool: the request has no valid id")
 	}
-	if req.Op == OpQuiesce || req.Op == OpResume || req.Op == OpForce {
+	if req.Op == OpQuiesce || req.Op == OpResume || req.Op == OpForce || req.Op == OpEndCall {
 		return handleMaintenance(root, ap, req)
 	}
 	if req.Op == OpSNMP {
@@ -491,7 +496,7 @@ func handleMaintenance(root *os.Root, ap Applier, req Request) (Result, error) {
 			}
 		}
 	}
-	if len(req.Config) != 0 || (req.Op == OpQuiesce && code == 0) || (req.Op != OpQuiesce && req.Tag != "") {
+	if len(req.Config) != 0 || (req.Op == OpQuiesce && code == 0) || (req.Op != OpQuiesce && req.Op != OpEndCall && req.Tag != "") || (req.Op == OpEndCall && req.Tag == "") {
 		return Result{}, errors.New("applyspool: the request is not a valid maintenance operation")
 	}
 	res := Result{ID: req.ID}
@@ -504,6 +509,8 @@ func handleMaintenance(root *os.Root, ap Applier, req Request) (Result, error) {
 		err = m.Quiesce(code)
 	case req.Op == OpForce:
 		err = m.Force()
+	case req.Op == OpEndCall:
+		err = m.EndCall(req.Tag)
 	default:
 		err = m.Resume()
 	}

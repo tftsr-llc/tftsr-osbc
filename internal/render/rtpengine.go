@@ -19,10 +19,7 @@ const (
 	rtpengineInterfacePlaceholder = "interface = 127.0.0.1\n"
 	rtpengineListenPlaceholder    = "listen-ng = 127.0.0.1:22222\n"
 	rtpengineListenTCPPlaceholder = "listen-tcp-ng = 127.0.0.1:22222\n"
-	rtpengineTimeoutPlaceholder   = "timeout = 3600\nsilent-timeout = 3600\n"
-	// the longest wait the SBC itself allows before the ACK of an answered call, in seconds
-	ackWaitSeconds = 160
-	localRelayHost = "127.0.0.1"
+	localRelayHost                = "127.0.0.1"
 )
 
 // relayHost is the host of the ng socket.
@@ -64,15 +61,6 @@ func rtpengineConf(c config.Config, sessionPassword string) string {
 	s := strings.Replace(rtpengineTemplate, rtpengineInterfacePlaceholder, "interface = "+strings.Join(ifaces, ";")+"\n", 1)
 	s = strings.Replace(s, rtpengineListenPlaceholder, "listen-ng = "+host+":"+port+"\n", 1)
 	s = strings.Replace(s, rtpengineListenTCPPlaceholder, "listen-tcp-ng = "+host+":"+port+"\n", 1) // the same address on TCP (a separate port space)
-	// The relay cannot take a timeout per call, so none of its idle timeouts is shorter than the longest call the SBC allows (and 5 minutes
-	// more): a call that goes quiet, an emergency call above all, keeps its media session until it ends. They measure the time since the last
-	// packet, though, and say nothing about how long a session lives: a session nothing released (a restart of the signalling service lost
-	// its dialog) is held for a whole idle timeout after its last packet. So there is also a hard limit on the life of a session, counted
-	// from its creation, that is above anything the SBC lets a call do (ringing, the wait for the ACK, the cap on the answered call, and the
-	// 5 minutes). A relay on another host keeps the settings of its own package.
-	secs := strconv.Itoa(c.Timers.MaxCall() + 300)
-	final := strconv.Itoa(c.Timers.Ring() + ackWaitSeconds + c.Timers.MaxCall() + 300)
-	s = strings.Replace(s, rtpengineTimeoutPlaceholder, "timeout = "+secs+"\nsilent-timeout = "+secs+"\nfinal-timeout = "+final+"\n", 1)
 	s += captureRTCP(c)
 	if c.HA != nil {
 		s += rtpengineSessions(c.HA.Link.Peer, sessionPassword)
@@ -95,6 +83,8 @@ func rtpengineSessions(peer, password string) string {
 		"redis = " + password + "@127.0.0.1:" + strconv.Itoa(ValkeyPort) + "/" + strconv.Itoa(ValkeyDB) + "\n" +
 		"redis-write = " + password + "@" + uriHost(peer) + ":" + strconv.Itoa(ValkeyPort) + "/" + strconv.Itoa(ValkeyDB) + "\n" +
 		"subscribe-keyspace = " + strconv.Itoa(ValkeyDB) + "\n" +
+		// the database would forget a session that has had no change for a day (the relay's default), and with it the standby would forget a long call
+		"redis-expires = " + strconv.Itoa(neverSeconds) + "\n" +
 		"no-redis-required = true\n" +
 		"redis-allowed-errors = 3\n" +
 		"redis-disable-time = 60\n" +

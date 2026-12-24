@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tftsr-llc/tftsr-osbc/internal/cdr"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 )
 
@@ -140,126 +139,38 @@ func TestALateOfferCallReleasesItsMediaAfterATakeover(t *testing.T) {
 	}
 }
 
-var callCap = regexp.MustCompile(`modparam\("dialog", "default_timeout", \d+\)`)
-
-// shortCap makes the longest call a few seconds long.
-func shortCap(_ int, f Files) {
-	k := callCap.ReplaceAllString(f["kamailio.cfg"], `modparam("dialog", "default_timeout", 60)`)
-	f["kamailio.cfg"] = regexp.MustCompile(`up=>size=14;autoexpire=\d+;`).ReplaceAllString(k, "up=>size=14;autoexpire=7;")
+// shortAge makes a call long after a few seconds: max_call_seconds is at least an hour.
+func shortAge(f Files) {
+	f["kamailio.cfg"] = regexp.MustCompile(`age=>size=14;autoexpire=\d+;`).ReplaceAllString(f["kamailio.cfg"], "age=>size=14;autoexpire=3;")
 }
 
-// The cap on the length of a call: both ends are told.
-func TestBothEndsOfACallAreToldWhenItReachesTheCap(t *testing.T) {
-	s := startSBCConfig(t, nil, func(f Files) { shortCap(1, f) })
-	if got := s.probe("forced-end"); got != "trunk=BYE caller=BYE" {
-		t.Errorf("the ends of the call: %s", got)
-	}
-	wait(t, 10*time.Second, "nothing is held", func() bool { return s.callSlots() == 0 && strings.HasPrefix(s.probe("ng-count"), "calls=0") })
-}
-
-// role writes the file in which osbc-ha says the role of the node.
-func (s *sbc) role(r, peer string) {
-	s.t.Helper()
-	text := `{"time":"2026-01-01T00:00:00Z","conditions":[],"role":"` + r + `","term":2,"pair":{"quiesced":false,"peer":{"role":"` + peer + `","quiesced":"no","paths":[]}}}`
-	if out, err := s.exec("sh", "-c", "mkdir -p /run/osbc-ha && echo '"+text+"' > /run/osbc-ha/status.json"); err != nil {
-		s.t.Fatalf("%v\n%s", err, out)
-	}
-}
-
-// ended says whether the node sent the BYEs of the cap itself.
-func (s *sbc) endedAtTheCap() bool { return strings.Contains(s.kamcmd("htable.dump", "capm"), "name:") }
-
-// On a pair the node that has the addresses sends the BYEs, also when it took the call over and the other one is there as the standby; the standby sends none. The record says why.
-func TestTheNodeThatHasTheCallEndsItAtTheCap(t *testing.T) {
-	for _, taken := range []bool{false, true} {
-		t.Run(map[bool]string{false: "not taken over", true: "taken over"}[taken], func(t *testing.T) {
-			a, b := movedPairWith(t, func(*config.Config, string) {}, shortCap)
-			active, standby := a, b
-			if taken {
-				active, standby = b, a
+// A call older than max_call_seconds goes on: it is noted for the alarm, both ends are told nothing, its media stays, and it ends when a person ends it.
+func TestACallOlderThanMaxCallSecondsGoesOnAndIsReportedLong(t *testing.T) {
+	for name, scenario := range map[string]string{"a call": "moved-regular-sbc", "an emergency call": "moved-sbc"} {
+		t.Run(name, func(t *testing.T) {
+			s := startSBCConfig(t, nil, func(f Files) {
+				if !strings.Contains(f["kamailio.cfg"], "age=>size=14;autoexpire=43200;") {
+					t.Fatal("the table of the ages is not the one this test shortens")
+				}
+				shortAge(f)
+			})
+			result := s.probeAsync(scenario)
+			s.waitFor("established", 20*time.Second)
+			wait(t, 30*time.Second, "the call is noted as long", func() bool { return strings.Contains(s.kamcmd("htable.dump", "longc"), "name:") })
+			time.Sleep(5 * time.Second)
+			if n := len(s.dialogStates()); n != 1 || s.callSlots() != 1 || len(s.records()) != 0 {
+				t.Fatalf("the call was acted on: %d dialogs, %d slots", n, s.callSlots())
 			}
-			active.role("active", "standby")
-			standby.role("standby", "active")
-			result := a.probeAsync("moved-regular-sbc")
-			a.waitFor("established", 20*time.Second)
-			heldBy(t, b)
-			a.moveCallsTo(active)
+			s.moveCallsTo(s)
+			s.waitFor("moved-1", 10*time.Second)
+			s.endAllDialogs() // a person
 			if got := result(); got != "trunk=BYE caller=BYE" {
 				t.Errorf("the ends of the call: %s", got)
 			}
-			if !active.endedAtTheCap() || standby.endedAtTheCap() {
-				t.Errorf("the BYEs were sent by the active node: %v, by the standby: %v", active.endedAtTheCap(), standby.endedAtTheCap())
-			}
-			if r := active.oneRecord(10 * time.Second); r.EndCause != cdr.CauseMaxDuration {
-				t.Errorf("the record says %s", r.EndCause)
-			}
-			if n := len(standby.records()); n != 0 {
-				t.Errorf("the standby wrote %d records", n)
-			}
-			wait(t, 15*time.Second, "nothing is held", func() bool { return a.callSlots() == 0 && b.callSlots() == 0 })
+			wait(t, 10*time.Second, "nothing is held", func() bool {
+				return s.callSlots() == 0 && !strings.Contains(s.kamcmd("htable.dump", "longc"), "name:") && strings.HasPrefix(s.probe("ng-count"), "calls=0")
+			})
 		})
-	}
-}
-
-// The limit passes while no node is active: the node that was the standby has the call, does nothing, and ends it as soon as it is the active one.
-func TestACallWhoseLimitPassedBeforeTheTakeoverEndsAfterIt(t *testing.T) {
-	a, b := movedPairWith(t, func(*config.Config, string) {}, func(id int, f Files) {
-		shortCap(id, f)
-		f["kamailio.cfg"] = strings.Replace(f["kamailio.cfg"], "up=>size=14;autoexpire=7;", "up=>size=14;autoexpire=18;", 1) // the first node is lost before
-	})
-	a.role("active", "standby")
-	b.role("standby", "active")
-	result := a.probeAsyncFor(2*time.Minute, "moved-regular-sbc")
-	a.waitFor("established", 20*time.Second)
-	heldBy(t, b)
-	a.killKamailio()
-	wait(t, 40*time.Second, "the call is at its limit on the standby", func() bool { return strings.Contains(b.kamcmd("htable.dump", "capq"), "name:") })
-	time.Sleep(3 * time.Second)
-	if n := len(b.dialogStates()); n != 1 || b.endedAtTheCap() || len(b.records()) != 0 {
-		t.Fatalf("the standby acted: %d calls, %d records", n, len(b.records()))
-	}
-	b.role("active", "unknown")
-	a.moveCallsTo(b)
-	if got := result(); got != "trunk=BYE caller=BYE" {
-		t.Errorf("the ends of the call: %s", got)
-	}
-	if r := b.oneRecord(10 * time.Second); r.EndCause != cdr.CauseMaxDuration {
-		t.Errorf("the record says %s", r.EndCause)
-	}
-}
-
-// An emergency call on a pair: the active node lets go of it at the limit and the standby does nothing of its own. One record, and the active node has it.
-func TestTheActiveNodeAloneLetsGoOfAnEmergencyCallAtTheCap(t *testing.T) {
-	a, b := movedPairWith(t, func(*config.Config, string) {}, shortCap)
-	a.role("active", "standby")
-	b.role("standby", "active")
-	result := a.probeAsync("moved-sbc")
-	a.waitFor("established", 20*time.Second)
-	heldBy(t, b)
-	a.moveCallsTo(a)
-	if got := result(); got != "trunk=none caller=none" {
-		t.Errorf("the ends of the call: %s", got)
-	}
-	if r := a.oneRecord(10 * time.Second); r.EndCause != cdr.CauseMaxDuration || !r.Emergency {
-		t.Errorf("the record: %+v", r)
-	}
-	if n := len(b.records()); n != 0 {
-		t.Errorf("the standby wrote %d records", n)
-	}
-	wait(t, 10*time.Second, "nothing is held", func() bool { return len(a.dialogStates()) == 0 && len(b.dialogStates()) == 0 })
-}
-
-// An emergency call is dropped at the cap and its ends are told nothing: what is to happen there is not decided (docs/EMERGENCY.md). This says what does.
-func TestAnEmergencyCallAtTheCapIsDroppedWithoutABYE(t *testing.T) {
-	s := startSBCConfig(t, nil, func(f Files) { shortCap(1, f) })
-	result := s.probeAsync("moved-sbc")
-	s.waitFor("established", 20*time.Second)
-	s.moveCallsTo(s)
-	if got := result(); got != "trunk=none caller=none" {
-		t.Errorf("the ends of the call: %s", got)
-	}
-	if s.callSlots() != 0 || s.probe("ng-count") != "calls=0" {
-		t.Error("the call is still held")
 	}
 }
 
@@ -267,21 +178,21 @@ func TestAnEmergencyCallAtTheCapIsDroppedWithoutABYE(t *testing.T) {
 func TestACallFromAnOlderPartnerGoesOnAsBefore(t *testing.T) {
 	a, b := movedPairWith(t, func(*config.Config, string) {}, func(id int, f Files) {
 		if id == 1 {
-			f["kamailio.cfg"] = regexp.MustCompile(`("up=>size=14;autoexpire=\d+;)dmqreplicate=1;`).ReplaceAllString(f["kamailio.cfg"], "$1")
+			f["kamailio.cfg"] = regexp.MustCompile(`("up=>size=14;)dmqreplicate=1;`).ReplaceAllString(f["kamailio.cfg"], "$1")
 		}
 	})
 	takenOver(t, a, b, "moved-caller", "OK")
 }
 
-// A call to 911 that finds its trunk full on the node that took the calls over ends the newest regular call, with the reason.
-func TestAnEmergencyCallMakesRoomAfterATakeover(t *testing.T) {
+// A call to 911 that finds its trunk full on the node that took the calls over goes over the limit: no call is ended for it.
+func TestAnEmergencyCallAtAFullTrunkEndsNothingAfterATakeover(t *testing.T) {
 	a, b := movedPairWith(t, func(c *config.Config, _ string) { preemptConfig(c) }, nil)
 	result := a.probeAsync("moved-preempt")
 	a.waitFor("established", 20*time.Second)
 	wait(t, 15*time.Second, "the node holds the calls", func() bool { return len(b.dialogStates()) == 3 })
 	a.killKamailio()
 	a.moveCallsTo(b)
-	if got := result(); !strings.HasPrefix(got, "byes=1 trunk=true,") || !strings.Contains(got, "caller=true,") || !strings.HasSuffix(got, "emergency=true") || strings.Count(got, "preemption") != 2 {
+	if got := result(); !strings.HasPrefix(got, "byes=0 trunk=false,") || !strings.Contains(got, "caller=false,") || !strings.HasSuffix(got, "emergency=true") {
 		t.Errorf("%s", got)
 	}
 }

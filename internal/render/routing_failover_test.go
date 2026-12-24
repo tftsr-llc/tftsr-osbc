@@ -98,19 +98,18 @@ func TestTheFailureRouteTriesTheDestinationsThatFollow(t *testing.T) {
 	inOrder(t, cfg, "if (status =~ \"^1\" && status != 100", "$dlg_var(rn1) != $null", "$dlg_var(progress) = \"1\";")
 }
 
-// An emergency call at a full trunk with others after it ends a call there if there is one to end, else goes on; the gate, where it finds nobody after all, goes on too.
+// An emergency call at a full destination with others after it goes on to them; at the last one it goes over the cap.
 func TestAnEmergencyCallAtAFullDestination(t *testing.T) {
 	c := failingOver()
 	c.Emergency = &config.Emergency{Numbers: []string{"911"}}
 	for i := range c.Trunks {
 		if c.Trunks[i].Name == "psap" {
-			c.Trunks[i].MaxCalls, c.Trunks[i].EmergencyReserved, c.Trunks[i].Preemption = 5, 1, true
+			c.Trunks[i].MaxCalls, c.Trunks[i].EmergencyReserved = 5, 1
 		}
 	}
 	f := mustRender(t, c)
-	inOrder(t, dispatchBlock(t, f["routes.cfg"], "psap"), "if ($var(rn1) =~ \".\") {\n\t\t\t\t\t\t$var(pvany) = 0;", "sht_iterator_start(\"pvpk\"", "route(NEXT_TRUNK);")
-	inOrder(t, block(t, f["kamailio.cfg"]+f["routes.cfg"], "route[PREEMPT_GATE] {"),
-		"while ($dlg_var(rn1) != $null) {", "$var(ovgate) = 1;", "route(ROUTE_MOVE);", "$var(ovgate) = 0;", "sl_send_reply(\"503\", \"Emergency Call Failed\");")
+	inOrder(t, dispatchBlock(t, f["routes.cfg"], "psap"), "route(NEXT_TRUNK);", `if ((isflagset(3) || isflagset(5)) && !($var(rn1) =~ ".")) {`, "cac_exceeded_emergency")
+	inOrder(t, block(t, f["routes.cfg"], "route[DISPATCH_ALT] {"), `if ((isflagset(3) || isflagset(5)) && $dlg_var(rn1) == $null) {`, "cac_exceeded_emergency")
 }
 
 // With one trunk (the 911 safety net has nowhere to move a call on to) and with none, nothing of this is rendered.

@@ -61,8 +61,7 @@ func by(metric, label string, values ...string) Line {
 var (
 	refusedKinds   = []string{"cac_refused", "cps_refused", "license_refused", "rate_refused_source", "rate_refused_global", "tls_gate_refused", "dns_refused"}
 	emergRefused   = []string{"cac_refused_emergency", "license_refused_emergency", "emergency_refused_cap", "emergency_refused_source", "emergency_guarantee_refused", "tls_gate_refused_emergency", "dns_refused_emergency"}
-	emergAdmitted  = []string{"emergency_admitted", "cac_exceeded_emergency"}
-	preemptKinds   = []string{"preempt_early", "preempt_established", "preempt_failed"}
+	emergAdmitted  = []string{"emergency_admitted", "cac_exceeded_emergency", "license_exceeded_emergency"}
 	failoverKinds  = []string{"route_skipped", "route_failover", "route_failover_unavailable", "route_failover_unavailable_emergency"}
 	events         = "osbc_signalling_events_total"
 	memoryAndPorts = func() []Panel {
@@ -103,7 +102,7 @@ var dashboardSpecs = []Dashboard{
 		line("refused", "Refused calls by reason (per second)", "per_second", by(events, "kind", refusedKinds...)),
 		line("refused_emergency", "Refused emergency calls (per second)", "per_second", by(events, "kind", emergRefused...)),
 		line("emergency_ok", "Emergency calls let through (per second)", "per_second", by(events, "kind", emergAdmitted...)),
-		line("preempt", "Calls ended for an emergency call (per second)", "per_second", by(events, "kind", preemptKinds...)),
+		line("over_limit", "Emergency calls let in over a limit (per second)", "per_second", by(events, "kind", "cac_exceeded_emergency", "license_exceeded_emergency")),
 	}, memoryAndPorts()...)},
 	{UID: "osbc-signalling", Title: "OSBC: signalling and media relay", Panels: append([]Panel{
 		stat("signalling", "Signalling", "updown", "osbc_signalling_up"),

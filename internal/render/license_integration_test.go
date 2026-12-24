@@ -15,18 +15,44 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/license"
 )
 
-// The license bounds the calls held at once, emergency calls included (owner decision, 2026-12-08). The bound the publisher pushes into the
-// running service takes over from the one of the configuration.
-func TestNoMoreCallsAreHeldThanTheLicenseHas(t *testing.T) {
-	s := newSBC(t)
-	e := nenaLicense()
-	s.ent, s.capped = &e, true
-	s.boot(func(c *config.Config) { c.Emergency = &config.Emergency{Numbers: []string{"911"}} }, nil, nil)
-	mustContain(t, s.probe("license-cap"), "sixth=503", "emergency=503", "bye=OK", "after-bye=up", "pushed-6=up,503", "pushed-none=up")
-	for name, want := range map[string]string{"license_refused": "value: 2", "license_refused_emergency": "value: 1"} {
-		if got := s.kamcmd("htable.get", "stats", name); !strings.Contains(got, want) {
-			t.Errorf("%s = %q, want %q", name, got, want)
-		}
+// The license bounds the calls held at once. The bound the publisher pushes into the running service takes over from the one of the configuration. Under a paid
+// license a 911 call is never refused for it (owner decision, 2026-12-24): it goes over the number and is counted. The free tier and a trial stay hard.
+func TestNoMoreCallsAreHeldThanTheLicenseHasButAPaid911Call(t *testing.T) {
+	paid, trial := nenaLicense(), nenaLicense()
+	paid.Edition, trial.Edition = license.EditionBusiness, license.EditionEvaluation // nenaLicense names the free edition
+	for name, tc := range map[string]struct {
+		ent          license.Entitlements
+		want, absent []string // of the probe
+		stats        map[string]string
+	}{
+		"a paid license": {paid, []string{"emergency=up", "number=up"}, nil,
+			map[string]string{"license_refused": "value: 3", "license_exceeded_emergency": "value: 2"}},
+		"a trial": {trial, []string{"emergency=503", "number=503"}, []string{"license_exceeded_emergency"},
+			map[string]string{"license_refused": "value: 3", "license_refused_emergency": "value: 2"}},
+		"the free tier": {license.Free(), []string{"emergency=503", "number=503"}, []string{"license_exceeded_emergency"},
+			map[string]string{"license_refused": "value: 5"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSBC(t)
+			e := tc.ent
+			s.ent, s.capped = &e, true
+			s.boot(func(c *config.Config) {
+				if e.Has(license.FeatureNENA) {
+					c.Emergency = &config.Emergency{Numbers: []string{"911"}}
+				}
+			}, nil, nil)
+			mustContain(t, s.probe("license-cap"), append([]string{"sixth=503", "bye=OK", "after-bye=up", "pushed-6=up,503", "pushed-none=up", "regular=503"}, tc.want...)...)
+			for stat, want := range tc.stats {
+				if got := s.kamcmd("htable.get", "stats", stat); !strings.Contains(got, want) {
+					t.Errorf("%s = %q, want %q", stat, got, want)
+				}
+			}
+			for _, stat := range tc.absent {
+				if got := s.kamcmd("htable.get", "stats", stat); strings.Contains(got, "value:") {
+					t.Errorf("%s = %q", stat, got)
+				}
+			}
+		})
 	}
 }
 

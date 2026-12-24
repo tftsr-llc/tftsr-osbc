@@ -53,7 +53,7 @@ func (h *Helper) Force() error {
 		}
 		left, unreached := 0, 0
 		for i, d := range dialogs {
-			there, err := h.endCall(d, rec.Code, byed)
+			there, err := h.endCall("force", d, func() error { return h.stillQuiesced(rec.Code) }, byed)
 			if err != nil {
 				return err
 			}
@@ -75,6 +75,65 @@ func (h *Helper) Force() error {
 		}
 		if !time.Now().Before(end) {
 			return fmt.Errorf("maint: %d calls are still there after %s (and %d listed ones were not looked at in the last round): look at the status, and force again", max(left, count), limit, unreached)
+		}
+		h.Sleep(pause)
+	}
+}
+
+// maxCallID is the longest Call-ID the signalling service takes.
+const maxCallID = 1024
+
+// EndCall ends the calls with one Call-ID, emergency calls included, because a person asks: a BYE to both sides of an answered call, a CANCEL of one that rings.
+// It is the only way to end a call that no side will end (no call is ended by time). It needs no quiesce; the standby of a pair refuses, its calls being copies.
+func (h *Helper) EndCall(callID string) error {
+	if callID == "" || len(callID) > maxCallID {
+		return refusal{"that is no Call-ID"}
+	}
+	guard := func() error {
+		if h.Standby() {
+			return refusal{"this SBC is the standby of a pair: end the call on the active node"}
+		}
+		return nil
+	}
+	if err := guard(); err != nil {
+		return err
+	}
+	limit := h.ForceBudget
+	if limit == 0 {
+		limit = forceBudget
+	}
+	end := time.Now().Add(limit)
+	byed := map[[2]int64]time.Time{}
+	found := false
+	for {
+		dialogs, err := sigstatus.ListDialogs(h.RPC)
+		if err != nil {
+			return fmt.Errorf("maint: the calls could not be listed: %w", err)
+		}
+		left := 0
+		for _, d := range dialogs {
+			if d.CallID != callID {
+				continue
+			}
+			there, err := h.endCall("end call", d, guard, byed)
+			if err != nil {
+				return err
+			}
+			if there {
+				left++
+				found = true
+			} else if len(byed) > 0 {
+				found = true
+			}
+		}
+		if left == 0 {
+			if !found {
+				return refusal{"there is no call with that Call-ID"}
+			}
+			return nil
+		}
+		if !time.Now().Before(end) {
+			return fmt.Errorf("maint: the call is still there after %s: look at the status, and ask again", limit)
 		}
 		h.Sleep(pause)
 	}
@@ -141,10 +200,10 @@ func (h *Helper) state(d sigstatus.Dialog) (state int64, cseqs []string, err err
 // endCall sends what ends one call, by its state, and says whether the call may still be there: only a dialog that is seen to have
 // ended is not (one that is not found is looked for in the next listing). An error is a reason to stop the force; a call that cannot be
 // ended is not one.
-func (h *Helper) endCall(d sigstatus.Dialog, code int, byed map[[2]int64]time.Time) (there bool, stop error) {
+func (h *Helper) endCall(what string, d sigstatus.Dialog, guard func() error, byed map[[2]int64]time.Time) (there bool, stop error) {
 	state, cseqs, err := h.state(d)
 	if err != nil {
-		h.logf("force: call %q: %v", d.CallID, err)
+		h.logf("%s: call %q: %v", what, d.CallID, err)
 		return true, nil
 	}
 	switch state {
@@ -153,14 +212,14 @@ func (h *Helper) endCall(d sigstatus.Dialog, code int, byed map[[2]int64]time.Ti
 	case 5:
 		return false, nil
 	}
-	if err := h.stillQuiesced(code); err != nil {
+	if err := guard(); err != nil {
 		return true, err
 	}
 	switch state {
 	case 1, 2: // not answered yet
 		for _, cseq := range cseqs {
 			if _, err := h.RPC("tm.cancel", d.CallID, cseq); err == nil {
-				h.logf("force: call %q: CANCEL asked", d.CallID)
+				h.logf("%s: call %q: CANCEL asked", what, d.CallID)
 				break
 			}
 		}
@@ -175,11 +234,11 @@ func (h *Helper) endCall(d sigstatus.Dialog, code int, byed map[[2]int64]time.Ti
 			if err == nil {
 				byed[key] = time.Now()
 			}
-			h.logf("force: call %q: BYE asked: %v", d.CallID, errOrOK(err))
+			h.logf("%s: call %q: BYE asked: %v", what, d.CallID, errOrOK(err))
 			h.Sleep(time.Second / forceRate)
 		}
 	default:
-		h.logf("force: call %q: a state that is not known: %d", d.CallID, state)
+		h.logf("%s: call %q: a state that is not known: %d", what, d.CallID, state)
 	}
 	return true, nil
 }

@@ -405,11 +405,10 @@ func TestSlotsExpireOnTheirOwnAndOutliveTheirDialog(t *testing.T) {
 		`$shtex(calls=>$var(ckey)) = 420;`,
 		// and is extended once the call is established
 		"event_route[dialog:start]",
-		`$shtex(calls=>$dlg_var(ckey)) = 46800;`,
-		// in-dialog traffic must not stretch the dialog past the slot
-		`modparam("dialog", "timeout_noreset", 1)`,
-		`modparam("dialog", "default_timeout", 43440)`,
-		`autoexpire=46800`,
+		`$shtex(calls=>$dlg_var(ckey)) = 315360000;`,
+		// no call is ended by its age: the dialog and the slot last ten years
+		`modparam("dialog", "default_timeout", 315360000)`,
+		`autoexpire=315360000`,
 	} {
 		if !strings.Contains(m, want) {
 			t.Errorf("kamailio.cfg missing %q", want)
@@ -475,8 +474,8 @@ func TestSlotTimingsLeaveAMargin(t *testing.T) {
 		// the INVITE transaction lives at most 300 s (the ring time) and starts after the offer; the slot lasts ring + 120 s
 		`modparam("tm", "max_inv_lifetime", 300000)`,
 		`$shtex(calls=>$var(ckey)) = 420;`,
-		// an answered call must be ACKed within a minute, so the dialog timer cannot start long after the slot was extended
-		`modparam("dialog", "noack_timeout", 60)`,
+		// a missing ACK ends nothing: the side that waits for it sends a BYE
+		`modparam("dialog", "noack_timeout", 315360000)`,
 	} {
 		if !strings.Contains(m, want) {
 			t.Errorf("kamailio.cfg missing %q", want)
@@ -492,13 +491,13 @@ func TestSlotTimingsLeaveAMargin(t *testing.T) {
 func TestRingAndCallLimitsAreConfigurable(t *testing.T) {
 	m := mustRender(t, base())["kamailio.cfg"]
 	for _, want := range []string{
-		`modparam("tm", "fr_inv_timer", 300000)`,       // milliseconds
-		`modparam("tm", "max_inv_lifetime", 300000)`,   // milliseconds
-		`modparam("dialog", "early_timeout", 360)`,     // seconds: ring + 60
-		`$shtex(calls=>$var(ckey)) = 420;`,             // seconds: ring + 120
-		`modparam("dialog", "default_timeout", 43440)`, // seconds
-		`$shtex(calls=>$dlg_var(ckey)) = 46800;`,       // seconds: call cap + 1 h
-		`autoexpire=46800`,
+		`modparam("tm", "fr_inv_timer", 300000)`,     // milliseconds
+		`modparam("tm", "max_inv_lifetime", 300000)`, // milliseconds
+		`modparam("dialog", "early_timeout", 360)`,   // seconds: ring + 60
+		`$shtex(calls=>$var(ckey)) = 420;`,           // seconds: ring + 120
+		`modparam("dialog", "default_timeout", 315360000)`,
+		`$shtex(calls=>$dlg_var(ckey)) = 315360000;`,
+		`autoexpire=315360000`,
 	} {
 		if !strings.Contains(m, want) {
 			t.Errorf("default timers: kamailio.cfg missing %q", want)
@@ -512,9 +511,8 @@ func TestRingAndCallLimitsAreConfigurable(t *testing.T) {
 		`modparam("tm", "max_inv_lifetime", 600000)`,
 		`modparam("dialog", "early_timeout", 660)`,
 		`$shtex(calls=>$var(ckey)) = 720;`,
-		`modparam("dialog", "default_timeout", 86640)`,
-		`$shtex(calls=>$dlg_var(ckey)) = 90000;`,
-		`autoexpire=90000`,
+		`modparam("dialog", "default_timeout", 315360000)`,
+		`"age=>size=14;autoexpire=86400;`,
 	} {
 		if !strings.Contains(m, want) {
 			t.Errorf("custom timers: kamailio.cfg missing %q", want)
@@ -1578,8 +1576,8 @@ func TestAPairReplicatesItsDialogsAndCallSlotsOverTheHALink(t *testing.T) {
 			t.Errorf("lacks %q", want)
 		}
 	}
-	if n := strings.Count(k, "dmqreplicate=1"); n != 4 || !strings.Contains(grepLine(k, `"cdrl=>`), "dmqreplicate=1") || !strings.Contains(grepLine(k, `"up=>`), "dmqreplicate=1") || !strings.Contains(grepLine(k, `"dnspeer=>`), "dmqreplicate=1") {
-		t.Errorf("%d tables are replicated, want only the call slots, the data of the records, what is known of the answered calls and the names of the peers", n)
+	if n := strings.Count(k, "dmqreplicate=1"); n != 5 || !strings.Contains(grepLine(k, `"age=>`), "dmqreplicate=1") || !strings.Contains(grepLine(k, `"cdrl=>`), "dmqreplicate=1") || !strings.Contains(grepLine(k, `"up=>`), "dmqreplicate=1") || !strings.Contains(grepLine(k, `"dnspeer=>`), "dmqreplicate=1") {
+		t.Errorf("%d tables are replicated, want only the call slots, the data of the records, what is known of the answered calls, their ages and the names of the peers", n)
 	}
 	if strings.Index(k, `loadmodule "dmq.so"`) > strings.Index(k, `loadmodule "dialog.so"`) || strings.Index(k, `loadmodule "dmq.so"`) > strings.Index(k, `loadmodule "htable.so"`) {
 		t.Error("dmq must be loaded before dialog and htable")

@@ -25,6 +25,7 @@ type fakeSBC struct {
 	stErr   error
 	err     error
 	asked   []int
+	ended   []string
 	now     func() time.Time
 	block   chan struct{}
 	entered chan struct{}
@@ -39,6 +40,11 @@ func (f *fakeSBC) Quiesce(code int) error {
 	if f.err == nil {
 		f.rec = maint.Record{Code: code, Since: f.now()}
 	}
+	return f.err
+}
+
+func (f *fakeSBC) EndCall(id string) error {
+	f.ended = append(f.ended, id)
 	return f.err
 }
 
@@ -343,5 +349,25 @@ func TestForceNeedsTheTypedConfirmationAndAnAdministrator(t *testing.T) {
 	}
 	if text := r.auditText(); !strings.Contains(text, "maintenance.force") || !strings.Contains(text, `"calls":"3"`) {
 		t.Error("the audit log does not say how many calls there were")
+	}
+}
+
+func TestAnAdministratorEndsOneCall(t *testing.T) {
+	r := newMaintRig(t)
+	admin := r.login("alice")
+	body := map[string]any{"call_id": "a@198.51.100.1"}
+	if res := r.do("POST", "/v1/calls/end", r.login("oscar"), body); res.status != 403 || len(r.sbc.ended) != 0 {
+		t.Fatalf("an operator: %d %v", res.status, r.sbc.ended)
+	}
+	for _, bad := range []map[string]any{{}, {"call_id": "a b"}, {"call_id": strings.Repeat("a", 1100)}} {
+		if res := r.do("POST", "/v1/calls/end", admin, bad); res.status != 422 || len(r.sbc.ended) != 0 {
+			t.Errorf("%v: %d %s", bad, res.status, res.body)
+		}
+	}
+	if res := r.do("POST", "/v1/calls/end", admin, body); res.status != 200 || len(r.sbc.ended) != 1 || r.sbc.ended[0] != "a@198.51.100.1" {
+		t.Fatalf("%d %s %v", res.status, res.body, r.sbc.ended)
+	}
+	if text := r.auditText(); !strings.Contains(text, "calls.end") || !strings.Contains(text, "a@198.51.100.1") {
+		t.Error("the audit log does not say which call was ended")
 	}
 }

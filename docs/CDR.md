@@ -65,9 +65,9 @@ This is a choice made without the owner: see "Decisions to confirm".
 | `busy` | 486 or 600. |
 | `no_answer` | 408 or 480, or the call timed out while it rang. |
 | `sbc_refused` | The SBC itself refused the call: untrusted source (403), no route (404), a limit (503), license, maintenance, a bad request, no media. The status says which. |
-| `preempted` | An emergency call ended this call to make room ([EMERGENCY.md](EMERGENCY.md)). |
+| `preempted` | Only in records of earlier releases: the call was ended to make room for an emergency call. No call is ended for another now. |
 | `forced` | The SBC ended an answered call: its answer was refused, or an administrator ended it (maintenance force, dialog end). |
-| `max_duration` | The call reached `max_call_seconds`. The SBC sends both ends a BYE; on a pair only the active node ends the call and writes the record; an emergency call gets none and is dropped at the cap ([EMERGENCY.md](EMERGENCY.md#silent-and-open-line-calls)). |
+| `max_duration` | Only in records of earlier releases: the call reached `max_call_seconds`. No call is ended by its age now. |
 | `media_failed` | The media relay could not carry the call. |
 | `error` | Anything else: the end could not be told. With `end_time` in `unknown`, no node saw the end of the call (it rang at a takeover). |
 

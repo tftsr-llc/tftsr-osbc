@@ -96,7 +96,7 @@ that is tested and fuzzed), and the script only hands it the SDP as it is and se
   An answer the relay does not take is refused like any other refused answer: a provisional one is dropped, a final one is replaced by a description with no
   media and the call is ended at the caller's ACK. The relay ends the session itself when it refuses an answer.
 - **The end.** `POST /v1/calls/{id}/end` (the client has no DELETE; either leg's identifier names the call; unknown or ended already is 204) is said at the
-  dialog's end (BYE, the cap on a call, a missing ACK), when a call fails before it was answered (CANCEL, a refusal, no answer), and when an answer is refused. The
+  dialog's end (BYE, a person ending the call), when a call fails before it was answered (CANCEL, a refusal, no answer), and when an answer is refused. The
   relay's idle time ends a session whose end was never said (the end of a call the SBC itself makes can be skipped by Kamailio when the BYE is answered too fast).
 - **Nothing else with MSRP.** Any other message with MSRP in it (a trunk without the flag, a late offer, a re-INVITE, an UPDATE, an MSRPS stream to a trunk that is
   not set for it or a plain one to a trunk that is, more than one stream) is refused by the checks that were always there (488). In a call the relay holds, any SDP in a later INVITE, UPDATE, PRACK or ACK is refused
@@ -106,8 +106,8 @@ that is tested and fuzzed), and the script only hands it the SDP as it is and se
   second answer within 30 seconds gets the first one again (the session is not ended). Only the first INVITE's reply goes to the relay; a description in any other
   reply of an MSRP call is replaced by one with no media. Bytes beyond the Content-Length of an offer or an answer are refused.
 - **Waits and idle time.** A SIP worker waits for the relay 750 ms (2000 ms when LoST is on: the module's wait is shared), so a relay that hangs costs workers only
-  briefly. A session idles out after 6 hours, not minutes: a quiet emergency session is not an ended call, and the signalling ends the session with the call; the
-  long limit only covers an end that was lost (a restart of Kamailio loses its dialogs: no reaper covers MSRP sessions yet).
+  briefly. No session is ended by time: a quiet session is not an ended call, and the signalling ends the session with the call. A session whose end was lost (a
+  restart of Kamailio loses its dialogs: no reaper covers MSRP sessions) stays until the relay is restarted.
 - **The types in the descriptions** are negotiated by the SBC but enforced by the relay per its own list (`content_types`), not per call. A caller that is passive
   is connected to at the address it names when the offer is made, so the relay trusts the address only because it is the packet source.
 - **Tests.** Static ones on the script (the order of the routes, the guards, the end in every path, no MSRP code without the section); live ones through Kamailio and
@@ -128,7 +128,7 @@ To a trunk with `msrp: true`, and an offer with one message stream, the text is 
 - If the relay refuses or does not answer, or the trunk declines the stream, the stream stays declined and the audio goes on. Nothing here refuses the call.
 - A query the relay does not answer holds up one call for as long as a query may take (750 ms, 2 s with location routing). For the next 10 s calls with
   audio do not ask it anything: new ones go ahead with the text declined, and a session that would be ended is left for the relay to end (3 minutes without
-  an answer, 6 hours without traffic).
+  an answer; silence alone ends none).
 - Holds and refreshes from either side are given the same stream. A later offer with another stream (port or path) goes on with the stream declined, so
   that whatever else it changes (a transfer's audio) takes effect, and the session ends when the offer is accepted; a refused offer leaves it standing. A 2xx with another stream, port 0, or from another fork than the one the relay answered for, ends the session; the audio goes on.
 - A call that moves to another trunk before any answer takes a new session there, or none when that trunk has no `msrp: true`. A move to another address of

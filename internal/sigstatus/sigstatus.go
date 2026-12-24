@@ -78,6 +78,8 @@ type Status struct {
 	Ports *PortUsage `json:"ports,omitempty"`
 	// Lost is the state of the LoST sidecar (docs/LOST.md); nil on a host that has none.
 	Lost *LostInfo `json:"lost,omitempty"`
+	// LongCalls are the Call-IDs of the calls that have been up longer than max_call_seconds (they go on; a person or a BYE ends a call); nil when not known.
+	LongCalls *[]string `json:"long_calls,omitempty"`
 	// What follows is only there on a host with the SNMPv3 agent (CollectTrunks).
 	// KamailioSince is when the signalling service was started, which is when its counters began.
 	KamailioSince time.Time `json:"kamailio_since,omitzero"`
@@ -258,6 +260,10 @@ func Collect(run Run, now time.Time) Status {
 			st.TLSOK = append(st.TLSOK, k)
 		}
 		sort.Strings(st.TLSOK)
+	}
+	if b, err := run("kamcmd", "-s", kamailioCtl, "htable.dump", "longc"); err == nil && !refused(b) {
+		ids := textValues(b)
+		st.LongCalls = &ids
 	}
 	// the newer copy, and what can be read of it when an entry is damaged
 	if f, _ := hostdns.Newest(DNSFile, DNSCopy); f.Done != 0 || len(f.Names) > 0 {
@@ -537,13 +543,60 @@ func RunningMaintenance(run Run) (int, error) {
 	return 0, errors.New("sigstatus: the signalling service did not give the maintenance table")
 }
 
+func refused(b []byte) bool {
+	return bytes.Contains(b, []byte("error: ")) && !bytes.Contains(b, []byte("\ttype: "))
+}
+
+// maxLongCalls is how many long calls the status names.
+const maxLongCalls = 200
+
+// textValues are the values of text of a dump of a table that are usable Call-IDs, sorted.
+func textValues(b []byte) []string {
+	out := []string{}
+	sc := bufio.NewScanner(bytes.NewReader(b))
+	sc.Buffer(make([]byte, 0, 64<<10), 1<<20)
+	value := ""
+	for sc.Scan() {
+		k, v, ok := strings.Cut(strings.TrimSpace(sc.Text()), ": ")
+		switch {
+		case !ok:
+		case k == "name":
+			value = ""
+		case k == "value":
+			value = v
+		case k == "type" && v == "str" && safeCallID(value) && len(out) < maxLongCalls:
+			out = append(out, value)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// KeepLongCalls leaves of the long calls those whose dialog is still listed (on a pair a node may not hear of the end of a call).
+func (s *Status) KeepLongCalls(listed []string) {
+	if s.LongCalls == nil {
+		return
+	}
+	in := make(map[string]bool, len(listed))
+	for _, id := range listed {
+		in[id] = true
+	}
+	keep := []string{}
+	for _, id := range *s.LongCalls {
+		if in[id] {
+			keep = append(keep, id)
+		}
+	}
+	s.LongCalls = &keep
+}
+
 func table(run Run, name string) (map[string]int64, error) {
 	b, err := run("kamcmd", "-s", kamailioCtl, "htable.dump", name)
 	if err != nil {
 		return nil, err
 	}
 	// kamcmd exits 0 when the server refused the command (a table that is not defined) and says so on its output
-	if bytes.Contains(b, []byte("error: ")) && !bytes.Contains(b, []byte("\ttype: ")) {
+	if refused(b) {
 		return nil, fmt.Errorf("sigstatus: the signalling service refused the dump of %s", name)
 	}
 	return ParseDump(b)

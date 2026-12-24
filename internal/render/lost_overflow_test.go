@@ -135,8 +135,6 @@ func TestAChosenTrunkThatFailsHandsTheCallOnToTheDefaultTrunk(t *testing.T) {
 		`$dlg_var(trunk_id) = $var(trunkid);`, `$dlg_var(to_trunk) = $du;`, `$dlg_var(trunk_ip) = $null;`,
 		`unset_dlg_profile("cap_1");`, // the call count moves with the call
 		"t_reset_fr();",               // the 3 s of the chosen trunk is not the default trunk's
-		"$var(pvneed) = $var(ovpv);",  // the default trunk's own need replaces what the chosen trunk noted
-		"$var(ovgate) != 1",           // from the gate the refusal is counted by the gate alone
 	} {
 		wantIn(t, "LOST_MOVE", move, p)
 	}
@@ -147,7 +145,7 @@ func TestAChosenTrunkThatFailsHandsTheCallOnToTheDefaultTrunk(t *testing.T) {
 	// the alternates of the chosen trunk are tried first (the block of the dispatcher comes before)
 	// the default trunk's setup is rendered once more for the failure route, without any statement that answers or ends the script
 	ovf := block(t, routes, "route[DISPATCH_OVF] {")
-	for _, bad := range []string{"sl_send_reply", "exit;", "sl_reply_error", "$var(pvneed)"} {
+	for _, bad := range []string{"sl_send_reply", "exit;", "sl_reply_error"} {
 		if strings.Contains(ovf, bad) {
 			t.Errorf("DISPATCH_OVF holds %q:\n%s", bad, ovf)
 		}
@@ -167,23 +165,6 @@ func TestAChosenTrunkThatFailsHandsTheCallOnToTheDefaultTrunk(t *testing.T) {
 func TestTheOverflowAfterTheOfferNeedsTheSameMediaSettings(t *testing.T) {
 	cfg, _ := overflowFiles(t)
 	wantIn(t, "LOST_MOVE", block(t, cfg, "route[LOST_MOVE] {"), `$var(msflags) + "|" + $var(smode) == $var(ovm0) + "|" + $dlg_var(smode)`, `$var(ovok) = 0;`)
-}
-
-// The order for an emergency call that finds the chosen trunk at its limit: it ends a regular call on that trunk when there is one; with none, it goes to the
-// default trunk instead of being refused.
-func TestAnEmergencyCallPreemptsOnTheChosenTrunkBeforeItOverflows(t *testing.T) {
-	_, routes := overflowFiles(t)
-	far := dispatchBlock(t, routes, "far")
-	i := strings.Index(far, "sht_iterator_start(\"pvpk\", \"pv_1\");")
-	if i < 0 {
-		t.Fatalf("no look for a call to end:\n%s", far)
-	}
-	wantIn(t, "far", far[i:], "$var(pvneed) = 1;", `$var(sk) = "lost_overflow_cac";`)
-	if p, o := strings.Index(far[i:], "$var(pvneed) = 1;"), strings.Index(far[i:], `lost_overflow_cac`); p > o {
-		t.Error("the overflow is tried before the preemption")
-	}
-	// only a call routed by location looks: any other call is judged as before
-	wantIn(t, "far", far[:i], "$var(lostcall) == 1")
 }
 
 // Nothing of this is in a configuration without LoST.
@@ -244,45 +225,6 @@ func TestACallThatTakesTheDefaultTrunkWithoutAnAnswerIsCounted(t *testing.T) {
 	wantIn(t, "pre-routing", pre, `$var(sk) = "lost_default_noworker";`, "route(STAT_INC);")
 }
 
-// A call that overflows forgets what the chosen trunk's cap check noted: it must not end a regular call on the chosen trunk, or be refused for want of one,
-// when it goes to the default trunk instead (the snippet is run after the cap check, before the TLS gate and the address check).
-func TestAnOverflowForgetsThePreemptionNeed(t *testing.T) {
-	_, routes := overflowFiles(t)
-	far := dispatchBlock(t, routes, "far")
-	i := strings.Index(far, "$var(ovf) = 1;")
-	j := strings.Index(far[i:], "route(DISPATCH);")
-	if i < 0 || !strings.Contains(far[i:i+j], "$var(pvneed) = 0;") {
-		t.Errorf("the need is not reset before the default trunk is set up:\n%s", far)
-	}
-}
-
-// A call that went for preemption and found nobody to end (the look at the registry is not exact: an entry may be stale, or taken by another call meanwhile)
-// goes to the default trunk instead of being refused.
-func TestAnEmergencyCallThatCannotPreemptOverflowsAtTheGate(t *testing.T) {
-	cfg, _ := overflowFiles(t)
-	gate := block(t, cfg+"\n"+lostFiles(t, func(c *config.Config) { overflowConfig(c) })["routes.cfg"], "route[PREEMPT_GATE] {")
-	i, j := strings.Index(gate, "route(LOST_MOVE);"), strings.Index(gate, `sl_send_reply("503", "Emergency Call Failed");`)
-	if i < 0 || j < 0 || i > j {
-		t.Fatalf("the gate does not try the default trunk before it refuses:\n%s", gate)
-	}
-	wantIn(t, "gate", gate, `$dlg_var(lovf) == "1"`, "$var(ovok) == 1")
-	// without LoST the gate is what it was
-	if g := block(t, renderPreemptPlain(t), "route[PREEMPT_GATE] {"); strings.Contains(g, "LOST_MOVE") {
-		t.Error("a configuration without lost has the overflow in the gate")
-	}
-}
-
-func renderPreemptPlain(t *testing.T) string {
-	t.Helper()
-	c := emergencyConfig()
-	c.Trunks[0].MaxCalls, c.Trunks[0].Preemption = 2, true
-	f, err := KamailioFor(c, nenaLicense())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return f["routes.cfg"] + f["kamailio.cfg"]
-}
-
 // Without LoST, alternates alone add nothing to the reply route: it is as it was.
 func TestTheReplyRouteIsUnchangedWithoutLoST(t *testing.T) {
 	c := emergencyConfig()
@@ -298,37 +240,6 @@ func TestTheReplyRouteIsUnchangedWithoutLoST(t *testing.T) {
 	wantIn(t, "kamailio.cfg", f["kamailio.cfg"], `status != 100 && ($dlg_var(failover) == "1" || $dlg_var(rn1) != $null)) {`)
 }
 
-// At the gate a call that finds nobody to end on the chosen trunk goes to the default trunk, and when that one is at its limit too it ends a regular call there (the
-// need the default trunk's cap check notes is kept and served by the gate); in the failure route, where nothing can be ended, the same need makes the overflow unavailable.
-func TestTheGateServesTheDefaultTrunksPreemptionNeed(t *testing.T) {
-	cfg, routes := overflowFiles(t, func(c *config.Config) { c.Trunks[1].MaxCalls, c.Trunks[1].Preemption = 3, true })
-	ovf := block(t, routes, "route[DISPATCH_OVF] {")
-	wantIn(t, "DISPATCH_OVF", ovf, "$var(ovpv) = 0;", "$var(ovpv) = 2;")
-	if strings.Contains(ovf, "$var(pvneed)") {
-		t.Error("DISPATCH_OVF sets the need itself")
-	}
-	gate := block(t, cfg+"\n"+routes, "route[PREEMPT_GATE] {")
-	i := strings.Index(gate, "route(LOST_MOVE);")
-	if i < 0 {
-		t.Fatalf("no overflow in the gate:\n%s", gate)
-	}
-	wantIn(t, "gate", gate[i:], "$var(ovgate) = 0;", "if ($var(pvneed) == 2) {", "route(PREEMPT_2);")
-	wantIn(t, "gate", gate[:i], "$var(ovgate) = 1;")
-	wantIn(t, "LOST_MOVE", block(t, cfg, "route[LOST_MOVE] {"), `$var(ovpv) != 0 && $var(ovgate) != 1`, `if ($var(ovgate) != 1) {`)
-	if strings.Contains(block(t, cfg, "route[LOST_MOVE] {"), `$var(ovpv) == 0) {`) {
-		t.Error("LOST_MOVE counts a move the gate has not served (the ovpv == 0 exception)")
-	}
-	// the second preemption is only for a call that can be sent: a call ended for a call that is then refused would be ended for nothing; the setup is counted when
-	// the call was moved and served, the failure when it was not
-	tail := gate[i:]
-	k := strings.Index(tail, "route(PREEMPT_2);")
-	wantIn(t, "gate", tail[:k], "if ($var(sockok) == 1) {")
-	wantIn(t, "gate", tail[k:], `$var(sk) = "lost_overflow_setup";`, `$var(sk) = "lost_overflow_unavailable";`)
-	if a, b := strings.Index(tail[k:], `lost_overflow_setup`), strings.Index(tail[k:], `lost_overflow_unavailable`); a > b {
-		t.Error("the failure is counted before the setup is")
-	}
-}
-
 // The alternate addresses of a trunk are tried on the codes the overflow takes, for a call routed by location only.
 func TestTheAlternatesAreTriedOnTheOverflowCodesForALoSTCall(t *testing.T) {
 	cfg, _ := overflowFiles(t, func(c *config.Config) {
@@ -342,38 +253,4 @@ func TestTheAlternatesAreTriedOnTheOverflowCodesForALoSTCall(t *testing.T) {
 func TestEveryLoSTCallRetriesItsAlternatesOnTheOverflowCodes(t *testing.T) {
 	cfg, _ := overflowFiles(t)
 	wantIn(t, "kamailio.cfg", cfg, `$dlg_var(lostc) = "1";`)
-}
-
-// A call the gate moved to a default trunk that needs no call ended is counted as set up only when it can be sent. Where the default trunk's send socket cannot
-// be set (a render with several listen addresses) nothing was due to be preempted: it is counted lost_overflow_unavailable only and the gate returns, so that the
-// main route refuses it as before (not the gate's 503 Emergency Call Failed, with its counters and its L_CRIT line).
-func TestTheGateCountsAMoveWithNoPreemptionOnlyWhenTheSocketIsSet(t *testing.T) {
-	for _, multi := range []bool{false, true} {
-		cfg, routes := overflowFiles(t, func(c *config.Config) {
-			if multi {
-				c.Listen.Addresses = []string{"192.0.2.99"}
-			}
-		})
-		gate := block(t, cfg+"\n"+routes, "route[PREEMPT_GATE] {")
-		i := strings.Index(gate, "route(LOST_MOVE);")
-		if i < 0 {
-			t.Fatalf("no overflow in the gate:\n%s", gate)
-		}
-		tail := gate[i:]
-		need := strings.Index(tail, "if ($var(pvneed) == 0) {")
-		first := strings.Index(tail, "route(PREEMPT_")
-		if need < 0 || first < 0 || need > first {
-			t.Fatalf("multi=%v: no exit for a call with nothing to preempt before the preemption:\n%s", multi, tail)
-		}
-		end := need + strings.Index(tail[need:], "return;")
-		body := tail[need:end]
-		setup, unavail := strings.Index(body, "lost_overflow_setup"), strings.Index(body, "lost_overflow_unavailable")
-		ok := strings.Index(body, "if ($var(sockok) == 1) {")
-		if ok < 0 || setup < ok || unavail < setup || !strings.Contains(body, "} else {") {
-			t.Errorf("multi=%v: the exit does not count the setup when the socket is set and the failure otherwise:\n%s", multi, body)
-		}
-		if strings.Contains(body, "cac_refused") || strings.Contains(body, "preempt_failed") || strings.Contains(body, "sl_send_reply") {
-			t.Errorf("multi=%v: the exit refuses the call:\n%s", multi, body)
-		}
-	}
 }

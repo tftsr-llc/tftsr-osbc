@@ -129,7 +129,7 @@ unknown or damaged file stops the service from starting instead of being ignored
 | `tls.ocsp.status.unknown` | major | The installer of the OCSP answers does not report: a revoked certificate would not be noticed |
 | `signalling.memory.high` | major | 80% or more of the signalling service's shared memory is in use: dialogs, transactions and tables live there, and at 100% calls fail |
 | `signalling.memory.critical` | critical | 90% or more of the signalling service's shared memory is in use: new calls are about to fail |
-| `media.ports.high` | major | 70% or more of the media relay's ports are in use: a leaked session holds its ports for hours, and at 100% every new call is refused |
+| `media.ports.high` | major | 70% or more of the media relay's ports are in use: a session that nothing released keeps its ports until the reaper or a person releases it, and at 100% every new call is refused |
 | `media.ports.critical` | critical | 90% or more of the media relay's ports are in use: new calls, emergency calls too, are about to be refused |
 | `media.reaper.stalled` | major | The dialogs of the signalling service have not been listed for some minutes, so no media relay session without a dialog is released |
 | `signalling.counters.unknown` | major | The signalling service is running but its counters cannot be read, so refused calls and TLS trunks are not watched |
@@ -163,6 +163,8 @@ unknown or damaged file stops the service from starting instead of being ignored
 | `lost.unmapped_uri` | major | LoST answered with a mapping none of whose URIs is a configured trunk: calls went to the default trunk |
 | `capture.feed_unreachable` | major | A capture feed over tcp or tls cannot be reached or is too slow, or its password file is missing on this host, so its copy is dropped; calls are not affected |
 | `capture.feed_dropping` | minor | A capture feed drops copies because its queue is full, it is over its rate cap, a message is too large, or sends fail; calls are not affected |
+| `calls.emergency.overlimit` | major | An emergency call was let in over a trunk's limit of calls or the licensed number of calls |
+| `calls.long` | minor | A call has been up longer than max_call_seconds: it goes on; end it by its Call-ID (calls end) if it is dead |
 | `emergency.refused` | critical | An emergency call was refused (capacity, source, or a TLS trunk without a verified certificate) |
 | `ha.peer.lost` | major | The peer node cannot be heard on either heartbeat path: an active node is running with no standby; a standby will fence the peer or take over, or wait, as the site chose (see ha.fence.hold and ha.pair.unformed); after a start node 2 first leaves node 1 the time of a whole fence, counted while the gateway answers (the alarm then says how long) |
 | `ha.path.lost` | minor | One of the two heartbeat paths to the peer is lost (the other still works): a second fault would be taken for the loss of the peer |
@@ -266,6 +268,10 @@ A TLS context with `ocsp_url` and `ocsp_cert_files` has each pinned peer certifi
 `signalling.memory.high` and `.critical` are raised at 80% and 90% of the signalling service's shared memory (`shmem:real_used_size` against `shmem:total_size`, read by `osbc-sigstatus` every 30 s) and end below 75% and 85%, so
 a use that hovers at a limit does not raise and clear an alarm each half minute. The size is the one the capacity profile sets (`SHM_MEMORY`). A reading that cannot be made while the service runs raises nothing and ends nothing (a service so short of memory that it cannot answer is seen as `signalling.counters.unknown` when its tables cannot be read either); the alarms end when the service is not running, which `signalling.down` reports. The detail names the percentage, not the bytes, so an alarm that stays raised is not written to disk every half minute. **Not done:** the load of
 the worker processes: Kamailio keeps no count of busy workers to read; an overload shows as 503 answers, which is the next alarm on the list.
+
+## Long calls and calls over a limit
+
+No call is ended by the SBC because of its age, silence or a full trunk. `calls.long` (minor) is raised while a call is older than `timers.max_call_seconds`; its text names the Call-IDs. Look whether the call is real; if it is dead, end it with `api calls end` ([MAINTENANCE.md](MAINTENANCE.md#ending-one-call)). `calls.emergency.overlimit` (major) is raised when an emergency call was let in above a trunk's `max_calls` (counter `cac_exceeded_emergency`) or above the number of calls of a paid license (`license_exceeded_emergency`; its text names which), and held for as long as `emergency.refused` is: size the trunk or the license. A trunk's number never refuses a strongly marked or dialled 911 call; the license's number does not under a paid license ([LICENSING.md](LICENSING.md)).
 
 ## Refused calls
 

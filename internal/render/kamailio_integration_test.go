@@ -1633,15 +1633,15 @@ func TestProbeDetectsControlByteInFromDisplayName(t *testing.T) {
 	}
 }
 
-// The packaged file is what a relay on another host gets: its silence timeouts stay far above a normal pause (the 60 s default deleted the
-// session of an answered call with no RTP, an inactive hold or an open line). The rendered values for a relay on this host are tested in
+// The packaged file is what a relay on another host gets: it ends no session for silence (the 60 s default deleted the session of an answered
+// call with no RTP, an inactive hold or an open line). The rendered values for a relay on this host are tested in
 // rtpengine_test.go.
 func TestThePackagedRelayFileKeepsLongSilenceTimeouts(t *testing.T) {
 	b, err := os.ReadFile("../../packaging/rtpengine/rtpengine.conf")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"timeout = 3600", "silent-timeout = 3600"} {
+	for _, want := range []string{"\ntimeout = 315360000", "\nsilent-timeout = 315360000"} {
 		if !strings.Contains(string(b), want) {
 			t.Errorf("rtpengine.conf must contain %q", want)
 		}
@@ -1775,7 +1775,7 @@ func TestADialogEndedByTheNoACKTimerReleasesItsLateOfferMedia(t *testing.T) {
 	if testing.Short() {
 		t.Skip("takes about three minutes")
 	}
-	s := startSBC(t, nil)
+	s := startSBC(t, shortNoACK(t))
 	result := s.probeAsyncFor(260*time.Second, "lateoffer-noack")
 	s.waitFor("answered", 20*time.Second)
 	time.Sleep(175 * time.Second) // noack_timeout 60 s plus the 90 s sweep
@@ -1844,6 +1844,7 @@ func TestProbeDetectsALateOfferSessionSurvivingTheNoACKTimer(t *testing.T) {
 		t.Skip("takes about three minutes")
 	}
 	s := startSBC(t, func(f Files) {
+		shortNoACK(t)(f)
 		weaken(t, f, `if ($dlg_var(media) == "2" && $dlg_var(m_tag) != $null) {`, "if (false) {")
 	})
 	result := s.probeAsyncFor(260*time.Second, "lateoffer-noack")
@@ -3468,4 +3469,29 @@ func TestRenderedConfigOfANodeOfAPairPassesKamailioCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkWithKamailio(t, f)
+}
+
+// shortNoACK brings back a timer for a missing ACK, which the shipped script has none of: what is left of a dialog that the timer of the dialog module ends.
+func shortNoACK(t *testing.T) func(Files) {
+	return func(f Files) {
+		weaken(t, f, `modparam("dialog", "noack_timeout", 315360000)`, `modparam("dialog", "noack_timeout", 60)`)
+	}
+}
+
+// An answered call whose ACK never comes is not ended by the SBC: the side that answered sends a BYE itself (RFC 3261 13.3.1.4), and until then its media stays.
+func TestACallWithoutAnACKIsNotEndedByTheSBC(t *testing.T) {
+	if testing.Short() {
+		t.Skip("takes about three minutes")
+	}
+	s := startSBC(t, nil)
+	result := s.probeAsyncFor(260*time.Second, "lateoffer-noack")
+	s.waitFor("answered", 20*time.Second)
+	time.Sleep(175 * time.Second)
+	if n := len(s.dialogStates()); n != 1 || s.callSlots() != 1 {
+		t.Errorf("%d dialogs, %d slots", n, s.callSlots())
+	}
+	s.signal("go")
+	if got := result(); got != "calls=1" {
+		t.Errorf("the media of the call: %q", got)
+	}
 }

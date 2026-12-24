@@ -72,6 +72,9 @@ func (j journal) Resume() error { return j.done("resume", j.Helper.Resume()) }
 func (j journal) Force() error {
 	return j.done("force (ending the calls that are left)", j.Helper.Force())
 }
+func (j journal) EndCall(callID string) error {
+	return j.done("end call "+strconv.Quote(callID), j.Helper.EndCall(callID))
+}
 
 // run returns the exit status: 0 done (also a request that was refused: that is an answer), 1 the spool could not be used, 2 bad usage.
 func run(args []string, stdout, stderr io.Writer, runner sigstatus.Run) int {

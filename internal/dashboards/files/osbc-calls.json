@@ -650,7 +650,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "sum by (kind) (rate(osbc_signalling_events_total{instance=~\"$instance\",kind=~\"emergency_admitted|cac_exceeded_emergency\"}[5m]))",
+          "expr": "sum by (kind) (rate(osbc_signalling_events_total{instance=~\"$instance\",kind=~\"emergency_admitted|cac_exceeded_emergency|license_exceeded_emergency\"}[5m]))",
           "legendFormat": "{{kind}}",
           "instant": false,
           "range": true
@@ -660,8 +660,8 @@
     {
       "id": 11,
       "type": "timeseries",
-      "title": "Calls ended for an emergency call (per second)",
-      "description": "Regular calls ended to make room for an emergency call, and emergency calls no call could make room for.",
+      "title": "Emergency calls let in over a limit (per second)",
+      "description": "Emergency calls carried above a trunk's limit of calls or the licensed number. No other call is ended for them.",
       "datasource": {
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
@@ -696,7 +696,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "sum by (kind) (rate(osbc_signalling_events_total{instance=~\"$instance\",kind=~\"preempt_early|preempt_established|preempt_failed\"}[5m]))",
+          "expr": "sum by (kind) (rate(osbc_signalling_events_total{instance=~\"$instance\",kind=~\"cac_exceeded_emergency|license_exceeded_emergency\"}[5m]))",
           "legendFormat": "{{kind}}",
           "instant": false,
           "range": true

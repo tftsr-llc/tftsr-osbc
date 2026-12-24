@@ -119,7 +119,7 @@ rule that sends it to the ESInet:
   another trunk sends from too): the call could not be told from one that must be looked up.
 - Only a dialled number follows the rules. A service URN (`urn:service:sos`, and the test service) has no number that a rule could read, and is still routed by
   location, also from this trunk.
-- The call stays an emergency call, with the limits, the reserve and preemption of one. Its i3 log has a `Route` event with the cause `route` and no `LostQuery`
+- The call stays an emergency call, with the limits, and the reserve of one. Its i3 log has a `Route` event with the cause `route` and no `LostQuery`
   or `LostResponse`; its call record names the trunk it went to, as for every call.
 - The call is **not** routed by its location, and the ESInet may send it back. If it comes back with the same Call-ID (a proxy sent it), the SBC refuses it with
   `482 Loop Detected`. The ESInet then hands a failure to the SBC, and the caller gets that reply: a `482` or `483` does not move a call to another trunk, unless the
@@ -178,7 +178,7 @@ A call routed by location whose chosen trunk is not `default_trunk` goes to `def
    call is sent nowhere. The caller is told 500 where the last trunk said 503 (a proxy does not forward 503), 408 as it was.
 
    The media session was offered with the chosen trunk's settings, so the default trunk must have the same media flags, media realm and address family; the
-   default trunk's own admission must pass as well (no preemption here). If not, nothing is changed, the call fails as it would have, and `lost_overflow_unavailable` is raised.
+   default trunk's own admission must pass as well (an emergency call with a strong marker goes over its limit). If not, nothing is changed, the call fails as it would have, and `lost_overflow_unavailable` is raised.
 
 **Known limit.** When the chosen trunk gave no answer at all, no CANCEL is sent to it (it never sent a provisional reply); if it answers with a late 200, that answer can still be relayed, as with the alternate addresses of a trunk. Keep the chosen trunk's own timers short.
 
@@ -186,10 +186,7 @@ A call routed by location whose chosen trunk is not `default_trunk` goes to `def
 both trunks refusing, each sees one INVITE. When the chosen trunk is the default trunk there is nothing to overflow to. **Retransmissions** of the caller's
 INVITE are absorbed by the transaction (no further INVITE goes anywhere), and a **CANCEL** goes to the trunk that has the call at that moment.
 
-**Order with preemption.** An emergency call (strong marker) that finds the chosen trunk at its limit first ends a regular call on that trunk when the trunk's registry holds
-one (the PSAP of the location is where the call belongs). When the registry is empty the call overflows to the default trunk, where that trunk's own admission,
-preemption included, applies. A weak marker never preempts, so it overflows. (The look at the registry is read only; if the call that it saw has gone by the time
-the call is accepted, the call is moved to the default trunk at that point, with the media session it has, as in the second case; it is refused with 503 "Emergency Call Failed" only when that is not possible either. If the default trunk is at its limit too, the call ends a regular call there, once.) Preemption done on the chosen trunk before an overflow is by design not undone. A move made by the gate is counted as `lost_overflow_setup` only when the call can be sent: where the default trunk's send socket cannot be set (a render with several listen addresses) the call is refused and counted `lost_overflow_unavailable` (it was counted as set up before 2026-12-10). A call that could not overflow raises `lost_overflow_unavailable` (and `lost_overflow_unavailable_emergency` for an emergency call, which counts as an emergency refusal).
+**At a full chosen trunk** an emergency call goes to the default trunk; nothing is ended to make room on either. If the default trunk is at its limit too, an emergency call with a strong marker goes over that limit. A call that could not overflow raises `lost_overflow_unavailable` (and `lost_overflow_unavailable_emergency` for an emergency call, which counts as an emergency refusal).
 
 Not overflowed: a call that was not routed by location, and a call that the chosen trunk refuses for another reason than the four of the first case.
 

@@ -3013,24 +3013,6 @@ func main() {
 		res = e.cac()
 	case "preempt":
 		res = e.preempt()
-	case "preempt-quiesce", "preempt-license", "preempt-loop", "preempt-retx":
-		res = e.preemptRefused(strings.TrimPrefix(os.Args[2], "preempt-"))
-	case "preempt-marker-priority", "preempt-marker-rph-emergency", "preempt-marker-number", "preempt-marker-rph", "preempt-marker-rph-list", "preempt-marker-both", "preempt-marker-weak-then-strong":
-		res = e.preemptMarker(strings.TrimPrefix(os.Args[2], "preempt-marker-"))
-	case "preempt-late-sdp2", "preempt-late-leak", "preempt-late-garbage", "preempt-late-rtpengine":
-		res = e.preemptLate(strings.TrimPrefix(os.Args[2], "preempt-late-"))
-	case "preempt-lastresort":
-		res = e.preemptLastResort()
-	case "preempt-protect-911":
-		res = e.preemptProtect("number")
-	case "preempt-tiers":
-		res = e.preemptTiers()
-	case "preempt-protect":
-		res = e.preemptProtect("rph")
-	case "preempt-seqstale":
-		res = e.preemptSeqStale()
-	case "preempt-seq":
-		res = e.preemptSeq()
 	case "cps":
 		res = e.cps()
 	case "cps-replay":
@@ -3565,8 +3547,8 @@ func (e *env) dialogEndMedia() string {
 	return fmt.Sprintf("before=%s after=%s", before, ngCount())
 }
 
-// licenseCap holds the five calls of the free tier, then tries more: a regular and an emergency one, one after a call has ended, and some
-// after the license publisher's push of another bound.
+// licenseCap holds the five calls of the free tier, then tries more: a regular one, one after a call has ended, some after the license publisher's push of another
+// bound, and then, with the number far exceeded, calls of 911 (a marker, and the dialled number) and a regular one. Each is answered or says the code it got.
 func (e *env) licenseCap() string {
 	plain := func(m string) string { return m }
 	emergency := func(m string) string { return addHeader(m, "Resource-Priority: esnet.1") }
@@ -3593,7 +3575,7 @@ func (e *env) licenseCap() string {
 			return "FAIL establish " + id
 		}
 	}
-	res := "sixth=" + attempt("lc6", plain) + " emergency=" + attempt("lc7", emergency)
+	res := "sixth=" + attempt("lc6", plain)
 	res += " bye=" + e.byeWorks(first, rr)
 	time.Sleep(500 * time.Millisecond)
 	res += " after-bye=" + attempt("lc8", plain)
@@ -3601,6 +3583,8 @@ func (e *env) licenseCap() string {
 	res += " pushed-6=" + attempt("lc9", plain) + "," + attempt("lc10", plain)
 	push("0")
 	res += " pushed-none=" + attempt("lc11", plain)
+	push("1")
+	res += " emergency=" + attempt("lc12", emergency) + " number=" + attempt("lc13", dial911) + " regular=" + attempt("lc14", plain)
 	return res
 }
 

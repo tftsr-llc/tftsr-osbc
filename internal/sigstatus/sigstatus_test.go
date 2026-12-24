@@ -519,3 +519,19 @@ func TestTheCallsLeftHaveTheOnesBeingSetUp(t *testing.T) {
 		t.Errorf("a listing that failed was taken for no call: %d", n)
 	}
 }
+
+// The calls that have been up longer than max_call_seconds are read from the table longc: their Call-IDs (values of text), and only those of them that are still listed.
+func TestTheLongCallsAreReadFromTheirTable(t *testing.T) {
+	dump := "{\n\tentry: 3\n\tsize: 2\n\tslot: {\n\t\t{\n\t\t\tname: k1\n\t\t\tvalue: a@198.51.100.1\n\t\t\ttype: str\n\t\t}\n\t\t{\n\t\t\tname: k2\n\t\t\tvalue: gone@198.51.100.1\n\t\t\ttype: str\n\t\t}\n\t\t{\n\t\t\tname: k3\n\t\t\tvalue: bad\u0001id\n\t\t\ttype: str\n\t\t}\n\t}\n}\n"
+	st := Collect(fakeRun(map[string]string{
+		"systemctl show kamailio -p LoadState,ActiveState,NRestarts":  "LoadState=loaded\nActiveState=active\nNRestarts=0\n",
+		"kamcmd -s unix:/run/kamailio/kamailio_ctl htable.dump longc": dump,
+	}, nil), time.Now())
+	if st.LongCalls == nil || len(*st.LongCalls) != 2 {
+		t.Fatalf("%+v", st.LongCalls)
+	}
+	st.KeepLongCalls([]string{"a@198.51.100.1", "other"})
+	if len(*st.LongCalls) != 1 || (*st.LongCalls)[0] != "a@198.51.100.1" {
+		t.Errorf("%q", *st.LongCalls)
+	}
+}

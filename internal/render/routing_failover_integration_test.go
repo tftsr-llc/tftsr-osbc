@@ -119,28 +119,12 @@ func preemptingOne(c *config.Config) {
 	one.MaxCalls, one.Preemption = 1, true
 }
 
-// An emergency call at a full destination ends a regular call there if there is one, and else goes on.
-func TestAnEmergencyCallAtAFullDestinationEndsACallOrGoesOn(t *testing.T) {
-	for standing, want := range map[string]string{
-		"regular":   "a=one b=one ended=true answered=true",
-		"emergency": "a=one b=two ended=false answered=true",
-	} {
-		if got := startSBCConfig(t, destinationList(preemptingOne), nil).probe("list-sos:" + standing); got != want {
-			t.Errorf("%s: got %q, want %q", standing, got, want)
+// An emergency call at a full destination goes on to the next one; the call that holds the full one is not ended.
+func TestAnEmergencyCallAtAFullDestinationGoesOn(t *testing.T) {
+	for _, standing := range []string{"regular", "emergency"} {
+		if got := startSBCConfig(t, destinationList(preemptingOne), nil).probe("list-sos:" + standing); got != "a=one b=two ended=false answered=true" {
+			t.Errorf("%s: %q", standing, got)
 		}
-	}
-}
-
-// The look at the registry before the call is accepted is not exact: when the gate finds nobody to end after all, the call goes on from there.
-func TestTheGateMovesAnEmergencyCallThatFindsNobodyToEnd(t *testing.T) {
-	s := startSBCConfig(t, destinationList(preemptingOne), func(f Files) {
-		weakenRoutes(t, f, "if (isflagset(3) && $var(pvany) == 1) {", "if (isflagset(3)) {")
-	})
-	if got := s.probe("list-sos:emergency"); got != "a=one b=two ended=false answered=true" {
-		t.Errorf("got %q", got)
-	}
-	if n := s.stat("route_failover"); n != 1 {
-		t.Errorf("route_failover = %d, want 1", n)
 	}
 }
 

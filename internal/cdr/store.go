@@ -33,10 +33,11 @@ const (
 	oldName = "old.jsonl"
 	// rememberIDs is how many of the latest identifiers a writer keeps to drop a record that comes twice (a replay after a crash, the other node's copy).
 	rememberIDs = 50000
-	// maxSlack is how long after its start a call can end: no call is longer than the longest max_call_seconds the configuration takes (48 h), plus a day.
-	maxSlack = 72 * time.Hour
-	// maxCall is the longest call there can be: the longest max_call_seconds the configuration takes (48 h), and an hour for the end to come.
-	maxCall = 49 * time.Hour
+	// maxSlack is how long after its start a call is looked for when the copies of a record are collected. No call is ended by its age (only a BYE or a person ends
+	// one), so this is how far apart in time the two ends of one call may be found: a month.
+	maxSlack = 31 * 24 * time.Hour
+	// maxCall is the longest duration that is told: more than this is taken for two clocks that do not agree.
+	maxCall = 10 * 365 * 24 * time.Hour
 	// MaxPage is the most records a page holds.
 	MaxPage = 200
 	// MaxReaders is how many reads of the stores (a page, a record, an export) go on at once in this process: a read can parse every file of the store, so a viewer

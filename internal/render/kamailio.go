@@ -38,11 +38,6 @@ var ErrNotImplemented = errors.New("render: not implemented yet")
 
 // moveApplyTmpl is what a moved call takes from the destination it goes to (route[LOST_MOVE], route[ROUTE_MOVE]).
 const moveApplyTmpl = `{{define "progressCond"}}{{if or .LoSTOverflow .RouteFailover .NamedTrunks}}($dlg_var(failover) == "1"{{if .LoSTOverflow}} || $dlg_var(lovf) == "1"{{end}}{{if .RouteFailover}} || $dlg_var(rn1) != $null{{end}}{{if .NamedTrunks}} || $dlg_var(dnsu) != $null || $dlg_var(fkold) == "1" || $avp(dnsauth) != $null{{end}}){{else}}$dlg_var(failover) == "1"{{end}}{{end}}{{define "moveApply"}}
-{{- if .Preempt}}
-	$var(pvneed) = $var(ovpv);
-{{.PreemptEnd}}
-	$dlg_var(pvn) = $null;
-{{- end}}
 {{- if .CAC}}
 {{.CapUnset}}
 {{- end}}
@@ -129,7 +124,7 @@ fork=yes
 children=16
 # the receive buffer of the UDP sockets is raised up to this (the kernel allows it: net.core.rmem_max)
 maxbuffer=16777216
-tcp_connection_lifetime={{.SlotAfter}}
+tcp_connection_lifetime={{.TCPLife}}
 tcp_max_connections=4096
 tcp_accept_iplimit={{.TCPLimit}}
 auto_aliases=no
@@ -266,14 +261,10 @@ modparam("tm", "max_inv_lifetime", {{.RingMS}})
 modparam("tm", "restart_fr_on_each_reply", 0)
 {{- end}}
 modparam("dialog", "early_timeout", {{.EarlySec}})
-# Answered calls: the ACK must arrive within noack_timeout (60 s). The dialog module only
-# enforces it in a sweep that runs every 90 s (not configurable), so in practice an ACK that
-# never comes ends the dialog 70 to 160 s after the answer. The dialog then lasts at most
-# {{.MaxCall}} s from the answer: route[CAP_TIMER] ends it, and this timer only what that did not
-# (in-dialog requests do not stretch it: timeout_noreset).
-modparam("dialog", "noack_timeout", 60)
-modparam("dialog", "default_timeout", {{.DlgTimeout}})
-modparam("dialog", "timeout_noreset", 1)
+# Answered calls are ended by a BYE or by a person, and by nothing else (owner decision, 2026-12-24): neither the age of a call nor a missing ACK ends one (a side
+# that gets no ACK for its 2xx sends a BYE itself, RFC 3261 section 13.3.1.4). The lifetimes are ten years.
+modparam("dialog", "noack_timeout", {{.Never}})
+modparam("dialog", "default_timeout", {{.Never}})
 {{- if .DMQ}}
 # Dialogs and call slots (the htable below) are copied to the other node as they change, so a call survives a failover. The messages are not
 # authenticated: request_route hears only the peer, on this listener (the firewall allows only the peer in). A call younger than the delay
@@ -303,8 +294,7 @@ modparam("htable", "htable", "msrpans=>size=8;autoexpire=60;")
 # Call slots, keyed by Call-ID: a second initial INVITE for a key in use is
 # refused, so it cannot rebind another call's peers or media session. A slot lives
 # {{.PreSlot}} s before the call is answered (longer than the INVITE transaction, which starts
-# after the media offer) and {{.SlotAfter}} s after (the call cap plus an hour), so it ends well
-# after the dialog it protects. It is also removed when the call ends or fails.
+# after the media offer) and as long as the call once it is. It is removed when the call ends or fails.
 {{- if .Fork}}
 modparam("htable", "htable", "forkwin=>size=8;autoexpire={{.PreSlot}};")
 modparam("htable", "htable", "forkbye=>size=8;autoexpire={{.PreSlot}};")
@@ -359,12 +349,12 @@ modparam("htable", "htable", "dnsold=>size=8;autoexpire=3600;")
 modparam("htable", "htable", "dnswait=>size=8;autoexpire=64;")
 {{- end}}
 # The host name a peer gives for itself, and the address it signals from (route[PEER_NAMES]).
-modparam("htable", "htable", "dnspeer=>size=10;autoexpire={{.SlotAfter}};{{if .DMQ}}dmqreplicate=1;{{end}}")
-modparam("htable", "htable", "dnspeerby=>size=10;autoexpire={{.SlotAfter}};")
+modparam("htable", "htable", "dnspeer=>size=10;autoexpire={{.PeerLife}};{{if .DMQ}}dmqreplicate=1;{{end}}")
+modparam("htable", "htable", "dnspeerby=>size=10;autoexpire={{.PeerLife}};")
 {{- if .DMQ}}
 # The names are copied to the other node of the pair, which puts them into its own DNS cache (route[PEER_TAKE]): the BYEs it makes itself for a call it took
 # over go to the same names. dnspeerin: what this node's cache was given.
-modparam("htable", "htable", "dnspeerin=>size=10;autoexpire={{.SlotAfter}};")
+modparam("htable", "htable", "dnspeerin=>size=10;autoexpire={{.PeerLife}};")
 modparam("rtimer", "timer", "name=peernames;interval=1;mode=1;")
 modparam("rtimer", "exec", "timer=peernames;route=PEER_TAKE;")
 {{- end}}
@@ -395,9 +385,6 @@ modparam("htable", "htable", "stats=>size=8;")
 {{- end}}
 {{- if .I3ElementID}}
 {{.I3Head}}
-{{- end}}
-{{- if .Preempt}}
-{{.PreemptTables}}
 {{- end}}
 # The script itself uses some of the RPCs (route[PEER_NAMES] is one place).
 loadmodule "jsonrpcs.so"
@@ -1455,9 +1442,6 @@ request_route {
 		exit;
 	}
 	remove_hf("Route");
-{{- if .Preempt}}
-	$var(pvneed) = 0;
-{{- end}}
 {{- if .I3ElementID}}
 	# A test call (urn:service:test.sos) is not an emergency call to the SBC, but gets the identifiers too, under the same rule on who may mark one.
 	$var(i3test) = 0;
@@ -1510,33 +1494,47 @@ request_route {
 		sl_send_reply("503", "Service Unavailable");
 		exit;
 	}
-	# The license's number of calls (see licensecap.go): no call over it, an emergency call included.
+	# The license's number of calls (see licensecap.go): no call over it, except that under a paid license a 911 call, marked (flag 2) or dialled from a
+	# trusted source (flag 5), is never refused for it: it goes over, and is counted.
 	$var(licap) = {{.LicenseCap}};
 	if ($sht(lic=>cap) != $null) {
 		$var(licap) = $sht(lic=>cap);
+	}
+	$var(licover) = {{if .LicenseOver}}1{{else}}0{{end}};
+	if ($sht(lic=>over) != $null) {
+		$var(licover) = $sht(lic=>over);
 	}
 	$var(licn) = 0;
 	if ($var(licap) > 0) {
 		get_profile_size("licensed", "$var(licn)");
 	}
 	if ($var(licap) > 0 && $var(licn) >= $var(licap)) {
-		sht_unlock("calls=>$var(ckey)");
-{{- if .Emergency}}
-		if (isflagset(2)) {
-			$var(sk) = "license_refused_emergency";
+		if ($var(licover) == 1 && (isflagset(2) || isflagset(5))) {
+			$var(sk) = "license_exceeded_emergency";
+			route(STAT_INC);
+			route(LOG_OK_G);
+			if ($var(logok) == 1) {
+				xlog("L_WARN", "emergency call goes on over the license: $var(licn) calls are held and the license allows $var(licap)\n");
+			}
 		} else {
-			$var(sk) = "license_refused";
-		}
+			sht_unlock("calls=>$var(ckey)");
+{{- if .Emergency}}
+			if (isflagset(2)) {
+				$var(sk) = "license_refused_emergency";
+			} else {
+				$var(sk) = "license_refused";
+			}
 {{- else}}
-		$var(sk) = "license_refused";
+			$var(sk) = "license_refused";
 {{- end}}
-		route(STAT_INC);
-		route(LOG_OK_T);
-		if ($var(logok) == 1) {
-			xlog("L_WARN", "call refused: $var(licn) calls are held and the license allows $var(licap)\n");
+			route(STAT_INC);
+			route(LOG_OK_T);
+			if ($var(logok) == 1) {
+				xlog("L_WARN", "call refused: $var(licn) calls are held and the license allows $var(licap)\n");
+			}
+			sl_send_reply("503", "Service Unavailable");
+			exit;
 		}
-		sl_send_reply("503", "Service Unavailable");
-		exit;
 	}
 {{- if .LoST}}
 	route(LOST_CLAIM);
@@ -1553,7 +1551,7 @@ request_route {
 	set_dlg_profile("licensed");
 	$dlg_var(ckey) = $var(ckey);
 	$dlg_var(init_cseq) = $cs;
-	# A call to 911, or with an emergency marker, or a PSAP's call back: the SBC sends it no BYE at the cap on its length (route[CAP_CALL]).
+	# A call to 911, or with an emergency marker, or a PSAP's call back.
 	if (isflagset(2) || isflagset(4) || isflagset(5) || ($hdrc(Priority) > 0 && $(hdr(Priority)[0]{s.tolower}{s.trim}) == "psap-callback")) {
 		$dlg_var(urgent) = "1";
 	}
@@ -2881,13 +2879,6 @@ route[RELAY] {
 	if (is_method("INVITE") && !has_totag()) {
 		t_on_failure("MEDIA_FAIL");
 	}
-{{- if .Preempt}}
-	# An emergency call that found its trunk at the cap ends a regular call only now, when the media and body checks have passed and the call is
-	# about to be relayed (a retransmission is absorbed by the slot). If no call can be ended the slot and the media session are freed and the call refused.
-	if (is_method("INVITE") && !has_totag() && $var(sockok) == 1) {
-		route(PREEMPT_GATE);
-	}
-{{- end}}
 {{- if .Topology}}
 	if ((is_method("INVITE") && !has_totag()) || $var(topoin) == 1) {
 		route(TOPO_OUT);
@@ -3526,11 +3517,6 @@ route[FORK_WIN] {
 	}
 	$dlg_var(fkwin) = $var(fkw);
 	$dlg_var(fkwi) = $var(fki);
-{{- if .Preempt}}
-	$var(pvneed) = 0;
-{{.PreemptEnd}}
-	$dlg_var(pvn) = $null;
-{{- end}}
 {{- if .CAC}}
 {{.CapUnset}}
 {{- end}}
@@ -3544,7 +3530,7 @@ route[FORK_WIN] {
 }
 
 {{end}}{{if .LoSTOverflow}}# route[LOST_MOVE]: a call routed by location goes to the default trunk, once ($dlg_var(lovf) is moved on before it is tried, so a second failure finds it used).
-# Called in failure_route[MEDIA_FAIL] (the chosen trunk failed) and in route[PREEMPT_GATE] (nothing could be ended on it). $var(ovok) = 1 when the call was moved.
+# Called in failure_route[MEDIA_FAIL] (the chosen trunk failed). $var(ovok) = 1 when the call was moved.
 # It keeps its call slot and its media session, so the default trunk must be offered the same media as the chosen one was (the flags, the realm, the address
 # family), and its own admission must pass; otherwise nothing is changed and the call fails as it would have. Its call count moves with it. What the chosen
 # trunk did first (a regular call ended to make room) is not undone.
@@ -3559,10 +3545,6 @@ route[LOST_MOVE] {
 	}
 	if ($var(ovfno) == 0 && $var(msflags) + "|" + $var(smode) == $var(ovm0) + "|" + $dlg_var(smode)) {
 		$var(ovok) = 1;
-	}
-	# the default trunk's cap check wants a call ended: only the gate can do it
-	if ($var(ovpv) != 0 && $var(ovgate) != 1) {
-		$var(ovok) = 0;
 	}
 {{- if .Realms}}
 	$var(ovm0) = "";
@@ -3590,7 +3572,7 @@ route[LOST_MOVE] {
 	if ($var(ovok) == 0) {
 		$var(sk) = "lost_overflow_unavailable";
 		route(STAT_INC);
-		if (isflagset(2) && $var(ovgate) != 1) {
+		if (isflagset(2)) {
 			$var(sk) = "lost_overflow_unavailable_emergency";
 			route(STAT_INC);
 		}
@@ -3600,11 +3582,8 @@ route[LOST_MOVE] {
 		}
 		return;
 	}
-	# from the gate the gate counts the move, when the call has been served (a socket that cannot be set refuses it)
-	if ($var(ovgate) != 1) {
-		$var(sk) = "lost_overflow_setup";
-		route(STAT_INC);
-	}
+	$var(sk) = "lost_overflow_setup";
+	route(STAT_INC);
 	route(LOG_OK_R);
 	if ($var(logok) == 1) {
 		xlog("L_WARN", "call $ci: trunk $dlg_var(trunk_id) could not take the call, it takes the default trunk\n");
@@ -3613,8 +3592,8 @@ route[LOST_MOVE] {
 }
 
 {{end}}{{if .RouteFailover}}# route[ROUTE_MOVE]: the call goes to the next destination of its routing rule that can take it. Called in failure_route[MEDIA_FAIL] (the destination
-# failed) and in route[PREEMPT_GATE] (nothing could be ended on it). $var(ovok) = 1 when the call was moved; it keeps its call slot and its media session.
-# A destination that would refuse the call is passed over, as is, outside the gate, one that would have to end a call first.
+# failed). $var(ovok) = 1 when the call was moved; it keeps its call slot and its media session.
+# A destination that would refuse the call is passed over.
 route[ROUTE_MOVE] {
 	$var(ovok) = 0;
 	while ($var(ovok) == 0 && $dlg_var(rn1) != $null) {
@@ -3628,7 +3607,7 @@ route[ROUTE_MOVE] {
 		$dlg_var(rn7) = $null;
 		$ru = $dlg_var(oru);
 		route(DISPATCH_ALT);
-		if ($var(ovfno) == 0 && ($var(ovpv) == 0 || $var(ovgate) == 1)) {
+		if ($var(ovfno) == 0) {
 			$var(ovok) = 1;
 		} else {
 			$var(sk) = "route_skipped";
@@ -3638,7 +3617,7 @@ route[ROUTE_MOVE] {
 	if ($var(ovok) == 0) {
 		$var(sk) = "route_failover_unavailable";
 		route(STAT_INC);
-		if (isflagset(2) && $var(ovgate) != 1) {
+		if (isflagset(2)) {
 			$var(sk) = "route_failover_unavailable_emergency";
 			route(STAT_INC);
 		}
@@ -3648,11 +3627,8 @@ route[ROUTE_MOVE] {
 		}
 		return;
 	}
-	# from the gate the gate counts the move, when the call has been served
-	if ($var(ovgate) != 1) {
-		$var(sk) = "route_failover";
-		route(STAT_INC);
-	}
+	$var(sk) = "route_failover";
+	route(STAT_INC);
 	route(LOG_OK_R);
 	if ($var(logok) == 1) {
 		xlog("L_WARN", "call $ci: trunk $dlg_var(trunk_id) could not take the call, it goes to $var(trunkid)\n");
@@ -3935,12 +3911,9 @@ event_route[dialog:start] {
 		$sht(recq=>$dlg_var(ckey)) = $dlg(from_tag) + " " + $dlg(callid);
 	}
 {{- end}}
-{{- if .Preempt}}
-{{.PreemptStart}}
-{{- end}}
 }
 
-# The BYEs the SBC makes itself (the cap on the length of a call, a force, a preemption) go where each side said it is: the first Record-Route of its side, or its
+# The BYEs the SBC makes itself (a force, an answer that was refused) go where each side said it is: the first Record-Route of its side, or its
 # Contact. A side may say a host name there. It is not looked up: the name is taken for the address the side signals from, which is where every other request of the call
 # goes too. A name of the configuration is never taken for anything else than what the resolver found.
 # (The dialog does not have the callee's side yet when this runs: it is read from the answer. With two proxies on that side only the far one is seen.)
@@ -4054,7 +4027,7 @@ route[PEER_NAME] {
 {{- if .DMQ}}
 	$sht(dnspeerin=>$var(pnn)) = $var(pna);
 {{- end}}
-	jsonrpc_exec('{"jsonrpc":"2.0","id":1,"method":"dns.add_$var(pnt)","params":["$var(pnn)",{{.SlotAfter}},"$var(pna)",0]}');
+	jsonrpc_exec('{"jsonrpc":"2.0","id":1,"method":"dns.add_$var(pnt)","params":["$var(pnn)",{{.PeerLife}},"$var(pna)",0]}');
 }
 
 {{- if .DMQ}}
@@ -4144,12 +4117,12 @@ route[PEER_TAKE] {
 			jsonrpc_exec('{"jsonrpc":"2.0","id":1,"method":"dns.delete_a","params":["$var(ptk)"]}');
 			jsonrpc_exec('{"jsonrpc":"2.0","id":1,"method":"dns.delete_aaaa","params":["$var(ptk)"]}');
 		}
-		jsonrpc_exec('{"jsonrpc":"2.0","id":1,"method":"dns.add_$var(ptt)","params":["$var(ptk)",{{.SlotAfter}},"$var(pta)",0]}');
+		jsonrpc_exec('{"jsonrpc":"2.0","id":1,"method":"dns.add_$var(ptt)","params":["$var(ptk)",{{.PeerLife}},"$var(pta)",0]}');
 	}
 }
 {{- end}}
 
-# A BYE the SBC makes itself (a force, the cap on the length of a call, no ACK, route[ENDCALL]). Kamailio 6.1.5 skips the end event below
+# A BYE the SBC makes itself (a force, a person ending a call, route[ENDCALL]). Kamailio 6.1.5 skips the end event below
 # when such a BYE is answered before it has finished sending, so what the event releases is released here too, before anything is sent. The
 # two BYEs of a call carry one of its tags each as From: the caller's names the early-offer session, the callee's a
 # late-offer session. A name that matches nothing releases nothing.
@@ -4166,6 +4139,8 @@ event_route[tm:local-request] {
 {{- end}}
 		$sht(calls=>$var(ckey)) = $null;
 		$sht(up=>$var(ckey)) = $null;
+		$sht(age=>$var(ckey)) = $null;
+		$sht(longc=>$var(ckey)) = $null;
 {{- if .CDR}}
 		route(CDR_LOCAL);
 {{- end}}
@@ -4174,12 +4149,6 @@ event_route[tm:local-request] {
 {{- end}}
 {{- if .I3ElementID}}
 		route(I3_END_LOCAL);
-{{- end}}
-{{- if .Preempt}}
-		# A call ended to make room for an emergency call: RFC 4411 section 5, protocol "preemption", the generic cause; the text names nothing of the SBC.
-		if ($sht(pvm=>$var(ckey)) != $null) {
-			append_hf("{{.PreemptReason}}\r\n");
-		}
 {{- end}}
 		# the From of the BYE to the caller holds the far side's tag
 		if (!($ft =~ "[^!-~]")) {
@@ -4203,7 +4172,7 @@ event_route[dialog:end] {
 	route(I3_END);
 {{- end}}
 	# The end of a confirmed dialog: a BYE (this runs inside loose_route(), before the script's own BYE handling, which then deletes the
-	# session once more: harmless), the cap on the length of the call, the lack of an ACK, an end ordered by the dialog module. A restart that
+	# session once more: harmless), an end ordered by a person through the dialog module. A restart that
 	# kept no dialog is not one of them. An early-offer session is released under the tag of the offer, unless route[ENDCALL] did it (it ends the
 	# dialog itself, and marks it). The relay's own timeouts are as long as the longest call, so without this a call that ended by a timer
 	# would hold its ports that long.
@@ -4220,6 +4189,8 @@ event_route[dialog:end] {
 {{- end}}
 	$sht(calls=>$dlg_var(ckey)) = $null;
 	$sht(up=>$dlg_var(ckey)) = $null;
+	$sht(age=>$dlg_var(ckey)) = $null;
+	$sht(longc=>$dlg_var(ckey)) = $null;
 {{- if .Topology}}
 	$var(tk) = $(dlg(callid){s.md5});
 	# The end of a dialog by a BYE is seen inside loose_route() before the BYE is relayed, and the BYE still needs the contact it goes to: the entries are left to
@@ -4227,13 +4198,10 @@ event_route[dialog:end] {
 	$shtex(topo=>c:$var(tk):$dlg(from_tag)) = 32;
 	$shtex(topo=>c:$var(tk):$dlg(to_tag)) = 32;
 {{- end}}
-{{- if .Preempt}}
-{{.PreemptEnd}}
-{{- end}}
 }
-{{- if or .CDR .Preempt .I3ElementID .Topology}}
+{{- if or .CDR .I3ElementID .Topology}}
 
-# A call that failed before it was answered leaves the registry of the calls that may be preempted, and is not filed much longer.
+# A call that failed before it was answered is not filed much longer.
 event_route[dialog:failed] {
 {{- if .CDR}}
 	route(CDR_FAIL);
@@ -4246,13 +4214,7 @@ event_route[dialog:failed] {
 {{- if .I3ElementID}}
 	route(I3_END);
 {{- end}}
-{{- if .Preempt}}
-{{.PreemptEnd}}
-{{- end}}
 }
-{{- end}}
-{{- if .Preempt}}
-{{.PreemptRoutes}}
 {{- end}}
 {{.CallRoutes}}
 {{.MessageHooks}}
@@ -4277,69 +4239,68 @@ type mainData struct {
 	DMQPeerAddr, DMQLocalAddr string // plain addresses, for the comparison with the source and the receiving address
 	DMQPort                   int
 	// Emergency turns on the emergency class (config.Emergency is set and licensed).
-	Emergency                                                             bool
-	EmergencyMax                                                          int
-	EmergencyPerSource                                                    int
-	EmergencyNumbers                                                      []string
-	GuaranteeNumbers                                                      []string // the numbers a trusted source may always dial (911 and emergency.numbers)
-	GuaranteeMax, GuaranteePerSource                                      int      // the bounds of those calls
-	RTPEngine                                                             string
-	UDP, TCP, TLS                                                         []string // host:port of every listen address, IPv6 hosts bracketed; none when the transport is disabled
-	Realms                                                                bool     // the media addresses are realms of the relay with names: each side of a call has its own
-	Multi                                                                 bool     // more than one listen address: each trunk sends from its own, and the dialog remembers the sockets of both legs
-	UseTLS                                                                bool     // a TLS listener or a TLS trunk exists: load the module, write tls.cfg
-	OCSP                                                                  bool     // a TLS trunk's context pins certificates for OCSP: the refused ones are kept in a table
-	TLSTrunks                                                             bool     // a trunk uses TLS: probe it and check its certificate's name
-	Failover                                                              bool     // a trunk has alternate addresses: the dispatcher module
-	TLSAlt                                                                bool     // a TLS trunk has alternate addresses: each address has its own certificate check
-	CAC                                                                   bool     // a trunk has max_calls
-	Rules                                                                 bool     // routing rules are set
-	Preempt                                                               bool     // a capped trunk has preemption
-	PreemptTables, PreemptReason, PreemptStart, PreemptEnd, PreemptRoutes string
-	CPS                                                                   bool // a trunk has max_cps
-	LoST                                                                  bool // a lost section: route by location
-	Capture                                                               bool // a feed carries SIP: the copy is made
-	I3Head, I3Routes                                                      string
-	CDR                                                                   bool // call detail records are made (docs/CDR.md)
-	CallHead, CallRoutes                                                  string
-	CDRHead, CDRRoutes                                                    string
-	CaptureHead, CaptureRoutes                                            string
-	TraceHead, MessageHooks, TraceRoutes                                  string // the on-demand trace, always there
-	Topology                                                              bool   // the topology is hidden (docs/TOPOLOGY.md)
-	TopoHost, TopoOurs                                                    string // this SBC's address as the other side gets it, and a pattern of the addresses of its Record-Route lines
-	TopoUDP, TopoTCP, TopoTLS                                             int    // the ports of that address, by transport (0: none)
-	LoSTOverflow                                                          bool   // a trunk other than the default one can be chosen by location: it may hand a call to the default trunk
-	RouteFailover                                                         bool   // a routing rule has several destinations
-	ClearKeys                                                             bool   // security.allow_clear_srtp_keys: SDES keys may cross a signalling that is not encrypted (lab and load tests)
-	Record                                                                bool   // a routing rule or a trunk records its calls: the answered ones are listed for the recording service
-	Fork                                                                  bool   // a routing rule rings its destinations at once
-	ForkWinner                                                            string // route[FORK_WIN]: what each trunk of a fork is to the call it answers
-	RouteReplies                                                          string // the condition on the reply that moves such a call on
-	CapUnset                                                              string
-	LoSTWorkers, LoSTTimeoutMS, LoSTPlaceSeconds                          int
-	ByRules                                                               bool // a trunk has emergency_by_rules
-	LoSTURL                                                               string
-	MSRP                                                                  bool     // the MSRP relay is on (docs/MSRP.md)
-	MSRPURL                                                               string   // its call interface on the loopback
-	MSRPS                                                                 bool     // the relay takes MSRPS
-	HTTPTimeoutMS, HTTPMaxData                                            int      // what http_client waits for a sidecar, and the most bytes it keeps of an answer
-	I3ElementRe                                                           string   // the same, as a regular expression
-	I3ElementID                                                           string   // i3 logging: the FQDN of this element in the identifiers it makes
-	CapProfiles                                                           string   // the dialog profiles: every call's (licenseProfile) and those of the capped trunks
-	LicenseCap                                                            int      // the calls the license allows at once; 0 is no bound
-	CapSet                                                                string   // the statements that put a call in its trunk's profile
-	ReplaySet, ReplayMax                                                  string   // the largest answer kept for retransmissions (trunk max_replay_body)
-	BlockRedirects                                                        string   // the condition that names the trunks whose 3xx answers are refused
-	DispatcherList                                                        string   // where dispatcher.list is installed
-	Routes                                                                bool     // the configuration has routes: the route table is loaded from a file
-	RoutesDir                                                             string   // the directory of the text database that holds it
-	RoutesTable                                                           string   // the table (the file) in that directory
-	MaintTable                                                            string   // the table of the quiesce state, in the same directory
-	DrainAnswers                                                          []answer // the refusals a quiesced SBC may give
-	TLSConfigPath                                                         string
-	IPv6                                                                  bool
+	Emergency                                    bool
+	EmergencyMax                                 int
+	EmergencyPerSource                           int
+	EmergencyNumbers                             []string
+	GuaranteeNumbers                             []string // the numbers a trusted source may always dial (911 and emergency.numbers)
+	GuaranteeMax, GuaranteePerSource             int      // the bounds of those calls
+	RTPEngine                                    string
+	UDP, TCP, TLS                                []string // host:port of every listen address, IPv6 hosts bracketed; none when the transport is disabled
+	Realms                                       bool     // the media addresses are realms of the relay with names: each side of a call has its own
+	Multi                                        bool     // more than one listen address: each trunk sends from its own, and the dialog remembers the sockets of both legs
+	UseTLS                                       bool     // a TLS listener or a TLS trunk exists: load the module, write tls.cfg
+	OCSP                                         bool     // a TLS trunk's context pins certificates for OCSP: the refused ones are kept in a table
+	TLSTrunks                                    bool     // a trunk uses TLS: probe it and check its certificate's name
+	Failover                                     bool     // a trunk has alternate addresses: the dispatcher module
+	TLSAlt                                       bool     // a TLS trunk has alternate addresses: each address has its own certificate check
+	CAC                                          bool     // a trunk has max_calls
+	Rules                                        bool     // routing rules are set
+	CPS                                          bool     // a trunk has max_cps
+	LoST                                         bool     // a lost section: route by location
+	Capture                                      bool     // a feed carries SIP: the copy is made
+	I3Head, I3Routes                             string
+	CDR                                          bool // call detail records are made (docs/CDR.md)
+	CallHead, CallRoutes                         string
+	CDRHead, CDRRoutes                           string
+	CaptureHead, CaptureRoutes                   string
+	TraceHead, MessageHooks, TraceRoutes         string // the on-demand trace, always there
+	Topology                                     bool   // the topology is hidden (docs/TOPOLOGY.md)
+	TopoHost, TopoOurs                           string // this SBC's address as the other side gets it, and a pattern of the addresses of its Record-Route lines
+	TopoUDP, TopoTCP, TopoTLS                    int    // the ports of that address, by transport (0: none)
+	LoSTOverflow                                 bool   // a trunk other than the default one can be chosen by location: it may hand a call to the default trunk
+	RouteFailover                                bool   // a routing rule has several destinations
+	ClearKeys                                    bool   // security.allow_clear_srtp_keys: SDES keys may cross a signalling that is not encrypted (lab and load tests)
+	Record                                       bool   // a routing rule or a trunk records its calls: the answered ones are listed for the recording service
+	Fork                                         bool   // a routing rule rings its destinations at once
+	ForkWinner                                   string // route[FORK_WIN]: what each trunk of a fork is to the call it answers
+	RouteReplies                                 string // the condition on the reply that moves such a call on
+	CapUnset                                     string
+	LoSTWorkers, LoSTTimeoutMS, LoSTPlaceSeconds int
+	ByRules                                      bool // a trunk has emergency_by_rules
+	LoSTURL                                      string
+	MSRP                                         bool     // the MSRP relay is on (docs/MSRP.md)
+	MSRPURL                                      string   // its call interface on the loopback
+	MSRPS                                        bool     // the relay takes MSRPS
+	HTTPTimeoutMS, HTTPMaxData                   int      // what http_client waits for a sidecar, and the most bytes it keeps of an answer
+	I3ElementRe                                  string   // the same, as a regular expression
+	I3ElementID                                  string   // i3 logging: the FQDN of this element in the identifiers it makes
+	LicenseOver                                  bool     // a 911 call goes over the license's number of calls (a paid license)
+	CapProfiles                                  string   // the dialog profiles: every call's (licenseProfile) and those of the capped trunks
+	LicenseCap                                   int      // the calls the license allows at once; 0 is no bound
+	CapSet                                       string   // the statements that put a call in its trunk's profile
+	ReplaySet, ReplayMax                         string   // the largest answer kept for retransmissions (trunk max_replay_body)
+	BlockRedirects                               string   // the condition that names the trunks whose 3xx answers are refused
+	DispatcherList                               string   // where dispatcher.list is installed
+	Routes                                       bool     // the configuration has routes: the route table is loaded from a file
+	RoutesDir                                    string   // the directory of the text database that holds it
+	RoutesTable                                  string   // the table (the file) in that directory
+	MaintTable                                   string   // the table of the quiesce state, in the same directory
+	DrainAnswers                                 []answer // the refusals a quiesced SBC may give
+	TLSConfigPath                                string
+	IPv6                                         bool
 	// Timers, derived from config.Timers. Milliseconds for tm, seconds for dialog and htable.
-	Ring, RingMS, EarlySec, PreSlot, MaxCall, DlgTimeout, SlotAfter int
+	Ring, RingMS, EarlySec, PreSlot, MaxCall, Never, SlotAfter, TCPLife, PeerLife int
 	// NoProgMS is timers.no_progress_seconds in ms (0: off); NoProgFR is what a moving call is given as its INVITE timer, until a provisional reply other than 100.
 	NoProgMS              int
 	NoProgFR, NoProgMoved string
@@ -4412,7 +4373,7 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	d := mainData{
 		RTPEngine: c.RTPEngine.Socket, IPv6: slices.ContainsFunc(c.Listen.All(), func(a string) bool { return strings.Contains(a, ":") }),
 		Ring: ring, RingMS: ring * 1000, EarlySec: ring + 60, PreSlot: ring + 120,
-		MaxCall: maxCall, DlgTimeout: maxCall + capWait, SlotAfter: maxCall + 3600,
+		MaxCall: maxCall, Never: neverSeconds, SlotAfter: neverSeconds, TCPLife: maxCall + 3600, PeerLife: peerNameLife,
 		NoProgMS: c.Timers.NoProgress() * 1000, NoProgFR: "0", NoProgMoved: "0",
 		NulChecked: []string{"ci", "hdr(From)", "hdr(To)", "hdr(Contact)", "ru"},
 	}
@@ -4514,15 +4475,11 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	if d.RouteFailover {
 		d.CapUnset = capUnset(c)
 	}
-	d.Preempt = preemptOn(c)
-	if d.Preempt {
-		d.PreemptTables, d.PreemptReason = preemptTables(c, d.SlotAfter, d.DMQ), preemptReason
-		d.PreemptStart, d.PreemptEnd, d.PreemptRoutes = preemptStart(c), preemptEnd(c), preemptRoutes(c)
-	}
-	d.CallHead, d.CallRoutes = callHead(d.MaxCall, d.DMQ), callRoutes(d.DMQ, len(tlsTrunks(c)) > 0, unusedCallVars(d))
+	d.CallHead, d.CallRoutes = callHead(d.MaxCall, d.DMQ), callRoutes(unusedCallVars(d))
 	d.CPS = len(cpsTrunks(c)) > 0
 	d.CapProfiles, d.CapSet = capProfiles(c), capSet(c)
 	d.ReplaySet, d.ReplayMax = replayLimit(c)
+	d.LicenseOver = ent.EmergencyOverCap()
 	d.LicenseCap, d.CapProfiles = ent.SessionCap(), strings.TrimSuffix(licenseProfile+";"+d.CapProfiles, ";")
 	d.BlockRedirects = blockRedirects(c)
 	d.DispatcherList = DispatcherListPath
@@ -4531,7 +4488,7 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	if c.CDR.On() {
 		plan := cdrPlanFor(lim.SharedMemory(), d.EarlySec)
 		d.CDR, d.CDRHead = true, cdrHead(d.EarlySec, d.SlotAfter, plan, d.DMQ)
-		d.CDRRoutes = cdrRoutes(c, cdrOpts{MaxCall: d.MaxCall, EarlySec: d.EarlySec, Numbers: c.EmergencyDialed(), Preempt: d.Preempt, Pair: d.DMQ, Plan: plan,
+		d.CDRRoutes = cdrRoutes(c, cdrOpts{EarlySec: d.EarlySec, Numbers: c.EmergencyDialed(), Pair: d.DMQ, Plan: plan,
 			Addresses: d.Failover, Overflow: d.LoSTOverflow, List: d.RouteFailover, Fork: d.Fork})
 	}
 	err := mainTmpl.Execute(&main, d)
@@ -5054,7 +5011,7 @@ func overflowRoute(c config.Config) string {
 	b.WriteString("\n# route[DISPATCH_OVF]: in failure_route[MEDIA_FAIL], the setup of the default trunk for a call that the chosen trunk could not take ($ru is the caller's own).\n")
 	b.WriteString("# $var(ovfno) = 1 when the default trunk would refuse the call: the caller of the route leaves the call as it is. Nothing here answers the caller.\nroute[DISPATCH_OVF] {\n")
 	b.WriteString(dispatchInit(c))
-	b.WriteString("\t$avp(lrt) = $null;\n\t$var(ovpv) = 0;\n\t$var(retx) = 0;\n\t$var(lostcall) = 1;\n\t$var(ovfno) = 0;\n")
+	b.WriteString("\t$avp(lrt) = $null;\n\t$var(retx) = 0;\n\t$var(lostcall) = 1;\n\t$var(ovfno) = 0;\n")
 	fmt.Fprintf(&b, "\t$var(rt) = \"%s\";\n", c.LoST.DefaultTrunk)
 	for _, t := range c.Trunks {
 		if t.Name == c.LoST.DefaultTrunk {
