@@ -30,6 +30,12 @@ Decided after the lab run, the same day:
 
 - `osbc-ha` starts again faster after a crash. The rule of the fence and the rule that a heartbeat of a new process counts only when it echoes stay as they are.
 
+Decided after the review of the faster start, the same day:
+
+- A node 1 that crashed as the standby said for 6 s that it hands over, although it had no role. A switchover to it in that time left both nodes active for up to 0.8 s, and for 39 s when the paths were cut at that moment. Now a node that has heard its peer as the active node has nothing to hand over.
+- One node runs alone, its peer has no power and the controller of the peer gives no answer, and a person has confirmed that it is off. When the HA service then crashed, nobody was active until a person came again. **The owner: remember it.** Now the confirmation outlives a crash of the service. What the owner accepts: the peer is switched on in just that moment while both heartbeat paths are broken. Then both nodes can be active.
+- A crash loop on a standby is slowed down, and a dead time that a crash outlasts is a warning before the commit, not a refusal.
+
 The rules and their reasons are in `docs/HA-REPLICATION.md` ("Forming a pair, and taking over by hand"); the steps are in `docs/OPERATIONS.md`.
 
 ## Acceptance Criteria
@@ -51,6 +57,12 @@ The rules and their reasons are in `docs/HA-REPLICATION.md` ("Forming a pair, an
 - A planned stop of the active node leaves one active node, also when the gateway of the standby went or came back a moment before.
 - A node whose HA service crashed once is not powered off, with the default times and with every pair of times where `dead_ms` less four times `heartbeat_ms` is 800 or more. Nobody has the service address for about a second at most.
 - A service that crashes again and again on the active node loses the role to the other node; it does not leave the pair without an active node. `ha.service.crashed` says how often. No number of crashes makes systemd give up.
+- A node 1 that crashed as the standby does not offer its role. A switchover to a standby that has just crashed never leaves two active nodes.
+- A node that runs alone and whose peer was confirmed off, by its controller or by a person, is active again some seconds after a crash of its HA service. The controller is asked first, without an order: "on" ends it, "off" is a new confirmation, no answer leaves the old one.
+- The confirmation is gone at any sign of life of the peer on any path, when the controller says "on", when a standby is quiesced, at a planned stop of the service and at a start of the machine. It does not count when the note is damaged, from another start, from the future, older than a minute, or for another key, address, node or machine behind the fence, nor when others than root and `osbc-ha` could write it. Then the node waits for a person.
+- A note of the crashes that cannot be read or written counts as a crash, and the journal says why. One that is only missing does not. A stop that was asked for is no crash, also when it ends with an error or runs out of time.
+- After ten crashes within ten minutes a standby whose peer was last heard as active waits 2 s before each start. No other node waits.
+- With `dead_ms` less four times `heartbeat_ms` below 800, also by the defaults, the API, the CLI and the web interface show the warning `ha_dead_time_short` before the commit, with the value to set. The commit is not refused.
 - The alarms and the guide name the way to start the HA service again on the console of an appliance, and as root on a host without it.
 - `ha.heartbeat.refused` is raised for a peer with another key or the same node id, and a fence that worked is in the log.
 
@@ -63,6 +75,9 @@ The rules and their reasons are in `docs/HA-REPLICATION.md` ("Forming a pair, an
 - `internal/ha/firstfence.go`: the longer wait, and the note of the active node in `/run/osbc-ha/last-active` (`osbc-ha run -active-note`).
 - `internal/cfgstore/ownfence.go`: the refusal of a fence that names the node itself, in the store and not in the applier (the root helper only warns), so an old helper with a new service and the other way round are both safe.
 - `packaging/sbc/osbc-ha.service`: `RestartSec=200ms`, `StartLimitIntervalSec=0`. `internal/ha/crash.go`: the note `/run/osbc-ha/crashes` (`osbc-ha run -crash-note`), node 1 that leaves the role to node 2 after a crash, the alarm `ha.service.crashed`. `cmd/osbc-ha`: 2 s before the next try when the service cannot start.
+- `internal/ha/peeroff.go`: the note `/run/osbc-ha/peer-off` (`osbc-ha run -peer-off-note`), sealed with the key of the pair, written again every 2 s while the peer is known to be off. `internal/ha/crash.go`: what a note that cannot be used means, and the wait in a loop of the standby. `internal/ha/node.go`: a node that heard its peer as active does not hand over.
+- `internal/config`: the warning `ha_dead_time_short`, in the list that the API, the CLI, the web interface and `osbc-render` show.
+- Tests: a lone node that crashes at random moments (594 crashes), with a controller that answers, says nothing or says "on"; a switchover at each moment after a crash of the standby; each end of the confirmation by itself; the two notes through the real service and the real program.
 - Tests: the times of the unit against the default times; two real nodes on a clock of 10 ms with a crash at each moment of the interval, on either node, with and without a new address, fence or none, `hold` and `promote`; crash loops with lives of 0.05 to 8 s; the shortest times allowed.
 - Tests: a power failure of the site with cut paths, both nodes really side by side, with slow power offs, late gateways and late starts (the numbers are in `docs/HA-REPLICATION.md`, known limits).
 - Tests: every combination of the inputs of the rules; two real nodes under simulated time with random faults, restarts, key changes and takeovers; two real services over loopback; the record, the socket, the API, the CLI, the command on the host and the page.
@@ -97,6 +112,12 @@ On the lab pair, with no calls that matter:
 25. **It comes back while it is powered off.** With a controller that takes some seconds to switch off (a graceful shutdown): stop the `osbc-ha` process of the active node with `kill -STOP`, wait until the controller has the order, and reboot the node at once with a new `ha.link` address pending. Expect it off, the standby active, and one power off in the log of the controller.
 26. **A planned stop with a gateway that has just come back.** Take the gateway away from the standby, give it back, and within a second `systemctl stop osbc-ha` on the active node. Expect the standby active within about 2 seconds, and no power off.
 27. **A new disk with a path down.** Pull the second path, delete `/var/lib/osbc-ha/peer-heard` on the standby and restart its `osbc-ha`. Expect `ha.pair.unformed` on **both** nodes with the second path named. Plug it in: the alarm goes on both within a few seconds.
+28. **A crash of a node that runs alone.** With node 1 active: cut the power of node 2 and block its controller. `kill -9` the `osbc-ha` of node 1. Expect it to wait for a person: nobody had confirmed that node 2 is off (see "Still open"). Take over by hand. `kill -9` again. Expect it active by itself within about 15 seconds (3 without a fence). The same with node 2 as the lone node.
+29. **What ends the confirmation.** After 28: `systemctl restart osbc-ha`, and in another run a restart of the machine. Expect `/run/osbc-ha/peer-off` gone and the node to wait for a person each time. Then switch the other node on with the paths up: the file is gone within a second, and it joins as the standby.
+30. **The controller says "on".** As 28, with the controller reachable again and the other node on with both paths cut, and `kill -9`. Expect no takeover on what was confirmed before.
+31. **A switchover to a standby that has just crashed.** `kill -9` the `osbc-ha` of node 1 as the standby, and ask for a switchover within 3 seconds, some times. Expect never two active nodes.
+32. **A loop on the standby.** Kill its `osbc-ha` every 0.3 s for two minutes. Expect starts every 2 to 3 s after the tenth, and the active node unchanged.
+33. **The warning.** Set `ha.heartbeat_ms` 200 without a `dead_ms`. Expect the warning at Review and commit and at `commit` in the CLI.
 
 Also: the integration tests (`TestRealRedfishServiceIsFenced` now also asks without an order), and a security review of the change.
 
@@ -211,5 +232,7 @@ After a power off fewer calls were made because the generator keeps at most 12 u
 
 ### Still open
 
+- **A lone active node whose peer nobody confirmed off.** When the peer of an active node dies, the active node asks no controller and no person: it has no reason to. If its HA service then crashes and the controller of the peer gives no answer, there is nothing to remember, and it waits for a person once. After that takeover it remembers. A takeover by hand cannot be asked for in advance, because it is refused on an active node. With a controller that answers, the node is active again by itself after about 3 s.
+- Tests 28 to 33 were not run in the lab yet.
 - **Test 15, second half:** two cloned VMs with one UUID were not tried, because the lab has no such pair.
 - `ha.service.crashed` says "20 times" in a long loop on the build of the lab; 86562ae3 makes that "at least 20 times" and is not on the nodes.
