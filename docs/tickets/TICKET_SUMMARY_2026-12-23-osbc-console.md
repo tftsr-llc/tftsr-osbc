@@ -153,6 +153,18 @@ Done on 2026-12-23 on a virtual machine made from the image (emulated x86, SELin
 - Pasted texts with a command behind them, `y` with a command behind it, over a fast and a slow line (2500 bytes a second, 350 ms), and with the machine paused for 6 seconds: nothing of it ran.
 - No denial of SELinux in the journal. The records of the console are in the audit log.
 
+Done on 2026-12-24 on two virtual machines (emulated x86, one UEFI, one BIOS), installed from an ISO of the main branch as release 1.0.0. The upgrades went to test releases 1.0.1 and 1.0.2 of this branch, signed with a test key:
+
+- The power cut in the package step of the first upgrade, on both: after the start the SBC is back on 1.0.0 with its shell and sudo, and the services run. The upgrade then goes through; the shell and sudo are gone, and the key of osbcadmin is taken over.
+- The boot menu asks for a user name before it opens the editor (BIOS) or a command line (both), and gives none. Login on the serial line: `osbcadmin` gets the console, a wrong password and root are refused.
+- UEFI: with the management service off, three commands, one of them refused, and a record of the console set to 0600 root:root by hand: all of them are in the audit log after the start, and the folder was empty at the next look.
+- UEFI: a change that waits, with the program that puts a configuration into force made to fail: five tries in half an hour, `config.takeback.failed`, an upgrade refused before that and possible after it. The upgrade goes through, and `network revert` then takes the change back and ends the alarm. When that program gave no answer at all, one try took eleven minutes, with the web interface off for as long.
+- BIOS: a damaged `waits.json`: the alarm is up after about a minute, an upgrade goes through, `network revert` clears it.
+- The web interface in a browser: a key added, used and removed; a private key and a wrong password refused; a capture downloaded. **Found and fixed**: the keys of osbcadmin, the files of the console and the own keys were never shown on their pages, and Esc did not close the dialog of the keys after a change. The fixes were tested in the browser in place of the shipped files, not from an image.
+- No denial of SELinux on either machine.
+
+Not done: a pair, a real machine, a forced way back from 1.0.1 or later to 1.0.0, and the closing itself cut off by a loss of power.
+
 From the first review (console, closing of the system):
 
 1. Paste a license or a certificate with further lines behind the dot, in one piece and with pauses of 400 ms, on the screen, the serial line and over SSH: nothing of it runs.
