@@ -52,6 +52,10 @@ The page shows what the role may do; the service decides. Every action also need
 - The page's Content-Security-Policy is `default-src 'none'` as before. Only the shell (`/`) gets one more directive, `frame-src <origin>`, computed from the running configuration at each request (a change is live with the next page load, nothing to restart), and only when the origin is exactly the canonical origin of a valid address; otherwise the page frames nothing. `frame-ancestors 'none'` stays: nobody may frame the management page. Grafana needs `allow_embedding = true` (and `cookie_samesite = none` over https when it is on another site than this page, and a sign-in or anonymous viewing in this browser).
 - The header search finds the tab ("Dashboards (charts)"), the table, the scrape job, the downloads and the settings `monitoring.grafana_url` and `monitoring.demo_history` (the tab's entry also answers "demo" and "example data").
 
+## Built: the support bundle
+
+**Support bundle** (`support.manage`, administrators): what an encrypted bundle holds (a table, with the parts that carry data of callers), the form (time, Call-ID, what happened, when, what was expected), the progress, the SHA-256, what was cut or is missing, download and delete. It says which node of a pair the bundle is of. The page cannot open a bundle. See [SUPPORT-BUNDLE.md](SUPPORT-BUNDLE.md).
+
 ## Built: single sign-on
 
 The login page offers "Sign in with <name>" (OpenID Connect) and a choice of the directory (LDAP) when the service says they are on; the local login is always there. An OpenID Connect sign-in ends at the page with a one-time code in the address fragment, which the page removes at once and trades with a POST for the session: the token is never in an address. The administrator's page **Single sign-on** (`sso.manage`) has every setting with a plain-language line, role maps as `value => role` lines, and Test buttons; secrets are never typed, only the names of the files that hold them. Users who sign in this way are listed on the users page as external, and have no password form on the account page. See [SSO.md](SSO.md).

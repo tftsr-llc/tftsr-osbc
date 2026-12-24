@@ -1,0 +1,16 @@
+TEST KEY for development, not for a release: its private half is in the repository (testdata/support-test.key), so anybody can open what is sealed with it.
+Key-Id: test-v1
+-----BEGIN PUBLIC KEY-----
+MIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEAu8ceyLbqtUPTbXcJyOdI
+q+OsN6vu3xlVLKWT7oOUDOF009JyO2ic4+U2S8+Kyx0I3il+mrmpCgVOHNu6Thbb
+7zK+rYR6HvBf7stXqyGLFeJqUbsFQbHO7bXj2KmCDdCTbI0RO2dwcYpLButNYRxv
+0pcgm0wfdapG+ENsQ0+bvt6NtEw45axwYWqBoIUNsrsvR+biiKlkrchYPBAoZASX
+xyZ3JSjll87jB52+pWXLozTY/RIBMUyy6aJltvrnxC++jrzkMCAuyeg38lVFQjB7
+YuWoXsFE7hmEDWaZwLR+gDzBuZPxLk6XvY5XBuVyGuwG+dosmtRYRPqNEUem5Cun
+4DGcOP0UyLU3U4Bjs9jCWigqOOwLPlDdACRS5DC733tiFGfdhaWr9jqk81TNqFbc
+1l2FLhMxaGe7x8wh9dxLiOxdpsr1qTW2RlOZ9IUYhxz3oqnDFlYpbLQX1WT0Qugk
+CLjCOLrPPBFxgWmcof1whNYZyJsE7OH2Av1ACTRaEap1a4hfwH2N/3dZL0cD7HpW
+s5f5QKv025mNtE81ADZ0dXH2ZTGcymVtxRtsZQbLVORSgJxdZ8FA3Gmn9/lZEuhj
+Cto/Gxb1trDKIHX4gazc3y70fKENsYDsKoHIAgVioi4kGOqWCs2OphSDkXUK5LI0
+nh1myD437EhRb+BRQ6Xd3PsCAwEAAQ==
+-----END PUBLIC KEY-----

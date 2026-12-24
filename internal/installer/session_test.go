@@ -36,6 +36,18 @@ func TestASessionInstallsAndRestarts(t *testing.T) {
 	}
 }
 
+func TestTheInstallerOfATestMediumSaysSo(t *testing.T) {
+	for _, test := range []bool{true, false} {
+		s, out := newSession(t, "")
+		s.Test = test
+		s.Claim = func() (bool, error) { return false, nil }
+		_ = s.Go(context.Background())
+		if strings.Contains(out.String(), "TEST MEDIUM") != test {
+			t.Errorf("%v\n%s", test, out)
+		}
+	}
+}
+
 // The screen and the serial line both offer the installation: only one of them does it.
 func TestOnlyOneConsoleInstalls(t *testing.T) {
 	s, out := newSession(t, "")

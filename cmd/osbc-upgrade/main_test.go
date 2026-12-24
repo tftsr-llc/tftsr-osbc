@@ -23,6 +23,11 @@ import (
 // medium makes a signed medium and a key folder that trusts it.
 func medium(t *testing.T, version, minFrom string) (iso, keys string) {
 	t.Helper()
+	return mediumOf(t, version, minFrom, false)
+}
+
+func mediumOf(t *testing.T, version, minFrom string, test bool) (iso, keys string) {
+	t.Helper()
 	old := upgrade.KeyOwner
 	t.Cleanup(func() { upgrade.KeyOwner = old })
 	upgrade.KeyOwner = uid()
@@ -36,7 +41,7 @@ func medium(t *testing.T, version, minFrom string) (iso, keys string) {
 		t.Fatal(err)
 	}
 	h := sha256.Sum256(body)
-	m := upgrade.Manifest{Format: 1, Product: "osbc", Version: version, MinFrom: minFrom, Arch: "x86_64", Released: "2026-12-20",
+	m := upgrade.Manifest{Format: 1, Product: "osbc", Version: version, MinFrom: minFrom, Arch: "x86_64", Released: "2026-12-20", Test: test,
 		Files: []upgrade.File{{Path: "repo/osbc.rpm", SHA256: hex.EncodeToString(h[:]), Size: int64(len(body))}}}
 	b, _ := json.Marshal(m)
 	_ = os.WriteFile(filepath.Join(iso, "manifest.json"), b, 0o644)                         //nolint:gosec // a test tree
@@ -58,6 +63,37 @@ func TestVerifySaysWhatTheMediumWouldUpgradeTo(t *testing.T) {
 	code, out, errs := runVerify([]string{"verify", "-iso", iso, "-keys", keys}, "2.0.1")
 	if code != 0 || !strings.Contains(out, "2.0.1 to 2.1.0") {
 		t.Fatalf("%d %q %q", code, out, errs)
+	}
+}
+
+func TestATestMediumIsNamedAndNotForARelease(t *testing.T) {
+	iso, keys := mediumOf(t, "2.1.0", "2.0.0", true)
+	for _, c := range []struct {
+		name  string
+		extra []string
+		test  bool // the release of the host
+		ok    bool
+	}{{"a release", nil, false, false}, {"a release, and a person says so", []string{"-test-medium"}, false, true}, {"a test release", nil, true, true}} {
+		var o, e bytes.Buffer
+		code := run(append([]string{"verify", "-iso", iso, "-keys", keys}, c.extra...), &o, &e, host{version: "2.0.0", arch: "x86_64", test: c.test})
+		if (code == 0) != c.ok || !strings.Contains(o.String()+e.String(), upgrade.TestMark) || !c.ok && !strings.Contains(e.String(), "-test-medium") {
+			t.Errorf("%s: %d %q %q", c.name, code, o.String(), e.String())
+		}
+	}
+	iso, keys = medium(t, "2.1.0", "2.0.0")
+	if _, out, _ := runVerify([]string{"verify", "-iso", iso, "-keys", keys}, "2.0.0"); strings.Contains(out, upgrade.TestMark) {
+		t.Errorf("a release is called a test: %q", out)
+	}
+	// what apply does with it is the choice of the host and of the person
+	for _, c := range []struct {
+		asked, test, want bool
+	}{{false, false, false}, {true, false, true}, {false, true, true}} {
+		var got envAsked
+		h := fakeHost("2.0.0", 0, &got)
+		h.test = c.test
+		if h.applyEnv("/s", 0, false, c.asked).TakeTest != c.want {
+			t.Errorf("%+v", c)
+		}
 	}
 }
 

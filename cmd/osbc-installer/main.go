@@ -77,7 +77,7 @@ func start() error {
 		return out.Bytes(), err
 	}
 	return installer.Session{
-		Console: c, Version: buildinfo.Version, Key: keyIDs(), Claim: claim,
+		Console: c, Version: buildinfo.Version, Key: keyIDs(), Test: testMark(medium), Claim: claim,
 		Find: func() (installer.Host, error) {
 			installer.PortsUp(sysNet, "/proc/sys/net/ipv6/conf", func(n string) error { return command(ctx, "", nil, "ip", "link", "set", "dev", n, "up") }, func() { time.Sleep(time.Second) })
 			b, err := lsblk()
@@ -113,6 +113,16 @@ func start() error {
 			KeepRelease: func(root string) error { return keepRelease(medium, keyDir, root) },
 		},
 	}.Go(ctx)
+}
+
+// testMark says whether the medium calls itself a test medium. It is read before anything is verified, for the first screen only: the packages are checked later.
+func testMark(medium string) bool {
+	b, err := upgrade.ReadPlain(filepath.Join(medium, upgrade.ManifestFile), upgrade.MaxManifest)
+	if err != nil {
+		return buildinfo.TestRelease == "1"
+	}
+	m, err := upgrade.ParseManifest(b)
+	return err == nil && m.Test || buildinfo.TestRelease == "1"
 }
 
 func keyIDs() string {

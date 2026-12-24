@@ -24,6 +24,8 @@ import (
 	"syscall"
 	"time"
 	"unicode"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/upgrade"
 )
 
 // File names in the spool and limits.
@@ -98,6 +100,8 @@ type Status struct {
 	Started *time.Time `json:"started,omitempty"`
 	Ended   *time.Time `json:"ended,omitempty"`
 	Detail  string     `json:"detail,omitempty"`
+	// Test says that the image is a test medium: it can carry the keys of development.
+	Test bool `json:"test,omitempty"`
 	// Output is the end of what osbc-upgrade printed.
 	Output []string `json:"output,omitempty"`
 }
@@ -537,6 +541,7 @@ func Handle(dir string, env Env) error {
 		}
 	}
 	out, err := env.Run(args)
+	st.Test = strings.Contains(out, upgrade.TestMark)
 	switch {
 	case err != nil:
 		finish(StateFailed, req.Op+" did not succeed: "+err.Error(), out)

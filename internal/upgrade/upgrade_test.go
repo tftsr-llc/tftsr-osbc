@@ -484,3 +484,22 @@ func TestStageCopiesExactlyWhatWasVerified(t *testing.T) {
 
 // uid is the user running the tests, as the trusted owner of the key files they make.
 func uid() uint32 { return uint32(os.Getuid()) } //nolint:gosec // a user id fits
+
+// The mark of a test medium is in the document only when it is one, so that the manifest of a release stays what it was.
+func TestTheMarkOfATestMedium(t *testing.T) {
+	r := newRig(t)
+	b, err := json.Marshal(r.m)
+	if err != nil || strings.Contains(string(b), "test") {
+		t.Fatalf("%v %s", err, b)
+	}
+	r.m.Test = true
+	b, _ = json.Marshal(r.m)
+	if m, err := ParseManifest(b); err != nil || !m.Test {
+		t.Errorf("%+v %v", m, err)
+	}
+	for _, bad := range []string{`"test":"yes"`, `"Test":true`, `"test":true,"test":false`} {
+		if _, err := ParseManifest([]byte(strings.Replace(string(b), `"test":true`, bad, 1))); err == nil {
+			t.Errorf("%s: taken", bad)
+		}
+	}
+}

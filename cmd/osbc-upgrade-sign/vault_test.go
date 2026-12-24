@@ -134,6 +134,30 @@ func TestAKeyInVaultSignsAMediumTheHostAccepts(t *testing.T) {
 	}
 }
 
+// A medium that may carry the keys of development never gets the signature of the release key, and Vault is not asked for it.
+func TestVaultDoesNotSignATestMedium(t *testing.T) {
+	v := startVault(t)
+	iso, sig := medium(t)
+	if code, out := do(t, "manifest", "-iso", iso, "-version", "2.1.0", "-min-from", "2.0.0", "-arch", "x86_64", "-released", "2026-12-20", "-test"); code != 0 {
+		t.Fatal(out)
+	}
+	code, out := do(t, "sign", "-iso", iso, "-vault-key", "osbc-transit/osbc-release", "-pub", pubFile(t, v.pub))
+	if code == 0 || !strings.Contains(out, "test medium") {
+		t.Errorf("%d %s", code, out)
+	}
+	if _, err := os.Lstat(sig); err == nil {
+		t.Error("a signature was left")
+	}
+	d := t.TempDir()
+	key := filepath.Join(d, "k")
+	if code, out := do(t, "genkey", "-key", key, "-pub", filepath.Join(d, "k.pub")); code != 0 {
+		t.Fatal(out)
+	}
+	if code, out := do(t, "sign", "-iso", iso, "-key", key); code != 0 || !strings.Contains(out, "test medium") {
+		t.Errorf("with a key in a file: %d %s", code, out)
+	}
+}
+
 // Whatever goes wrong, no signature is left and the token is not shown.
 func TestVaultSigningLeavesNoSignatureWhenItIsNotTheExpectedOne(t *testing.T) {
 	other, otherPriv, _ := ed25519.GenerateKey(rand.Reader)

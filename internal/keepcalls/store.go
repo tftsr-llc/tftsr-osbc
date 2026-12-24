@@ -33,6 +33,8 @@ const (
 	copyHead              = "#up "
 	// fileState is what is remembered of the last start (see state).
 	fileState = "state"
+	// StateFile is where it is: numbers and digests, nothing of a caller.
+	StateFile = StateDir + "/" + fileState
 	// fileAsked says that the last end was asked for, fileEnded when it was.
 	fileAsked, fileEnded = "asked", "ended"
 	// fileLock keeps a start and the confirmation of the one before apart.

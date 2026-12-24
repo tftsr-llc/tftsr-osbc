@@ -9,6 +9,7 @@ import { metricsView, forgetMetrics } from './metrics.js';
 import { maintenanceView, recordingsView, upgradeView } from './ops.js';
 import { callsView } from './cdr.js';
 import { traceView } from './trace.js';
+import { supportView } from './support.js';
 import { channelsView, leaveChannels } from './channels.js';
 import { usersView, auditView, leaveAdmin, forgetAdmin } from './admin.js';
 import { ssoView } from './sso.js';
@@ -70,7 +71,7 @@ function endSession() {
 
 // asText: the answer is text (the metrics), read to at most 2 MB, and given as a string.
 async function api(method, template, params, body, query, asText) {
-  const headers = { Accept: asText ? 'text/plain' : 'application/json', ...authHeader(state.token) };
+  const headers = { Accept: asText === 'file' ? '*/*' : asText ? 'text/plain' : 'application/json', ...authHeader(state.token) };
   const init = { method, headers, credentials: 'omit', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer' };
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
@@ -86,9 +87,10 @@ async function api(method, template, params, body, query, asText) {
   }
   let data = null;
   let cut = false;
+  const file = asText === 'file' && res.status === 200;
   if (res.status !== 204) {
     try {
-      if (asText) { const c = cutAtLine(await res.text(), 2 * 1024 * 1024); data = c.text; cut = c.cut; } else data = await res.json();
+      if (file) data = await res.blob(); else if (asText && asText !== 'file') { const c = cutAtLine(await res.text(), 2 * 1024 * 1024); data = c.text; cut = c.cut; } else data = await res.json();
     } catch { data = null; }
   }
   if (endsSession(res.status, template, Boolean(sent) && state.token === sent)) {
@@ -323,7 +325,7 @@ function accountView() {
 
 
 const ctx = { api, shell, state, refreshLater, redraw: () => route() };
-const views = { dashboard: dashboardView, alarms: alarmsView, config: () => configView(ctx), metrics: () => metricsView(ctx), maintenance: () => maintenanceView(ctx), recordings: () => recordingsView(ctx), calls: () => callsView(ctx), trace: () => traceView(ctx), upgrade: () => upgradeView(ctx), channels: () => channelsView(ctx), users: () => usersView(ctx), sso: () => ssoView(ctx), audit: () => auditView(ctx), account: accountView };
+const views = { dashboard: dashboardView, alarms: alarmsView, config: () => configView(ctx), metrics: () => metricsView(ctx), maintenance: () => maintenanceView(ctx), recordings: () => recordingsView(ctx), calls: () => callsView(ctx), trace: () => traceView(ctx), support: () => supportView(ctx), upgrade: () => upgradeView(ctx), channels: () => channelsView(ctx), users: () => usersView(ctx), sso: () => ssoView(ctx), audit: () => auditView(ctx), account: accountView };
 
 async function route() {
   clearTimeout(state.timer);

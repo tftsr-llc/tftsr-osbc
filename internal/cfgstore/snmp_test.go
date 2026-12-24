@@ -104,7 +104,7 @@ func (h *snmpHost) files(t *testing.T) render.Files {
 	t.Helper()
 	got := render.Files{}
 	err := filepath.WalkDir(h.Root, func(p string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+		if err != nil || d.IsDir() || d.Name() == ".osbc_pair.lock" { // the lock is empty
 			return err
 		}
 		b, err := os.ReadFile(p) //nolint:gosec // below the test's own root
@@ -115,6 +115,43 @@ func (h *snmpHost) files(t *testing.T) render.Files {
 		t.Fatal(err)
 	}
 	return got
+}
+
+// The file of the agent is not written while an upgrade or a commit writes the files; the set-up, which takes long, keeps nobody waiting.
+func TestTheFileOfTheAgentIsWrittenUnderTheLockOfTheFiles(t *testing.T) {
+	h, c := newSNMPHost(t)
+	h.snmp[config.SNMPKeyDir+"a.secret"] = "another password"
+	h.SNMPSetup = func(context.Context) error {
+		unlock, err := deploy.LockPair(h.Root, 50*time.Millisecond)
+		if err != nil {
+			return err
+		}
+		unlock()
+		return nil
+	}
+	unlock, err := deploy.LockPair(h.Root, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := h.files(t)["/etc/osbc-snmp/osbc.json"]
+	done := make(chan error, 1)
+	go func() { done <- h.ApplySNMP(c) }()
+	select {
+	case err := <-done:
+		t.Errorf("it did not wait: %v", err)
+		done <- err
+	case <-time.After(300 * time.Millisecond):
+	}
+	if h.files(t)["/etc/osbc-snmp/osbc.json"] != before {
+		t.Error("the file was written while the files were locked")
+	}
+	unlock()
+	if err := <-done; err != nil {
+		t.Error(err)
+	}
+	if h.files(t)["/etc/osbc-snmp/osbc.json"] == before {
+		t.Error("the file was not written")
+	}
 }
 
 // A password of the agent that is uploaded is taken without a commit. Nothing else that would be rendered differently by now goes live with it (a new password of a

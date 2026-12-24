@@ -27,7 +27,7 @@ policy the build host has loaded, so the host's `selinux-policy-targeted` must b
 differ (`dnf update selinux-policy selinux-policy-targeted` on the host).
 
 Environment: `PRODUCT_IMAGE` (default `osbc-sbc:dev`), `CONTAINER_ENGINE` (default `docker`), `DISK_SIZE` (virtual size, default `8G`),
-`OUT_DIR` (default `packaging/appliance/out`), `IMAGE_NAME` (base name of the outputs, default `osbc-appliance`).
+`OUT_DIR` (default `packaging/appliance/out`), `IMAGE_NAME` (base name of the outputs, default `osbc-appliance`). The name gets `-test` at its end unless the product image is a release (built with `OSBC_VERSION`, and not as a test medium).
 
 `build.sh` runs in a private mount namespace, refuses a symbolic link in `OUT_DIR` or among its outputs, and removes its work
 directory only when nothing is mounted under it. A failed cleanup fails the build.

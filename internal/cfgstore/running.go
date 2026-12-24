@@ -86,3 +86,49 @@ func noDocuments(r *os.Root) bool {
 	names, err := d.Readdirnames(-1)
 	return err == nil && !slices.ContainsFunc(names, func(n string) bool { return strings.HasPrefix(n, cfgPrefix) })
 }
+
+// History is what the state of a store says of its configurations, for a support bundle.
+type History struct {
+	Running   string    `json:"running,omitempty"`
+	Candidate string    `json:"candidate,omitempty"`
+	Pending   *Pending  `json:"pending,omitempty"`
+	Intent    *Intent   `json:"intent,omitempty"`
+	Versions  []Version `json:"versions"` // oldest first
+}
+
+// ReadHistory reads the state of the store at dir without opening the store; ErrNoRunning when there is none. Its documents are read with ReadDocument.
+func ReadHistory(dir string) (History, error) {
+	r, err := os.OpenRoot(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return History{}, ErrNoRunning
+	}
+	if err != nil {
+		return History{}, errors.New("cfgstore: the store cannot be opened")
+	}
+	defer func() { _ = r.Close() }()
+	if _, err := r.Lstat(stateFile); errors.Is(err, fs.ErrNotExist) {
+		return History{}, ErrNoRunning
+	}
+	var h History
+	b, err := readPlain(r, stateFile, maxState)
+	if err == nil {
+		err = json.Unmarshal(b, &h)
+	}
+	if err != nil {
+		return History{}, errors.New("cfgstore: the state of the store cannot be read")
+	}
+	return h, nil
+}
+
+// ReadDocument reads the document with a digest of the History.
+func ReadDocument(dir, digest string) ([]byte, error) {
+	if !validDigest(digest) {
+		return nil, errors.New("cfgstore: that is no digest")
+	}
+	r, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, errors.New("cfgstore: the store cannot be opened")
+	}
+	defer func() { _ = r.Close() }()
+	return readPlain(r, cfgPrefix+digest+".json", maxDoc)
+}

@@ -18,7 +18,7 @@ const developmentFingerprint = "80d47728e5ca377cc367748f15feea44a9fe4c383f089025
 // TestReleaseBuildsDoNotTrustTheDevelopmentKey fails until vendor.pub holds the production license server's public key: anyone who holds the
 // development seed could otherwise mint licenses that verify on every release build. Run it with `make release-check`.
 func TestReleaseBuildsDoNotTrustTheDevelopmentKey(t *testing.T) {
-	sum := sha256.Sum256([]byte(strings.TrimSpace(vendorKeyHex)))
+	sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(vendorKeyHex))))
 	if hex.EncodeToString(sum[:]) == developmentFingerprint {
 		t.Fatal("internal/license/vendor.pub is the development key: put the production public key there before a release")
 	}

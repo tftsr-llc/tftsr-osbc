@@ -419,6 +419,24 @@ func TestEveryRefusalIsOnRecordWithAReasonAndNoMessageText(t *testing.T) {
 	}
 }
 
+// A test medium can carry the keys of development: a host that runs a release takes it only when a person said so.
+func TestATestMediumIsRefusedUnlessItIsAskedFor(t *testing.T) {
+	h := newHost(t)
+	h.iso.m.Test = true
+	h.iso.write(t)
+	if err := h.apply(); !errors.Is(err, ErrTestMedium) || !h.auditHas("upgrade-refused reason=test") || !h.auditHas("medium=test") || slices.Contains(h.log, "quiesce") {
+		t.Fatalf("%v %v %v", err, h.audits, h.log)
+	}
+	h = newHost(t)
+	h.iso.m.Test = true
+	h.iso.write(t)
+	env := h.env()
+	env.TakeTest = true
+	if err := Apply(h.iso.root, []ed25519.PublicKey{h.iso.pub}, "2.0.0", "x86_64", env); err != nil || !h.auditHas("medium=test") {
+		t.Fatalf("%v %v", err, h.audits)
+	}
+}
+
 func TestAnUpgradeThatCannotBeRolledBackOrDoesNotFitIsRefusedFirst(t *testing.T) {
 	h := newHost(t)
 	if err := os.WriteFile(filepath.Join(h.stage, "previous/repo/osbc-2.0.0-1.x86_64.rpm"), []byte("tampered"), 0o644); err != nil { //nolint:gosec // a test tree
