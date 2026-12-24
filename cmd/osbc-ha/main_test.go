@@ -25,7 +25,10 @@ type served struct {
 	uid    int   // the user id the lookup gives
 	uidErr error // or the error
 	slept  time.Duration
+	loop   time.Duration // the wait in a crash loop
 }
+
+func (s *served) loopWait(string, time.Time) time.Duration { return s.loop }
 
 func (s *served) uidOf(string) (int, error) { return s.uid, s.uidErr }
 
@@ -78,7 +81,7 @@ func lab(t *testing.T) (dir string, args []string) {
 func exec(t *testing.T, s *served, args ...string) (int, string) {
 	t.Helper()
 	var out, errb bytes.Buffer
-	code := run(args, &out, &errb, env{now: time.Now, serve: s.serve, uidOf: s.uidOf, sleep: func(d time.Duration) { s.slept += d }})
+	code := run(args, &out, &errb, env{now: time.Now, serve: s.serve, uidOf: s.uidOf, loopWait: s.loopWait, sleep: func(d time.Duration) { s.slept += d }})
 	return code, out.String() + errb.String()
 }
 
@@ -127,13 +130,25 @@ func TestAFailureOfTheServiceIsAnExitCode(t *testing.T) {
 	now, slept := time.Unix(1_800_000_000, 0), time.Duration(0)
 	s = &served{err: errors.New("the heartbeats stopped")}
 	var out bytes.Buffer
-	run(args, &out, &out, env{now: func() time.Time { return now }, uidOf: s.uidOf, sleep: func(d time.Duration) { slept += d },
+	run(args, &out, &out, env{now: func() time.Time { return now }, uidOf: s.uidOf, loopWait: s.loopWait, sleep: func(d time.Duration) { slept += d },
 		serve: func(ctx context.Context, rt ha.Runtime, w ha.Wiring) error {
 			now = now.Add(time.Minute)
 			return s.serve(ctx, rt, w)
 		}})
 	if !s.called || slept != 0 {
 		t.Errorf("waited %v after a minute of service", slept)
+	}
+}
+
+func TestAStandbyInACrashLoopStartsLater(t *testing.T) {
+	_, args := lab(t)
+	s := &served{uid: 4242, loop: 2 * time.Second}
+	if code, out := exec(t, s, args...); code != 0 || !s.called || s.slept != s.loop || !strings.Contains(out, "it starts in 2s") {
+		t.Errorf("%d, waited %v: %s", code, s.slept, out)
+	}
+	s = &served{uid: 4242}
+	if _, out := exec(t, s, args...); s.slept != 0 || strings.Contains(out, "crashed") {
+		t.Errorf("waited %v: %s", s.slept, out)
 	}
 }
 

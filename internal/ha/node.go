@@ -80,6 +80,7 @@ type Node struct {
 	yields       bool // after a crash node 1 says that node 2 may have the role (crash.go)
 	waits        bool // and gives it the time to take it
 	off          peerOff
+	leadsBad     bool // crash.go
 	peerLed      bool // this process has heard the peer as the active node
 	peerHeard    bool
 	formed       bool          // the two nodes have heard each other on both paths as they are now, in this process or an earlier one (Memory)
@@ -679,6 +680,7 @@ func (n *Node) Step(ctx context.Context) error {
 	errs = append(errs, n.checkAddresses(ctx, now)...)
 	n.noteActive(now)
 	n.noteOff(now)
+	n.noteLeads(now, p, seen)
 	n.publish(n.role, in.Settled && n.gw && (!in.Quiesced || n.role == Active)) // an active node that is quiesced can still hand over;  before the alarms are synced: the status file says what the node is now, not what it was a step ago
 	if err := n.sync(now, p, seen, in.Settled, holding); err != nil {
 		errs = append(errs, fmt.Errorf("ha: the alarms could not be updated: %w", err))

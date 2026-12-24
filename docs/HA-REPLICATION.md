@@ -107,6 +107,7 @@ When the power of a site comes back and the two nodes do not hear each other (a 
 - **What tells it:** `ha.service.crashed` on the node, for ten minutes, with the number of crashes. How the service ended is noted in `/run/osbc-ha/crashes`; a start of the machine, a stop and a change of the settings are no crash, also when the stop goes wrong or systemd has to cut it short. A note that cannot be read or written, or is damaged, counts as a crash: the alarm and the journal then say that it is not known.
 - **Node 2 that crashes while its fence runs** has not been active and has not heard node 1 since its new start: it waits the 51 s of a start ([above](#two-nodes-that-start-at-the-same-time)) before its next fence. The controller may have taken the first order all the same.
 - **There is no limit of starts.** systemd's own (5 in 10 s) would leave the node without its HA service for good after a few crashes. A service that ends with an error of its own soon after its start (a full disk, an address that is not there) waits 2 s before the next try.
+- **A loop on the standby is slowed down**, because each start writes to the journal: after ten crashes within ten minutes, each start waits 2 s, only while the other node was last heard as the active node. A node that was active, or that may have to take the role, starts at once.
 
 ### A crash while the other node is off
 

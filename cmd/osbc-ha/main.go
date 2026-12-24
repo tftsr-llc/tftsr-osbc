@@ -64,10 +64,11 @@ type env struct {
 	takeover func(ctx context.Context, path string, uid int) error
 	status   func(path string, now time.Time, uid int) (ha.NodeStatus, []alarm.Condition, error)
 	sleep    func(time.Duration)
+	loopWait func(crashNote string, now time.Time) time.Duration
 }
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, env{now: time.Now, serve: serve, uidOf: uidOf, euid: os.Geteuid, stdin: os.Stdin, takeover: ha.AskTakeover, status: ha.ReadNode, sleep: time.Sleep}))
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, env{now: time.Now, serve: serve, uidOf: uidOf, euid: os.Geteuid, stdin: os.Stdin, takeover: ha.AskTakeover, status: ha.ReadNode, sleep: time.Sleep, loopWait: ha.CrashWait}))
 }
 
 func usage(stderr io.Writer) int {
@@ -259,6 +260,10 @@ func runService(args []string, stderr io.Writer, e env) int {
 	inSocket := fs.String("in-socket", defaultInSocket, "the socket the management service serves for this program")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
 		return usage(stderr)
+	}
+	if d := e.loopWait(*crashPath, e.now()); d > 0 {
+		_, _ = fmt.Fprintf(stderr, "osbc-ha: this service crashed ten times or more within ten minutes, and the other node is active: it starts in %s\n", d)
+		e.sleep(d)
 	}
 	began := e.now()
 	fail := func(err error) int {

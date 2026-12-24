@@ -68,6 +68,7 @@ type crashSim struct {
 	both   time.Duration
 	most   time.Duration // the longest time in which two had the role
 	cut    [2]bool       // a path
+	notes  bool          // the services have the real note of their crashes, and wait in a loop as osbc-ha does
 	noBMC  [2]bool       // the controller of the node does not answer
 }
 
@@ -84,8 +85,12 @@ type crashNode struct {
 	addr         int // the address of the link
 	boot         int // the starts of the machine
 	noGW         bool
+	waited       bool
+	starts       int
 	al           *fakeAlarms
 }
+
+func (x *crashNode) crashes() string { return filepath.Join(filepath.Dir(x.path), "crashes") }
 
 type simNote struct{ was bool }
 
@@ -93,8 +98,9 @@ func (s simNote) Crashed() bool { return s.was }
 func (s simNote) Times() []time.Time {
 	return nil
 }
-func (s simNote) Clean() error { return nil }
-func (s simNote) Why() string  { return "" }
+func (s simNote) Clean() error         { return nil }
+func (s simNote) Why() string          { return "" }
+func (s simNote) PeerLeads(bool) error { return nil }
 
 func newCrashSim(t *testing.T, beat, dead time.Duration, fence bool, policy FencePolicy) *crashSim {
 	t.Helper()
@@ -141,7 +147,11 @@ func (s *crashSim) start(x *crashNode) {
 	}
 	x.n.Memory = OpenPairRecord(x.path, key, rt)
 	x.n.Off = simOff(x.path, x.boot, key, rt, x.crashed, s.now)
+	if s.notes {
+		x.n.Crashes = OpenCrashNote(x.crashes(), "boot-a", s.now)
+	}
 	must(s.t, x.n.Start(context.Background()))
+	x.waited, x.starts = false, x.starts+1
 	x.up, x.beatAt, x.step = true, s.now, s.now.Add(s.beat) // the first heartbeat at once, the first step after a tick
 }
 
@@ -165,6 +175,10 @@ func (s *crashSim) run(d time.Duration) {
 			o := s.x[2-x.id]
 			if !x.up {
 				if !x.backAt.IsZero() && !s.now.Before(x.backAt) {
+					if d := crashWait(x.crashes(), "boot-a", s.now); s.notes && d > 0 && !x.waited {
+						x.waited, x.backAt = true, x.backAt.Add(d)
+						continue
+					}
 					s.start(x)
 				} else {
 					continue
@@ -308,6 +322,103 @@ func TestACrashLoopOfTheActiveNodeEndsWithTheOtherOneActive(t *testing.T) {
 		}
 		if s.x[1].n.State().Role != Active || s.gap != 0 || s.orders != 0 {
 			t.Fatalf("the standby lives for %v: %+v, nobody for %v, %d orders", lives, s.x[1].n.State(), s.gap, s.orders)
+		}
+	}
+}
+
+// A crash loop of the standby is slowed down after ten crashes, because each start writes to the journal. It has no part in the calls: the active node keeps the role, and
+// when it dies the standby, which has stopped crashing, takes over as fast as without that.
+func TestALoopOfTheStandbyIsSlowedDown(t *testing.T) {
+	t.Parallel()
+	away := unitRestart(t) + timerLate + startTook
+	for _, id := range []int{1, 2} {
+		for _, lives := range []time.Duration{50 * time.Millisecond, time.Second, 4 * time.Second} {
+			s := newCrashSim(t, 500*time.Millisecond, 3*time.Second, true, HoldOnFenceFailure)
+			s.lead(3-id, 170*time.Millisecond)
+			s.notes = true
+			x, o := s.x[id-1], s.x[2-id]
+			s.crash(x, away) // it hears the active node once, with its note
+			s.run(5 * time.Second)
+			x.starts = 0
+			loop := func(d time.Duration) {
+				for end := s.now.Add(d); s.now.Before(end); {
+					s.crash(x, away)
+					for !x.up {
+						s.run(10 * time.Millisecond)
+					}
+					s.run(lives)
+				}
+			}
+			loop(time.Minute)
+			if fast, slow := int(time.Minute/(away+lives)), 9+int(time.Minute/(away+lives+crashLoopWait)); x.starts > slow+2 || fast < slow && x.starts < fast {
+				t.Errorf("node %d lives for %v: %d starts in a minute, %d with no wait, %d expected", id, lives, x.starts, fast, slow)
+			}
+			if o.n.State().Role != Active || s.gap != 0 || s.orders != 0 || s.most != 0 {
+				t.Fatalf("node %d lives for %v: the other one is %+v, nobody for %v, %d orders", id, lives, o.n.State(), s.gap, s.orders)
+			}
+			s.run(20 * time.Second)
+			o.up, o.vip.held = false, false
+			s.run(15 * time.Second)
+			if !x.vip.held {
+				t.Errorf("node %d lives for %v: it does not take over after the loop", id, lives)
+			}
+		}
+	}
+}
+
+// Only a standby whose peer is the active node waits.
+func TestWhoWaitsInALoop(t *testing.T) {
+	at := time.Unix(1_800_000_000, 0)
+	for name, c := range map[string]struct {
+		crashes int
+		do      func(r *rig)
+		stopped bool
+		want    time.Duration
+	}{
+		"the peer is active":      {crashes: 10, want: crashLoopWait},
+		"not so many crashes":     {crashes: 9},
+		"the last one was a stop": {crashes: 12, stopped: true},
+		"the peer is a standby now": {crashes: 10, do: func(r *rig) {
+			r.peers.p = seenStandby()
+			r.peers.p.HandedOver = false
+			r.gw = false
+			_ = r.step(time.Second)
+		}},
+		"the peer is silent now":        {crashes: 10, do: func(r *rig) { r.peers.p = Peer{}; _ = r.step(5 * time.Second) }},
+		"not heard yet, and before yes": {crashes: 10, do: func(r *rig) { r.peers.p = Peer{}; _ = r.step(500 * time.Millisecond) }, want: crashLoopWait},
+	} {
+		dir := t.TempDir()
+		must(t, os.Chmod(dir, 0o700)) //nolint:gosec // a folder
+		path := filepath.Join(dir, "crashes")
+		active := seenStandby()
+		active.Role, active.Term = Active, 3
+		_ = OpenCrashNote(path, "boot-a", at)
+		for i := 1; i < c.crashes; i++ { // the last one is the one that the wait finds
+			at := at.Add(time.Duration(i) * time.Second)
+			r := crashedRig(t, 2, OpenCrashNote(path, "boot-a", at), active)
+			_ = r.step(500 * time.Millisecond)
+			if i == c.crashes-1 {
+				if c.do != nil {
+					r = crashedRig(t, 2, OpenCrashNote(path, "boot-a", at), Peer{}) // another process
+					c.do(r)
+				}
+				if c.stopped {
+					must(t, r.n.Crashes.Clean())
+					must(t, r.n.Crashes.PeerLeads(false)) // a step that ends after that
+					if s := noteFile(t, dir); !strings.HasPrefix(s, "crashes-v1 boot-a ended peer-active ") {
+						t.Errorf("%s: %q", name, s)
+					}
+				}
+			}
+		}
+		if got := crashWait(path, "boot-a", at.Add(time.Minute)); got != c.want {
+			t.Errorf("%s: waits %v, not %v (%q)", name, got, c.want, noteFile(t, dir))
+		}
+		if got := crashWait(path, "boot-b", at.Add(time.Minute)); got != 0 {
+			t.Errorf("%s: after a start of the machine it waits %v", name, got)
+		}
+		if got := crashWait(path, "boot-a", at.Add(time.Hour)); got != 0 {
+			t.Errorf("%s: an hour later it waits %v", name, got)
 		}
 	}
 }
@@ -542,10 +653,11 @@ func TestACrashIsAnAlarm(t *testing.T) {
 
 type fixedCrashes []time.Time
 
-func (f fixedCrashes) Crashed() bool      { return true }
-func (f fixedCrashes) Times() []time.Time { return f }
-func (f fixedCrashes) Clean() error       { return nil }
-func (f fixedCrashes) Why() string        { return "" }
+func (f fixedCrashes) Crashed() bool        { return true }
+func (f fixedCrashes) Times() []time.Time   { return f }
+func (f fixedCrashes) Clean() error         { return nil }
+func (f fixedCrashes) Why() string          { return "" }
+func (f fixedCrashes) PeerLeads(bool) error { return nil }
 
 // realNote gives the service of node 1 of a pair over loopback the note in a new folder.
 func realNote(t *testing.T, p *loopPair) string {
