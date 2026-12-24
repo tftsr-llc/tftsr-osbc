@@ -574,6 +574,7 @@ func TestACallGoesToTheOldAddressWhenTheNewOneDoesNotTakeIt(t *testing.T) {
 		{"603,404,911", "went=new,old uris=1 final=404"},
 		// a challenge: another address may take the call without a password, and when none does the caller is asked for it
 		{"407,ok,911", "went=new,old uris=1 final=200 bye=old"},
+		{"407,486,911", "went=new,old uris=1 final=486"},
 		{"407,404,911", "went=new,old,next uris=2 final=486"},
 		{"404,407,911", "went=new,old uris=1 final=407 realm=old"},
 		{"407,ok", "went=new uris=1 final=407 realm=new"},
@@ -587,8 +588,8 @@ func TestACallGoesToTheOldAddressWhenTheNewOneDoesNotTakeIt(t *testing.T) {
 			t.Errorf("%s: got %q, want %q", c.how, got, c.want)
 		}
 	}
-	if n := s.stat("dns_old_address"); n != 17 {
-		t.Errorf("dns_old_address = %d, want 17", n)
+	if n := s.stat("dns_old_address"); n != 18 {
+		t.Errorf("dns_old_address = %d, want 18", n)
 	}
 	// the record of each call has the address that took it, or refused it last
 	log, err := os.ReadFile(filepath.Join(s.dir, "kamailio.log"))
@@ -599,7 +600,7 @@ func TestACallGoesToTheOldAddressWhenTheNewOneDoesNotTakeIt(t *testing.T) {
 	for _, m := range regexp.MustCompile(`RECORD (\S+) sip:([^:]+)`).FindAllStringSubmatch(string(log), -1) {
 		records[m[1]+" "+m[2]]++
 	}
-	if want := map[string]int{"one 127.0.0.1": 10, "one " + s.ip: 12, "carrier-a " + s.ip: 5}; !maps.Equal(records, want) {
+	if want := map[string]int{"one 127.0.0.1": 10, "one " + s.ip: 13, "carrier-a " + s.ip: 5}; !maps.Equal(records, want) {
 		t.Errorf("the records: %v, want %v", records, want)
 	}
 	// the same after a restart in the outage, before any lookup has ended
@@ -641,7 +642,15 @@ func TestTheCallerIsAskedForThePasswordOfTheNewAddress(t *testing.T) {
 		c.Routing = append(c.Routing, config.RoutingRule{Name: "sos", Prefix: "911", To: []string{"one"}})
 	}), nil, nil)
 	s.movedShortlyBefore("trunk.example.com")
-	for how, want := range map[string]string{"407,ok,911": "went=new,old uris=1 final=200 bye=old", "407,404,911": "went=new,old uris=1 final=407 realm=new", "407,503,911": "went=new,old uris=1 final=407 realm=new", "404,407,911": "went=new,old uris=1 final=407 realm=old"} {
+	for how, want := range map[string]string{"407,ok,911": "went=new,old uris=1 final=200 bye=old",
+		// an old address that says nothing has 3 s after a refusal of the new one, and one that says that it is working has the time of any call
+		"407,silent,911": "went=new,old uris=1 final=407 realm=new", "403,silent,911": "went=new,old uris=1 final=408",
+		"407,slow,911": "went=new,old uris=1 final=200 bye=old", "403,slow,911": "went=new,old uris=1 final=200 bye=old",
+		// what the old address decided, and a caller who hangs up, end the call as if nobody had asked for a password
+		"407,486,911": "went=new,old uris=1 final=486", "407,600,911": "went=new,old uris=1 final=600", "407,ring480,911": "went=new,old uris=1 final=480",
+		"407,cancel487,911": "went=new,old uris=1 final=487", "403,486,911": "went=new,old uris=1 final=486",
+		"401,404,911": "went=new,old uris=1 final=401 realm=new",
+		"407,404,911": "went=new,old uris=1 final=407 realm=new", "407,503,911": "went=new,old uris=1 final=407 realm=new", "404,407,911": "went=new,old uris=1 final=407 realm=old"} {
 		if got := s.probe("old-address:" + how); got != want {
 			t.Errorf("%s: %q, want %q", how, got, want)
 		}

@@ -12,8 +12,9 @@ package main
 //	                    With "renamed" they have a first name in the first INVITE and its answer, and another one in a later INVITE of each; "answered": the trunk in its answer to one only
 //	moved-call:PORT     a call to the trunk that has a host name; after the file "moved" is there, where its second INVITE and its BYE arrive
 //	old-address:N,O[,911]  one call for the trunk that has a host name, whose new address (the loopback) does N and whose old one (this container's) does O: "ok" (the
-//	                    caller ends the call), "okbye" (the trunk does), "silent", "ring" (180 and nothing more), "cancelCODE" (the caller
+//	                    caller ends the call), "okbye" (the trunk does), "silent", "ring" (180 and nothing more), "ringCODE", "slow" (100, and 200 after 5 s), "cancelCODE" (the caller
 //	                    cancels the call before the code comes) or a status code. A third trunk answers 486.
+//	                    "late" is said of a call that had its final answer after more than 8 s
 //	start-calls:S       a call for 911 every 100 ms for S seconds, each INVITE repeated as over UDP, while the SBC starts: the final answers and how many reached
 //	                    the trunk at 5091
 //	named-911           one call for 911: where it goes and how it ends
@@ -193,6 +194,7 @@ func (e *env) oldAddress(arg string) string {
 	e.caller.send(sbcPort, c.request("INVITE", fmt.Sprintf("sip:%s@%s:%d", number, e.ip, sbcPort), "", 1, nil, ""))
 	var went []string
 	final, took := "", "" // the final answer, and who gave a 200
+	begin := time.Now()
 	uris := map[string]bool{}
 	for end := time.Now().Add(14 * time.Second); time.Now().Before(end) && final == ""; {
 		for i, n := range names {
@@ -210,12 +212,26 @@ func (e *env) oldAddress(arg string) string {
 			case "silent":
 			case "ring":
 				at[n].send(sbcPort, reply(inv, "180 Ringing", "t"+n, false))
-			case "ok", "okbye":
+			case "ok", "okbye", "slow":
+				if does == "slow" {
+					at[n].send(sbcPort, reply(inv, "100 Trying", "", false))
+					time.Sleep(5 * time.Second)
+				}
 				took = n
 				at[n].send(sbcPort, fixLength(strings.ReplaceAll(reply(inv, "200 OK", "t"+n, true), "TRUNKIP", e.ip)))
-			case "407":
-				at[n].send(sbcPort, strings.Replace(reply(inv, "407 Proxy Authentication Required", "t"+n, false), "Content-Length:", "Proxy-Authenticate: Digest realm=\""+n+"\", nonce=\"1\"\r\nContent-Length:", 1))
+			case "401", "407": // two demands, as with two algorithms
+				head, text := "WWW-Authenticate", "401 Unauthorized"
+				if does == "407" {
+					head, text = "Proxy-Authenticate", "407 Proxy Authentication Required"
+				}
+				demand := head + ": Digest realm=\"" + n + "\", nonce=\"1\", algorithm="
+				at[n].send(sbcPort, strings.Replace(reply(inv, text, "t"+n, false), "Content-Length:", demand+"SHA-256\r\n"+demand+"MD5\r\nContent-Length:", 1))
 			default:
+				if code, ok := strings.CutPrefix(does, "ring"); ok {
+					at[n].send(sbcPort, reply(inv, "180 Ringing", "t"+n, false))
+					time.Sleep(300 * time.Millisecond)
+					does = code
+				}
 				if code, ok := strings.CutPrefix(does, "cancel"); ok {
 					at[n].send(sbcPort, reply(inv, "100 Trying", "", false))
 					time.Sleep(200 * time.Millisecond) // (tm sends no CANCEL before a provisional reply)
@@ -235,8 +251,14 @@ func (e *env) oldAddress(arg string) string {
 		final = e.caller.recvMatching(10*time.Millisecond, finalFor(id))
 	}
 	out := fmt.Sprintf("went=%s uris=%d final=%s", strings.Join(went, ","), len(uris), status(final))
-	if h := headers(final, "Proxy-Authenticate"); len(h) > 0 {
+	if final != "" && time.Since(begin) > 8*time.Second {
+		out += " late"
+	}
+	if h := append(headers(final, "Proxy-Authenticate"), headers(final, "WWW-Authenticate")...); len(h) > 0 {
 		out += " realm=" + strings.Split(h[0], `"`)[1]
+		if len(h) != 2 {
+			out += fmt.Sprintf(" demands=%d", len(h))
+		}
 	}
 	if took == "" || !isStatus("200")(final) {
 		return out

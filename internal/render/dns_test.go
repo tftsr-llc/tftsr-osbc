@@ -153,16 +153,22 @@ func TestTheOldAddressComesBeforeTheNextDestination(t *testing.T) {
 }
 
 // An emergency call leaves the new address after every refusal but "busy" and "cancelled" (owner's decision: the new address first, then the old one); any other
-// call only after the replies that say nothing about the call. A demand for a password is kept for the caller,
-// and does not keep the call from the next destination.
+// call only after the replies that say nothing about the call. A demand for a password is noted for the
+// caller, and does not keep the call from the next destination.
 func TestAnEmergencyCallLeavesTheNewAddressAfterAnyRefusal(t *testing.T) {
 	c := failingOver()
 	c.Trunks[0].Host, c.Trunks[0].Sources = "trunk.example.com", []string{"203.0.113.9"}
 	fail := block(t, mustRender(t, c)["kamailio.cfg"], "failure_route[MEDIA_FAIL] {")
 	inOrder(t, fail, "if (is_method(\"INVITE\") && !t_is_canceled() && $dlg_var(progress) == $null && ($dlg_var(dnsu) != $null)",
 		`|| ((isflagset(2) || isflagset(5)) && t_check_status("^[456]") && !t_check_status("486|487|600")))`,
-		`if ((isflagset(2) || isflagset(5)) && t_check_status("401|407")) {`, `$dlg_var(dnsauth) = "1";`, "route(DNS_MOVE);", "t_relay()", `if ($dlg_var(dnsauth) == "1") {`, `t_drop_replies("n");`, "exit;",
-		"if ($dlg_var(rn1) != $null", ` || $dlg_var(dnsauth) == "1")) {`, "$dlg_var(dnsauth) = $null;", "route(ROUTE_MOVE);")
+		`if ((isflagset(2) || isflagset(5)) && t_check_status("401|407")) {`, `$avp(dnsauth) = "" + $T_reply_code;`, "route(DNS_MOVE);",
+		"t_reset_fr();", "if ((isflagset(2) || isflagset(5)) && !t_branch_timeout()) {\n\t\t\tt_set_fr(0, 3000);", "t_relay()", "exit;",
+		"if ($dlg_var(rn1) != $null", ` || ($avp(dnsauth) != $null && !t_check_status("^3|486|487|600")))) {`, "$avp(dnsauth) = $null;", "route(ROUTE_MOVE);",
+		`if ($avp(dnsauth) != $null && !t_is_canceled() && $dlg_var(progress) == $null && !t_check_status("^3|401|407|486|487|600")) {`, `t_reply("407"`)
+	// with no_progress_seconds too, an old address that says it is working has the ring time
+	c.Timers.NoProgressSeconds = 5
+	fail = block(t, mustRender(t, c)["kamailio.cfg"], "failure_route[MEDIA_FAIL] {")
+	inOrder(t, fail, fmt.Sprintf("!t_branch_timeout()) {\n\t\t\tt_set_fr(%d, 3000);", c.Timers.Ring()*1000))
 }
 
 // $var() is kept from one packet to the next of the same process: a trunk with an IP address must not get the second address of the trunk of the call before.

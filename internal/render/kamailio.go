@@ -37,7 +37,7 @@ var ErrNotLicensed = errors.New("render: the configuration uses a feature that n
 var ErrNotImplemented = errors.New("render: not implemented yet")
 
 // moveApplyTmpl is what a moved call takes from the destination it goes to (route[LOST_MOVE], route[ROUTE_MOVE]).
-const moveApplyTmpl = `{{define "progressCond"}}{{if or .LoSTOverflow .RouteFailover .NamedTrunks}}($dlg_var(failover) == "1"{{if .LoSTOverflow}} || $dlg_var(lovf) == "1"{{end}}{{if .RouteFailover}} || $dlg_var(rn1) != $null{{end}}{{if .NamedTrunks}} || $dlg_var(dnsu) != $null || $dlg_var(fkold) == "1"{{end}}){{else}}$dlg_var(failover) == "1"{{end}}{{end}}{{define "moveApply"}}
+const moveApplyTmpl = `{{define "progressCond"}}{{if or .LoSTOverflow .RouteFailover .NamedTrunks}}($dlg_var(failover) == "1"{{if .LoSTOverflow}} || $dlg_var(lovf) == "1"{{end}}{{if .RouteFailover}} || $dlg_var(rn1) != $null{{end}}{{if .NamedTrunks}} || $dlg_var(dnsu) != $null || $dlg_var(fkold) == "1" || $avp(dnsauth) != $null{{end}}){{else}}$dlg_var(failover) == "1"{{end}}{{end}}{{define "moveApply"}}
 {{- if .Preempt}}
 	$var(pvneed) = $var(ovpv);
 {{.PreemptEnd}}
@@ -3656,10 +3656,30 @@ failure_route[MEDIA_FAIL] {
 	# rule on): the same call goes to the one before, ahead of every other destination. An emergency call goes there after every refusal but "busy" and "cancelled":
 	# the new address may be a forged one, and its "403" or "603" is then nobody's decision about the call. A call that rang, or was cancelled, goes nowhere.
 	if (is_method("INVITE") && !t_is_canceled() && $dlg_var(progress) == $null && ($dlg_var(dnsu) != $null{{if .Fork}} || $dlg_var(fkold) == "1"{{end}}) && ((t_branch_timeout(){{if not .NoProgMS}} && !t_branch_replied(){{end}}) || t_check_status("408|503"){{if .LoST}} || ($dlg_var(lostc) != $null && t_check_status("500|504")){{end}}{{if .RouteFailover}} || {{.RouteReplies}}{{end}} || ((isflagset(2) || isflagset(5)) && t_check_status("^[456]") && !t_check_status("486|487|600")))) {
-		# A demand for a password is kept (tm drops the replies of the addresses that were left): when the old address does not take the call, it goes to the next
-		# destination whatever that one said, and with none left the caller gets the demand and calls again with a password.
+		# A demand for a password is noted (tm drops the replies of the addresses that were left): when the old address does not decide about the call, it goes to
+		# the next destination, and with none to try the caller gets the demand below and calls again with a password.
 		if ((isflagset(2) || isflagset(5)) && t_check_status("401|407")) {
-			$dlg_var(dnsauth) = "1";
+			$var(demand) = "";
+			if ($T_rpl($(hdr(WWW-Authenticate)[0])) != $null) {
+				$var(demand) = $var(demand) + "WWW-Authenticate: " + $T_rpl($(hdr(WWW-Authenticate)[0])) + "\r\n";
+			}
+			if ($T_rpl($(hdr(WWW-Authenticate)[1])) != $null) {
+				$var(demand) = $var(demand) + "WWW-Authenticate: " + $T_rpl($(hdr(WWW-Authenticate)[1])) + "\r\n";
+			}
+			if ($T_rpl($(hdr(WWW-Authenticate)[2])) != $null) {
+				$var(demand) = $var(demand) + "WWW-Authenticate: " + $T_rpl($(hdr(WWW-Authenticate)[2])) + "\r\n";
+			}
+			if ($T_rpl($(hdr(Proxy-Authenticate)[0])) != $null) {
+				$var(demand) = $var(demand) + "Proxy-Authenticate: " + $T_rpl($(hdr(Proxy-Authenticate)[0])) + "\r\n";
+			}
+			if ($T_rpl($(hdr(Proxy-Authenticate)[1])) != $null) {
+				$var(demand) = $var(demand) + "Proxy-Authenticate: " + $T_rpl($(hdr(Proxy-Authenticate)[1])) + "\r\n";
+			}
+			if ($T_rpl($(hdr(Proxy-Authenticate)[2])) != $null) {
+				$var(demand) = $var(demand) + "Proxy-Authenticate: " + $T_rpl($(hdr(Proxy-Authenticate)[2])) + "\r\n";
+			}
+			$avp(dnsdemand) = $var(demand);
+			$avp(dnsauth) = "" + $T_reply_code;
 		}
 		$var(sockok) = 1;
 {{- if .Multi}}
@@ -3679,6 +3699,11 @@ failure_route[MEDIA_FAIL] {
 		route(DNS_MOVE);
 {{- end}}
 		t_reset_fr();
+		# The new address refused a call to 911: nobody needs to wait for an old one that says nothing for longer than 3 s. A first provisional answer, 100 too,
+		# gives it the time of any call.
+		if ((isflagset(2) || isflagset(5)) && !t_branch_timeout()) {
+			t_set_fr({{.NoProgMoved}}, 3000);
+		}
 {{- if .NoProgMS}}
 		t_set_max_lifetime({{.RingMS}}, 0);
 {{- end}}
@@ -3700,9 +3725,6 @@ failure_route[MEDIA_FAIL] {
 		}
 {{- end}}
 		if ($var(sockok) == 1 && t_relay()) {
-			if ($dlg_var(dnsauth) == "1") {
-				t_drop_replies("n");
-			}
 			exit;
 		}
 	}
@@ -3761,9 +3783,9 @@ failure_route[MEDIA_FAIL] {
 {{- if .LoSTOverflow}}
 	# A call routed by location whose chosen trunk (and its alternate addresses) answered 408, 500, 503 or 504 (a proxy in front of the PSAP says 500 and 504
 	# for what a PSAP says 503 and 408), or not at all, and has not rung goes to the default trunk, once (route[LOST_MOVE]). A cancelled call is sent nowhere.
-	if ($dlg_var(lovf) == "1" && is_method("INVITE"){{if .MSRP}} && $dlg_var(msrp) != "1"{{end}} && !t_is_canceled() && $dlg_var(progress) == $null && ((t_branch_timeout(){{if not .NoProgMS}} && !t_branch_replied(){{end}}) || t_check_status("408|500|503|504"){{if .NamedTrunks}} || $dlg_var(dnsauth) == "1"{{end}})) {
+	if ($dlg_var(lovf) == "1" && is_method("INVITE"){{if .MSRP}} && $dlg_var(msrp) != "1"{{end}} && !t_is_canceled() && $dlg_var(progress) == $null && ((t_branch_timeout(){{if not .NoProgMS}} && !t_branch_replied(){{end}}) || t_check_status("408|500|503|504"){{if .NamedTrunks}} || ($avp(dnsauth) != $null && !t_check_status("^3|486|487|600")){{end}})) {
 {{- if .NamedTrunks}}
-		$dlg_var(dnsauth) = $null;
+		$avp(dnsauth) = $null;
 {{- end}}
 		route(LOST_MOVE);
 		if ($var(ovok) == 1) {
@@ -3786,9 +3808,9 @@ failure_route[MEDIA_FAIL] {
 {{- if .RouteFailover}}
 	# A call with destinations left in its routing rule's list goes to the next one that can take it (route[ROUTE_MOVE]) when this one did not answer,
 	# or answered one of the rule's replies, and has not rung. A cancelled call is sent nowhere.
-	if ($dlg_var(rn1) != $null && is_method("INVITE"){{if .MSRP}} && $dlg_var(msrp) != "1"{{end}} && !t_is_canceled() && $dlg_var(progress) == $null && ((t_branch_timeout(){{if not .NoProgMS}} && !t_branch_replied(){{end}}) || {{.RouteReplies}}{{if .NamedTrunks}} || $dlg_var(dnsauth) == "1"{{end}})) {
+	if ($dlg_var(rn1) != $null && is_method("INVITE"){{if .MSRP}} && $dlg_var(msrp) != "1"{{end}} && !t_is_canceled() && $dlg_var(progress) == $null && ((t_branch_timeout(){{if not .NoProgMS}} && !t_branch_replied(){{end}}) || {{.RouteReplies}}{{if .NamedTrunks}} || ($avp(dnsauth) != $null && !t_check_status("^3|486|487|600")){{end}})) {
 {{- if .NamedTrunks}}
-		$dlg_var(dnsauth) = $null;
+		$avp(dnsauth) = $null;
 {{- end}}
 		route(ROUTE_MOVE);
 		while ($var(ovok) == 1) {
@@ -3827,6 +3849,20 @@ failure_route[MEDIA_FAIL] {
 	if ($dlg_var(media) == "2") {
 		rtpengine_delete("from-tag=$dlg_var(m_tag) to-tag=$ft");
 	}
+{{- if .NamedTrunks}}
+	# The new address of the trunk's name demanded a password and the old one did not decide: it said nothing, or refused without ringing. The caller gets the
+	# demand. Busy, a call that rang and a caller who hung up are decided, and end as they do without a demand.
+	if ($avp(dnsauth) != $null && !t_is_canceled() && $dlg_var(progress) == $null && !t_check_status("^3|401|407|486|487|600")) {
+		if ($avp(dnsdemand) != "") {
+			append_to_reply("$avp(dnsdemand)");
+		}
+		if ($avp(dnsauth) == "401") {
+			t_reply("401", "Unauthorized");
+		} else {
+			t_reply("407", "Proxy Authentication Required");
+		}
+	}
+{{- end}}
 {{- if .BlockRedirects}}
 	# A 3xx answer from a trunk that does not pass redirects: the caller is told 502, and never sees the Contact the trunk chose.
 	# (In a failure route $si is the source of the original request: the reply's is $T_rpl($si).)
