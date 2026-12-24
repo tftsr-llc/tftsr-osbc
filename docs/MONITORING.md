@@ -173,7 +173,7 @@ No caller data, no address of a trunk and no secret is in it. The details of an 
 
 ### A pair
 
-**Enter both nodes in the NMS, each with its own management address.** Each answers for itself: its role, its calls, its alarms, its disks. A standby is healthy with `osbcTakingCalls` = no. Its `osbcCallsUp` counts the copies it has of the active node's calls, so do not add up both nodes.
+**Enter both nodes in the NMS, each with its own management address.** Each answers for itself: its role, its calls, its alarms, its disks. A standby is healthy with `osbcTakingCalls` = no. An active node says no for the seconds in which it waits before a restart, when it takes emergency calls only. Its `osbcCallsUp` counts the copies it has of the active node's calls, so do not add up both nodes.
 
 Do not poll the shared management address (`ha.management_vip`) in place of the nodes: a dead standby would not be seen. The agent does not answer there unless `shared_address` is on. If it is, the **active** node answers with its own engine ID. An SNMPv3 manager remembers one engine ID, boots and time for an address, so after a takeover it meets another engine there. It must find the engine again: some do that by themselves, others report "unknown engine ID" or "not in time window" until the device is discovered again. Both nodes do not share one engine ID, because RFC 3411 wants it to be unique and because the count of boots and the time of two nodes cannot be the same: a manager would take one of them for a replay.
 

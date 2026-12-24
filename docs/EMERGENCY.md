@@ -38,7 +38,7 @@ The first slice of the 911 work. It is a licensed feature: it needs the `nena` e
 
 ### The warnings of a configuration
 
-They are shown when a configuration is saved, before it is committed and in the answer of the commit, in the web interface, the CLI and the API, and by `osbc-render`. They never refuse anything. A **warning** asks for a change, and those of the running configuration stay on the overview until the change is made. A **note** is a fact that is as it should be at many sites, and is shown only where a configuration is reviewed. A configuration with fewer than two trunks has none: there is no choice to make.
+They are shown when a configuration is saved, before it is committed and in the answer of the commit, in the web interface, the CLI and the API, and by `osbc-render`. They never refuse anything. A **warning** asks for a change, and those of the running configuration stay on the overview until the change is made. A **note** is a fact that is as it should be at many sites, and is shown only where a configuration is reviewed. A configuration with fewer than two trunks has none of these: there is no choice to make. (One more warning is not about emergency calls: [CONFIG.md](CONFIG.md#warnings).)
 
 | `code` | Level | When | What to do |
 |---|---|---|---|

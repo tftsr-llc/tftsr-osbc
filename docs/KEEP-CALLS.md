@@ -58,8 +58,32 @@ takes much more shared memory for a moment than the calls take afterwards ([Memo
 5. **`osbc-keepcalls confirm`** (`ExecStartPost`) waits until the service answers and looks whether each call it was given has its variables; the number that went wrong is taken off
    the result, with the alarm, and holds back the standby of a pair. Then it empties the tables, so nothing of a call stays there that is not needed.
 
-A new configuration of the media relay restarts both services. The unit of the signalling service is ordered after the relay's and one command restarts the two, so the wait of step 1 comes
-first, while the relay still works; then the relay restarts; then the signalling service starts, whatever became of the relay.
+### The media relay
+
+A new configuration of the media relay restarts both services, through `osbc-relay-restart.service`: the signalling service stops first, with the wait of step 1 while the relay still works; then the
+relay restarts; and the signalling service starts whatever becomes of the relay, also when the helper that asked for it has ended meanwhile.
+
+**The signalling service never waits long for the relay**: nobody reaches 911 meanwhile. Its unit is not ordered after the relay's. `restore` waits for a relay that is starting or stopping, for 14 seconds
+at most (6 for one that ended by itself and that systemd starts again), and its questions to the relay have 2 seconds each. When the wait is over the relay counts as gone. A relay that does not stop is
+killed after 25 seconds (its unit had 60; the step after it, which takes the kernel's forwarding away, needs up to 20, and cut short it leaves the kernel module in use). A relay that is not running
+raises `media.relay.down`. Measured with the units of the image under systemd, on an emulated processor, two calls up; the time is the one in which an OPTIONS had no answer:
+
+| | Without signalling | Relay |
+|---|---|---|
+| Only the signalling service restarts | 1.1 s | goes on, both calls go on |
+| New configuration of the relay | 2.8 s | runs |
+| The relay fails to start | 7.6 s | systemd tries again every 3 s |
+| The relay hangs at its start | 15.2 s | given up after 60 s, and tried again |
+| The relay hangs at its stop | 15.4 s | killed after 25 s, then runs |
+| Both are killed | 4.6 s | runs |
+| The host starts; the relay starts, fails, hangs | up 4.0, 9.1 and 17.1 s after the start of systemd | |
+
+**A relay that was started again has forgotten the calls.** `restore` compares how long the relay runs with the age of what was saved. A call with audio that the relay does not list then is not taken for ended:
+it comes back once, `confirm` ends it with a BYE to both sides, and it counts as lost, with the alarm, which also holds back the standby of a pair. The same when the relay does not run. This holds after a kill,
+after a commit that restarted the relay and for a call in doubt. A relay that runs and only does not answer ends no call: its audio may well go on.
+
+On a pair the relay reads its session database before it answers anything (2,000 sessions: 0.6 s to the first answer, all of them in it), so there is nothing more to wait for. That database holds what
+the **other** node wrote: the calls this node took over from it are there and go on, those that began on this node are not.
 
 ### What is brought back
 
@@ -68,7 +92,7 @@ first, while the relay still works; then the relay restarts; then the signalling
 - From **the copy**, when there is no save (a kill): only a call whose session the media relay **on this host** still holds. A call that ended after the copy was made has no
   session any more, so it does not come back. The relay goes on listing a session for 5 seconds after its end (`delete-delay`), so `restore` asks for the list that says which are deleted.
   In the first 7 seconds of a call that mark can also belong to a branch that lost: such a call comes back, `confirm` looks again when the relay has forgotten what is over, and
-  ends the calls without a session. A relay on another host, or a call without audio (MSRP alone), gives no such proof: those calls are not brought back after a kill.
+  ends those of them that have no session. It looks at no other call. A relay on another host, or a call without audio (MSRP alone), gives no such proof: those calls are not brought back after a kill.
 - **What the memory has room for**, calls to 911 and with an emergency marker first ([Memory](#memory)). The rest is counted as lost, with the alarm.
 - On **the standby of a pair**: nothing. Calls end while it is down, and only the active node knows; it sends the calls it has.
 - A call that was not answered never comes back: its transaction is gone.
@@ -92,16 +116,18 @@ The same holds for a caller that is a TLS trunk known only by a name: the SBC op
 
 ### When it goes wrong
 
-- A damaged table would keep Kamailio from starting. Kamailio never reads what it wrote itself, only what `restore` wrote. A line that is not whole is left out; a file that is no table is set aside.
+- A damaged table would keep Kamailio from starting. Kamailio never reads what it wrote itself, only what `restore` wrote. A line that is not whole is left out; a file that is no table is set aside. How many calls were in it is not known then, and the
+  journal, the alarm and the answer of the commit say so.
 - If Kamailio does not come up on a restored state, the next start finds the mark that nobody confirmed. A start with another script (the files of before, put back after a commit
-  that failed) tries the same calls again; the same script is started without them.
+  that failed) tries the same calls again; the same script is started without them. A start that somebody ended before it was
+  confirmed (a second commit) is not one that failed.
 - If the service comes up and **ends by itself three times within 2 minutes**, the next start is without the calls, with the alarm: a call whose data makes it crash would otherwise be fed to it
   for ever. systemd itself gives up after 5 starts in 10 seconds.
 - **A full or read-only `/run`** does not keep the service from starting. A table is replaced only by one that is written whole. When there is no room, the copy and what was set aside go first; then
   the calls are given up and empty tables are written; when not even they fit, the tables become links to a set without calls that is part of the image (`/usr/share/osbc/no-calls`).
   What is set aside is kept for an hour and up to 64 MB; no file above 256 MB is read or written. A copy is made only when there is twice its size free.
 - `restore`, `confirm` and `watch` exclude each other with a lock, and `confirm` and `watch` empty only the tables of the start they saw.
-- The files are the service's own; only its user and root read them. They hold SDP, with the keys of SRTP in it, so they are in memory only, in no backup, and **not in the support bundle**.
+- The files are the service's own; only its user and root read them. They hold SDP, with the keys of SRTP in it, so they are in memory only, in no backup, and **not in the support bundle**, which has only the numbers of the last restart.
   SELinux: the directory is made by systemd below `/run` for the unit; no rule of our own is needed for it in the image's policy ([to verify on an enforcing host](#to-check-on-a-machine-with-selinux-enforcing)).
 
 ### Memory
@@ -118,6 +144,10 @@ So `restore` works out what the calls need, brings back what fits into four fift
 plain calls and for about 3,000 of the largest. **An SBC that is to keep 6,000 of the largest calls needs 640 MB.** The memory is taken from the machine only when it is used; 4 GB, the smallest machine of
 [SYSTEM-REQUIREMENTS.md](SYSTEM-REQUIREMENTS.md), has room for it (2.9 GB was the most in use with 256 MB, of which 154 MB were used).
 
+When the license, or the limits of the trunks if every trunk has one, allow more calls than the memory brings back, the configuration has the warning `kept_calls_memory`, with the size to set
+([CONFIG.md](CONFIG.md#warnings)). It counts 30 KB for a call and adds what is on: topology hiding 17, i3 logging 10, records 9, location 4, SRTP 2, recording 1; that is the 73 KB of the table, divided by what
+each gives a call to remember. An unlimited license is taken for 6,000 calls, the most that was measured.
+
 ### To check on a machine with SELinux enforcing
 
 With calls up, once for `systemctl restart kamailio` and once for `kill -9` of its main process:
@@ -128,7 +158,8 @@ With calls up, once for `systemctl restart kamailio` and once for `kill -9` of i
    `/usr/share/osbc/no-calls`, port 2223 (the relay), `/run/osbc-ha`.
 4. `journalctl -u kamailio -u osbc-keepcalls`: "calls brought back (from: save)" after the restart and "(from: copy)" after the kill, with the right numbers, and no "calls were lost".
 5. `cat /run/kamailio/osbc-calls.json` has the same numbers; `show alarms` has no `signalling.calls.lost` or `signalling.calls.uncopied`.
-6. A change of the media relay in a commit: the journal shows the end of the wait before the relay stops.
+6. A change of the media relay in a commit: the journal shows the end of the wait before the relay stops, and `systemctl show rtpengine` is allowed to `osbc-keepcalls` (no denial for `systemctl` or `init_t`). When
+   it is not, the start does not wait for the relay, and a relay that does not run counts as one that does not answer.
 
 ## A pair
 
@@ -152,7 +183,7 @@ works afterwards, both nodes count each call once, and a second INVITE with a Ca
 `GET /v1/config/impact`, the question of the console before `commit` and `rollback`, and the panel in the web interface say what the change does to the calls and how many there are now (up,
 being set up, emergency calls, callers that may not be reached). Nothing is ever refused because of it. The answer of the commit says how many go on, could not be kept, and were cut.
 
-While the service waits before its stop, the overview shows it as `stopping`, with its numbers, and there is no alarm. After 3 minutes in that state, or in the last steps of a start, `signalling.down` is raised.
+While the service waits before its stop, the overview shows it as `stopping` and taking "emergency calls only", with its numbers, and there is no alarm. After 3 minutes in that state, or in the last steps of a start, `signalling.down` is raised.
 The new calls that were refused are counted (`restart_refused`, [MONITORING.md](MONITORING.md)).
 
 A commit has 24 minutes at most in the worst case (every step at its limit, forward and back again); each part that waits for it waits a little longer (the service 25, the answer 26, the console 27 minutes).
@@ -160,7 +191,7 @@ A commit has 24 minutes at most in the worst case (every step at its limit, forw
 ## What a commit still does to calls
 
 - **A call that is still being set up** when the wait is over is cut, alone and in a pair.
-- **A change that restarts the media relay** (`rtpengine`, its addresses) ends the audio of every call; one that restarts the MSRP relay or the recording client ends the text or the recordings.
+- **A change that restarts the media relay** (`rtpengine`, its addresses) ends the calls: their audio is gone, and both sides get a BYE. One that restarts the MSRP relay or the recording client ends the text or the recordings.
 - **A listening address or port that is closed**: its calls keep their audio, but the far side cannot reach the SBC there.
 - **A change of the role in a pair** (the `ha` section).
 - **Calls the shared memory has no room for** ([Memory](#memory)).

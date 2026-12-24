@@ -51,7 +51,7 @@ func (i Impact) Reasons() []string {
 	}{
 		{i.Signalling, "the signalling service restarts: the calls that are up go on, those that are being set up are waited for (up to 20 seconds, longer for emergency calls) and then cut"},
 		{i.Listener, "an address or a port that takes signalling is closed: a call whose peer sends there cannot be ended by that peer"},
-		{i.Media, "the media relay restarts: the audio of the calls that are up ends"},
+		{i.Media, "the media relay restarts: the calls that are up lose their audio, and are ended"},
 		{i.Text, "the MSRP relay restarts: the text sessions of the calls that are up end"},
 		{i.Recordings, "the recording client restarts: the recordings of the calls that are up end"},
 		{i.Address, "addresses of the host change: calls that use them end"},

@@ -95,7 +95,7 @@ var Catalogue = []Def{
 	{"tls.ocsp.status.unknown", Major, "The installer of the OCSP answers does not report: a revoked certificate would not be noticed"},
 	{"signalling.memory.high", Major, "80% or more of the signalling service's shared memory is in use: dialogs, transactions and tables live there, and at 100% calls fail"},
 	{"signalling.memory.critical", Critical, "90% or more of the signalling service's shared memory is in use: new calls are about to fail"},
-	{"signalling.calls.lost", Major, "Calls that were up when the signalling service was restarted could not be kept: their audio goes on, but nothing ends them and they have no record"},
+	{"signalling.calls.lost", Major, "Calls that were up when the signalling service was restarted could not be kept. Those whose audio was gone with the media relay were ended; of the others the audio goes on, but nothing ends them and they have no record"},
 	{"signalling.calls.uncopied", Minor, "The copy of the calls that are up is not made: if the signalling service is killed now, the calls are lost (a restart keeps them)"},
 	{"media.ports.high", Major, "70% or more of the media relay's ports are in use: a leaked session holds its ports for hours, and at 100% every new call is refused"},
 	{"media.ports.critical", Critical, "90% or more of the media relay's ports are in use: new calls, emergency calls too, are about to be refused"},
