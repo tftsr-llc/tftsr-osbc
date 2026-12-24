@@ -11,13 +11,18 @@ Cause: RTPEngine mr26.3.1.5 does not write the SDP parameters of a call (`media-
 - Recording cannot use up the ports of new calls.
 - An alarm says in plain words how many calls are not recorded.
 - A call that is up after a takeover is recorded again, with no change to its audio, also when a side has SRTP.
+- Nobody but the recording server gets the audio, whoever sends to the media ports.
+- No caller avoids the recording without an alarm, and no emergency call waits for the recordings of other calls.
 
 ## Work Implemented
 - `internal/siprec/media.go`: the client chooses the tag of each leg and takes it away on any failure (again later if the relay did not answer); on a pair, `create`, `create answer` and `connect` in place of `subscribe request` for a session that may be a restored one; the copy of the old node ends when the new one stands.
-- `internal/siprec/ports.go`: recording holds at most half of the media ports and leaves a quarter free.
+- `internal/siprec/ports.go`: recording holds at most half of the media ports and leaves a quarter free; ordinary recordings stop at three eighths.
 - `internal/siprec/watcher.go`: waits of 10 s doubling to 5 min, 6 tries for an ordinary call, an emergency call is never given up; 30 repeated tries a minute that fail, 10 in a round; when the recording servers are back all calls they did not take are tried again at once, emergency calls first; which calls are this node's own.
 - Codecs with no fixed payload type (AMR, AMR-WB, EVS, Opus): `route[REC_KEEP]` and `recCodecs` in the script keep what each side of a recorded call declared in the table `recc` (copied to the peer); `osbc-dialog` gives it, `internal/siprec/codecs.go` checks and uses it. (A dialog variable does not do: the copy of a dialog on the other node has none of those set at the answer.)
 - `internal/siprec/{group,service,control,client}.go`, `internal/api/recordings.go`: a failure of the relay is told apart from one of the recording servers (`no_media`, `no_audio`, `no_ports`).
+- The relay sends a copy only to the address of the recording server's answer (`asymmetric` in `subscribe answer` and `create answer`). Before, a stranger who sent UDP to the media ports got the audio. This was so before this work too.
+- After the review: the round of the watcher locks nothing while a recording ends, and does not wait for its dials; places of their own for emergency calls; a listed call that is not found as listed counts as not recorded; a Call-ID of 1024 bytes of any kind can be looked up; a 911 call without ports raises the critical alarm once; all declared codecs are offered; the list of a re-INVITE counts with its 2xx; `DELETE` takes away the copies of the other node; a session that only our own legs are in is removed; `Flush` goes on after a leg it cannot take away.
+- `internal/render/kamailio_integration_test.go`: the wait for the relay is a minute, and a failure shows what the relay wrote.
 - Notice `siprec.ports.unknown` (minor) and `ports_unknown` in the status when the ports in use cannot be counted.
 - Alarm `siprec.calls.not_recorded` (major); the status has the number of calls not recorded and the ports held.
 - `internal/render/siprec.go`: `pair` in the service's configuration.
@@ -25,10 +30,11 @@ Cause: RTPEngine mr26.3.1.5 does not write the SDP parameters of a call (`media-
 - Docs: SIPREC, ALARMS, HA-REPLICATION, API.
 
 ## Testing Needed
-- Unit and integration tests are in the repository (`go test -tags integration -run 'Takeover|TakenOver|OldNode|RestoredSession|CopyOfEach' ./internal/siprec`).
+- Unit and integration tests are in the repository (`go test -tags integration -run 'Takeover|TakenOver|OldNode|RestoredSession|CopyOfEach|Stranger|WhileItsRecording|WrongWord' ./internal/siprec`).
 - Image: `/proc/self/net/udp` can be read under the unit's sandbox (status: `ports_max` 24576, no `ports_full` and no `ports_unknown` on an idle node).
 - Lab pair, with the relay's kernel forwarding, which the containers do not have: a marked plain call and a marked TLS/SRTP call, power off the active node; both are recorded within about 10 s, audio in both directions without a gap, listen to the recording. Then the same with the BYE lost: no growth of the ports in an hour.
 - A wireless call (AMR-WB, EVS) through a takeover, listened to at the recording server.
 - A recording server away for ten minutes with calls up, then back.
-- A real recording server: it takes the offer of a call that was taken over.
+- A real recording server: it takes the offer of a call that was taken over, with all its codecs, and sends its media from and to the address and port of its answer (a server behind NAT gets nothing).
+- With the relay's kernel forwarding: UDP sent to the media ports of a recording from another machine changes nothing (no packet to the sender, the server goes on getting the audio).
 - Switch back (a second takeover), and a restart of `osbc-siprec` with calls up.

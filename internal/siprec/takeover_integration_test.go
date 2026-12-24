@@ -260,6 +260,94 @@ func TestAWirelessCallTakenOverIsRecorded(t *testing.T) {
 	}
 }
 
+// The call goes to another codec, by a re-INVITE and then without a word, while it is recorded after a takeover: the recording server was offered every codec there is,
+// and gets the packets with their numbers. A recording that starts after the change is offered what the call has now, though the relay names the codec it saw most.
+func TestACallTakenOverThatChangesItsCodecStaysRecorded(t *testing.T) {
+	if !rig(t) {
+		return
+	}
+	sessionDB(t)
+	ng, kill, _ := node(t, 1)
+	c := &rigCall{id: "codecs", caller: udp(t), callee: udp(t), pt: 104, lastAtA: -1, lastAtB: -1}
+	const attrs = "a=rtpmap:104 AMR-WB/16000\r\na=fmtp:104 octet-align=1\r\na=rtpmap:96 AMR/8000\r\n"
+	negotiate := func(formats, attrs string) {
+		t.Helper()
+		sdp := func(conn *net.UDPConn) string {
+			return strings.Replace(sdpFor(port(conn)), "RTP/AVP 0", "RTP/AVP "+formats, 1) + attrs
+		}
+		cmd := map[string]any{"command": "offer", "call-id": c.id, "from-tag": "ft", "ICE": "remove", "sdp": sdp(c.caller)}
+		if c.forCaller != 0 {
+			cmd["to-tag"] = "tt"
+		}
+		off, err := ng.Do(context.Background(), cmd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ans, err := ng.Do(context.Background(), map[string]any{"command": "answer", "call-id": c.id, "from-tag": "ft", "to-tag": "tt", "ICE": "remove", "sdp": sdp(c.callee)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.forCallee, c.forCaller = relayPorts(t, str(off, "sdp"))[0], relayPorts(t, str(ans, "sdp"))[0]
+	}
+	negotiate("104 96 0 8", attrs)
+	c.talk(10)
+	c.intact(t)
+	time.Sleep(500 * time.Millisecond)
+	kill()
+	ng, _, _ = node(t, 2)
+	c.talk(40)
+	c.intact(t)
+	kept := "104 AMR-WB/16000 octet-align=1|96 AMR/8000|0 PCMU/8000|8 PCMA/8000"
+	rec1, rec2 := udp(t), udp(t)
+	start := func(offered string) *Service {
+		t.Helper()
+		addr, invites := recorderServer(t, rec1, rec2)
+		media := rigMedia(ng)
+		media.Codecs = func(context.Context, string) (CallCodecs, error) { return CallCodecs{Caller: kept, Callee: kept}, nil }
+		svc := rigService(ng, addr)
+		svc.Group.Dialer.(*UDPDialer).Media = media
+		if st, err := svc.Start(context.Background(), c.request()); err != nil || !st.Recording {
+			t.Fatalf("%+v %v: %v", st, err, st.why)
+		}
+		if inv := strings.Join(invites(), ""); strings.Count(inv, " RTP/AVP "+offered+"\r\n") != 2 {
+			t.Fatalf("offered\n%s", inv)
+		}
+		return svc
+	}
+	recorded := func(when string, pt byte) {
+		t.Helper()
+		c.pt = pt
+		drain(rec1)
+		drain(rec2)
+		c.talk(10)
+		c.intact(t)
+		for i, r := range []*net.UDPConn{rec1, rec2} {
+			buf := make([]byte, 2048)
+			for k := 0; k < 10; k++ {
+				_ = r.SetReadDeadline(time.Now().Add(time.Second))
+				n, _, err := r.ReadFromUDP(buf)
+				if want := []byte{0xA1, 0xB2}[i]; err != nil || n != 172 || buf[1]&0x7f != pt || buf[12] != want {
+					t.Fatalf("%s, side %d: packet %d has %d bytes and the payload type %d, %v", when, i, k, n, buf[1]&0x7f, err)
+				}
+			}
+		}
+	}
+	svc := start("104 96 0 8")
+	recorded("as it was", 104)
+	recorded("without a word", 96)
+	recorded("without a word, to a fixed number", 0)
+	negotiate("8", "")
+	recorded("negotiated again", 8)
+	if err := svc.Stop(context.Background(), c.id); err != nil {
+		t.Fatal(err)
+	}
+	c.talk(5)
+	c.intact(t)
+	kept = "8 PCMA/8000" // the relay still names AMR-WB
+	start("8")
+	recorded("recorded after the change", 8)
+}
+
 // The calls of the lab: they ended while their node lost its power, so their BYE was lost and their dialogs stand on the other node. No try makes a port. A call that
 // was only silent is recorded when it speaks.
 func TestACallThatIsSilentSinceTheTakeoverTakesNoPorts(t *testing.T) {

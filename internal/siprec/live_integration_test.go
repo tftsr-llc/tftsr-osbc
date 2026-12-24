@@ -58,7 +58,8 @@ func rtp(seq int, payload byte) []byte {
 	return p
 }
 
-// recorderServer answers a recording INVITE with the two media sockets of the test, and remembers the INVITE it was given.
+// recorderServer answers a recording INVITE with the two media sockets of the test, and remembers the INVITE it was given. A datagram "REINVITE <SDP>" makes it
+// send a re-INVITE with that SDP to who sent it the last INVITE; the answer comes in the list of the INVITEs.
 func recorderServer(t *testing.T, media1, media2 *net.UDPConn) (addr string, invites func() []string) {
 	t.Helper()
 	pc := udp(t)
@@ -70,14 +71,26 @@ func recorderServer(t *testing.T, media1, media2 *net.UDPConn) (addr string, inv
 	go func() {
 		defer close(done)
 		buf := make([]byte, 65536)
+		var client *net.UDPAddr
+		session := ""
 		for {
 			n, from, err := pc.ReadFromUDP(buf)
 			if err != nil {
 				return
 			}
 			msg := string(buf[:n])
-			method, _, _ := strings.Cut(msg, " ")
-			if method == "ACK" {
+			method, rest, _ := strings.Cut(msg, " ")
+			switch method {
+			case "ACK":
+				continue
+			case "REINVITE":
+				_, _ = pc.WriteToUDP([]byte("INVITE sip:siprec@127.0.0.1 SIP/2.0\r\nVia: SIP/2.0/UDP "+pc.LocalAddr().String()+";branch=z9hG4bKre\r\nFrom: <sip:rec@127.0.0.1>;tag=rec1\r\nTo: <sip:siprec@127.0.0.1>;tag=x\r\n"+
+					session+"\r\nCSeq: 77 INVITE\r\nContent-Type: application/sdp\r\nContent-Length: "+strconv.Itoa(len(rest))+"\r\n\r\n"+rest), client)
+				continue
+			case "SIP/2.0":
+				mu.Lock()
+				got = append(got, msg)
+				mu.Unlock()
 				continue
 			}
 			hdr := func(name string) string {
@@ -93,6 +106,7 @@ func recorderServer(t *testing.T, media1, media2 *net.UDPConn) (addr string, inv
 				mu.Lock()
 				got = append(got, msg)
 				mu.Unlock()
+				client, session = from, hdr("Call-ID")
 				format := "0" // the first the offer has
 				if _, m, ok := strings.Cut(msg, "\r\nm=audio "); ok {
 					format = strings.Fields(m)[2]

@@ -17,7 +17,8 @@ var ErrPorts = errors.New("siprec: recording may take no more media ports")
 //
 //   - it holds at most half of the ports: the 6,000 calls the SBC is made for need 24,000 of the 49,152, and always find them;
 //   - it takes none that would leave fewer than a quarter free;
-//   - calls that are not emergency calls get three quarters of what recording may hold.
+//   - for calls that are not emergency calls it stops earlier: at three quarters of what it may hold, and when it would leave fewer than three eighths free. The
+//     emergency calls that come then are still recorded.
 type PortBudget struct {
 	// Total is how many ports the relay has.
 	Total int
@@ -78,9 +79,9 @@ func (b *PortBudget) Unknown() bool {
 }
 
 func (b *PortBudget) room(n int, emergency bool) error {
-	most := b.Total / 2
+	most, keep, kept := b.Total/2, b.Total/4, "a quarter is"
 	if !emergency {
-		most = most * 3 / 4
+		most, keep, kept = most*3/4, b.Total*3/8, "three eighths are"
 	}
 	if b.sum+n > most {
 		return fmt.Errorf("%w: it holds %d of the %d it may", ErrPorts, b.sum, most)
@@ -100,8 +101,8 @@ func (b *PortBudget) room(n int, emergency bool) error {
 		}
 		b.used, b.usedAt = used, now
 	}
-	if b.Total-b.used-n < b.Total/4 {
-		return fmt.Errorf("%w: %d of the %d are in use, and a quarter is kept free for calls", ErrPorts, b.used, b.Total)
+	if b.Total-b.used-n < keep {
+		return fmt.Errorf("%w: %d of the %d are in use, and %s kept free for calls", ErrPorts, b.used, b.Total, kept)
 	}
 	return nil
 }

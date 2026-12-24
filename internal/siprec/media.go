@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -60,7 +61,8 @@ type Subscriber struct {
 	mu   sync.Mutex
 	inst string // names this run of the service in its tags
 	open map[string]*copyState
-	owed map[owedLeg]struct{} // legs that could not be taken away yet, or that the relay may still make (it did not answer in time)
+	// owed are the legs that could not be taken away yet, or that the relay may still make (it did not answer in time), with the sides of the call.
+	owed map[owedLeg][]string
 }
 
 type owedLeg struct{ callID, tag string }
@@ -118,7 +120,7 @@ type session struct {
 	// written is whether the relay wrote the session to the session database. It writes the sessions it makes; one it read from there starts as not written.
 	written bool
 	audio   map[string][]string // the codecs seen on the audio streams of each tag ("" for a stream with no packet yet)
-	old     []string            // copies that this run of the service did not make
+	copies  []string            // the legs of recordings there are
 }
 
 func reasonIs(err error, reason string) bool {
@@ -155,8 +157,7 @@ const unnamed = "with no name"
 // audioOf is the codec the relay sees on an audio stream: "" when there was no audio yet. (Digits and comfort noise are not audio: they come beside a codec.)
 func audioOf(media map[string]any) string {
 	codec := str(media, "codec")
-	name, _, _ := strings.Cut(strings.ToLower(codec), "/")
-	if name == "telephone-event" || name == "cn" {
+	if notAudio(codec) {
 		return ""
 	}
 	if codec == "" {
@@ -174,7 +175,6 @@ func audioOf(media map[string]any) string {
 // look asks the relay about the sides of a call that are to be recorded.
 func (s *Subscriber) look(ctx context.Context, callID string, tags []string) (session, error) {
 	out := session{audio: map[string][]string{}}
-	mine := "-" + s.instance() + "-"
 	found := false
 	for _, tag := range tags {
 		m, side, err := s.side(ctx, callID, tag)
@@ -198,8 +198,8 @@ func (s *Subscriber) look(ctx context.Context, callID string, tags []string) (se
 			}
 		}
 		for _, name := range copiesOf(side) {
-			if !strings.Contains(name, mine) && !slices.Contains(tags, name) && !slices.Contains(out.old, name) {
-				out.old = append(out.old, name)
+			if !slices.Contains(tags, name) && !slices.Contains(out.copies, name) { // a party may choose a tag that looks like ours
+				out.copies = append(out.copies, name)
 			}
 		}
 	}
@@ -222,20 +222,22 @@ func (s *Subscriber) Subscribe(ctx context.Context, callID string, fromTags []st
 	if err != nil {
 		return Subscription{}, err
 	}
-	st.old = ses.old
+	mine := "-" + s.instance() + "-"
+	for _, name := range ses.copies {
+		if !strings.Contains(name, mine) {
+			st.old = append(st.old, name)
+		}
+	}
 	fresh := s.Fresh != nil && s.Fresh(callID)
 	if fresh && ses.written {
 		return s.subscribePlain(ctx, callID, st)
 	}
 	st.codec, err = s.codecsOf(ctx, callID, ses, fromTags)
-	switch {
-	case err == nil:
-		return s.subscribeLegs(ctx, callID, st)
-	case fresh && !errors.Is(err, ErrNoAudio):
-		// it was set up here, and is not in the database because the other node is away: the relay knows its SDP
-		return s.subscribePlain(ctx, callID, st)
+	if err != nil {
+		// not by the other way, whatever Fresh says: it may be wrong (a standby that lost the word about its role), and the session is one the relay did not write
+		return Subscription{}, err
 	}
-	return Subscription{}, err
+	return s.subscribeLegs(ctx, callID, st)
 }
 
 // codecsOf finds what describes the audio of each side. A side that has sent nothing is described by the other: the two agreed on the codec. The packets of a side
@@ -333,7 +335,22 @@ func (s *Subscriber) subscribeLegs(ctx context.Context, callID string, st *copyS
 		}
 		body += section
 	}
+	if s.gone(ctx, callID, st.from) {
+		_ = s.remove(ctx, callID, tag, false)
+		return Subscription{}, ErrNoSession
+	}
 	return Subscription{SDP: head + body, Tag: tag}, nil
+}
+
+// gone says whether the relay holds a session of that name with none of the sides in it: the call has ended, and the session is one that a leg of ours made
+// ("create" makes a session where there is none).
+func (s *Subscriber) gone(ctx context.Context, callID string, sides []string) bool {
+	for _, tag := range sides {
+		if _, side, err := s.side(ctx, callID, tag); err != nil || side != nil {
+			return false
+		}
+	}
+	return len(sides) > 0
 }
 
 func sdpLines(sdp string) []string {
@@ -360,16 +377,20 @@ func legSection(sdp string, codec legCodec) (section, addr string, err error) {
 	if port == "" || addr == "" {
 		return "", "", errors.New("the relay's description of a leg has no port or no address")
 	}
-	pts, maps := "", ""
-	for _, c := range slices.Concat(codec.audio, codec.digits) {
+	pts, attrs := "", ""
+	for _, c := range slices.Concat(codec.audio, codec.others) {
 		pts += " " + c.pt
-		maps += "a=rtpmap:" + c.pt + " " + c.name + "\r\n"
+		attrs += "a=rtpmap:" + c.pt + " " + c.name + "\r\n"
 		if c.fmtp != "" {
-			maps += "a=fmtp:" + c.pt + " " + c.fmtp + "\r\n"
+			attrs += "a=fmtp:" + c.pt + " " + c.fmtp + "\r\n"
 		}
 	}
-	return "m=audio " + port + " RTP/AVP" + pts + "\r\nc=IN " + addr + "\r\n" + maps + "a=sendonly\r\n" + rtcp, addr, nil
+	return "m=audio " + port + " RTP/AVP" + pts + "\r\nc=IN " + addr + "\r\n" + attrs + "a=sendonly\r\n" + rtcp, addr, nil
 }
+
+// fixedAddress has the relay send a copy only where the recording server's SDP says. Without it the relay sends to whoever sent the last packet to the leg: any
+// stranger would get the audio in the clear, and the recording server none. A recording server behind a NAT that changes its addresses gets nothing (docs/SIPREC.md).
+var fixedAddress = []any{"asymmetric"}
 
 // Answer gives the relay the recording server's SDP, so it starts sending the media there.
 func (s *Subscriber) Answer(ctx context.Context, callID, tag, sdp string) error {
@@ -383,13 +404,13 @@ func (s *Subscriber) Answer(ctx context.Context, callID, tag, sdp string) error 
 		if err := s.answerLegs(ctx, callID, legs, st, sdp); err != nil {
 			return err
 		}
-	} else if _, err := s.Client.Do(ctx, map[string]any{"command": "subscribe answer", "call-id": callID, "to-tag": tag, "sdp": sdp}); err != nil {
+	} else if _, err := s.Client.Do(ctx, map[string]any{"command": "subscribe answer", "call-id": callID, "to-tag": tag, "sdp": sdp, "flags": fixedAddress}); err != nil {
 		return fmt.Errorf("siprec: subscribe answer: %w", err)
 	}
 	if st != nil {
 		// what the node that was active before, or an earlier run of this service, still sends to a recording server ends now that this copy stands
 		for _, old := range st.old {
-			_ = s.drop(ctx, callID, old, false)
+			_ = s.drop(ctx, callID, old, nil, false)
 		}
 	}
 	return nil
@@ -411,7 +432,7 @@ func (s *Subscriber) answerLegs(ctx context.Context, callID string, legs []strin
 		}
 	}
 	for i, leg := range legs {
-		if _, err := s.Client.Do(ctx, map[string]any{"command": "create answer", "call-id": callID, "from-tag": leg, "sdp": parts[i].sdp}); err != nil {
+		if _, err := s.Client.Do(ctx, map[string]any{"command": "create answer", "call-id": callID, "from-tag": leg, "sdp": parts[i].sdp, "flags": fixedAddress}); err != nil {
 			return fmt.Errorf("siprec: create answer: %w", err)
 		}
 	}
@@ -469,25 +490,38 @@ func (s *Subscriber) Unsubscribe(ctx context.Context, callID, tag string) error 
 
 func (s *Subscriber) remove(ctx context.Context, callID, tag string, late bool) error {
 	s.mu.Lock()
+	var sides []string
+	if st := s.open[tag]; st != nil {
+		sides = st.from
+	}
 	delete(s.open, tag)
 	s.mu.Unlock()
 	legs := legTags(tag)
 	s.Ports.split(tag, legs)
 	var first error
 	for _, leg := range legs {
-		if err := s.drop(ctx, callID, leg, late); err != nil && first == nil {
+		if err := s.drop(ctx, callID, leg, sides, late); err != nil && first == nil {
 			first = err
 		}
 	}
 	return first
 }
 
+// errNoAnswer is a leg that may still be there because the relay did not answer, not because it refused.
+var errNoAnswer = errors.New("the media relay did not answer")
+
 // drop takes one leg away by its tag, and remembers one it could not take away, or that the relay may still make (late).
-func (s *Subscriber) drop(ctx context.Context, callID, leg string, late bool) error {
+func (s *Subscriber) drop(ctx context.Context, callID, leg string, sides []string, late bool) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()
-	_, err := s.Client.Do(ctx, map[string]any{"command": "unsubscribe", "call-id": callID, "to-tag": leg})
-	if reasonIs(err, "unknown call-id") || reasonIs(err, "to-tag not found") {
+	cmd := map[string]any{"command": "unsubscribe", "call-id": callID, "to-tag": leg}
+	if strings.HasPrefix(leg, tagPrefix+legsOwn+"-") && s.gone(ctx, callID, sides) {
+		// a session that only our legs are in: "unsubscribe" would leave it there for ever. If a call of that name begins at this moment, the relay takes only the
+		// leg away from it, or finds no such leg.
+		cmd = map[string]any{"command": "delete", "call-id": callID, "from-tag": leg, "delete-delay": 0}
+	}
+	_, err := s.Client.Do(ctx, cmd)
+	if reasonIs(err, "unknown call-id") || reasonIs(err, "to-tag not found") || reasonIs(err, "call-id not found") {
 		err = nil // it is gone, or was never made
 	}
 	s.mu.Lock()
@@ -498,26 +532,53 @@ func (s *Subscriber) drop(ctx context.Context, callID, leg string, late bool) er
 		return nil
 	}
 	if s.owed == nil {
-		s.owed = map[owedLeg]struct{}{}
+		s.owed = map[owedLeg][]string{}
 	}
-	s.owed[owedLeg{callID, leg}] = struct{}{}
-	if err != nil {
-		return fmt.Errorf("siprec: unsubscribe: %w", err)
+	s.owed[owedLeg{callID, leg}] = sides
+	switch {
+	case err == nil:
+		return nil
+	case !reasonIs(err, "refused the command"):
+		return fmt.Errorf("siprec: unsubscribe: %w: %w", errNoAnswer, err)
 	}
-	return nil
+	return fmt.Errorf("siprec: unsubscribe: %w", err)
 }
 
-// Flush takes away the legs that could not be taken away before. It stops at the first that cannot be: the relay does not answer.
+// maxSilent is how many legs in a row Flush asks for without an answer before it leaves the rest for the next time: each costs the relay's whole time limit.
+const maxSilent = 3
+
+// Flush takes away the legs that could not be taken away before. One that cannot be does not hold up the others.
 func (s *Subscriber) Flush(ctx context.Context) {
 	s.mu.Lock()
-	todo := make([]owedLeg, 0, len(s.owed))
-	for k := range s.owed {
-		todo = append(todo, k)
-	}
+	todo := maps.Clone(s.owed)
 	s.mu.Unlock()
-	for _, k := range todo {
-		if ctx.Err() != nil || s.drop(ctx, k.callID, k.tag, false) != nil {
+	silent := 0
+	for k, sides := range todo {
+		if ctx.Err() != nil || silent >= maxSilent {
 			return
 		}
+		if errors.Is(s.drop(ctx, k.callID, k.tag, sides, false), errNoAnswer) {
+			silent++
+		} else {
+			silent = 0
+		}
 	}
+}
+
+// EndCopies takes away every copy a recording made of the call's media, also those of an earlier run of the service and of the node that was active before, and
+// says how many there were.
+func (s *Subscriber) EndCopies(ctx context.Context, callID string, tags []string) (int, error) {
+	ses, err := s.look(ctx, callID, tags)
+	if errors.Is(err, ErrNoSession) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	for _, leg := range ses.copies {
+		if e := s.drop(ctx, callID, leg, nil, false); e != nil && err == nil {
+			err = e
+		}
+	}
+	return len(ses.copies), err
 }

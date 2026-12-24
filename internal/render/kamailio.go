@@ -1782,7 +1782,8 @@ route[TEXT_COUNT] {
 
 {{- if .Record}}
 # route[REC_KEEP]: a description of the side $var(msgfrom) was carried: the codecs of a call that is recorded are kept, in the dialog until the call is answered and
-# then in the list. A call that nothing records leaves here at once.
+# then in the list. A call that nothing records leaves here at once. What a re-INVITE or an UPDATE offers counts when a 2xx has accepted it, and not when it is refused:
+# it waits with the transaction ($avp(rco)).
 route[REC_KEEP] {
 	if ($dlg_var(rec) != "1") {
 		return;
@@ -1793,6 +1794,28 @@ route[REC_KEEP] {
 	}
 	$var(rcl) = "";
 	jsdt_run("osbc_rec_codecs");
+	if ($var(msgrpl) != 1 && has_totag() && is_method("INVITE|UPDATE")) {
+		$avp(rco) = $var(msgfrom) + $var(rcl);
+		return;
+	}
+	if ($var(msgrpl) == 1 && status =~ "^2" && $avp(rco) != $null) {
+		$var(rcm) = $var(rcl);
+		$var(rcs) = $var(msgfrom);
+		$var(msgfrom) = $(avp(rco){s.substr,0,1});
+		$var(rcl) = "";
+		if ($(avp(rco){s.len}) > 1) {
+			$var(rcl) = $(avp(rco){s.substr,1,0});
+		}
+		$avp(rco) = $null;
+		route(REC_SET);
+		$var(msgfrom) = $var(rcs);
+		$var(rcl) = $var(rcm);
+	}
+	route(REC_SET);
+}
+
+# route[REC_SET]: the codecs $var(rcl) (none: empty) are those of the side $var(msgfrom).
+route[REC_SET] {
 	if ($var(msgfrom) == "c") {
 		if ($var(rcl) == "") {
 			$dlg_var(rcc) = $null;

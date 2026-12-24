@@ -48,6 +48,29 @@ func TestRecordingHoldsNoMoreThanItsShareOfThePorts(t *testing.T) {
 	}
 }
 
+// The ordinary recordings stop while there are ports to record the emergency calls that come then.
+func TestOrdinaryRecordingsLeaveRoomForEmergencyCalls(t *testing.T) {
+	calls, more := 0, 0
+	b := &PortBudget{Total: 49152}
+	b.InUse = func() (int, error) { return 4*calls + b.sum, nil }
+	up := func(emergency bool) bool { // a call comes up, and is recorded if it may be
+		calls++
+		b.usedAt = time.Time{}
+		return b.Room(emergency) == nil && b.take(strconv.Itoa(calls), 4) == nil
+	}
+	for up(false) { //nolint:revive // the call is the work
+	}
+	if calls-1 != 3840 {
+		t.Errorf("%d ordinary calls were recorded", calls-1)
+	}
+	for up(true) {
+		more++
+	}
+	if more < 760 {
+		t.Errorf("%d emergency calls were recorded after the ordinary recordings stopped", more)
+	}
+}
+
 func TestAQuarterOfThePortsIsKeptForNewCalls(t *testing.T) {
 	now, used, fail := time.Unix(1000, 0), 71, error(nil)
 	b := &PortBudget{Total: 100, Now: func() time.Time { return now }, InUse: func() (int, error) { return used, fail }}

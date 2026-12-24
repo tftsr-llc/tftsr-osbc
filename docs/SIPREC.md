@@ -46,7 +46,11 @@ The copy of a call takes as many media ports as the call (four), and a relay wit
 - **A try that fails leaves nothing.** The client chooses the tag of every leg it asks the relay for (`osbcrec-...`), so it can take it away (`unsubscribe` of that tag) also when the relay refuses, or does not answer. What cannot be taken away at once is taken away later (every 10 seconds). `delete` is never used: it could end the call.
 - **The wait grows**: 10, 20, 40, 80, 160 and then 300 seconds. An emergency call is never given up: it is tried every five minutes for as long as it stands. Any other call is tried 6 times (five minutes), then it is left, and counted in `siprec.calls.not_recorded` until it ends. All calls together get 30 repeated tries a minute that fail, at most 10 in a round of two seconds, emergency calls first; a first try is never held up.
 - **When the recording servers are back** (a recording is made, whoever asked for it, after none was for 30 seconds), all calls they did not take are tried again at once, 10 in each round, emergency calls first, the ones that were left too. There is no probe of an idle server: with no new call the first emergency call to be tried again finds it, within five minutes.
-- **Recording holds at most half of the media ports** (24,576 of 49,152: 6,144 recordings at one server; calls that are not emergency calls get three quarters of that), and takes none that would leave fewer than a quarter of the range free (when the ports in use cannot be counted, the alarm `siprec.ports.unknown` says that this part does not hold). A call that is not recorded for that reason is looked at again every 30 seconds.
+- **Recording holds at most half of the media ports** (24,576 of 49,152), and takes none that would leave fewer than a quarter of the range free. A recorded call needs eight ports, four of its own and four for the copy, so with every call recorded at one server that is about 4,600 calls.
+- **Recordings of calls that are not emergency calls stop earlier**: at three quarters of what recording may hold (18,432 ports), and when fewer than three eighths of the range would be left (about 3,840 calls, all recorded). The next 760 or so emergency calls are then still recorded.
+- An emergency call that is not recorded for want of ports raises `siprec.unrecorded`, once. A call that is not recorded for that reason is looked at again every 30 seconds. When the ports in use cannot be counted, the alarm `siprec.ports.unknown` says that only the bound on what recording holds is kept.
+- **Emergency calls have their own places for the dials** (eight, beside four for the others), and a round does not wait for the dials of the one before: a new emergency call is dialled within about two seconds, whatever the recording servers do with 200 other calls.
+- **A call that is in the list and is not found as listed counts as not recorded** after three rounds ([ALARMS.md](ALARMS.md#recording-client)).
 - A call whose session the relay does not hold, or that has carried no audio since a takeover, is not a try: it is looked at again after 2 seconds up to a minute, with a query that opens nothing.
 
 ## After a takeover
@@ -62,12 +66,18 @@ What such a recording cannot do:
 
 - **The payload type of a codec comes from the signalling.** The relay tells the name of the codec it sees but not its number, and AMR, AMR-WB, EVS and Opus (wireless 911 uses the first three) have no fixed one. So the
   script keeps, for a call that is recorded and no other, the codecs each side declared (number, name, parameters; at most 600 bytes a side, only well-formed ones) in the table `recc`, which goes to the other node of a pair
-  as the list of marked calls does, follows a re-INVITE and is cleared when the call ends. The client asks `osbc-dialog` for them, checks them again and offers the recording server the codec with its number and parameters, and
-  the digits (`telephone-event`). A codec declared with two numbers (AMR in both packings) is offered with both.
+  as the list of marked calls does, follows a re-INVITE or an UPDATE when it is accepted (a refused one changes nothing) and is cleared when the call ends. The client asks `osbc-dialog` for them, checks them again and offers the recording server
+  **every codec the side declared**, with numbers and parameters, the one the relay saw first: a call may change to another codec without a word. The recording server must take the codec the call has. A codec declared with two
+  numbers (AMR in both packings) is offered with both.
 - With no such list (the call was set up before both nodes had this release, or by a node that did not mark it) only codecs with a fixed number are recorded: PCMU, PCMA, G.722, G.729, GSM, G.723, G.728. Another call is counted in
   `siprec.calls.not_recorded`.
 - It starts when the call has carried audio since the takeover (a second or two).
+- **Only audio is copied.** Video and real-time text (T.140) of the call are in a recording that was made where the call was set up, and not in one made after a takeover. A call without audio is not recorded then.
 - A side with more than one audio stream is not recorded.
+
+What else ends: `DELETE /v1/recordings/{call_id}` after a takeover also takes away the copy the other node had begun, which the relay goes on sending.
+
+**Upgrade of a pair from a release without the table `recc`:** while one node is older, that node writes an error to its Kamailio log for each change of a list it is sent (it has no table of that name); nothing else happens. The older node keeps no lists, and a node that starts beside it gets none for the calls that are up: those with a codec that has no fixed number are not recorded after a takeover, and counted in `siprec.calls.not_recorded`. Calls set up when both nodes have the new release are not concerned.
 
 ## Emergency calls: fail open
 
@@ -76,6 +86,8 @@ What such a recording cannot do:
 ## What is trusted of a recording server
 
 Nothing it sends is taken as an instruction. Its answers count only from the address and port the INVITE went to. The media goes to the address it signalled from: **the SDP of its 200 must have the same number of media sections as the offer, and every connection address in it must be the address the answer came from** (no other address, no host name, no ICE candidates), or the session is ended and the server is counted as failed. A recording server whose media address differs from its signalling address is therefore not usable yet.
+
+**The media goes only to the address and port in that SDP.** RTPEngine by itself sends to whoever sent the last packet to a port, which is meant for peers behind NAT: anybody who sent UDP to the media ports would have got the audio of a recorded 911 call in the clear, and the recording server none. The client tells the relay not to (`asymmetric`), for both ways of copying. **So a recording server behind a NAT that changes its media address or port gets no media**: it must be reachable at the address and port it answers with. A re-INVITE of the recording server is refused with 488.
 
 A recording ends when the call ends (the client asks the signalling service every 10 seconds and sends the server a BYE for a call that is gone), when an administrator ends it, when the client stops (a clean stop ends them all, in parallel), or when the server sends a BYE (it is answered, the copy of the media is stopped, the call is marked `recording: false` and, for an emergency call, `siprec.unrecorded` is raised). An emergency call that went on with no recording is dialled again by the next `POST`.
 

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -303,6 +304,9 @@ func TestWithNoPortsToSpareNothingIsDialled(t *testing.T) {
 	if n, e := r.w.NotRecorded(); n != 1 || e != 1 {
 		t.Fatalf("%d not recorded, %d emergency calls", n, e)
 	}
+	if n := r.svc.Stats().Unrecorded; n != 1 || len(r.alarms) != 1 {
+		t.Fatalf("an emergency call with no ports to record it is counted %d times, alarms %v: want once", n, r.alarms)
+	}
 	used = 40
 	r.tryTimes(32 * time.Second)
 	if got := r.svc.Active(); len(got) != 1 || !got[0].Recording {
@@ -429,6 +433,7 @@ func TestACallIDUsedAgainWithAnotherFromTagIsRecordedAgain(t *testing.T) {
 	r.w.Tick(context.Background())
 	r.pending = []Pending{{CallID: "c1", FromTag: "ft2"}}
 	r.tags["c1"] = "ft2"
+	r.w.Tick(context.Background()) // the old recording is ended
 	r.w.Tick(context.Background())
 	if len(r.f.calls) != 2 {
 		t.Fatalf("dialled %d times, want 2", len(r.f.calls))
@@ -438,17 +443,189 @@ func TestACallIDUsedAgainWithAnotherFromTagIsRecordedAgain(t *testing.T) {
 	}
 }
 
-// With few places for the dialling an emergency call is dialled before the others, whatever the order of the list.
-func TestAnEmergencyCallIsDialledFirst(t *testing.T) {
+// A new emergency call is dialled at once, though the dials of 200 ordinary calls are under way or wait for a place, and the round before has not ended its own. In
+// its own places it comes before the emergency calls that were dialled before.
+func TestANewEmergencyCallWaitsForNoOtherDials(t *testing.T) {
 	r := newWatchRig()
-	r.w.Workers = 1
-	r.pending = []Pending{{CallID: "c1", FromTag: "ft"}, {CallID: "c2", FromTag: "ft"}}
-	r.emerg["c2"] = true
-	var order []string
-	r.svc.Group.Dialer = dialFunc(func(s Session) { order = append(order, s.CallID) }, r.f)
+	r.svc.Max = 0
+	block, dialled := make(chan struct{}), make(chan string, 300)
+	r.svc.Group.Dialer = blockDialer{block: block, dialled: dialled}
+	for i := 0; i < 200; i++ {
+		r.pending = append(r.pending, Pending{CallID: "o" + strconv.Itoa(i), FromTag: "ft"})
+	}
+	r.w.Round(context.Background())
+	for i := 0; i < 4; i++ {
+		<-dialled
+	}
+	r.emerg["911"] = true
+	r.pending = append(r.pending, Pending{CallID: "911", FromTag: "ft"})
+	done := make(chan struct{})
+	go func() { r.w.Round(context.Background()); close(done) }()
+	select {
+	case id := <-dialled:
+		if id != "911" {
+			t.Fatalf("%s was dialled with every place for ordinary calls taken", id)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the emergency call waits for the dials of the ordinary calls")
+	}
+	<-done
+	close(block)
+	r.w.running.Wait()
+	if n := len(r.svc.Active()); n != 201 {
+		t.Fatalf("%d recordings in the end: a call that waited was lost", n)
+	}
+	seen := map[string]bool{"911": true}
+	for len(dialled) > 0 {
+		id := <-dialled
+		if seen[id] {
+			t.Fatalf("%s was dialled twice", id)
+		}
+		seen[id] = true
+	}
+
+	l := &lane{wait: []candidate{{p: Pending{CallID: "again"}}, {p: Pending{CallID: "new"}, first: true}}}
+	for _, want := range []string{"new", "again"} {
+		if c, ok := l.next(); !ok || c.p.CallID != want {
+			t.Fatalf("%q is dialled before %q", c.p.CallID, want)
+		}
+	}
+	if _, ok := l.next(); ok {
+		t.Fatal("a call from an empty lane")
+	}
+}
+
+type blockDialer struct {
+	block   chan struct{}
+	dialled chan string
+}
+
+func (d blockDialer) Start(_ context.Context, server string, s Session) (Recording, error) {
+	d.dialled <- s.CallID
+	if s.CallID != "911" {
+		<-d.block
+	}
+	return &rec{f: &fake{}, server: server}, nil
+}
+
+// A call that ended, a node that gave its role up and an administrator who ended the recording: each while the call waited to be dialled.
+func TestACallThatWaitedInVainIsNotDialled(t *testing.T) {
+	for name, change := range map[string]func(r *watchRig, standby *atomic.Bool){
+		"the call ended":            func(r *watchRig, _ *atomic.Bool) { r.pending = r.pending[:1]; r.w.Round(context.Background()) },
+		"the node is standby":       func(_ *watchRig, standby *atomic.Bool) { standby.Store(true) },
+		"an administrator ended it": func(r *watchRig, _ *atomic.Bool) { r.svc.Hold("c2") },
+	} {
+		r := newWatchRig()
+		var standby atomic.Bool
+		r.w.Standby = standby.Load
+		r.w.Workers = 1
+		block, dialled := make(chan struct{}), make(chan string, 9)
+		r.svc.Group.Dialer = blockDialer{block: block, dialled: dialled}
+		r.pending = []Pending{{CallID: "c1", FromTag: "ft"}, {CallID: "c2", FromTag: "ft"}}
+		r.w.Round(context.Background())
+		<-dialled
+		change(r, &standby)
+		close(block)
+		r.w.running.Wait()
+		if len(dialled) != 0 {
+			t.Errorf("%s: %s was dialled", name, <-dialled)
+		}
+	}
+}
+
+// The Call-ID of a recording that is just being started is used again: the end of the old one waits for its start, which asks the watcher whether the call was set
+// up here. Neither may wait for the other.
+func TestACallIDUsedAgainWhileItsRecordingStartsStopsNothingElse(t *testing.T) {
+	r := newWatchRig()
+	asked, went := make(chan struct{}), make(chan struct{})
+	r.svc.Group.Dialer = dialFunc(func(Session) {
+		close(asked)
+		<-went
+		time.Sleep(50 * time.Millisecond) // the round is at the old recording now
+		r.w.Fresh("c1")
+	}, r.f)
+	r.w.state = map[string]*watched{"c1": {fromTag: "old"}}
+	go func() { _, _ = r.svc.Start(context.Background(), req2("c1", "new")) }()
+	<-asked
+	r.pending = []Pending{{CallID: "c1", FromTag: "new"}}
+	done := make(chan struct{})
+	go func() { close(went); r.w.Tick(context.Background()); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the round never ends: nothing is recorded until the service is restarted")
+	}
+}
+
+func req2(id, tag string) Request {
+	q := req()
+	q.CallID, q.FromTag = id, tag
+	return q
+}
+
+// A listed call that cannot be looked up, or is not the call the list names, is a call that is not recorded: after a few rounds it is counted, for the alarm.
+func TestAListedCallThatIsNotFoundAsListedCountsAsNotRecorded(t *testing.T) {
+	for name, c := range map[string]struct {
+		p         Pending
+		err       error
+		tag       string
+		emergency bool // of the dialog
+		want      [2]int
+	}{
+		"two calls with one Call-ID":    {p: Pending{CallID: "c1", FromTag: "ft"}, err: errors.New("siprec: 2 answered calls have the Call-ID"), want: [2]int{1, 1}},
+		"another tag":                   {p: Pending{CallID: "c1", FromTag: "ft"}, tag: "other", want: [2]int{1, 0}},
+		"another tag, an emergency":     {p: Pending{CallID: "c1", FromTag: "ft"}, tag: "other", emergency: true, want: [2]int{1, 1}},
+		"a tag that cannot be used":     {p: Pending{CallID: "c1", FromTag: "ft", Unusable: true}, tag: "ft", emergency: true, want: [2]int{1, 1}},
+		"not answered, or ended by now": {p: Pending{CallID: "c1", FromTag: "ft"}, err: ErrNoCall},
+	} {
+		r := newWatchRig()
+		r.pending = []Pending{c.p}
+		find := r.w.Find
+		r.w.Find = func(context.Context, string) (Request, error) {
+			q := req2("c1", c.tag)
+			q.DialogEmergency = c.emergency
+			return q, c.err
+		}
+		for i := 0; i < 5; i++ {
+			n, e := r.w.NotRecorded()
+			if i < 3 && n != 0 {
+				t.Errorf("%s: counted after %d rounds", name, i)
+			}
+			if i >= 3 && [2]int{n, e} != c.want {
+				t.Errorf("%s: %d not recorded, %d emergency calls after %d rounds, want %v", name, n, e, i, c.want)
+			}
+			r.w.Tick(context.Background())
+		}
+		if len(r.f.calls) != 0 {
+			t.Errorf("%s: dialled", name)
+		}
+		r.w.Find = find
+		r.pending[0].Unusable = false
+		r.w.Tick(context.Background())
+		if n, _ := r.w.NotRecorded(); n != 0 || len(r.svc.Active()) != 1 {
+			t.Errorf("%s: %d not recorded and %d recordings when it is found", name, n, len(r.svc.Active()))
+		}
+	}
+}
+
+// Calls that did not fit in the list are not taken for calls of this node when they come up later.
+func TestAListThatIsCutOffDoesNotSayWhichCallsAreNew(t *testing.T) {
+	r := newWatchRig()
+	r.w.Find = func(context.Context, string) (Request, error) { return Request{}, ErrNoCall }
+	for i := 0; i <= maxPending; i++ {
+		r.pending = append(r.pending, Pending{CallID: "c" + strconv.Itoa(i), FromTag: "ft"})
+	}
 	r.w.Tick(context.Background())
-	if len(order) != 2 || order[0] != "c2" {
-		t.Fatalf("order %v", order)
+	last := r.pending[maxPending]
+	r.pending = []Pending{last}
+	r.w.Tick(context.Background())
+	if r.w.Fresh(last.CallID) {
+		t.Fatal("a call that was cut off the first list is taken for a new one")
+	}
+	r.pending = []Pending{last, {CallID: "new", FromTag: "ft"}}
+	r.w.Tick(context.Background())
+	if r.w.Fresh(last.CallID) || !r.w.Fresh("new") {
+		t.Fatal("after the first whole list")
 	}
 }
 

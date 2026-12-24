@@ -162,7 +162,7 @@ func TestASubscriptionIsAskedForOnlyWhereTheSessionIsThisRelays(t *testing.T) {
 		"taken over and silent":                   {pair: true, side: silent, err: ErrNoAudio},
 		"silent, not surely ours":                 {pair: true, fresh: true, side: silent, err: ErrNoAudio},
 		"taken over, a codec with no fixed type":  {pair: true, side: opus, err: ErrMedia},
-		"set up here with the other node away":    {pair: true, fresh: true, side: opus, want: "subscribe request"},
+		"the list says ours, no codec is known":   {pair: true, fresh: true, side: opus, err: ErrMedia},
 		"taken over, one side sends only digits":  {pair: true, side: sideOf("telephone-event/8000"), other: speaking, want: "create"},
 		"taken over, only digits so far":          {pair: true, side: sideOf("telephone-event/8000"), err: ErrNoAudio},
 		"taken over, packets of an unnamed codec": {pair: true, side: m{"medias": []any{m{"type": "audio", "ingress SSRCs": []any{m{"SSRC": 1, "packets": 3}}}}}, err: ErrMedia},
@@ -221,13 +221,13 @@ func TestACallTakenOverIsCopiedByLegsOfOurOwn(t *testing.T) {
 	if !strings.HasPrefix(sub.SDP, "v=0\r\no=- ") || !strings.HasSuffix(sub.SDP, "\r\ns=-\r\nt=0 0\r\n"+section+section) {
 		t.Fatalf("offered\n%s", sub.SDP)
 	}
-	if !slices.Equal(n.commands(), []string{"query", "query", "create", "create"}) || b.Held() != 4 {
+	if !slices.Equal(n.commands(), []string{"query", "query", "create", "create", "query"}) || b.Held() != 4 {
 		t.Fatalf("%v, %d ports", n.commands(), b.Held())
 	}
 	answer := "v=0\r\nc=IN IP4 192.0.2.9\r\nm=audio 30000 RTP/AVP 8\r\na=recvonly\r\nm=audio 30002 RTP/AVP 8\r\na=recvonly\r\n"
 
 	// a server that does not take the codec: nothing is connected
-	if err := s.Answer(context.Background(), "c", sub.Tag, strings.ReplaceAll(answer, "RTP/AVP 8", "RTP/AVP 0")); err == nil || len(n.commands()) != 4 {
+	if err := s.Answer(context.Background(), "c", sub.Tag, strings.ReplaceAll(answer, "RTP/AVP 8", "RTP/AVP 0")); err == nil || len(n.commands()) != 5 {
 		t.Fatalf("%v %v", err, n.commands())
 	}
 	// "ok" for a connection the relay did not make
@@ -245,6 +245,9 @@ func TestACallTakenOverIsCopiedByLegsOfOurOwn(t *testing.T) {
 	reqs := n.requests()[at:]
 	if !strings.Contains(reqs[0], "m=audio 30000") || strings.Contains(reqs[0], "m=audio 30002") || !strings.Contains(reqs[1], "m=audio 30002") || !strings.Contains(reqs[1], "c=IN IP4 192.0.2.9") {
 		t.Fatalf("the answer was not split: %q", reqs[:2])
+	}
+	if !strings.Contains(reqs[0], benc("flags")+benc([]any{"asymmetric"})) || !strings.Contains(reqs[1], benc("asymmetric")) {
+		t.Fatalf("the relay is not told to keep to the address of the answer: %q", reqs[:2])
 	}
 	if !strings.Contains(reqs[2], benc("directional")) || !strings.Contains(reqs[2], benc("from-tags")+benc([]any{"ft"})) || !strings.Contains(reqs[4], benc("from-tags")+benc([]any{"tt"})) {
 		t.Fatalf("connected as %q", reqs[2:5])
@@ -266,5 +269,95 @@ func TestALegThatCannotBeMadeTakesTheOtherWithIt(t *testing.T) {
 	}
 	if count(n.commands(), "unsubscribe") != 2 || s.Ports.Held() != 0 {
 		t.Fatalf("%v, %d ports", n.commands(), s.Ports.Held())
+	}
+}
+
+// Copies that are not to be taken for those of the other node: a leg of this run, a party of the call whose tag looks like a leg, a subscriber that is not a copy,
+// and a copy that recording did not make.
+func TestOnlyTheCopiesOfAnotherRunAreTakenAway(t *testing.T) {
+	const old, party = "osbcrec-s-00000000-0011223344556677", "osbcrec-c-00000000-0011223344556677-1"
+	n := newNG(t, map[string]string{"unsubscribe": "d6:result2:oke", "create answer": "d6:result2:oke", "connect": "d6:result2:oke",
+		"create": benc(m{"result": "ok", "sdp": "v=0\r\nc=IN IP4 192.0.2.1\r\nm=audio 20000 RTP/AVP 0\r\na=rtcp:20001\r\n"})})
+	s := &Subscriber{Client: &relay.Client{Addr: n.addr}, Pair: true}
+	mine := s.newTag(legPlain)
+	set := func(more ...string) {
+		side := sideOf("PCMU/8000", append(more, old, mine, party, "someone-else")...)
+		side["subscribers"] = append(side["subscribers"].([]any), m{"tag": "osbcrec-s-11111111-0011223344556677", "type": "offer/answer"})
+		n.set("query", benc(m{"result": "ok", "tags": m{party: side, "tt": side}}))
+	}
+	set()
+	sub, err := s.Subscribe(context.Background(), "c", []string{party, "tt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	set(sub.Tag+"-1", sub.Tag+"-2")
+	if err := s.Answer(context.Background(), "c", sub.Tag, "v=0\r\nc=IN IP4 192.0.2.9\r\nm=audio 30000 RTP/AVP 0\r\nm=audio 30002 RTP/AVP 0\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	gone := func() (out []string) {
+		for _, r := range n.requests() {
+			if strings.Contains(r, benc("unsubscribe")) {
+				out = append(out, legTagIn.FindStringSubmatch(r)[2])
+			}
+		}
+		return out
+	}
+	if got := gone(); !slices.Equal(got, []string{old}) {
+		t.Fatalf("taken away: %v, want only %s", got, old)
+	}
+	// an administrator's end takes every copy, this run's too, and still no party
+	k, err := s.EndCopies(context.Background(), "c", []string{party, "tt"})
+	if got := gone()[1:]; err != nil || k != 4 || slices.Contains(got, party) || len(got) != 4 {
+		t.Fatalf("%d copies, %v: %v", k, err, got)
+	}
+}
+
+// What was asked for and got no answer may still be made: it is not free when the relay says there is no such leg, only when Flush has asked again.
+func TestALegThatMayStillBeMadeIsAskedForAgain(t *testing.T) {
+	n := newNG(t, map[string]string{"unsubscribe": refusal("To-tag not found")})
+	b := &PortBudget{Total: 1000}
+	s := &Subscriber{Client: &relay.Client{Addr: n.addr}, Ports: b}
+	tag := s.newTag(legPlain)
+	_ = b.take(tag, 4)
+	s.abandon(context.Background(), "c", tag, errors.New("relay: no answer from the relay: timeout"))
+	if len(s.owed) != 1 || b.Held() != 4 {
+		t.Fatalf("%d legs owed, %d ports held", len(s.owed), b.Held())
+	}
+	s.Flush(context.Background())
+	if len(s.owed) != 0 || b.Held() != 0 {
+		t.Fatalf("after Flush: %d legs owed, %d ports held", len(s.owed), b.Held())
+	}
+	_ = b.take(tag, 4)
+	s.abandon(context.Background(), "c", tag, errors.New("relay: the relay refused the command: no"))
+	if len(s.owed) != 0 || b.Held() != 0 {
+		t.Fatalf("a request that was refused is not made later: %d legs owed, %d ports held", len(s.owed), b.Held())
+	}
+}
+
+// One leg that the relay will not take away does not hold up the others; a relay that does not answer is not asked for each.
+func TestFlushGoesOnAfterALegItCannotTakeAway(t *testing.T) {
+	owed := func() map[owedLeg][]string {
+		out := map[owedLeg][]string{}
+		for i := 0; i < 10; i++ {
+			out[owedLeg{"c", fmt.Sprintf("osbcrec-s-00000000-%016d", i)}] = nil
+		}
+		return out
+	}
+	n := newNG(t, map[string]string{"unsubscribe": refusal("Something else")})
+	s := &Subscriber{Client: &relay.Client{Addr: n.addr}, owed: owed()}
+	s.Flush(context.Background())
+	if got := len(n.requests()); got != 10 || len(s.owed) != 10 {
+		t.Fatalf("%d of 10 legs asked for, %d owed", got, len(s.owed))
+	}
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0") //nolint:noctx // a test
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = pc.Close() }()
+	s = &Subscriber{Client: &relay.Client{Addr: pc.LocalAddr().String(), Timeout: 20 * time.Millisecond}, owed: owed()}
+	start := time.Now()
+	s.Flush(context.Background())
+	if d := time.Since(start); d > time.Second || len(s.owed) != 10 {
+		t.Fatalf("a relay that does not answer took %v, %d owed", d, len(s.owed))
 	}
 }

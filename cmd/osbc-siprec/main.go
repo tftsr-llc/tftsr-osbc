@@ -27,8 +27,10 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/siprec"
 )
 
-const (
-	statusEvery = 15 * time.Second
+const statusEvery = 15 * time.Second
+
+// variables for the tests
+var (
 	// sweepEvery is how often the calls that are recorded are asked after: a recording of a call that ended is ended (its server must be sent the BYE).
 	sweepEvery = 10 * time.Second
 	// watchEvery is how often the list of calls marked for recording is read: a marked call is recorded within this time of its answer.
@@ -102,15 +104,15 @@ func realMain(ctx context.Context, args []string, _, stderr io.Writer) int {
 	}
 	lookup := siprec.LookupClient{Path: cfg.Lookup}
 	role := &siprec.Role{}
-	ctl := &siprec.Control{Svc: svc, Find: lookup.Find, Role: role}
+	ctl := &siprec.Control{Svc: svc, Find: lookup.Find, EndCopies: media.EndCopies, Role: role}
+	sweeps, rounds := time.NewTicker(sweepEvery), time.NewTicker(watchEvery)
 	go func() {
-		t := time.NewTicker(sweepEvery)
-		defer t.Stop()
+		defer sweeps.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case <-t.C:
+			case <-sweeps.C:
 				svc.Sweep(ctx, func(c context.Context, id string) error { _, err := lookup.FindContext(c, id); return err })
 				media.Flush(ctx)
 			}
@@ -120,14 +122,13 @@ func realMain(ctx context.Context, args []string, _, stderr io.Writer) int {
 	watcher := &siprec.Watcher{Svc: svc, Pending: lookup.Pending, Find: lookup.FindContext, Logf: logger.Printf, Standby: role.Standby}
 	media.Fresh, media.Codecs = watcher.Fresh, lookup.Codecs
 	go func() {
-		t := time.NewTicker(watchEvery)
-		defer t.Stop()
+		defer rounds.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case <-t.C:
-				watcher.Tick(ctx)
+			case <-rounds.C:
+				watcher.Round(ctx)
 			}
 		}
 	}()

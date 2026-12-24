@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/binrpc"
 )
@@ -98,12 +99,26 @@ const PendingTable = "recq"
 type Pending struct {
 	CallID  string `json:"call_id"`
 	FromTag string `json:"from_tag"`
+	// Unusable is a call that cannot be asked for as it is listed (a From-tag that is not text, or an entry that is not one of the script's): it is not recorded,
+	// and must be known as such.
+	Unusable bool `json:"unusable,omitempty"`
 }
 
 // maxPendingBytes bounds what a list holds: the signalling service builds the whole reply in memory.
 const maxPendingBytes = 3 << 20
 
-// PendingCalls reads that table and nothing else: the values that are a tag and a usable Call-ID, once each, at most maxPending of them.
+// pendingOf reads an entry: a From-tag, a blank, and a Call-ID, which has none (a quoted From-tag may).
+func pendingOf(val string) Pending {
+	i := strings.LastIndexByte(val, ' ')
+	p := Pending{CallID: val[i+1:], FromTag: val[:max(i, 0)]}
+	if !callIDOK(p.CallID) || !fieldOK(p.FromTag) || !utf8.ValidString(p.FromTag) {
+		p.Unusable = true
+		p.CallID, p.FromTag = clean(p.CallID), clean(p.FromTag)
+	}
+	return p
+}
+
+// PendingCalls reads that table and nothing else: the tag and the Call-ID of each entry, once each, at most maxPending of them.
 func PendingCalls(rpc binrpc.RPC) ([]Pending, error) {
 	values, err := rpc("htable.dump", PendingTable)
 	if err != nil {
@@ -124,10 +139,9 @@ func PendingCalls(rpc binrpc.RPC) ([]Pending, error) {
 			}
 		case binrpc.Struct:
 			if val, ok := entryValue(x); ok {
-				tag, id, found := strings.Cut(val, " ")
-				if found && callIDOK(id) && callIDOK(tag) && !seen[tag+" "+id] {
-					seen[tag+" "+id] = true
-					out = append(out, Pending{CallID: id, FromTag: tag})
+				if p := pendingOf(val); p.CallID != "" && !seen[val] {
+					seen[val] = true
+					out = append(out, p)
 					size += len(val) + 64
 				}
 				return

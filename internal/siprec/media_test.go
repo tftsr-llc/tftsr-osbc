@@ -97,6 +97,9 @@ func TestAnswerAndUnsubscribeNameTheSubscription(t *testing.T) {
 	if err := s.Unsubscribe(context.Background(), "call-1", "sub"); err != nil {
 		t.Fatal(err)
 	}
+	if !strings.Contains(n.requests()[0], "5:flagsl10:asymmetrice") {
+		t.Fatalf("the relay is not told to keep to the address of the answer: %s", n.requests()[0])
+	}
 	if len(n.requests()) != 2 || !strings.Contains(n.requests()[0], "to-tag3:sub") || !strings.Contains(n.requests()[1], "to-tag3:sub") {
 		t.Fatalf("%v", n.requests())
 	}

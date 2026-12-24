@@ -44,10 +44,10 @@ func TestAnAnsweredCallThatARuleRecordsIsListedUntilItEnds(t *testing.T) {
 			if tc.want == 0 {
 				// nothing records: the script has no table of marked calls at all
 				if err == nil {
-					t.Fatalf("listed %q from a table that should not exist", ids)
+					t.Fatalf("listed %+v from a table that should not exist", ids)
 				}
 			} else if err != nil || len(ids) != tc.want {
-				t.Fatalf("listed %q, %v, want %d", ids, err, tc.want)
+				t.Fatalf("listed %+v, %v, want %d", ids, err, tc.want)
 			}
 			s.signal("continue")
 			if got := result(); got != "OK" {
@@ -68,8 +68,9 @@ func TestAnAnsweredCallThatARuleRecordsIsListedUntilItEnds(t *testing.T) {
 	}
 }
 
-// The codecs of a call that is recorded are kept with the list of marked calls, and are on the other node of the pair, also when a re-INVITE there or here changed
-// them; they go when the call ends. A call that nothing records has none.
+// The codecs of a call that is recorded are kept with the list of marked calls, and are on the other node of the pair, also when a re-INVITE changed
+// them, and not
+// when the re-INVITE was refused; they go when the call ends. A call that nothing records has none.
 func TestTheCodecsOfARecordedCallAreOnTheOtherNode(t *testing.T) {
 	a, b := startPairWith(t, func(c *config.Config) {
 		recordConfig(true, false)(c)
@@ -79,7 +80,7 @@ func TestTheCodecsOfARecordedCallAreOnTheOtherNode(t *testing.T) {
 		return strings.Count(a.kamcmd("dmq.list_nodes"), "status: active") >= 2 && strings.Count(b.kamcmd("dmq.list_nodes"), "status: active") >= 2
 	})
 	const amr = "104 AMR-WB/16000 octet-align=1;mode-change-capability=2"
-	result := a.probeAsync("hold-codec-call:PCMU,AMR-WB,opus,telephone-event:AMR-WB,telephone-event:PCMU,opus")
+	result := a.probeAsync("hold-codec-call:PCMU,AMR-WB,opus,telephone-event:AMR-WB,telephone-event:G722!PCMU,opus")
 	a.waitFor("established", 20*time.Second)
 	var ids []siprec.Pending
 	wait(t, 10*time.Second, "the other node has the call in its list", func() bool {
@@ -102,6 +103,14 @@ func TestTheCodecsOfARecordedCallAreOnTheOtherNode(t *testing.T) {
 		wait(t, 5*time.Second, name+" node has the codecs of both sides", is(n, first))
 	}
 	a.signal("continue")
+	a.waitFor("refused", 20*time.Second)
+	time.Sleep(500 * time.Millisecond)
+	for name, n := range map[string]*sbc{"this": a, "the other": b} {
+		if got, err := siprec.CodecsOf(n.rpc, ids[0].CallID); err != nil || got != first {
+			t.Errorf("%s node: the codecs of a re-INVITE that was refused are kept: %+v %v", name, got, err)
+		}
+	}
+	a.signal("again")
 	a.waitFor("reinvited", 20*time.Second)
 	wait(t, 5*time.Second, "the other node has the codecs of the re-INVITE", is(b, siprec.CallCodecs{Caller: "0 PCMU/8000", Callee: "0 PCMU/8000|96 opus/48000/2"}))
 	a.signal("finish")

@@ -65,7 +65,7 @@ func TestACallTakenOverIsOfferedWithTheNumbersOfItsCodecs(t *testing.T) {
 	amr, silent := sideOf("AMR-WB/16000"), sideOf("")
 	got, err := legs(amr, silent, CallCodecs{Caller: "104 AMR-WB/16000|101 telephone-event/8000", Callee: wireless}, nil)
 	const c = "\r\nc=IN IP4 192.0.2.1\r\n"
-	want := "m=audio 20000 RTP/AVP 97 98 101" + c + "a=rtpmap:97 AMR-WB/16000\r\na=fmtp:97 octet-align=1\r\na=rtpmap:98 AMR-WB/16000\r\na=rtpmap:101 telephone-event/8000\r\na=fmtp:101 0-15\r\na=sendonly\r\na=rtcp:20001\r\n" +
+	want := "m=audio 20000 RTP/AVP 97 98 99 101" + c + "a=rtpmap:97 AMR-WB/16000\r\na=fmtp:97 octet-align=1\r\na=rtpmap:98 AMR-WB/16000\r\na=rtpmap:99 EVS/16000\r\na=fmtp:99 br=5.9-24.4\r\na=rtpmap:101 telephone-event/8000\r\na=fmtp:101 0-15\r\na=sendonly\r\na=rtcp:20001\r\n" +
 		"m=audio 20000 RTP/AVP 104 101" + c + "a=rtpmap:104 AMR-WB/16000\r\na=rtpmap:101 telephone-event/8000\r\na=sendonly\r\na=rtcp:20001\r\n"
 	if err != nil || !strings.HasSuffix(got, want) {
 		t.Fatalf("%v\n%s\nwant\n%s", err, got, want)
@@ -74,11 +74,24 @@ func TestACallTakenOverIsOfferedWithTheNumbersOfItsCodecs(t *testing.T) {
 	if got, err = legs(amr, amr, CallCodecs{Caller: "104 AMR-WB/16000"}, nil); err != nil || strings.Count(got, "RTP/AVP 104\r\n") != 2 {
 		t.Fatalf("%v\n%s", err, got)
 	}
-	// no list, or none that has the codec: a fixed number is still a number, another codec is not recorded
+	// the codec seen comes first, wherever it stands in the list
+	if got, err = legs(sideOf("EVS/16000"), silent, CallCodecs{Callee: wireless}, nil); err != nil || strings.Count(got, "RTP/AVP 99 97 98 101\r\n") != 2 {
+		t.Fatalf("%v\n%s", err, got)
+	}
+	// the call was negotiated again since the relay saw that codec: what was declared last may come, and the codec seen if its number is fixed and free
+	if got, err = legs(sideOf("PCMU/8000"), silent, CallCodecs{Caller: "8 PCMA/8000|13 CN/8000", Callee: "8 PCMA/8000|13 CN/8000"}, nil); err != nil || strings.Count(got, "RTP/AVP 8 13 0\r\n") != 2 {
+		t.Fatalf("%v\n%s", err, got)
+	}
+	// a list with one entry that is not as the script writes it is no list
+	if got, err = legs(sideOf("PCMU/8000"), silent, CallCodecs{Caller: "0 PCMU/8000|97 AMR/8000 a\r\nc=IN IP4 203.0.113.9", Callee: "0 PCMU/8000|98 AMR/8000"}, nil); err != nil ||
+		strings.Contains(got, "203.0.113.9") || strings.Count(got, "RTP/AVP 0 98\r\n") != 2 {
+		t.Fatalf("%v\n%s", err, got)
+	}
+	// no list: a fixed number is still a number, another codec is not recorded
 	if got, err = legs(sideOf("PCMU/8000"), silent, CallCodecs{}, errors.New("the helper is away")); err != nil || strings.Count(got, "RTP/AVP 0\r\n") != 2 {
 		t.Fatalf("%v\n%s", err, got)
 	}
-	for _, kept := range []CallCodecs{{}, {Caller: "96 opus/48000/2", Callee: "96 opus/48000/2"}} {
+	for _, kept := range []CallCodecs{{}, {Caller: "101 telephone-event/8000", Callee: "13 CN/8000"}} {
 		if _, err = legs(amr, amr, kept, nil); !errors.Is(err, ErrMedia) {
 			t.Fatalf("%+v: %v", kept, err)
 		}

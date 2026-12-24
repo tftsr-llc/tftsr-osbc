@@ -35,7 +35,7 @@ type lookupAnswer struct {
 }
 
 const (
-	maxQuestion  = 2048 // a Call-ID of 1024 bytes and the words around it
+	maxQuestion  = 8 << 10 // a Call-ID of 1024 bytes, each of which JSON may write as six, and the words around it
 	lookupWindow = 5 * time.Second
 	// maxLookups is how many questions are asked of the signalling service at once: its control workers are few and others need them.
 	maxLookups = 8
@@ -131,7 +131,9 @@ func (lc LookupClient) ask(ctx context.Context, q lookupQuestion, limit int64) (
 	}
 	defer func() { _ = c.Close() }()
 	_ = c.SetDeadline(time.Now().Add(lookupWindow))
-	if err := json.NewEncoder(c).Encode(q); err != nil {
+	enc := json.NewEncoder(c)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(q); err != nil {
 		return lookupAnswer{}, err
 	}
 	var a lookupAnswer

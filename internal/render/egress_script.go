@@ -461,7 +461,7 @@ function recCodecs(body) {
     if (l.substring(0, 2) === "--") { cur = null; continue; }
     if (l.substring(0, 2) === "m=") {
       cur = null;
-      m = /^m=audio (\d{1,5})(?:\/\d+)? RTP\/[A-Z\/]+ ([0-9 ]{1,400})$/.exec(l);
+      m = /^m=audio (\d{1,5})(?:\/\d+)? (?:[A-Z]+\/)*RTP\/[A-Z]+ ([0-9 ]{1,400})$/.exec(l);
       if (m === null || parseInt(m[1], 10) === 0) { continue; }
       if (audio !== null) { return ""; }
       audio = cur = {pts: m[2].split(" "), names: {}, params: {}};

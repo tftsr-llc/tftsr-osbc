@@ -38,6 +38,8 @@ func TestTheCodecsOfADescriptionAreReadStrictly(t *testing.T) {
 	cases := []struct{ name, body, want string }{
 		{"a wireless call", head + "m=audio 4000 RTP/SAVP 97 98 0 101\r\na=rtpmap:97 AMR-WB/16000/1\r\na=fmtp:97 mode-set=0,1,2; octet-align=1\r\na=rtpmap:98 EVS/16000\r\na=rtpmap:101 telephone-event/8000\r\na=fmtp:101 0-15\r\n",
 			"97 AMR-WB/16000/1 mode-set=0,1,2; octet-align=1|98 EVS/16000|0 PCMU/8000|101 telephone-event/8000 0-15"},
+		{"a browser", head + "m=audio 4000 UDP/TLS/RTP/SAVPF 111 0\r\na=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=10;useinbandfec=1\r\n", "111 opus/48000/2 minptime=10;useinbandfec=1|0 PCMU/8000"},
+		{"not RTP", head + "m=audio 4000 TCP/MSRP *\r\n", ""},
 		{"only line feeds", strings.ReplaceAll(head+"m=audio 4000 RTP/AVP 8\r\n", "\r\n", "\n"), "8 PCMA/8000"},
 		{"video beside it", head + "m=audio 4000 RTP/AVP 96\r\na=rtpmap:96 opus/48000/2\r\nm=video 4002 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\n", "96 opus/48000/2"},
 		{"a dead audio line before it", head + "m=audio 0 RTP/AVP 18\r\nm=audio 4000 RTP/AVP 0\r\n", "0 PCMU/8000"},

@@ -95,33 +95,61 @@ var fixedCodecs = []codecLine{{"PCMU/8000", "0", ""}, {"GSM/8000", "3", ""}, {"G
 
 // legCodec is what a leg of a recording carries.
 type legCodec struct {
-	name string
-	// audio is the codec, once for each payload type it was declared with (AMR in its two packings, for example): the relay does not tell which one is used.
+	name string // the codec seen on the call
+	// audio is what the recording server must take one of: that codec, once for each payload type it was declared with (AMR in its two packings, for example): the
+	// relay does not tell which one is used.
 	audio []codecLine
-	// digits are the telephone events beside it.
-	digits []codecLine
+	// others is everything else that was declared with it: the call may change to another codec without a word, and the telephone events come beside any.
+	others []codecLine
 }
 
-// legOf finds the payload types of a codec in the lists, the first that has it, or by its fixed number.
+// legOf finds what a side of a call may send, from the first list that has the codec seen, or by the fixed number of that codec. The relay tells the codec it saw
+// most: after the call was negotiated again that is not the one of now, and may be in no list. Then the first list there is says what may come.
 func legOf(name string, lists ...[]codecLine) (legCodec, bool) {
-	for _, l := range append(lists, fixedCodecs) {
+	is := func(c codecLine) bool { return sameCodec(c.name, name) }
+	for _, l := range lists {
+		if slices.ContainsFunc(l, is) {
+			leg := legCodec{name: name}
+			for _, c := range l {
+				if is(c) {
+					leg.audio = append(leg.audio, c)
+				} else {
+					leg.others = append(leg.others, c)
+				}
+			}
+			return leg, true
+		}
+	}
+	var fixed []codecLine
+	if i := slices.IndexFunc(fixedCodecs, is); i >= 0 {
+		fixed = fixedCodecs[i : i+1]
+	}
+	for _, l := range lists {
 		leg := legCodec{name: name}
 		for _, c := range l {
-			if sameCodec(c.name, name) {
+			if notAudio(c.name) {
+				leg.others = append(leg.others, c)
+			} else {
 				leg.audio = append(leg.audio, c)
 			}
 		}
 		if len(leg.audio) == 0 {
 			continue
 		}
-		for _, c := range l {
-			if strings.HasPrefix(strings.ToLower(c.name), "telephone-event/") {
-				leg.digits = append(leg.digits, c)
+		for _, f := range fixed {
+			if !slices.ContainsFunc(l, func(c codecLine) bool { return c.pt == f.pt }) {
+				leg.others = append(leg.others, f)
 			}
 		}
 		return leg, true
 	}
-	return legCodec{}, false
+	return legCodec{name: name, audio: fixed}, len(fixed) > 0
+}
+
+// notAudio says whether a codec is one that comes beside the audio: digits and comfort noise.
+func notAudio(codec string) bool {
+	name, _, _ := strings.Cut(strings.ToLower(codec), "/")
+	return name == "telephone-event" || name == "cn"
 }
 
 // Codecs asks for the codecs the signalling service kept for a call.

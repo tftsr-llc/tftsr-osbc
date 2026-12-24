@@ -141,17 +141,20 @@ func (s *sbc) exec(args ...string) (string, error) {
 func (s *sbc) startRTPEngine() {
 	s.t.Helper()
 	// the relay runs on the configuration the renderer produced (its interface lines come from media_addresses), as on an SBC
-	if out, err := run(30*time.Second, "", nil, "docker", "exec", "-d", s.name, "rtpengine", "--config-file=/work/rtpengine.conf", "--delete-delay=0", "--foreground", "--log-stderr"); err != nil {
+	if out, err := run(30*time.Second, "", nil, "docker", "exec", "-d", s.name, "sh", "-c",
+		"exec rtpengine --config-file=/work/rtpengine.conf --delete-delay=0 --foreground --log-stderr >/tmp/rtpengine.log 2>&1"); err != nil {
 		s.t.Fatalf("starting rtpengine: %v\n%s", err, out)
 	}
 	// Kamailio's module tests the relay once at start and again only after a few seconds: a relay that is not yet listening when Kamailio starts leaves the
-	// first calls without a proxy ("no available proxies"). So the relay's control port (UDP 22222, 0x56CE) is waited for.
-	for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+	// first calls without a proxy ("no available proxies"). So the relay's control port (UDP 22222, 0x56CE) is waited for. It listens after half a second, and after ten
+	// where the emulated image gets a twentieth of a processor: the limit is for a busy machine.
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(100 * time.Millisecond) {
 		if out, err := s.exec("sh", "-c", "grep -q ':56CE ' /proc/net/udp /proc/net/udp6 && echo listening"); err == nil && strings.Contains(out, "listening") {
 			return
 		}
 		if time.Now().After(deadline) {
-			s.t.Fatal("rtpengine never listened on its control port")
+			out, _ := s.exec("sh", "-c", "grep -l rtpengine /proc/[0-9]*/comm || echo it does not run; tail -n 20 /tmp/rtpengine.log")
+			s.t.Fatalf("rtpengine never listened on its control port\n%s", out)
 		}
 	}
 }

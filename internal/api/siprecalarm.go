@@ -50,7 +50,7 @@ func (r *siprecRun) conditions(now time.Time, st siprec.ServiceStatus, err error
 	}
 	var out []alarm.Condition
 	if r.unrecorded.note(now, nonNeg(st.Stats.Unrecorded)) || r.unrecordedBefore.held(now) {
-		out = append(out, alarm.Condition{ID: "siprec.unrecorded", Detail: "an emergency call went on with no recording because no recording server answered, or the media relay gave no copy (fail open): that call has no recording"})
+		out = append(out, alarm.Condition{ID: "siprec.unrecorded", Detail: "an emergency call went on with no recording because no recording server answered, the media relay gave no copy, or there were no media ports for one (fail open): that call has no recording"})
 	}
 	if r.refused.note(now, nonNeg(st.Stats.Refused)) || r.refusedBefore.held(now) {
 		out = append(out, alarm.Condition{ID: "siprec.no_server", Detail: "a recording was asked for and no recording server answered, the media relay gave no copy, or the limit of recordings was reached: the call is not recorded"})

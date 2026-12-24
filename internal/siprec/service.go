@@ -142,12 +142,7 @@ func (s *Service) Start(ctx context.Context, r Request) (Status, error) {
 	if bad != nil {
 		if r.Emergency && callIDOK(r.CallID) {
 			// an emergency call is not held up by what the recording cannot carry: it goes on, and the alarm says it has none
-			s.mu.Lock()
-			s.stats.Unrecorded++
-			s.mu.Unlock()
-			if s.Group.Alarm != nil {
-				s.Group.Alarm(fmt.Sprintf("emergency call %s goes on without a recording: %v", r.CallID, bad))
-			}
+			s.unrecorded(r.CallID, bad)
 			return Status{CallID: r.CallID, Since: time.Now().UTC(), Emergency: true}, nil
 		}
 		return Status{}, bad
@@ -244,6 +239,14 @@ func (s *Service) Start(ctx context.Context, r Request) (Status, error) {
 	return st, nil
 }
 
+// unrecorded counts an emergency call that goes on with no recording, and has the alarm say why.
+func (s *Service) unrecorded(callID string, why error) {
+	s.mu.Lock()
+	s.stats.Unrecorded++
+	s.mu.Unlock()
+	s.Group.unrecorded(callID, why)
+}
+
 // watch notes that a recording server ended its session: the recording is no longer one, and an alarm says so.
 func (s *Service) watch(e *entry, rc Recording, lost <-chan struct{}) {
 	select {
@@ -333,6 +336,13 @@ func (s *Service) Active() []Status {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CallID < out[j].CallID })
 	return out
+}
+
+// has says whether a call is recorded, or its recording is being started.
+func (s *Service) has(callID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.recs[callID] != nil
 }
 
 // Hold remembers that an administrator ended the recording of a call: the watcher does not start it again while the call stands (until Release).
