@@ -284,6 +284,7 @@ func reply(req, status, toTag string, record bool) string {
 }
 
 type env struct {
+	trunkLate                      time.Duration // how much later than usual the trunk gets the INVITE (another was tried first)
 	ip                             string
 	caller, trunk, victim, attack  *peer
 	lastOK200Anchored              bool
@@ -326,7 +327,7 @@ func (e *env) establish(id string) (c *call, rr string, ok bool) {
 func (e *env) establishWith(id string, tweak func(string) string) (c *call, rr string, ok bool) {
 	c = &call{id: id, fromTag: "f" + id, ip: e.ip}
 	e.caller.send(sbcPort, tweak(c.request("INVITE", fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), "", 1, nil, "")))
-	inv := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
+	inv := e.trunk.recvMatching(3*time.Second+e.trunkLate, isRequest("INVITE"))
 	if inv == "" {
 		e.estFail = "the trunk got no INVITE"
 		return c, "", false
@@ -3051,8 +3052,19 @@ func main() {
 		res = e.freshAbuse()
 	case "hold-call":
 		res = e.holdCall()
-	case "moved-caller", "moved-trunk", "moved-sbc", "moved-back-caller", "moved-back-sbc":
+	case "moved-caller", "moved-trunk", "moved-sbc", "moved-back-caller", "moved-back-sbc", "moved-reinvite":
 		res = e.movedCall(strings.TrimPrefix(os.Args[2], "moved-"))
+	case "moved-far-caller", "moved-far-trunk", "moved-far-reinvite":
+		res = e.movedFar(strings.TrimPrefix(os.Args[2], "moved-far-"))
+	case "moved-late-caller", "moved-late-trunk", "moved-late-sbc":
+		res = e.movedLate(strings.TrimPrefix(os.Args[2], "moved-late-"))
+	case "moved-preempt":
+		res = e.movedPreempt()
+	case "moved-regular-sbc":
+		e.trunkLate = time.Second
+		res = e.movedCall("sbc")
+	case "relay-late":
+		res = e.relaySession("ml1@probe", "ttml1")
 	case "moved-ringing":
 		res = e.movedRinging()
 	case "many-calls":

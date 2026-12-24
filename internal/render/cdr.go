@@ -612,6 +612,8 @@ route[CDR_ANSEND] {
 	// The timer ends a call that has no ACK too, within a minute; and the time of the answer may be of the other node's clock: the dialog says that its timer fired, and the
 	// length only tells the two apart.
 	fmt.Fprintf(&b, "\t\t\tif ($var(cdr_dur) >= %d || ($var(cdr_own) == 1 && $var(cdr_dur) >= %d && ($dlg(dflags) & %d))) {\n\t\t\t\t$var(cdr_cause) = \"limit\";\n\t\t\t}\n\t\t}\n", maxCall-2, maxCall/2, dlgFlagExpired)
+	// the BYE of the cap on the length of a call goes out a little before the cap (route[CAP_CALL])
+	b.WriteString("\t\tif ($sht(capm=>$var(cdr_ck)) != $null) {\n\t\t\t$var(cdr_cause) = \"limit\";\n\t\t}\n")
 	if preempt {
 		b.WriteString("\t\tif ($sht(pvm=>$var(cdr_ck)) != $null) {\n\t\t\t$var(cdr_cause) = \"preempt\";\n\t\t}\n")
 	}

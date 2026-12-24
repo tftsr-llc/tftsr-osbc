@@ -1290,9 +1290,9 @@ func TestWithOnlyAddressesNoResolverIsLoaded(t *testing.T) {
 	if _, ok := f["osbc-dns.sh"]; ok {
 		t.Error("no host names, so no resolver script")
 	}
-	for _, bad := range []string{`exec.so`, `rtimer.so`, `getent`, `DNS_REFRESH`} {
+	for _, bad := range []string{`exec.so`, `getent`, `DNS_FIRST`, `DNS_REFRESH`} {
 		if strings.Contains(f["kamailio.cfg"], bad) || strings.Contains(f["routes.cfg"], bad) {
-			t.Errorf("a configuration without host names must not load the command runner or a timer: %s", bad)
+			t.Errorf("a configuration without host names must not load the command runner or look names up: %s", bad)
 		}
 	}
 }
@@ -1854,8 +1854,8 @@ func TestAPairReplicatesItsDialogsAndCallSlotsOverTheHALink(t *testing.T) {
 			t.Errorf("lacks %q", want)
 		}
 	}
-	if n := strings.Count(k, "dmqreplicate=1"); n != 2 || !strings.Contains(grepLine(k, `"cdrl=>`), "dmqreplicate=1") {
-		t.Errorf("%d tables are replicated, want only the call slots and the data of the records", n)
+	if n := strings.Count(k, "dmqreplicate=1"); n != 3 || !strings.Contains(grepLine(k, `"cdrl=>`), "dmqreplicate=1") || !strings.Contains(grepLine(k, `"up=>`), "dmqreplicate=1") {
+		t.Errorf("%d tables are replicated, want only the call slots, the data of the records and what is known of the answered calls", n)
 	}
 	if strings.Index(k, `loadmodule "dmq.so"`) > strings.Index(k, `loadmodule "dialog.so"`) || strings.Index(k, `loadmodule "dmq.so"`) > strings.Index(k, `loadmodule "htable.so"`) {
 		t.Error("dmq must be loaded before dialog and htable")

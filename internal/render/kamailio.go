@@ -183,9 +183,7 @@ loadmodule "ipops.so"
 {{- if .Hosts}}
 loadmodule "exec.so"
 {{- end}}
-{{- if or .Hosts .TLSTrunks .Failover .Preempt .Capture}}
 loadmodule "rtimer.so"
-{{- end}}
 loadmodule "rtpengine.so"
 {{- if or .LoST .MSRP}}
 # The sidecars on the loopback (LoST: docs/LOST.md; the MSRP relay: docs/MSRP.md) are asked with http_client. A reply is stored whole (the MSRP relay's, one line of hex, is some
@@ -287,6 +285,7 @@ modparam("htable", "htable", "forkwin=>size=8;autoexpire={{.PreSlot}};")
 modparam("htable", "htable", "forkbye=>size=8;autoexpire={{.PreSlot}};")
 {{- end}}
 modparam("htable", "htable", "calls=>size=14;autoexpire={{.SlotAfter}};{{if .DMQ}}dmqreplicate=1;{{end}}")
+{{.CallHead}}
 {{- if .CDR}}
 {{.CDRHead}}
 {{- end}}
@@ -1291,6 +1290,9 @@ request_route {
 				sl_send_reply("404", "Not Here");
 				exit;
 			}
+{{- if .DMQ}}
+			route(UP_LOAD);
+{{- end}}
 			route(INDIALOG_PEER);
 			if (!loose_route()) {
 				sl_send_reply("404", "Not Here");
@@ -1507,6 +1509,10 @@ request_route {
 	set_dlg_profile("licensed");
 	$dlg_var(ckey) = $var(ckey);
 	$dlg_var(init_cseq) = $cs;
+	# A call to 911, or with an emergency marker, or a PSAP's call back: the SBC sends it no BYE at the cap on its length (route[CAP_CALL]).
+	if (isflagset(2) || isflagset(4) || isflagset(5) || ($hdrc(Priority) > 0 && $(hdr(Priority)[0]{s.tolower}{s.trim}) == "psap-callback")) {
+		$dlg_var(urgent) = "1";
+	}
 	# Remember both peers, and where the caller is, for the life of the dialog.
 	$dlg_var(to_trunk) = $du;
 	$dlg_var(to_caller) = $su;
@@ -3716,6 +3722,7 @@ failure_route[MEDIA_FAIL] {
 event_route[dialog:start] {
 	$shtex(calls=>$dlg_var(ckey)) = {{.SlotAfter}};
 	$dlg_var(answered) = "1";
+	route(UP_KEEP);
 	route(TEXT_COUNT);
 {{- if .CDR}}
 	route(CDR_ANSWER);
@@ -3748,6 +3755,7 @@ event_route[tm:local-request] {
 		}
 {{- end}}
 		$sht(calls=>$var(ckey)) = $null;
+		$sht(up=>$var(ckey)) = $null;
 {{- if .CDR}}
 		route(CDR_LOCAL);
 {{- end}}
@@ -3772,6 +3780,9 @@ event_route[tm:local-request] {
 
 # The call ended: free its slot so the Call-ID can be reused.
 event_route[dialog:end] {
+{{- if .DMQ}}
+	route(UP_LOAD);
+{{- end}}
 {{- if .CDR}}
 	route(CDR_END);
 {{- end}}
@@ -3798,6 +3809,7 @@ event_route[dialog:end] {
 	route(MSRP_END);
 {{- end}}
 	$sht(calls=>$dlg_var(ckey)) = $null;
+	$sht(up=>$dlg_var(ckey)) = $null;
 {{- if .Topology}}
 	$var(tk) = $(dlg(callid){s.md5});
 	# The end of a dialog by a BYE is seen inside loose_route() before the BYE is relayed, and the BYE still needs the contact it goes to: the entries are left to
@@ -3832,6 +3844,7 @@ event_route[dialog:failed] {
 {{- if .Preempt}}
 {{.PreemptRoutes}}
 {{- end}}
+{{.CallRoutes}}
 {{.MessageHooks}}
 {{.TraceRoutes}}
 {{- if .Capture}}
@@ -3878,6 +3891,7 @@ type mainData struct {
 	Capture                                                               bool // a feed carries SIP: the copy is made
 	I3Head, I3Routes                                                      string
 	CDR                                                                   bool // call detail records are made (docs/CDR.md)
+	CallHead, CallRoutes                                                  string
 	CDRHead, CDRRoutes                                                    string
 	CaptureHead, CaptureRoutes                                            string
 	TraceHead, MessageHooks, TraceRoutes                                  string // the on-demand trace, always there
@@ -4092,6 +4106,7 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 		d.PreemptTables, d.PreemptReason = preemptTables(c, d.SlotAfter, d.DMQ), preemptReason
 		d.PreemptStart, d.PreemptEnd, d.PreemptRoutes = preemptStart(c), preemptEnd(c), preemptRoutes(c)
 	}
+	d.CallHead, d.CallRoutes = callHead(d.MaxCall, d.DMQ), callRoutes(d.DMQ, len(tlsTrunks(c)) > 0, unusedCallVars(d))
 	d.CPS = len(cpsTrunks(c)) > 0
 	d.CapProfiles, d.CapSet = capProfiles(c), capSet(c)
 	d.ReplaySet, d.ReplayMax = replayLimit(c)

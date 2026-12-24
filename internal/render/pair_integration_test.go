@@ -67,7 +67,12 @@ func startPairEdited(t *testing.T, mutate func(*config.Config), edit func(id int
 				// ... and as the pattern that finds this SBC's own Record-Route lines has it (topologyOurs)
 				f[name] = strings.ReplaceAll(text, "192[.]0[.]2[.]20", strings.ReplaceAll(self.ip, ".", "[.]"))
 			}
-		}, nil)
+		}, func(string, string) {
+			// the name of a trunk that both nodes know: the probe of the first node
+			if out, err := self.exec("sh", "-c", "echo '"+a.ip+" carrier.test' >> /etc/hosts"); err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+		})
 	}
 	// both addresses are known before either node is configured
 	node(a, b, 1)
