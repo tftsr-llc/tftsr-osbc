@@ -114,7 +114,7 @@ selinux_enforcing() {
 
 # The product: its binaries, its units, drop-ins and settings, byte for byte as the repository has them.
 product_binaries() {
-    for b in osbc-render osbc-audit osbc-api osbc-apply osbc-license osbc-cli osbc-sigstatus osbc-reaper osbc-crl osbc-ha osbc-maint osbc-upgrade osbc-upgrade-web osbc-files osbc-logfwd osbc-lost osbc-lost-setup osbc-i3log osbc-i3log-setup osbc-msrp osbc-msrp-setup osbc-siprec osbc-siprec-setup osbc-dialog osbc-cdr osbc-trace osbc-snmp osbc-snmp-setup; do
+    for b in osbc-render osbc-audit osbc-api osbc-apply osbc-license osbc-dns osbc-cli osbc-sigstatus osbc-reaper osbc-crl osbc-ha osbc-maint osbc-upgrade osbc-upgrade-web osbc-files osbc-logfwd osbc-lost osbc-lost-setup osbc-i3log osbc-i3log-setup osbc-msrp osbc-msrp-setup osbc-siprec osbc-siprec-setup osbc-dialog osbc-cdr osbc-trace osbc-snmp osbc-snmp-setup; do
         [ -x "$root/usr/sbin/$b" ] || return 1
     done
     [ -x "$root/usr/sbin/kamailio" ] || [ -x "$root/usr/bin/kamailio" ] || return 1

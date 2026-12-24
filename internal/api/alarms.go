@@ -194,9 +194,9 @@ func (s *Server) SyncAlarms() error {
 		sc, ids := s.sig.conditions(s.deps.Now(), st, err, trunks)
 		conds = append(conds, sc...)
 		managed = append(managed, ids...)
-		var named map[string]string
-		if s.deps.NamedTrunks != nil {
-			named = s.deps.NamedTrunks()
+		var named []NamedHost
+		if s.deps.NamedHosts != nil {
+			named = s.deps.NamedHosts()
 		}
 		dc, ids := s.sig.dns(s.deps.Now(), st, err, named)
 		conds = append(conds, dc...)

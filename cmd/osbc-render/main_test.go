@@ -163,7 +163,7 @@ func TestTheInstanceUnitIsHardenedToo(t *testing.T) {
 	for _, l := range strings.Split(string(b), "\n") {
 		have[strings.TrimSpace(l)] = true
 	}
-	for _, want := range []string{"[Service]", "AmbientCapabilities=", "CapabilityBoundingSet=", "NoNewPrivileges=yes", "ProtectSystem=strict", "ReadWritePaths=/run/kamailio-%i", "PrivateTmp=yes"} {
+	for _, want := range []string{"[Service]", "AmbientCapabilities=", "CapabilityBoundingSet=", "NoNewPrivileges=yes", "ProtectSystem=strict", "ReadWritePaths=/run/kamailio-%i -/var/lib/osbc-dns", "Environment=OSBC_DNS_INSTANCE=%i", "PrivateTmp=yes"} {
 		if !have[want] {
 			t.Errorf("the instance drop-in lacks %q", want)
 		}

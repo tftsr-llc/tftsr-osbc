@@ -28,7 +28,10 @@ func TestTheTrunksForTheAgent(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("%+v", got)
 	}
-	if named := namedTrunks(func() (config.Config, bool) { return c, true })(); !reflect.DeepEqual(named, map[string]string{"zwei": "sbc.example.com", "two": "sbc.example.com"}) {
+	c.Trunks[3].Sources = []string{"192.0.2.77"}
+	c.Security.AllowedSources = []string{"PSAP.example.com", "sbc.example.com", "10.0.0.0/8"}
+	if named := namedHosts(func() (config.Config, bool) { return c, true })(); !reflect.DeepEqual(named, []api.NamedHost{{Key: "zwei", Host: "sbc.example.com", Trunk: true},
+		{Key: "two", Host: "sbc.example.com", Trunk: true}, {Key: "psap.example.com", Host: "psap.example.com", Trusted: true}}) {
 		t.Errorf("%v", named)
 	}
 	if snmpTrunksOf(func() (config.Config, bool) { return c, false })() != nil {

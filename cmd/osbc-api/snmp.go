@@ -57,14 +57,21 @@ func snmpTrunksOf(running func() (config.Config, bool)) func() []api.SNMPTrunk {
 	}
 }
 
-// namedTrunks gives the host name of each trunk of the running configuration that has one, as the resolver's table writes it.
-func namedTrunks(running func() (config.Config, bool)) func() map[string]string {
-	return func() map[string]string {
+// namedHosts gives the host names of the running configuration as the resolver writes them: one for each trunk that has one, and those of the other sources.
+func namedHosts(running func() (config.Config, bool)) func() []api.NamedHost {
+	return func() []api.NamedHost {
 		c, _ := running()
-		out := map[string]string{}
+		var out []api.NamedHost
+		trunks := map[string]bool{}
 		for _, t := range c.Trunks {
 			if h := render.HostKey(t.Host); h != "" {
-				out[t.Name] = h
+				trunks[h] = true
+				out = append(out, api.NamedHost{Key: t.Name, Host: h, Trunk: true, Trusted: len(t.StaticAddresses()) == 0})
+			}
+		}
+		for _, h := range c.Plan().Hosts() {
+			if !trunks[h] {
+				out = append(out, api.NamedHost{Key: h, Host: h, Trusted: true})
 			}
 		}
 		return out

@@ -126,7 +126,7 @@ server_signature=no
 dns_try_ipv6=yes
 {{- end}}
 # No process that handles a packet asks a name server: one that does not answer would hold it for seconds, and sixteen calls would hold them all. The addresses of
-# the names this SBC sends to are put into Kamailio's own DNS cache by a script a timer process runs (osbc-dns.sh); a name that is not there fails at once.
+# the names this SBC sends to are put into Kamailio's own DNS cache by a program a timer process runs (osbc-dns); a name that is not there fails at once.
 {{- if .RelayName}}
 # (The media relay is configured by a host name, which its module looks up when a process starts: each name server is asked once, for a second.)
 dns_retr_time=1
@@ -333,15 +333,16 @@ modparam("htable", "htable", "lic=>size=2;")
 modparam("htable", "htable", "routes=>size=15;dbmode=0;dbtable={{.RoutesTable}};")
 {{- end}}
 modparam("htable", "htable", "trusted=>size=10;")
-# Addresses host names (a trunk's or an allowed one) resolved to. Filled by a timer process, never by a packet;
-# an entry is renewed on every refresh and lapses an hour after the last one, so a name that stops resolving
-# keeps its last known addresses for an hour.
+# Addresses host names (a trunk's or an allowed one) resolved to. Filled by a timer process, never by a packet; each entry ends at the time the resolver
+# gives it, an hour from now at most, so that a resolver that hangs ends every trust (internal/hostdns).
 modparam("htable", "htable", "dnstrusted=>size=10;autoexpire=3600;")
-modparam("htable", "htable", "dnsctl=>size=4;")
 {{- if .Names}}
-# What the resolver script last found of each name this SBC sends to: 1 it has an address, 2 it did not resolve and its last known address is in use, 3 no address
-# is known (a call is not sent to it: route[DISPATCH]). The addresses themselves are in Kamailio's DNS cache.
-modparam("htable", "htable", "dnsname=>size=8;")
+modparam("htable", "htable", "dnsctl=>size=4;")
+# The address calls go to of each name this SBC sends to; "-" when no address is known, and no entry before the first lookup. dnsown: the names of the
+# configuration, there from the start (route[PEER_NAME]). dnswait: the calls that wait for the first lookup (route[DNS_WAIT]).
+modparam("htable", "htable", "dnsname=>size=10;")
+modparam("htable", "htable", "dnsown=>size=10;")
+modparam("htable", "htable", "dnswait=>size=8;autoexpire=64;")
 {{- end}}
 # The host name a peer gives for itself, and the address it signals from (route[PEER_NAMES]).
 modparam("htable", "htable", "dnspeer=>size=10;autoexpire={{.SlotAfter}};")
@@ -396,9 +397,8 @@ modparam("uac", "restore_mode", "none")
 {{- end}}
 {{- end}}
 {{- if .Names}}
-# Host names are resolved by a generated script (osbc-dns.sh: getent, which reads /etc/hosts and DNS and returns every address of every family; each lookup
-# bounded by timeout) in one timer process, so that two runs never overlap: at once after the start with the last known addresses, then the lookups, every 2 s until
-# every name has an address, then every 30 s (route[DNS_TICK]).
+# Host names are resolved by the program osbc-dns (/etc/hosts and DNS, every address of the families of the listeners) in one timer process, so that two runs
+# never overlap: at once after the start, every 2 s until every name has an address, then every 30 s (route[DNS_TICK]).
 modparam("rtimer", "timer", "name=dnstick;interval={{.DNSTickUs}}u;mode=1;")
 modparam("rtimer", "exec", "timer=dnstick;route=DNS_TICK;")
 {{- end}}
@@ -3784,7 +3784,7 @@ route[PEER_NAME] {
 		return;
 	}
 {{- if .Names}}
-	if ($sht(dnsname=>$var(pnn)) != $null) {
+	if ($sht(dnsown=>$var(pnn)) != $null) {
 		return;
 	}
 {{- end}}
@@ -3993,7 +3993,7 @@ type mainData struct {
 	EgressJS   string // path of the generated egress checker
 	// Flood limits (config.Limits with the defaults applied). UnknownAll caps all unknown sources together.
 	Unknown, Trusted, Global, UnknownAll, TrustedAll, Ban, TCPLimit int
-	Names                                                           bool // there are host names to resolve (osbc-dns.sh)
+	Names                                                           bool // there are host names to resolve (osbc-dns)
 	RelayName                                                       bool // the media relay is configured by a host name, which its module looks up itself
 	DNSTickUs                                                       int  // how often the timer of the resolver looks whether there is something to do
 }
@@ -4197,7 +4197,7 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 		files["journal-retention-days"] = j
 	}
 	if d.Names {
-		files["osbc-dns.sh"] = dnsScript(c)
+		files["osbc-dns.json"] = dnsConfig(c)
 	}
 	if d.Failover {
 		files["dispatcher.list"] = dispatcherList(c)
@@ -4434,6 +4434,12 @@ func routes(c config.Config) string {
 	}
 	for _, ip := range esingles {
 		fmt.Fprintf(&b, "\t$sht(emergsrc=>%s) = 1;\n", ip)
+	}
+	for _, n := range sentNames(c) {
+		fmt.Fprintf(&b, "\t$sht(dnsown=>%s) = 1;\n", n)
+	}
+	if len(dnsNames(c)) > 0 {
+		b.WriteString("\troute(DNS_KNOWN);\n")
 	}
 	b.WriteString("}\n")
 	b.WriteString("\n# $var(trusted) = 1 when the packet's source is a trunk address, in the allowed list, or an address a\n# trusted host name resolved to. Table lookups and subnet tests only: no resolver.\nroute[SRC_TRUSTED] {\n\t$var(trusted) = 0;\n")

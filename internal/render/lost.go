@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 )
@@ -118,6 +119,7 @@ var pvNeed = regexp.MustCompile(`\$var\(pvneed\) = (\d+);`)
 // answer the caller it says so in $var(ovfno) and returns (the caller of the route decides), and an emergency call that wants a call ended is not served
 // (the preemption belongs to the INVITE's own route, which serves the need left in $var(ovpv); route[LOST_MOVE] refuses it where there is no such route).
 func overflowBlock(block string) string {
+	block = strings.ReplaceAll(block, dnsWait, "")
 	block = refusal503.ReplaceAllString(block, "${1}$$var(ovfno) = 1;\n${1}return;")
 	return pvNeed.ReplaceAllString(block, "$$var(ovpv) = ${1};")
 }

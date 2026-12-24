@@ -83,6 +83,23 @@ What starts when a node boots, and who decides it:
 - For a configuration with an `ha` section the applier enables `osbc-ha` and `valkey` the same way, and disables them when the section goes. `osbc-ha.service` has an `[Install]` section (`WantedBy=multi-user.target`): without it the unit is static and `systemctl enable` would link nothing. It starts after the network, `osbc-hostnet-boot` and the firewall, and only when `/etc/osbc-ha-runtime/runtime.json` exists.
 - A node that boots always starts as a standby, with no virtual address and with no memory of having been active: it listens for the dead interval before it judges anything, and it never takes the active role while its peer says it is active (the active node keeps the addresses; a returning node never takes them back). It takes the role only by the rules of the pair: its peer is silent on both paths and the gateway answers (the peer is fenced first), or neither is active and it is the one that reaches the gateway, the lower id when both do.
 
+## When DNS does not answer
+
+A trunk or an allowed source with a host name goes on working for a while when the name servers are silent, for two different times: calls **to** it for **7 days**, calls **from** it, 911 included, for **24 hours**. Both count from the last good answer, and a restart does not start them again. The rules are in [CONFIG.md](CONFIG.md) (Host names).
+
+**Before it happens.** Enter the addresses of each carrier under `sources` of its trunk (ask the carrier for all of them). Its calls are then taken however long an outage lasts. This also covers a name server of your own that answers "does not exist" when the server behind it is down: that counts as an answer, and calls from the carrier would be refused after **1 hour**.
+
+**When it happens.**
+
+1. `trunk.dns` (for an allowed source `source.dns`) comes after 5 minutes. Its text says whether nobody answers or whether the name is said not to exist, and the time at which calls from it will be refused.
+2. Repair DNS if you can: nothing else is to be done then, the alarms end within a minute.
+3. If that will take longer than the time in the text, enter the last known addresses under `sources` (for an allowed source under `security.allowed_sources`) and commit. A commit restarts the signalling service: calls that are up are lost, so do it in a quiet hour, before the time in the text.
+4. `dns.trust_ending` is the last call, 6 hours before the end. `dns.trust_ended` says that calls from it are refused now: step 3 brings them back.
+
+The last known addresses are in `/var/lib/osbc-dns/addresses.json` of each node. In a pair each node has its own: both signalling services run all the time and both ask DNS, so a node that takes over in an outage has the addresses and what is left of the times. A node that was installed or started for the first time during the outage has none.
+
+`dns.stalled` says that the resolver itself does not finish its runs. Look in the system log for `osbc-dns`; a restart of the signalling service starts it again, and ends the calls that are up.
+
 ## The audit log: segments, retention, pruning
 
 The active file `/var/lib/osbc/audit/audit.log` becomes a segment (`audit-<first record number>.log`) at 32 MiB; `osbc-audit verify` checks

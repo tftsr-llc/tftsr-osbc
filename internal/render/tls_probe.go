@@ -168,7 +168,11 @@ func tlsProbeRoutes(c config.Config) string {
 			continue // probed address by address below
 		}
 		uri := fmt.Sprintf("sip:%s;transport=tls", hostPort(t))
-		fmt.Fprintf(&b, "\tif ($sht(tlsprobed=>%s) == $null && $sht(tlsflight=>%s) == $null) {\n\t\t$sht(tlsflight=>%s) = 1;\n", t.Name, t.Name, t.Name)
+		known := ""
+		if n := HostKey(t.Host); n != "" { // to the address a call would go to; while none is known there is nobody to ask
+			known = fmt.Sprintf(" && $sht(dnsname=>%s) =~ \"[.:]\"", n)
+		}
+		fmt.Fprintf(&b, "\tif ($sht(tlsprobed=>%s) == $null && $sht(tlsflight=>%s) == $null%s) {\n\t\t$sht(tlsflight=>%s) = 1;\n", t.Name, t.Name, known, t.Name)
 		b.WriteString(tlsSelection(t))
 		b.WriteString(probeSocket(c, t, "\t\t"))
 		fmt.Fprintf(&b, "\t\t$uac_req(method) = \"OPTIONS\";\n\t\t$uac_req(ruri) = \"%s\";\n\t\t$uac_req(furi) = \"sip:osbc-probe@invalid.invalid\";\n\t\t$uac_req(turi) = \"%s\";\n", uri, uri)

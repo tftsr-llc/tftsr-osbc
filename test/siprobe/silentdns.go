@@ -8,6 +8,8 @@ package main
 //	named-call:PORT     one call for the trunk that has a host name, answered at the port
 //	named-peers:HOW     a call whose two sides name themselves by a host name in their Contact ("contact") or in a Record-Route of their own ("route"); the SBC ends it.
 //	                    With "stolen" both write the host name of a trunk in their Contact, and the call goes on
+//	start-calls:S       a call for 911 every 100 ms for S seconds, each INVITE repeated as over UDP, while the SBC starts: the final answers and how many reached
+//	                    the trunk at 5091
 //	named-911           one call for 911: where it goes and how it ends
 //	dns-sink            a name server on 127.0.0.1 that answers nothing and writes the names it is asked for to /work/dns-asked
 
@@ -112,6 +114,53 @@ func (e *env) namedCall(port int) string {
 	return "at=none final=" + status(e.caller.recvMatching(2*time.Second, finalFor(id)))
 }
 
+// startCalls calls 911 while the SBC starts. The trunk answers nothing but a 486, so a call that reached it ends with that.
+func (e *env) startCalls(d time.Duration) string {
+	p, err := listen(e.ip, e.ip, 5091)
+	if err != nil {
+		return "ERROR " + err.Error()
+	}
+	type attempt struct {
+		invite string
+		next   time.Time
+		pause  time.Duration
+	}
+	open := map[string]*attempt{}
+	finals := map[string]int{}
+	reached := map[string]bool{}
+	begin := time.Now()
+	n := 0
+	for time.Since(begin) < d+9*time.Second && (time.Since(begin) < d || len(open) > 0) {
+		if time.Since(begin) < d && time.Since(begin) > time.Duration(n)*100*time.Millisecond {
+			id := fmt.Sprintf("st%d", n)
+			n++
+			c := &call{id: id, fromTag: "f" + id, ip: e.ip}
+			open[id] = &attempt{invite: c.request("INVITE", fmt.Sprintf("sip:911@%s:%d", e.ip, sbcPort), "", 1, nil, ""), pause: 500 * time.Millisecond}
+		}
+		for _, a := range open {
+			if time.Now().After(a.next) && a.pause < 9*time.Second {
+				e.caller.send(sbcPort, a.invite)
+				a.next = time.Now().Add(a.pause)
+				a.pause *= 2
+			}
+		}
+		if inv := p.recvMatching(2*time.Millisecond, isRequest("INVITE")); inv != "" {
+			reached[headers(inv, "Call-ID")[0]] = true
+			p.send(sbcPort, reply(inv, "486 Busy Here", "tt", false))
+		}
+		if m := e.caller.recvMatching(2*time.Millisecond, func(m string) bool { return strings.HasPrefix(m, "SIP/2.0 ") }); m != "" {
+			id := strings.TrimSuffix(headers(m, "Call-ID")[0], "@probe")
+			if a, ok := open[id]; ok && !strings.HasPrefix(m, "SIP/2.0 1") {
+				finals[status(m)]++
+				delete(open, id)
+			} else if ok {
+				a.pause = 10 * time.Second
+			}
+		}
+	}
+	return fmt.Sprintf("calls=%d reached=%d unavailable=%d unanswered=%d", n, len(reached), finals["503"], len(open))
+}
+
 // named911 says whether a call for 911 reached the trunk with an address, how fast, and otherwise the answer.
 func (e *env) named911() string {
 	id := fmt.Sprintf("n9%d", time.Now().UnixNano())
@@ -129,8 +178,11 @@ func (e *env) named911() string {
 func (e *env) namedPeers(how string) string {
 	rename := func(m, side string) string {
 		name := side + ".peer.example"
-		if how == "stolen" {
+		switch how {
+		case "stolen":
 			name = "trunk.example.com"
+		case "STOLEN":
+			name = "TRUNK.Example.COM"
 		}
 		port := map[string]int{"caller": callerPort, "trunk": trunkPort}[side]
 		if how == "route" {
@@ -153,7 +205,7 @@ func (e *env) namedPeers(how string) string {
 	if e.trunk.recvMatching(3*time.Second, isRequest("ACK")) == "" {
 		return "FAIL no-ack"
 	}
-	if how == "stolen" {
+	if strings.EqualFold(how, "stolen") {
 		return "established"
 	}
 	signal("established")
@@ -195,6 +247,8 @@ func (e *env) silentScenario(name string) (string, bool) {
 		return e.silentDNS(n), true
 	case "named-call":
 		return e.namedCall(n), true
+	case "start-calls":
+		return e.startCalls(time.Duration(n) * time.Second), true
 	case "named-911":
 		return e.named911(), true
 	case "named-peers":

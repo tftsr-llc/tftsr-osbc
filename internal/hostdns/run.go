@@ -1,0 +1,380 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package hostdns
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/netip"
+	"os"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/binrpc"
+)
+
+// Config is what the program looks up: the file osbc-dns.json beside kamailio.cfg, written with it.
+type Config struct {
+	Trust    []string     `json:"trust"`         // the names whose addresses may send calls
+	Send     []string     `json:"send"`          // the names the SBC sends to
+	Families []int        `json:"families"`      // 4, 6: the families of the listeners, the preferred one first
+	Own      []netip.Addr `json:"own,omitempty"` // the addresses of the SBC itself
+}
+
+// ReadConfig reads the file.
+func ReadConfig(path string) (Config, error) {
+	var c Config
+	b, err := os.ReadFile(path) //nolint:gosec // named by the generated configuration
+	if err != nil {
+		return c, err
+	}
+	if err := json.Unmarshal(b, &c); err != nil {
+		return c, err
+	}
+	for _, f := range c.Families {
+		if f != 4 && f != 6 {
+			return c, fmt.Errorf("hostdns: no family %d", f)
+		}
+	}
+	if len(c.Families) == 0 {
+		return c, errors.New("hostdns: no family of addresses")
+	}
+	return c, nil
+}
+
+// StatePath is where the addresses are kept: they survive a restart of the service and of the host. The directory is the service user's
+// (packaging/sbc/osbc-tmpfiles.conf).
+const StatePath = "/var/lib/osbc-dns/addresses.json"
+
+// The tables of Kamailio this package writes (internal/render).
+const (
+	TableTrust = "dnstrusted"
+	TableSend  = "dnsname"
+	NoAddress  = "-" // in TableSend: the name was looked up and no address is known; no entry: it was not looked up yet
+)
+
+const (
+	trustCap   = 4096
+	parallel   = 256
+	nameLimit  = 12 * time.Second // of one name, all its families, servers and tries
+	maxRefused = 3                // commands that found nobody, after which a run gives up
+)
+
+// Runner does one run.
+type Runner struct {
+	Config Config
+	State  string // the path of the file
+	Lookup func(ctx context.Context, name string, family int) Result
+	RPC    binrpc.RPC
+	Now    func() Clock
+	Say    func(string)
+}
+
+// names are all of them, each once.
+func (c Config) names() []string {
+	out := slices.Concat(c.Trust, c.Send)
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// refused says whether an address is one no DNS answer may give: calls sent there would go to this host, or to nobody, and trusting it would let in whatever runs here.
+func (c Config) refused(ip netip.Addr) bool {
+	return !ip.IsValid() || ip.IsLoopback() || ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast() || ip.Is4In6() ||
+		ip.Is4() && (ip.As4()[0] == 0 || ip.As4()[0] >= 240) || slices.Contains(c.Own, ip)
+}
+
+// clean takes out of an answer what no DNS may give; one that has nothing else says that the name has no address.
+func (c Config) clean(name string, r Result, say func(string)) Result {
+	if r.Hosts { // the host's own file, written by who runs it
+		return r
+	}
+	n := len(r.Addrs)
+	r.Addrs = slices.DeleteFunc(slices.Clone(r.Addrs), c.refused)
+	if len(r.Addrs) < n {
+		say(fmt.Sprintf("%s: %d of its addresses are not used (loopback, link-local, multicast or the SBC's own)", name, n-len(r.Addrs)))
+		if len(r.Addrs) == 0 {
+			r.Verdict = Gone
+		}
+	}
+	return r
+}
+
+type session struct {
+	*Runner
+	f      *File
+	now    int64
+	trusts map[string]bool
+	sends  map[string]bool
+	dead   int   // commands in a row that did not reach the signalling service
+	failed error // the first command that failed
+	given  map[netip.Addr]bool
+}
+
+func (r *Runner) begin() (*session, error) {
+	f, err := Read(r.State)
+	s := &session{Runner: r, f: f, trusts: map[string]bool{}, sends: map[string]bool{}, given: map[netip.Addr]bool{}}
+	for _, n := range r.Config.Trust {
+		s.trusts[n] = true
+	}
+	for _, n := range r.Config.Send {
+		s.sends[n] = true
+	}
+	for n := range f.Names {
+		if !s.trusts[n] && !s.sends[n] {
+			delete(f.Names, n)
+		}
+	}
+	s.now = f.start(r.Now())
+	if errors.Is(err, fs.ErrNotExist) {
+		err = nil
+	}
+	return s, err
+}
+
+// Known gives the last known addresses for the start of the signalling service, before it takes its first packet: one line for each,
+// "s|NAME|ADDRESS IN A URI|ADDRESS|a or aaaa|SECONDS" for one calls go to and "t|ADDRESS|SECONDS" for one that may send calls. No name server is asked.
+func (r *Runner) Known() ([]string, error) {
+	s, err := r.begin()
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, n := range r.Config.names() {
+		if e := s.f.Names[n]; e != nil && s.sends[n] {
+			if i := slices.IndexFunc(e.Addrs, func(a Addr) bool { return a.IP == e.Use }); i >= 0 && s.now-e.Addrs[i].Good < Keep {
+				out = append(out, fmt.Sprintf("s|%s|%s|%s|%s|%d", n, inURI(e.Use), e.Use, record(e.Use), Keep-(s.now-e.Addrs[i].Good)))
+			}
+		}
+	}
+	for _, ip := range s.trustOrder() {
+		if left := s.left(ip); left > 0 && len(s.given) < trustCap {
+			s.given[ip] = true
+			out = append(out, fmt.Sprintf("t|%s|%d", ip, left))
+		}
+	}
+	return out, nil
+}
+
+// trustOrder are the addresses of the trusted names: the first of every name, then the second of every name, so that a cut takes every name its last ones.
+func (s *session) trustOrder() []netip.Addr {
+	var out []netip.Addr
+	seen := map[netip.Addr]bool{}
+	for rank := range 2 * maxAddrs {
+		for _, n := range s.Config.Trust {
+			if e := s.f.Names[n]; e != nil && rank < len(e.Addrs) && !seen[e.Addrs[rank].IP] {
+				seen[e.Addrs[rank].IP] = true
+				out = append(out, e.Addrs[rank].IP)
+			}
+		}
+	}
+	return out
+}
+
+// left is for how long an address may send calls: two names may have it, and the longer time counts.
+func (s *session) left(ip netip.Addr) int64 {
+	most := int64(0)
+	for n := range s.trusts {
+		if e := s.f.Names[n]; e != nil {
+			for _, a := range e.Addrs {
+				if a.IP == ip {
+					most = max(most, min(Lapse, a.left(s.now)))
+				}
+			}
+		}
+	}
+	return most
+}
+
+// call gives the signalling service a command. When it does not answer, the run ends early: each command waits for its own limit.
+func (s *session) call(method string, args ...any) {
+	if s.dead >= maxRefused {
+		return
+	}
+	_, err := s.RPC(method, args...)
+	var refused *binrpc.Fault
+	switch {
+	case err == nil:
+		s.dead = 0
+	case errors.As(err, &refused):
+		s.dead = 0
+		if method != "dns.delete_a" && method != "dns.delete_aaaa" && method != "htable.delete" { // (nothing to delete is no failure)
+			s.fail(method, err)
+		}
+	default:
+		s.dead++
+		s.fail(method, err)
+	}
+}
+
+func (s *session) fail(method string, err error) {
+	if s.failed == nil {
+		s.failed = fmt.Errorf("%s: %w", method, err)
+	}
+}
+
+func (s *session) trust(ip netip.Addr) {
+	if left := s.left(ip); left > 0 {
+		s.given[ip] = true
+		s.call("htable.setxs", TableTrust, ip.String(), "1", int(left))
+	} else {
+		// an entry ends by the time of day, which may have been put back
+		s.call("htable.delete", TableTrust, ip.String())
+	}
+}
+
+// inURI is an address as it is written in a URI.
+func inURI(ip netip.Addr) string {
+	if familyOf(ip) == 6 {
+		return "[" + ip.String() + "]"
+	}
+	return ip.String()
+}
+
+// record is the type of the DNS record of an address.
+func record(ip netip.Addr) string {
+	if familyOf(ip) == 6 {
+		return "aaaa"
+	}
+	return "a"
+}
+
+// publish gives the signalling service what is known of a name. each is the number of its addresses that are trusted at once; the rest follow when all names are done.
+func (s *session) publish(name string, was netip.Addr, each int) {
+	n := s.f.Names[name]
+	if s.sends[name] {
+		value := NoAddress
+		if n.Use.IsValid() {
+			value = inURI(n.Use)
+		}
+		s.call("htable.sets", TableSend, name, value)
+		// Kamailio's own cache, for what is sent to a name without the script: a capture feed, and the BYE to a trunk whose Contact has the name
+		if was.IsValid() && was != n.Use {
+			s.call("dns.delete_"+record(was), name)
+		}
+		if n.Use.IsValid() {
+			left := int64(Keep)
+			for _, a := range n.Addrs {
+				if a.IP == n.Use {
+					left = Keep - (s.now - a.Good)
+				}
+			}
+			s.call("dns.add_"+record(n.Use), name, int(left), n.Use.String(), 0)
+		}
+	}
+	if s.trusts[name] {
+		for i, a := range n.Addrs {
+			if i < each || a.left(s.now) <= 0 {
+				s.trust(a.IP)
+			}
+		}
+	}
+}
+
+// Run looks every name up and gives the signalling service each one as soon as it is known. It says "ok" when every name has an answer, "incomplete" when some have
+// none and "failed" when the signalling service did not take them or the file could not be written.
+func (r *Runner) Run(ctx context.Context) string {
+	s, err := r.begin()
+	if err != nil {
+		r.Say("the last known addresses cannot be read: " + err.Error())
+	}
+	type done struct {
+		name string
+		got  map[int]Result
+	}
+	names := r.Config.names()
+	results := make(chan done)
+	free := make(chan struct{}, parallel)
+	go func() {
+		for _, n := range names {
+			free <- struct{}{}
+			go func() {
+				defer func() { <-free }()
+				ctx, cancel := context.WithTimeout(ctx, nameLimit)
+				defer cancel()
+				got := map[int]Result{}
+				var mu sync.Mutex
+				var wg sync.WaitGroup
+				for _, f := range r.Config.Families {
+					wg.Go(func() {
+						res := r.Lookup(ctx, n, f)
+						mu.Lock()
+						defer mu.Unlock()
+						got[f] = res
+					})
+				}
+				wg.Wait()
+				results <- done{n, got}
+			}()
+		}
+	}()
+	complete := true
+	each := maxAddrs
+	if len(r.Config.Trust) > 0 {
+		each = max(1, min(maxAddrs, trustCap/len(r.Config.Trust)))
+	}
+	for range names {
+		d := <-results
+		for f, res := range d.got {
+			d.got[f] = r.Config.clean(d.name, res, r.Say)
+		}
+		n := s.f.Names[d.name]
+		if n == nil {
+			n = &Name{}
+			s.f.Names[d.name] = n
+		}
+		before, was := n.Verdict, n.Use
+		n.update(s.now, s.f.wall, r.Config.Families, d.got)
+		if n.Verdict != before {
+			r.report(d.name, before, n, s.sends[d.name])
+		}
+		complete = complete && n.Verdict == Answered
+		s.publish(d.name, was, each)
+	}
+	for _, ip := range s.trustOrder() {
+		if s.given[ip] {
+			continue
+		}
+		if len(s.given) >= trustCap {
+			r.Say(fmt.Sprintf("more than %d addresses, the rest are not trusted", trustCap))
+			break
+		}
+		if s.left(ip) > 0 {
+			s.trust(ip)
+		}
+	}
+	if s.failed != nil {
+		r.Say("the signalling service did not take the addresses: " + s.failed.Error())
+	} else {
+		s.f.Done = s.f.wall
+	}
+	if err := s.f.write(r.State); err != nil {
+		r.Say("the last known addresses cannot be kept: " + err.Error())
+		return "failed"
+	}
+	switch {
+	case s.failed != nil:
+		return "failed"
+	case complete:
+		return "ok"
+	}
+	return "incomplete"
+}
+
+func (r *Runner) report(name string, before Verdict, n *Name, sends bool) {
+	why := map[Verdict]string{Silent: "no name server answers for it", Gone: "it has no address, says the name server"}[n.Verdict]
+	switch {
+	case n.Verdict == Answered && before != "":
+		r.Say(name + " resolves again")
+	case n.Verdict == Answered:
+	case !sends:
+		r.Say(name + " did not resolve: " + why)
+	case n.Use.IsValid():
+		r.Say(name + " did not resolve: " + why + "; its last known address is used")
+	default:
+		r.Say(name + " did not resolve: " + why + "; no address is known, nothing can be sent to it")
+	}
+}

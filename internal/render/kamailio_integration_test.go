@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/hostdns"
 	"github.com/tftsr-llc/tftsr-osbc/internal/license"
 )
 
@@ -330,7 +331,7 @@ func newSBCWith(t *testing.T, dockerArgs ...string) *sbc {
 
 	// Build the probe for Linux, same architecture as the host's Docker VM.
 	if out, err := run(120*time.Second, root, append(os.Environ(), "GOOS=linux", "CGO_ENABLED=0"),
-		"go", "build", "-o", filepath.Join(dir, "siprobe"), "./test/siprobe"); err != nil {
+		"go", "build", "-o", dir+string(filepath.Separator), "./test/siprobe", "./cmd/osbc-dns"); err != nil {
 		t.Fatalf("building siprobe: %v\n%s", err, out)
 	}
 
@@ -395,7 +396,7 @@ func (s *sbc) boot(cfg func(*config.Config), post func(Files), prep func(dir, ip
 	}
 	// the checker is installed under /etc/kamailio on a real SBC; here it sits next to the config
 	files["kamailio.cfg"] = strings.ReplaceAll(files["kamailio.cfg"], EgressJSPath, "/work/osbc-egress.js")
-	files["routes.cfg"] = strings.ReplaceAll(files["routes.cfg"], DNSScriptPath, "/work/osbc-dns.sh")
+	files["routes.cfg"] = strings.NewReplacer(DNSNamesPath, "/work/osbc-dns.json", DNSProgram, "/work/osbc-dns").Replace(files["routes.cfg"])
 	// the certificates and the profiles that name them sit in the work directory too
 	files["kamailio.cfg"] = strings.ReplaceAll(files["kamailio.cfg"], TLSConfigPath, "/work/tls.cfg")
 	files["kamailio.cfg"] = strings.ReplaceAll(files["kamailio.cfg"], "/etc/osbc/tls/", "/work/tls/") // the files a capture feed's probe reads
@@ -432,8 +433,8 @@ func (s *sbc) boot(cfg func(*config.Config), post func(Files), prep func(dir, ip
 			t.Fatal(err)
 		}
 	}
-	// (the second is where the resolver script keeps the addresses it found: systemd-tmpfiles makes it on an SBC)
-	if out, err := s.exec("mkdir", "-p", "/run/kamailio", filepath.Dir(DNSStatePath)); err != nil {
+	// (the second is where the resolver keeps the addresses it found: systemd-tmpfiles makes it on an SBC)
+	if out, err := s.exec("mkdir", "-p", "/run/kamailio", filepath.Dir(hostdns.StatePath)); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	s.startRTPEngine()
@@ -2829,7 +2830,7 @@ func TestAHostNameInTheAllowListIsTrustedByItsAddress(t *testing.T) {
 		t.Fatalf("an address the allowed host name resolves to must be routed, got %q", got)
 	}
 	w := startSBCConfig(t, cfg, func(f Files) {
-		f["osbc-dns.sh"] = strings.ReplaceAll(f["osbc-dns.sh"], "localhost", "nonexistent.invalid")
+		f["osbc-dns.json"] = strings.ReplaceAll(f["osbc-dns.json"], "localhost", "nonexistent.invalid")
 	})
 	time.Sleep(5 * time.Second)
 	if got := w.probe("acl-invite"); !strings.Contains(got, `resp="SIP/2.0 403`) {
@@ -2847,8 +2848,7 @@ func TestEveryAddressOfAHostNameIsTrustedAndAnUnresolvedNameIsRetried(t *testing
 		t.Fatalf("%v\n%s", err, out)
 	}
 	time.Sleep(5 * time.Second)
-	// both addresses of the name must be in the table (getent lists 127.0.0.1 first, so the probe alone proves
-	// nothing about the second)
+	// both addresses of the name must be in the table (the probe alone proves nothing about the second)
 	dump := s.kamcmd("htable.dump", "dnstrusted")
 	if !strings.Contains(dump, "10.9.9.1") || !strings.Contains(dump, "127.0.0.1") {
 		t.Fatalf("every address of the name must be stored, the table holds:\n%s", dump)

@@ -80,7 +80,7 @@ func TestDeployedConfigurationRunsAsTheServiceUser(t *testing.T) {
 	if goarch == "" {
 		t.Fatalf("unknown image architecture %q", arch)
 	}
-	build := exec.CommandContext(bctx, "go", "build", "-o", filepath.Join(dir, "osbc-render"), ".") //nolint:gosec // constants
+	build := exec.CommandContext(bctx, "go", "build", "-o", dir, ".", "../osbc-dns") //nolint:gosec // constants
 	build.Env = append(os.Environ(), "GOOS=linux", "GOARCH="+goarch, "CGO_ENABLED=0")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("building osbc-render for the image: %v\n%s", err, out)
@@ -99,6 +99,7 @@ func TestDeployedConfigurationRunsAsTheServiceUser(t *testing.T) {
 printf '192.0.2.77 psap.example.org\n' >> /etc/hosts
 ip=$(hostname -i | cut -d' ' -f1)
 sed "s/LISTENIP/$ip/" /work/osbc.json > /tmp/osbc.json
+install -m 0755 /work/osbc-dns /usr/sbin/osbc-dns
 /work/osbc-render -config /tmp/osbc.json -root /
 kamailio -c -f /etc/kamailio/kamailio.cfg 2>&1 | tail -n 2
 # Start Kamailio as the unit does: its environment from /etc/sysconfig/kamailio, and exactly the ambient
@@ -127,7 +128,7 @@ for d in /proc/[0-9]*; do read -r c < "$d/comm" 2>/dev/null || continue; [ "$c" 
 	awk '/^Uid:/ {print "uid", $2} /^Cap(Eff|Prm|Amb|Inh):/ {print $1, $2}' "$d/status"; done | sort -u
 # Not even the unit's capability: nothing the service user does can change who owns a file.
 if as_svc chown kamailio /etc/kamailio/kamailio.cfg 2>/dev/null; then echo "CHOWN: the service user took ownership of its configuration"; exit 1; fi
-for p in /etc/kamailio /etc/kamailio/kamailio.cfg /etc/kamailio/routes.cfg /etc/kamailio/osbc-egress.js /etc/kamailio/osbc-dns.sh /etc/sysconfig/kamailio /etc/sysconfig /etc/hosts; do
+for p in /etc/kamailio /etc/kamailio/kamailio.cfg /etc/kamailio/routes.cfg /etc/kamailio/osbc-egress.js /etc/kamailio/osbc-dns.json /etc/sysconfig/kamailio /etc/sysconfig /etc/hosts; do
 	if as_svc test -w "$p"; then echo "WRITABLE: $p"; exit 1; fi
 done
 if as_svc sh -c ': > /etc/kamailio/new-file' 2>/dev/null; then echo "WRITABLE: a new file can be created in /etc/kamailio"; exit 1; fi
@@ -184,10 +185,10 @@ func TestTheHardenedServiceRunsUnderSystemd(t *testing.T) {
 		t.Fatal(arch)
 	}
 	goarch := strings.TrimSpace(arch)
-	build := exec.CommandContext(ctx, "go", "build", "-o", filepath.Join(dir, "osbc-render"), ".") //nolint:gosec // constants
+	build := exec.CommandContext(ctx, "go", "build", "-o", dir, ".", "../osbc-dns") //nolint:gosec // constants
 	build.Env = append(os.Environ(), "GOOS=linux", "GOARCH="+goarch, "CGO_ENABLED=0")
 	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("building osbc-render: %v\n%s", err, out)
+		t.Fatalf("building osbc-render and osbc-dns: %v\n%s", err, out)
 	}
 	cfg := `{
   "listen": {"address": "LISTENIP", "udp_port": 5060},
@@ -219,6 +220,7 @@ func TestTheHardenedServiceRunsUnderSystemd(t *testing.T) {
 printf '192.0.2.77 psap.example.org\n' >> /etc/hosts
 ip=$(hostname -i | cut -d' ' -f1)
 sed "s/LISTENIP/$ip/" /work/osbc.json > /tmp/osbc.json
+install -m 0755 /work/osbc-dns /usr/sbin/osbc-dns
 /work/osbc-render -config /tmp/osbc.json -root /
 systemctl start kamailio
 i=0
@@ -235,7 +237,7 @@ if nsenter -t "$pid" -m -- sh -c ': > /etc/kamailio/new-file' 2>/dev/null; then 
 if nsenter -t "$pid" -m -- sh -c 'echo x >> /etc/kamailio/kamailio.cfg' 2>/dev/null; then echo "WRITABLE: kamailio.cfg inside the service's namespace"; exit 1; fi
 nsenter -t "$pid" -m -- sh -c ': > /run/kamailio/probe' && echo "run-dir-writable"
 i=0
-until grep -q '^k psap.example.org .* 192.0.2.77$' /var/lib/osbc-dns/addresses; do
+until grep -q '"psap.example.org".*"ip":"192.0.2.77"' /var/lib/osbc-dns/addresses.json; do
 	i=$((i + 1)); [ "$i" -le 10 ] || { ls -la /var/lib/osbc-dns; echo "the resolver did not keep the address"; exit 1; }
 	sleep 1
 done
@@ -246,7 +248,7 @@ echo "sandbox-ok"
 	if err != nil {
 		t.Fatalf("deploy and start under systemd failed: %v", err)
 	}
-	for _, want := range []string{"resolver-ok", "ActiveState=active", "User=kamailio", "NoNewPrivileges=yes", "ProtectSystem=strict", "PrivateTmp=yes", "AmbientCapabilities=\n", "run-dir-writable", "dns-file kamailio 700", "sandbox-ok", "NoNewPrivs: 1"} {
+	for _, want := range []string{"resolver-ok", "ActiveState=active", "User=kamailio", "NoNewPrivileges=yes", "ProtectSystem=strict", "PrivateTmp=yes", "AmbientCapabilities=\n", "run-dir-writable", "dns-file kamailio 750", "sandbox-ok", "NoNewPrivs: 1"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q", want)
 		}

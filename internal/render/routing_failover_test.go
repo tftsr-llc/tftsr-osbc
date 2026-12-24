@@ -161,12 +161,12 @@ func TestAnAddressIsNeverChecked(t *testing.T) {
 		}
 	}
 	f := mustRender(t, c)
-	for name, s := range map[string]string{"kamailio.cfg": f["kamailio.cfg"], "routes.cfg": f["routes.cfg"], "osbc-dns.sh": f["osbc-dns.sh"]} {
+	for name, s := range map[string]string{"kamailio.cfg": f["kamailio.cfg"], "routes.cfg": f["routes.cfg"], "osbc-dns.json": f["osbc-dns.json"]} {
 		if strings.Contains(s, "dnsname") {
 			t.Errorf("%s: dnsname with only addresses", name)
 		}
 	}
-	if _, ok := f["osbc-dns.sh"]; ok {
+	if _, ok := f["osbc-dns.json"]; ok {
 		t.Errorf("a resolver script with nothing to resolve")
 	}
 }

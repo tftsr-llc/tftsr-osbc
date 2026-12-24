@@ -5,6 +5,7 @@ package api
 import (
 	"errors"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"testing"
@@ -214,55 +215,107 @@ func TestATLSTrunkWithNoVerifiedAddressIsAnAlarmAfterAMinute(t *testing.T) {
 	}
 }
 
-// A trunk whose host name does not resolve: an alarm that names the trunk and says whether calls still have an address to go to.
-func TestATrunkWhoseNameDoesNotResolveIsAnAlarm(t *testing.T) {
+// The alarms of a host name through an outage of DNS: each step is an alarm of its own, and the times in the texts stand still.
+func TestTheAlarmsOfAHostNameThatDoesNotResolve(t *testing.T) {
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	begin := now
 	var tr sigTracker
-	named := map[string]string{"one": "one.example.com", "two": "two.example.com", "three": "three.example.com"}
+	named := []NamedHost{{Key: "one", Host: "one.example.com", Trunk: true, Trusted: true}, {Key: "fixed", Host: "fixed.example.com", Trunk: true},
+		{Key: "never", Host: "never.example.com", Trunk: true, Trusted: true}, {Key: "psap.example.com", Host: "psap.example.com", Trusted: true}}
 	st := up()
 	st.DNSKnown = true
-	st.DNS = map[string]int64{"one.example.com": 1, "two.example.com": 2, "three.example.com": 3}
-	look := func(want string) []alarm.Condition {
+	outage := sigstatus.DNSName{State: sigstatus.DNSLastKnown, SendEnd: now.Add(7 * 24 * time.Hour), FromEnd: now.Add(24 * time.Hour)}
+	st.DNS = map[string]sigstatus.DNSName{"one.example.com": outage, "fixed.example.com": outage, "never.example.com": {State: sigstatus.DNSNone, Gone: true}, "psap.example.com": outage}
+	look := func(after time.Duration, want string) []alarm.Condition {
 		t.Helper()
+		now = begin.Add(after)
+		st.DNSRun = now
 		c, m := tr.dns(now, st, nil, named)
-		if ids(c) != want || len(m) != 1 || m[0] != "trunk.dns" {
-			t.Errorf("%s, managed %v; want %q", ids(c), m, want)
+		if ids(c) != want || len(m) != 5 {
+			t.Errorf("after %v: %s, managed %v; want %q", after, ids(c), m, want)
 		}
 		return c
 	}
-	look("")
-	now = now.Add(dnsNoneFor)
-	if c := look("trunk.dns/three"); len(c) == 1 && !strings.Contains(c[0].Detail, "no address is known for three.example.com") {
-		t.Errorf("%q", c[0].Detail)
-	}
-	now = now.Add(dnsLastKnownFor)
-	c := look("trunk.dns/three,trunk.dns/two")
-	for _, x := range c {
-		if x.Key == "two" && !strings.Contains(x.Detail, "last known address of two.example.com") {
-			t.Errorf("%q", x.Detail)
+	says := func(c []alarm.Condition, id string, want ...string) {
+		t.Helper()
+		for _, x := range c {
+			if x.ID+"/"+x.Key == id {
+				for _, w := range want {
+					if !strings.Contains(x.Detail, w) {
+						t.Errorf("%s lacks %q: %q", id, w, x.Detail)
+					}
+				}
+			}
 		}
 	}
-	st.DNS["two.example.com"], st.DNS["three.example.com"] = 1, 1
-	look("")
-
-	// a table that is not there says nothing of the trunks, unless none of them has a name; and with no current status nothing is managed
-	st.DNSKnown, st.DNS = false, nil
-	if _, m := tr.dns(now, st, nil, named); len(m) != 0 {
-		t.Errorf("managed %v without the table", m)
+	look(0, "")
+	says(look(time.Minute, "trunk.dns/never"), "trunk.dns/never", "the name server says that never.example.com has no address", "calls are not sent to the trunk", "calls from it, 911 included, are refused")
+	const standing = "source.dns/psap.example.com,trunk.dns/fixed,trunk.dns/never,trunk.dns/one"
+	c := look(5*time.Minute, standing)
+	says(c, "trunk.dns/one", "no name server answers for one.example.com", "calls go to its last known address until 2026-12-08 12:00 UTC", "refused from 2026-12-02 12:00 UTC on", "sources of the trunk")
+	says(c, "source.dns/psap.example.com", "refused from 2026-12-02 12:00 UTC on", "security.allowed_sources")
+	for _, x := range c {
+		if x.Key == "fixed" && strings.Contains(x.Detail, "refused") {
+			t.Errorf("the calls of a trunk with sources go on: %q", x.Detail)
+		}
 	}
-	if c, m := tr.dns(now, st, nil, nil); len(c) != 0 || len(m) != 1 {
-		t.Errorf("a leftover alarm could never clear: %v", m)
+	if d := look(17*time.Hour, standing); !reflect.DeepEqual(c, d) {
+		t.Errorf("the texts changed:\n%v\n%v", c, d)
+	}
+	says(look(18*time.Hour, "dns.trust_ending/one,dns.trust_ending/psap.example.com,"+standing), "dns.trust_ending/one", "no name server answers for one.example.com", "911 included", "from 2026-12-02 12:00 UTC on", "sources of the trunk")
+	says(look(24*time.Hour, "dns.trust_ended/one,dns.trust_ended/psap.example.com,"+standing), "dns.trust_ended/psap.example.com", "911 included, are refused since 2026-12-02 12:00 UTC", "security.allowed_sources")
+
+	// what stood before a restart of this service goes on standing
+	var again sigTracker
+	again.seed(now, []alarm.Alarm{{ID: "dns.trust_ended", Key: "one"}})
+	if c, _ := again.dns(now, st, nil, named); ids(c) != "dns.trust_ended/one,trunk.dns/one" {
+		t.Errorf("after a restart: %s", ids(c))
+	}
+
+	for k := range st.DNS {
+		st.DNS[k] = sigstatus.DNSName{State: sigstatus.DNSResolved}
+	}
+	look(25*time.Hour, "")
+	if len(tr.dnsFrom) != 0 {
+		t.Errorf("%v", tr.dnsFrom)
 	}
 	if _, m := tr.dns(now, st, sigstatus.ErrStale, named); len(m) != 0 {
 		t.Errorf("managed %v without a status", m)
 	}
+	if c, m := tr.dns(now, st, nil, nil); len(c) != 0 || len(m) != 5 {
+		t.Errorf("a leftover alarm could never clear: %v", m)
+	}
+}
 
-	// what stood before a restart of this service goes on standing
-	var again sigTracker
-	again.seed(now, []alarm.Alarm{{ID: "trunk.dns", Key: "two"}})
-	st.DNSKnown, st.DNS = true, map[string]int64{"one.example.com": 1, "two.example.com": 2, "three.example.com": 1}
-	if c, _ := again.dns(now, st, nil, named); ids(c) != "trunk.dns/two" {
-		t.Errorf("after a restart: %s", ids(c))
+// A resolver that hangs, or that never ran, is an alarm: nothing else would show it until the addresses lapse. A jump of the clock is not one.
+func TestAResolverThatStoppedIsAnAlarm(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	named := []NamedHost{{Key: "one", Host: "one.example.com", Trunk: true}}
+	for _, known := range []bool{true, false} {
+		var tr sigTracker
+		st := up()
+		st.DNSKnown = known
+		if known {
+			st.DNSRun = now.Add(-6 * time.Minute)
+		}
+		for _, step := range []struct {
+			after time.Duration
+			want  string
+		}{{0, ""}, {time.Minute, ""}, {2 * time.Minute, "dns.stalled"}} {
+			if c, _ := tr.dns(now.Add(step.after), st, nil, named); ids(c) != step.want {
+				t.Errorf("known %v after %v: %s", known, step.after, ids(c))
+			}
+		}
+		st.DNSKnown, st.DNSRun = true, now.Add(2*time.Minute)
+		if c, _ := tr.dns(now.Add(3*time.Minute), st, nil, named); ids(c) != "" {
+			t.Errorf("it ran again: %s", ids(c))
+		}
+		st.DNSRun, st.Kamailio.Active = time.Time{}, false
+		for _, after := range []time.Duration{4 * time.Minute, 10 * time.Minute} {
+			if c, _ := tr.dns(now.Add(after), st, nil, named); ids(c) != "" {
+				t.Errorf("a node whose signalling service does not run: %s", ids(c))
+			}
+		}
 	}
 }
 

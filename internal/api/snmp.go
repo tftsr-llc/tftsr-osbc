@@ -313,7 +313,7 @@ func (s *Server) snmpTrunks(trunks []SNMPTrunk, sig *sigstatus.Status, now time.
 			}
 		}
 		switch {
-		case sig != nil && sig.Kamailio.Active && t.Host != "" && sig.DNS[t.Host] == sigstatus.DNSNone:
+		case sig != nil && sig.Kamailio.Active && t.Host != "" && sig.DNS[t.Host].State == sigstatus.DNSNone:
 			x.State = "down" // nothing can be sent to it
 		case len(t.Addresses) == 0 && !t.TLS:
 			x.State = "not_checked"

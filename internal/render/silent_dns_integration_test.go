@@ -5,15 +5,18 @@
 package render
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/hostdns"
 )
 
 // An address of the documentation range answers nothing: a name server there is one that is silent.
@@ -38,11 +41,34 @@ func (s *sbc) waitDNS(name, want string) {
 	s.t.Helper()
 	out := ""
 	for end := time.Now().Add(45 * time.Second); time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
-		if out, _ = s.exec("kamcmd", "htable.get", "dnsname", name); strings.Contains(out, "value: "+want) {
+		n := s.dnsState().Names[name]
+		is := "0"
+		switch {
+		case n == nil:
+		case n.Verdict == hostdns.Answered:
+			is = "1"
+		case n.Use.IsValid():
+			is = "2"
+		default:
+			is = "3"
+		}
+		if out, _ = s.exec("kamcmd", "htable.get", "dnsname", name); is == want && strings.Contains(out, "value: -") == (want == "3") {
 			return
 		}
 	}
 	s.t.Fatalf("the resolver never said %s of %s: %s\n%s", want, name, out, s.kamcmd("htable.dump", "dnsname"))
+}
+
+// dnsState is the file of the resolver, or an empty one while there is none.
+func (s *sbc) dnsState() *hostdns.File {
+	s.t.Helper()
+	f := &hostdns.File{}
+	if out, err := s.exec("cat", hostdns.StatePath); err == nil {
+		if err := json.Unmarshal([]byte(out), f); err != nil {
+			s.t.Fatalf("%v\n%s", err, out)
+		}
+	}
+	return f
 }
 
 // hosts writes the container's own addresses of names, one line each ("ADDRESS NAME"), in place of those a test wrote before.
@@ -57,6 +83,7 @@ func (s *sbc) hosts(lines ...string) {
 func TestASilentNameServerDoesNotHoldTheSBC(t *testing.T) {
 	s := newSBCWith(t, "--dns", silentNameServer)
 	s.boot(namedOne(), nil, nil)
+	s.waitDNS("trunk.example.com", "3")
 	if got := s.probe("silent-dns:20"); got != "late=0 call=true named=503*20" {
 		t.Errorf("while calls go to a name nobody resolves, OPTIONS and a call for an address must be answered within a second: got %q", got)
 	}
@@ -70,7 +97,9 @@ func TestTheProbeSeesASilentNameServerHoldTheSBC(t *testing.T) {
 	s := newSBCWith(t, "--dns", silentNameServer)
 	s.boot(namedOne(), func(f Files) {
 		weaken(t, f, "dns_servers_no=0", "")
-		f["routes.cfg"] = strings.ReplaceAll(f["routes.cfg"], "if ($sht(dnsname=>trunk.example.com) == $null || $sht(dnsname=>trunk.example.com) == 3) {", "if (false) {")
+		f["routes.cfg"] = strings.ReplaceAll(f["routes.cfg"], `$du = "sip:" + $var(dnsa) + ":5091`, `$du = "sip:trunk.example.com:5091`)
+		f["routes.cfg"] = strings.ReplaceAll(f["routes.cfg"], `$var(dnsa) =~ "^-$"`, "false")
+		f["routes.cfg"] = strings.ReplaceAll(f["routes.cfg"], "$sht(dnsname=>trunk.example.com) == $null", "false")
 	}, nil)
 	if got := s.probe("silent-dns:20"); strings.HasPrefix(got, "late=0 ") || !strings.Contains(got, "call=false") {
 		t.Errorf("the probe did not see the workers wait: %q", got)
@@ -97,6 +126,7 @@ func TestAnEmergencyCallDoesNotWaitForAName(t *testing.T) {
 			s := newSBCWith(t, "--dns", silentNameServer)
 			s.noLabCapture = true
 			s.boot(namedOne(c.cfg), nil, nil)
+			s.waitDNS("trunk.example.com", "3")
 			if got := s.probe("named-911"); got != c.want {
 				t.Errorf("got %q, want %q", got, c.want)
 			}
@@ -107,7 +137,7 @@ func TestAnEmergencyCallDoesNotWaitForAName(t *testing.T) {
 	}
 }
 
-// The connection to a TLS trunk goes to the address the resolver script found; the server name it sends and the name its certificate must have stay the trunk's.
+// The connection to a TLS trunk goes to the address the resolver found; the server name it sends and the name its certificate must have stay the trunk's.
 func TestATLSTrunkIsCalledByItsNameAtTheStoredAddress(t *testing.T) {
 	named := func(c *config.Config) {
 		trunkConfig("")(c)
@@ -194,9 +224,111 @@ func TestAPeerCannotTakeTheNameOfATrunk(t *testing.T) {
 	if got := s.probe("named-call:5091"); !strings.HasPrefix(got, "at=loopback ") {
 		t.Errorf("the trunk is called at the peer's address: %q", got)
 	}
+	// the call goes to the address of the table; what the SBC sends to the name itself (a feed, a BYE of its own) goes by the cache
+	if out := s.kamcmd("dns.lookup", "a", "trunk.example.com"); !strings.Contains(out, "127.0.0.1") || strings.Contains(out, s.ip) {
+		t.Errorf("the cache has more than the trunk's address:\n%s", out)
+	}
+	if out := s.kamcmd("htable.dump", "dnspeer"); strings.Contains(strings.ToLower(out), "trunk.example.com") {
+		t.Errorf("the name is taken for a peer's:\n%s", out)
+	}
 }
 
-// The most trunks, each with a name of its own: what the script takes while the name server is silent, and what the names take in the service.
+// (the same, with the name in capitals: the cache does not tell them apart)
+func TestAPeerCannotTakeTheNameOfATrunkInCapitals(t *testing.T) {
+	skipWhenTopologyIsForced(t, "the name is read in the Contact as the peer wrote it")
+	s := newSBCWith(t, "--dns", silentNameServer)
+	s.hosts("127.0.0.1 trunk.example.com")
+	s.boot(namedOne(), nil, nil)
+	s.waitDNS("trunk.example.com", "1")
+	if got := s.probe("named-peers:STOLEN"); got != "established" {
+		t.Fatal(got)
+	}
+	if out := s.kamcmd("dns.lookup", "a", "trunk.example.com"); !strings.Contains(out, "127.0.0.1") || strings.Contains(out, s.ip) {
+		t.Errorf("the cache has more than the trunk's address:\n%s", out)
+	}
+}
+
+// No call for 911 is refused because the SBC has just started: with the file of the last known addresses, without it, and with a dead name beside the trunk's.
+func TestAnEmergencyCallThroughAStart(t *testing.T) {
+	s := newSBCWith(t, "--dns", silentNameServer)
+	s.noLabCapture = true
+	s.hosts(s.ip + " trunk.example.com")
+	s.boot(namedOne(func(c *config.Config) {
+		c.Trunks, c.Routes = c.Trunks[1:], nil
+		c.Routing = []config.RoutingRule{{Name: "sos", Prefix: "911", To: []string{"one"}}}
+		c.Security.AllowedSources = []string{c.Listen.Address, "dead.example.com"}
+		c.Security.Limits.TrustedInvitePerSec, c.Security.Limits.GlobalInvitePerSec = 1000, 1000
+	}), nil, nil)
+	s.waitDNS("trunk.example.com", "1")
+	for _, file := range []bool{true, false} {
+		s.stopKamailio()
+		if !file {
+			if out, err := s.exec("rm", "-f", hostdns.StatePath); err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+		}
+		_ = os.Remove(filepath.Join(s.dir, "probe-result"))
+		result := s.probeAsync("start-calls:12")
+		time.Sleep(time.Second)
+		s.startKamailio(false)
+		got := result()
+		t.Logf("file=%v: %s", file, got)
+		var calls, reached, refused, unanswered int
+		if _, err := fmt.Sscanf(got, "calls=%d reached=%d unavailable=%d unanswered=%d", &calls, &reached, &refused, &unanswered); err != nil || reached < calls*9/10 || refused != 0 {
+			t.Errorf("file=%v: %s", file, got)
+		}
+	}
+	// a name nobody answers for: each caller gets its refusal in time, before the lookup has ended too
+	s.hosts()
+	s.stopKamailio()
+	if out, err := s.exec("rm", "-f", hostdns.StatePath); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	_ = os.Remove(filepath.Join(s.dir, "probe-result"))
+	result := s.probeAsync("start-calls:12")
+	s.startKamailio(false)
+	if got := result(); got != "calls=120 reached=0 unavailable=120 unanswered=0" {
+		t.Errorf("a dead name: %s", got)
+	}
+}
+
+// 23 hours into an outage of DNS a call from the last known address of a name is taken, after a day it is not, and calls to it go on. A restart changes neither.
+func TestTheTrustInTheLastKnownAddressLastsADay(t *testing.T) {
+	s := newSBCWith(t, "--dns", silentNameServer)
+	s.hosts("127.0.0.1 peer.example.com", s.ip+" trunk.example.com") // the probe's attacker is 127.0.0.1
+	s.boot(namedOne(func(c *config.Config) { c.Security.AllowedSources = []string{"peer.example.com"} }), nil, nil)
+	s.waitDNS("trunk.example.com", "1")
+	s.hosts()
+	s.waitDNS("trunk.example.com", "2")
+	for hours, want := range []string{23: "trunk=INVITE", 25: `resp="SIP/2.0 403`} {
+		if want == "" {
+			continue
+		}
+		s.stopKamailio()
+		// a run that the service had started goes on for a while and would write its own times
+		if out, err := s.exec("sh", "-c", `for i in $(seq 300); do grep -qs '^osbc-dns' /proc/[0-9]*/comm || exit 0; sleep 0.1; done; exit 1`); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		if out, err := s.exec("python3", "-c", `import json, sys
+p, ago = "`+hostdns.StatePath+`", int(sys.argv[1]) * 3600
+f = json.load(open(p))
+for n in f["names"].values():
+    for a in n["addrs"]:
+        a.update(good=f["clock"] - ago, seen=7200, until=f["clock"] + 3600)
+json.dump(f, open(p, "w"))`, strconv.Itoa(hours)); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		s.startKamailio(false)
+		if got := s.probe("acl-invite-911"); !strings.Contains(got, want) {
+			t.Errorf("after %d hours: %q", hours, got)
+		}
+		if got := s.probe("named-call:5091"); !strings.HasPrefix(got, "at=own ") {
+			t.Errorf("after %d hours a call to it: %q", hours, got)
+		}
+	}
+}
+
+// The most trunks, each with a name of its own: what the resolver takes while the name server is silent, and what the names take in the service.
 func TestAThousandNamedTrunks(t *testing.T) {
 	names := make([]string, config.MaxTrunks)
 	s := newSBCWith(t, "--dns", silentNameServer)
@@ -209,13 +341,13 @@ func TestAThousandNamedTrunks(t *testing.T) {
 		}
 	}, nil, nil)
 	if got := s.probe("normal-call"); got != "OK" {
-		t.Errorf("a call while the first run of the script waits: %s", got)
+		t.Errorf("a call while the first run of the resolver waits: %s", got)
 	}
 	script := func(what string, most time.Duration) {
 		start := time.Now()
-		out, err := run(5*time.Minute, "", nil, "docker", "exec", s.name, "sh", "/work/osbc-dns.sh")
+		out, err := run(5*time.Minute, "", nil, "docker", "exec", s.name, "/work/osbc-dns", "run", "/work/osbc-dns.json")
 		took := time.Since(start)
-		t.Logf("%s: the script took %.1f s and said %s; private memory %.1f MB", what, took.Seconds(), strings.TrimSpace(out[strings.LastIndex(strings.TrimSpace(out), "\n")+1:]), s.privateMemory())
+		t.Logf("%s: the program took %.1f s and said %s; private memory %.1f MB", what, took.Seconds(), strings.TrimSpace(out[strings.LastIndex(strings.TrimSpace(out), "\n")+1:]), s.privateMemory())
 		if err != nil || took > most {
 			t.Errorf("%s: %v, %v", what, took, err)
 		}

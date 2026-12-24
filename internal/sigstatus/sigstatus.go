@@ -20,9 +20,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
-
 	"github.com/tftsr-llc/tftsr-osbc/internal/binrpc"
+	"github.com/tftsr-llc/tftsr-osbc/internal/hostdns"
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 )
 
 // DefaultFile is where the helper publishes.
@@ -55,10 +55,11 @@ type Status struct {
 	// that showed a certificate naming the trunk.
 	TLSKnown bool     `json:"tls_known"`
 	TLSOK    []string `json:"tls_ok,omitempty"`
-	// DNSKnown says the table dnsname was read (it exists only when the configuration has host names). DNS is what the resolver last found of each host name the
-	// SBC sends to, in lower case: DNSResolved, DNSLastKnown or DNSNone.
-	DNSKnown bool             `json:"dns_known,omitempty"`
-	DNS      map[string]int64 `json:"dns,omitempty"`
+	// DNSKnown says the resolver's file was read (it is there only when the configuration has host names). DNS is what the resolver last found of each of them, in
+	// lower case, and DNSRun the time of its last complete run.
+	DNSKnown bool               `json:"dns_known,omitempty"`
+	DNS      map[string]DNSName `json:"dns,omitempty"`
+	DNSRun   time.Time          `json:"dns_run,omitzero"`
 	// Maintenance is the refusal the running service gives while quiesced, 0 when it takes calls; nil when it is not known.
 	Maintenance *int `json:"maintenance,omitempty"`
 	// Dialogs says when the call IDs of the dialogs were last listed (and how many there were): the listing is what keeps the relay's sessions from
@@ -256,18 +257,54 @@ func Collect(run Run, now time.Time) Status {
 		}
 		sort.Strings(st.TLSOK)
 	}
-	if names, err := table(run, "dnsname"); err == nil {
-		st.DNSKnown, st.DNS = true, names
+	if f, err := hostdns.Read(DNSFile); err == nil {
+		st.DNSKnown, st.DNS, st.DNSRun = true, dnsNames(f), clockTime(f.Done)
 	}
 	return st
 }
 
-// What the resolver says of a host name (osbc-dns.sh).
+// DNSFile is the resolver's file (a test points it elsewhere).
+var DNSFile = hostdns.StatePath
+
+// What the resolver says of a host name (osbc-dns).
 const (
 	DNSResolved  = 1
 	DNSLastKnown = 2 // it did not resolve, and calls go to its last known address
 	DNSNone      = 3 // no address is known, and calls are not sent to it
 )
+
+// DNSName is what is known of a host name. The two times are there while it does not resolve.
+type DNSName struct {
+	State int `json:"state"`
+	// Gone says that a name server answered that the name has no address; otherwise none answered.
+	Gone bool `json:"gone,omitempty"`
+	// SendEnd is until when calls go to the last known address, FromEnd until when calls from the last known addresses are taken (zero: none was ever known).
+	SendEnd time.Time `json:"send_end,omitzero"`
+	FromEnd time.Time `json:"from_end,omitzero"`
+}
+
+func dnsNames(f *hostdns.File) map[string]DNSName {
+	out := map[string]DNSName{}
+	for name, n := range f.Names {
+		d := DNSName{State: DNSNone, Gone: n.Verdict == hostdns.Gone, SendEnd: clockTime(n.SendEnd), FromEnd: clockTime(n.FromEnd)}
+		switch {
+		case n.Verdict == hostdns.Answered:
+			d.State = DNSResolved
+		case n.Use.IsValid():
+			d.State = DNSLastKnown
+		}
+		out[name] = d
+	}
+	return out
+}
+
+// clockTime is a time of day of the resolver's file, zero for none.
+func clockTime(s int64) time.Time {
+	if s == 0 {
+		return time.Time{}
+	}
+	return time.Unix(s, 0).UTC()
+}
 
 // shmem reads `kamcmd stats.get_statistics shmem:` (the memory in use, fragmentation included, against the total), or nil when it cannot be read or makes no sense.
 func shmem(run Run) *MemUsage {

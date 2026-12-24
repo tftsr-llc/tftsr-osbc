@@ -10,7 +10,6 @@ import (
 	"maps"
 	"os"
 	"regexp"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -29,6 +28,9 @@ const (
 	tlsMissingFor   = time.Minute      // a TLS trunk with no verified address this long is an alarm (the first probe takes a few seconds)
 	dnsNoneFor      = time.Minute      // a trunk whose host name has no address this long is an alarm (the first lookups take some seconds)
 	dnsLastKnownFor = 5 * time.Minute  // and one whose last known address is in use this long
+	dnsEndingWithin = 6 * time.Hour    // the end of the trust in the last known addresses is told this long before
+	dnsRunWithin    = 5 * time.Minute  // the resolver runs every 30 s, and a run ends within three minutes
+	dnsStallFor     = 2 * time.Minute  // the clock of the host may have jumped: it must be so for this long
 
 	lostRoutingHold  = 10 * time.Minute // calls routed to the default trunk keep their alarm this long after the last
 	lostUnmappedHold = 30 * time.Minute // a mapping that names no configured trunk keeps its alarm this long after the last
@@ -158,6 +160,7 @@ type sigTracker struct {
 	lostWhy     string // the detail of lost.unreachable
 	missingFrom map[string]time.Time
 	dnsFrom     map[string]time.Time // since when the host name of a trunk does not resolve
+	dnsStall    time.Time            // since when the resolver has not finished a run
 	shmemLevel  int                  // 0: no alarm, 1: high, 2: critical (and high)
 	portsLevel  int                  // 0: no alarm, 1: high, 2: critical (and high)
 	listedAt    time.Time            // when the dialogs were last listed, or when this was first asked (the first listing is awaited from then)
@@ -202,11 +205,13 @@ func (t *sigTracker) seed(now time.Time, active []alarm.Alarm) {
 				t.missingFrom = map[string]time.Time{}
 			}
 			t.missingFrom[a.Key] = now.Add(-tlsMissingFor)
-		case "trunk.dns": // whichever of the two it was, it stood long enough
+		case "trunk.dns", "source.dns", "dns.trust_ending", "dns.trust_ended": // whichever it was, it stood long enough
 			if t.dnsFrom == nil {
 				t.dnsFrom = map[string]time.Time{}
 			}
 			t.dnsFrom[a.Key] = now.Add(-dnsLastKnownFor)
+		case "dns.stalled":
+			t.dnsStall = now.Add(-dnsStallFor)
 		case "signalling.restarting":
 			for i := 0; i < restartLimit; i++ {
 				t.restartAt = append(t.restartAt, now)
@@ -542,40 +547,102 @@ func (t *sigTracker) tls(now time.Time, st sigstatus.Status, trunks []string) []
 	return out
 }
 
-// dns raises trunk.dns for each trunk whose host name does not resolve: soon when no address is known (its calls are refused, or go to the next destination), and
-// after some minutes when its last known address is in use (one lookup that failed is nothing). named gives the host name of the trunks that have one.
-func (t *sigTracker) dns(now time.Time, st sigstatus.Status, err error, named map[string]string) (conds []alarm.Condition, managed []string) {
-	if err != nil || !st.DNSKnown && len(named) > 0 {
+// NamedHost is a host name of the configuration. Key is what an alarm calls it: the name of the trunk, or the host name itself for one of the allowed sources.
+type NamedHost struct {
+	Key, Host string
+	Trunk     bool
+	// Trusted says that calls from it are taken by the addresses the name resolves to, and by nothing else in the configuration.
+	Trusted bool
+}
+
+var dnsIDs = []string{"trunk.dns", "source.dns", "dns.trust_ending", "dns.trust_ended"}
+
+// dns raises the alarms of the host names that do not resolve: that it is so (soon when no address is known, and after some minutes when the last known ones are in
+// use: one lookup that failed is nothing), that calls from the last known addresses will soon be refused, and that they are. They are separate alarms because a
+// changed text notifies nobody. The last one is the resolver's own: it has not finished a run for too long, and every address will lapse.
+func (t *sigTracker) dns(now time.Time, st sigstatus.Status, err error, named []NamedHost) (conds []alarm.Condition, managed []string) {
+	if err != nil {
 		return nil, nil
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	managed = []string{"dns.stalled"}
+	if len(named) == 0 || !st.Kamailio.Active || st.DNSKnown && now.Sub(st.DNSRun) <= dnsRunWithin {
+		t.dnsStall = time.Time{}
+	} else if t.dnsStall.IsZero() {
+		t.dnsStall = now
+	}
+	if !t.dnsStall.IsZero() && now.Sub(t.dnsStall) >= dnsStallFor {
+		since := "it has never finished a run"
+		if !st.DNSRun.IsZero() {
+			since = "its last complete run was at " + clockText(st.DNSRun)
+		}
+		conds = append(conds, alarm.Condition{ID: "dns.stalled", Detail: since + ": calls from the addresses of host names are refused an hour after it"})
+	}
+	if !st.DNSKnown && len(named) > 0 {
+		return conds, managed
+	}
 	if t.dnsFrom == nil {
 		t.dnsFrom = map[string]time.Time{}
 	}
-	for name := range t.dnsFrom {
-		if v := st.DNS[named[name]]; v != sigstatus.DNSLastKnown && v != sigstatus.DNSNone {
-			delete(t.dnsFrom, name)
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(named)) {
-		v := st.DNS[named[name]]
-		if v != sigstatus.DNSLastKnown && v != sigstatus.DNSNone {
+	bad := map[string]bool{}
+	for _, h := range named {
+		d, ok := st.DNS[h.Host]
+		if !ok || d.State == sigstatus.DNSResolved {
 			continue
 		}
-		from, had := t.dnsFrom[name]
-		if !had {
-			t.dnsFrom[name], from = now, now
+		bad[h.Key] = true
+		if _, had := t.dnsFrom[h.Key]; !had {
+			t.dnsFrom[h.Key] = now
 		}
-		switch age := now.Sub(from); {
-		case v == sigstatus.DNSNone && age >= dnsNoneFor:
-			conds = append(conds, alarm.Condition{ID: "trunk.dns", Key: name, Detail: "no address is known for " + named[name] + ": calls are not sent to the trunk"})
-		case v == sigstatus.DNSLastKnown && age >= dnsLastKnownFor:
-			conds = append(conds, alarm.Condition{ID: "trunk.dns", Key: name, Detail: "calls go to the last known address of " + named[name] + " (it is kept for 7 days)"})
-		}
+		conds = append(conds, dnsConditions(now, now.Sub(t.dnsFrom[h.Key]), h, d)...)
 	}
-	return conds, []string{"trunk.dns"}
+	maps.DeleteFunc(t.dnsFrom, func(key string, _ time.Time) bool { return !bad[key] })
+	return conds, append(managed, dnsIDs...)
 }
+
+// dnsConditions are the alarms of one host name that has not resolved for so long.
+func dnsConditions(now time.Time, age time.Duration, h NamedHost, d sigstatus.DNSName) (conds []alarm.Condition) {
+	why := "no name server answers for " + h.Host
+	if d.Gone {
+		why = "the name server says that " + h.Host + " has no address"
+	}
+	id, remedy := "source.dns", "enter its addresses under security.allowed_sources"
+	if h.Trunk {
+		id, remedy = "trunk.dns", "enter its addresses under sources of the trunk"
+	}
+	trusted := h.Trusted && !d.FromEnd.IsZero()
+	ended := trusted && !now.Before(d.FromEnd)
+	from := ""
+	switch {
+	case ended:
+		from = "; calls from it, 911 included, are refused since " + clockText(d.FromEnd)
+	case trusted:
+		from = "; calls from it, 911 included, are refused from " + clockText(d.FromEnd) + " on: " + remedy
+	case h.Trusted:
+		from = "; no address of it is known, so calls from it, 911 included, are refused: " + remedy
+	}
+	switch {
+	case h.Trunk && d.State == sigstatus.DNSNone && age >= dnsNoneFor:
+		conds = append(conds, alarm.Condition{ID: id, Key: h.Key, Detail: why + "; no address is known: calls are not sent to the trunk" + from})
+	case h.Trunk && age >= dnsLastKnownFor:
+		conds = append(conds, alarm.Condition{ID: id, Key: h.Key, Detail: why + "; calls go to its last known address until " + clockText(d.SendEnd) + from})
+	case !h.Trunk && age >= dnsLastKnownFor:
+		conds = append(conds, alarm.Condition{ID: id, Key: h.Key, Detail: why + from})
+	}
+	if !trusted || age < dnsLastKnownFor {
+		return conds
+	}
+	if ended {
+		return append(conds, alarm.Condition{ID: "dns.trust_ended", Key: h.Key, Detail: why + ": calls from it, 911 included, are refused since " + clockText(d.FromEnd) + "; " + remedy})
+	}
+	if d.FromEnd.Sub(now) <= dnsEndingWithin {
+		conds = append(conds, alarm.Condition{ID: "dns.trust_ending", Key: h.Key, Detail: why + ": calls from it, 911 included, are refused from " + clockText(d.FromEnd) + " on; " + remedy})
+	}
+	return conds
+}
+
+func clockText(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 UTC") }
 
 // lost decides the alarms of the LoST sidecar from the block of the status. They are managed while the status has the block, and for one look after it went
 // (the sidecar was taken out of the configuration: its alarms end, and what was counted is forgotten).
