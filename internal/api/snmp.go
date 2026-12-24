@@ -235,6 +235,9 @@ func (s *Server) snmpSnapshot() snmpagent.Snapshot {
 		o, _ = v.(OverviewResponse)
 	}
 	out.TakingCalls, out.Calls, out.MemoryPercent, out.PortsPercent = o.TakingCalls, o.Calls, o.MemoryPercent, o.PortsPercent
+	if out.TakingCalls == "emergency_only" { // the MIB has yes and no
+		out.TakingCalls = "no"
+	}
 	if out.Paired = o.HA.Configured; out.Paired {
 		out.Role = o.HA.Role
 		if p := o.HA.Peer; p != nil {

@@ -214,3 +214,20 @@ func TestTheOverviewSaysWhatThePairDoesToTheAccounts(t *testing.T) {
 		t.Errorf("a name is told: %s", b)
 	}
 }
+
+// While the service waits for its calls before a restart, an ordinary new call is told to come back.
+func TestTheOverviewSaysEmergencyCallsOnlyBeforeARestart(t *testing.T) {
+	zero := 0
+	st := sigstatus.Status{Kamailio: sigstatus.Service{Present: true, Changing: true, State: "deactivating"}, Maintenance: &zero}
+	h := newHarnessWith(t, func(d *Deps) { d.Signalling = func() (sigstatus.Status, error) { return st, nil } })
+	if j := h.do("GET", "/v1/overview", h.login("vera"), nil).json(t); j["taking_calls"] != "emergency_only" {
+		t.Errorf("%v", j["taking_calls"])
+	}
+	if got := h.srv.snmpSnapshot().TakingCalls; got != "no" {
+		t.Errorf("the MIB is given %q", got)
+	}
+	st.Kamailio.State = "activating"
+	if j := h.do("GET", "/v1/overview", h.login("vera"), nil).json(t); j["taking_calls"] != "yes" {
+		t.Errorf("%v", j["taking_calls"])
+	}
+}

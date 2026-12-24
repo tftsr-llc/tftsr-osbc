@@ -61,7 +61,7 @@ type HAAccounts struct {
 	Kept     bool       `json:"kept"`
 }
 
-// HAThisNode is what this node takes: TakingCalls is yes, no or unknown (as the overview's own), Quiesced whether an operator quiesced it.
+// HAThisNode is what this node takes: TakingCalls is the overview's own, Quiesced whether an operator quiesced it.
 type HAThisNode struct {
 	TakingCalls string `json:"taking_calls"`
 	Quiesced    bool   `json:"quiesced"`
@@ -128,7 +128,7 @@ type OverviewResponse struct {
 	MediaRelay ServiceView `json:"media_relay"`
 	// Calls is how many calls are up, when the dialogs were listed lately.
 	Calls *int `json:"calls,omitempty"`
-	// TakingCalls is yes, no, or unknown (the state of the quiesce is not published, or the signalling service is not known to run).
+	// TakingCalls is yes, no, emergency_only (it waits for its calls before a restart), or unknown (the state of the quiesce is not published, or the signalling service is not known to run).
 	TakingCalls string `json:"taking_calls"`
 	// RefusingCode is the answer new calls get while the node is quiesced; absent when it takes calls (or that is not known).
 	RefusingCode *int `json:"refusing_code,omitempty"`
@@ -197,6 +197,8 @@ func (s *Server) overview(*Call) (any, error) {
 				c := *st.Maintenance
 				out.RefusingCode = &c
 				out.TakingCalls = "no"
+			case st.Maintenance != nil && out.Signalling.State == "stopping":
+				out.TakingCalls = "emergency_only" // ordinary calls are told to come back in a moment
 			case st.Maintenance != nil && st.Kamailio.Serves():
 				out.TakingCalls = "yes"
 			case st.Maintenance != nil:

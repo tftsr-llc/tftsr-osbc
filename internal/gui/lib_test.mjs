@@ -418,6 +418,10 @@ test('the overview is drawn as a list of nodes, parts and states, with only what
   assert.equal(overviewDiagram({ signalling: { state: 'up' }, media_relay: { state: 'up' }, taking_calls: 'yes', ha: {} }).takingCalls, true);
   assert.equal(overviewDiagram({ signalling: { state: 'up' }, media_relay: { state: 'up' }, taking_calls: 'unknown', ha: {} }).takingCalls, null, 'up is not the same as taking calls');
   assert.equal(overviewDiagram({ signalling: { state: 'up' }, media_relay: { state: 'up' }, ha: {} }).takingCalls, null, 'an answer without it says nothing');
+  const waits = overviewDiagram({ signalling: { state: 'stopping' }, media_relay: { state: 'up' }, taking_calls: 'emergency_only', ha: {} });
+  assert.equal(waits.takingCalls, null);
+  assert.equal(waits.emergencyOnly, true);
+  assert.equal(quiesceStatus({ calls: 1, taking_calls: 'emergency_only' }, null).kind, 'off');
   assert.deepEqual(u.parts.map(p => p.tone), ['unknown', 'unknown']);
   assert.equal(overviewDiagram(null).role, 'unknown');
   assert.equal(overviewDiagram({ ha: { configured: true, role: 'evil<script>' }, signalling: {}, media_relay: {} }).role, 'unknown');
@@ -823,6 +827,9 @@ test('a standby that takes no calls is as it should be, and an active node that 
   assert.equal(nodeLines(sb, 3).mine.rows.find(r => r.label === 'Calls up').value, "3 (copies of the active node's)", 'the calls of a pair are not counted twice');
   assert.equal(nodeLines(HA({ this_node: { taking_calls: 'no', quiesced: false } }), 0).mine.rows.find(r => r.label === 'Takes new calls').level, 'warn');
   assert.ok(pairStrip(HA({ this_node: { taking_calls: 'no', quiesced: false } }), 'h').flags.some(f => /not taking/.test(f.text)));
+  const eo = HA({ this_node: { taking_calls: 'emergency_only', quiesced: false } });
+  assert.ok(pairStrip(eo, 'h').flags.some(f => /emergency calls only/.test(f.text)));
+  assert.deepEqual(nodeLines(eo, 0).mine.rows.find(r => r.label === 'Takes new calls'), { label: 'Takes new calls', value: 'emergency calls only', level: 'warn' });
 });
 
 test('hostile values from the service do not throw or flood', () => {

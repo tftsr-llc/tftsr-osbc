@@ -827,6 +827,7 @@ export function overviewDiagram(o) {
     role,
     calls: Number.isInteger(v.calls) && v.calls >= 0 ? v.calls : null,
     takingCalls: v.taking_calls === 'yes' ? true : v.taking_calls === 'no' ? false : null,
+    emergencyOnly: v.taking_calls === 'emergency_only',
     refusingCode: Number.isInteger(v.refusing_code) ? v.refusing_code : null,
     memory: Number.isInteger(v.memory_percent) ? v.memory_percent : null,
     ports: Number.isInteger(v.ports_percent) ? v.ports_percent : null,
@@ -862,7 +863,7 @@ function roleWord(role) {
   return typeof role === 'string' && role !== 'unknown' && /^[a-z][a-z0-9 _-]{0,23}$/i.test(role) ? role.toUpperCase() : 'UNKNOWN';
 }
 const lowerRole = role => (roleWord(role) === 'UNKNOWN' ? 'unknown' : roleWord(role).toLowerCase());
-const yesNo = v => (v === true || v === 'yes' ? 'yes' : v === false || v === 'no' ? 'no' : 'not known');
+const yesNo = v => (v === 'emergency_only' ? 'emergency calls only' : v === true || v === 'yes' ? 'yes' : v === false || v === 'no' ? 'no' : 'not known');
 const termOf = ha => (Number.isInteger(ha.term) && ha.term >= 0 ? ha.term : null);
 const nodeName = ha => (Number.isInteger(ha.node_id) && ha.node_id > 0 ? `Node ${ha.node_id}` : 'This node');
 const peerOf = ha => (isObj(ha.peer) ? ha.peer : {});
@@ -885,6 +886,7 @@ export function pairStrip(ha, origin) {
   if (role === 'ACTIVE' && peer.role === 'active') flag('bad', 'both nodes claim to be active');
   if (mine.quiesced === true) flag('warn', 'this node is quiesced: it refuses new calls');
   else if (mine.taking_calls === 'no' && role !== 'STANDBY') flag('warn', 'this node is not taking new calls');
+  else if (mine.taking_calls === 'emergency_only') flag('warn', 'this node waits for its calls before a restart: emergency calls only');
   if (peer.quiesced === true) flag('warn', 'peer quiesced');
   const sw = isObj(ha.switchover) ? ha.switchover.state : '';
   if (sw === 'in_progress') flag('warn', 'switchover in progress');
@@ -901,7 +903,7 @@ export function nodeLines(ha, calls) {
   const peer = peerOf(h0);
   const mine = thisOf(h0);
   const callsText = Number.isInteger(calls) && calls >= 0 ? String(calls) : 'not known';
-  const lvl = v => (v === 'yes' ? 'ok' : v === 'no' ? 'warn' : 'unknown');
+  const lvl = v => (v === 'yes' ? 'ok' : v === 'no' || v === 'emergency calls only' ? 'warn' : 'unknown');
   const roleLevel = r => (r === 'ACTIVE' ? 'ok' : r === 'STANDBY' ? 'info' : 'warn');
   const quiet = q => ({ label: 'Quiesced', value: yesNo(q), level: q === true ? 'warn' : q === false ? 'ok' : 'unknown' });
   const takes = (v, role) => ({ label: 'Takes new calls', value: yesNo(v), level: yesNo(v) === 'no' && role === 'STANDBY' ? 'none' : lvl(yesNo(v)) }); // a standby takes none, and that is right
@@ -1071,7 +1073,7 @@ export function quiesceStatus(o, m) {
   const rep = isObj(m) ? m : {};
   const code = Number.isInteger(o.refusing_code) ? o.refusing_code : Number.isInteger(rep.code) ? rep.code : null;
   const quiesced = rep.state === 'quiescing' || rep.state === 'drained' || (isObj(o.ha) && thisOf(o.ha).quiesced === true) || (o.taking_calls === 'no' && Number.isInteger(o.refusing_code));
-  if (!quiesced) return { kind: o.taking_calls === 'yes' || o.taking_calls === 'no' ? 'off' : 'unknown', code: null, calls, text: '' };
+  if (!quiesced) return { kind: ['yes', 'no', 'emergency_only'].includes(o.taking_calls) ? 'off' : 'unknown', code: null, calls, text: '' };
   const refuse = code === null ? 'refusing new calls' : `refusing new calls with ${code}`;
   if (calls === null) return { kind: 'quiesced', code, calls, text: `QUIESCED: ${refuse}. How many calls are up is not known.` };
   if (calls === 0) {
