@@ -329,6 +329,8 @@ func TestATLSTrunkIsGatedOnAVerifiedCertificateName(t *testing.T) {
 			t.Errorf("routes.cfg lacks %q", want)
 		}
 	}
+	// the end of a probe nobody answered, 30 s after it was sent, does not remove what a later one has seen
+	inOrder(t, r, "event_route[uac:reply] {", "if ($uac_req(evtype) == 2 && $sht(tlsok=>$var(tn)) != $null) {", "return;", "$sht(tlsok=>$var(tn)) = $null;")
 	// the gate sits inside the route's block, before the call is handed on
 	block := between(r, `$var(trunkid) = "pbx"`, "\n\t\treturn;\n\t}\n")
 	if !strings.Contains(block, `tlsok=>pbx`) {

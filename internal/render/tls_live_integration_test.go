@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
@@ -62,6 +63,16 @@ func trunkConfig(serverName string) func(*config.Config) {
 
 func prepPKI(t *testing.T) func(dir, ip string) {
 	return func(dir, ip string) { writeTestPKI(t, dir, ip) }
+}
+
+// A TLS trunk that was away gets every call from the first good probe on: the probes that were sent while it was away end only now, 30 s after they were sent, and
+// say nothing about it. (After a failover each TLS trunk is one that was away: the standby's probes leave from an address it does not hold.)
+func TestATLSTrunkThatIsBackIsNotLostToAnOldProbe(t *testing.T) {
+	s := startSBCPrepared(t, trunkConfig("pbx.test"), nil, prepPKI(t))
+	time.Sleep(24 * time.Second)
+	if got := s.probe("tls-back"); got != "finals=map[486:34]" {
+		t.Error(got)
+	}
 }
 
 func TestACallReachesATLSTrunkWithTheSBCsCertificateAndTheConfiguredName(t *testing.T) {

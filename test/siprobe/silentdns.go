@@ -23,6 +23,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -226,6 +227,13 @@ func (e *env) oldAddress(arg string) string {
 				}
 				demand := head + ": Digest realm=\"" + n + "\", nonce=\"1\", algorithm="
 				at[n].send(sbcPort, strings.Replace(reply(inv, text, "t"+n, false), "Content-Length:", demand+"SHA-256\r\n"+demand+"MD5\r\nContent-Length:", 1))
+			case "407long", "407huge", "407fold", "407lf", "407cr": // what a strange trunk writes: too long (one of two, or the only one), and line breaks in a value
+				one := func(v string) string { return "Proxy-Authenticate: Digest realm=\"" + n + "\"" + v + "\r\n" }
+				heads := map[string]string{
+					"407long": one(", opaque=\""+strings.Repeat("x", 9000)+"\"") + one(""), "407huge": one(", opaque=\"" + strings.Repeat("x", 9000) + "\""),
+					"407fold": one(",\r\n X-Evil: 1"), "407lf": one(",\nX-Evil: 1"), "407cr": one(",\rX-Evil: 1") + one(""),
+				}[does]
+				at[n].send(sbcPort, strings.Replace(reply(inv, "407 Proxy Authentication Required", "t"+n, false), "Content-Length:", heads+"Content-Length:", 1))
 			default:
 				if code, ok := strings.CutPrefix(does, "ring"); ok {
 					at[n].send(sbcPort, reply(inv, "180 Ringing", "t"+n, false))
@@ -259,6 +267,9 @@ func (e *env) oldAddress(arg string) string {
 		if len(h) != 2 {
 			out += fmt.Sprintf(" demands=%d", len(h))
 		}
+	}
+	if slices.ContainsFunc(strings.FieldsFunc(final, func(r rune) bool { return r == '\r' || r == '\n' }), func(l string) bool { return strings.HasPrefix(l, "X-Evil") }) {
+		out += " evil"
 	}
 	if took == "" || !isStatus("200")(final) {
 		return out

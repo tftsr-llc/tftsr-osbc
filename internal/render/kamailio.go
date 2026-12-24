@@ -3659,23 +3659,25 @@ failure_route[MEDIA_FAIL] {
 		# A demand for a password is noted (tm drops the replies of the addresses that were left): when the old address does not decide about the call, it goes to
 		# the next destination, and with none to try the caller gets the demand below and calls again with a password.
 		if ((isflagset(2) || isflagset(5)) && t_check_status("401|407")) {
+			# (what the trunk wrote goes into a reply of ours: 8000 characters at most, and no carriage return that some reader could take for the end of a line; a
+			# line feed ends the header for the parser already, and a folded line stays one)
 			$var(demand) = "";
-			if ($T_rpl($(hdr(WWW-Authenticate)[0])) != $null) {
+			if ($T_rpl($(hdr(WWW-Authenticate)[0])) != $null && !($T_rpl($(hdr(WWW-Authenticate)[0])) =~ "\r([^\n]|$)") && $(var(demand){s.len}) + $(T_rpl($(hdr(WWW-Authenticate)[0])){s.len}) < 8000) {
 				$var(demand) = $var(demand) + "WWW-Authenticate: " + $T_rpl($(hdr(WWW-Authenticate)[0])) + "\r\n";
 			}
-			if ($T_rpl($(hdr(WWW-Authenticate)[1])) != $null) {
+			if ($T_rpl($(hdr(WWW-Authenticate)[1])) != $null && !($T_rpl($(hdr(WWW-Authenticate)[1])) =~ "\r([^\n]|$)") && $(var(demand){s.len}) + $(T_rpl($(hdr(WWW-Authenticate)[1])){s.len}) < 8000) {
 				$var(demand) = $var(demand) + "WWW-Authenticate: " + $T_rpl($(hdr(WWW-Authenticate)[1])) + "\r\n";
 			}
-			if ($T_rpl($(hdr(WWW-Authenticate)[2])) != $null) {
+			if ($T_rpl($(hdr(WWW-Authenticate)[2])) != $null && !($T_rpl($(hdr(WWW-Authenticate)[2])) =~ "\r([^\n]|$)") && $(var(demand){s.len}) + $(T_rpl($(hdr(WWW-Authenticate)[2])){s.len}) < 8000) {
 				$var(demand) = $var(demand) + "WWW-Authenticate: " + $T_rpl($(hdr(WWW-Authenticate)[2])) + "\r\n";
 			}
-			if ($T_rpl($(hdr(Proxy-Authenticate)[0])) != $null) {
+			if ($T_rpl($(hdr(Proxy-Authenticate)[0])) != $null && !($T_rpl($(hdr(Proxy-Authenticate)[0])) =~ "\r([^\n]|$)") && $(var(demand){s.len}) + $(T_rpl($(hdr(Proxy-Authenticate)[0])){s.len}) < 8000) {
 				$var(demand) = $var(demand) + "Proxy-Authenticate: " + $T_rpl($(hdr(Proxy-Authenticate)[0])) + "\r\n";
 			}
-			if ($T_rpl($(hdr(Proxy-Authenticate)[1])) != $null) {
+			if ($T_rpl($(hdr(Proxy-Authenticate)[1])) != $null && !($T_rpl($(hdr(Proxy-Authenticate)[1])) =~ "\r([^\n]|$)") && $(var(demand){s.len}) + $(T_rpl($(hdr(Proxy-Authenticate)[1])){s.len}) < 8000) {
 				$var(demand) = $var(demand) + "Proxy-Authenticate: " + $T_rpl($(hdr(Proxy-Authenticate)[1])) + "\r\n";
 			}
-			if ($T_rpl($(hdr(Proxy-Authenticate)[2])) != $null) {
+			if ($T_rpl($(hdr(Proxy-Authenticate)[2])) != $null && !($T_rpl($(hdr(Proxy-Authenticate)[2])) =~ "\r([^\n]|$)") && $(var(demand){s.len}) + $(T_rpl($(hdr(Proxy-Authenticate)[2])){s.len}) < 8000) {
 				$var(demand) = $var(demand) + "Proxy-Authenticate: " + $T_rpl($(hdr(Proxy-Authenticate)[2])) + "\r\n";
 			}
 			$avp(dnsdemand) = $var(demand);
@@ -3852,10 +3854,8 @@ failure_route[MEDIA_FAIL] {
 {{- if .NamedTrunks}}
 	# The new address of the trunk's name demanded a password and the old one did not decide: it said nothing, or refused without ringing. The caller gets the
 	# demand. Busy, a call that rang and a caller who hung up are decided, and end as they do without a demand.
-	if ($avp(dnsauth) != $null && !t_is_canceled() && $dlg_var(progress) == $null && !t_check_status("^3|401|407|486|487|600")) {
-		if ($avp(dnsdemand) != "") {
-			append_to_reply("$avp(dnsdemand)");
-		}
+	if ($avp(dnsauth) != $null && $avp(dnsdemand) != "" && !t_is_canceled() && $dlg_var(progress) == $null && !t_check_status("^3|401|407|486|487|600")) {
+		append_to_reply("$avp(dnsdemand)");
 		if ($avp(dnsauth) == "401") {
 			t_reply("401", "Unauthorized");
 		} else {

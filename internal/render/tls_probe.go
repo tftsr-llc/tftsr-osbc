@@ -206,17 +206,22 @@ func tlsProbeRoutes(c config.Config) string {
 	}
 	b.WriteString("}\n")
 
-	b.WriteString("\n# The probe's answer, or the lack of one (408): the entry is set only for a verified certificate that names the trunk.\nevent_route[uac:reply] {\n\t$var(tn) = \"\";\n")
+	// A probe nobody answered ends 30 s after it was sent (the transaction's own timer), also when it could not be sent at all. The entry in tlsok lives for 30 s, so
+	// one that is there now is from a later probe that was answered: the end of the old one must not remove it, or a trunk that is back loses calls for 30 s.
+	old := func(key, indent string) string {
+		return indent + "if ($uac_req(evtype) == 2 && $sht(tlsok=>" + key + ") != $null) {\n" + indent + "\treturn;\n" + indent + "}\n"
+	}
+	b.WriteString("\n# The probe's answer, or the lack of one (evtype 2): the entry is set only for a verified certificate that names the trunk.\nevent_route[uac:reply] {\n\t$var(tn) = \"\";\n")
 	b.WriteString(failoverReplyHook(c))
 	if namedTLS(c) {
-		b.WriteString("\tif ($(uac_req(evparam){s.substr,0,5}) == \"tlso|\") {\n\t\t$var(tn) = $(uac_req(evparam){s.select,1,|});\n\t\t$var(tk) = $var(tn) + \"|\" + $(uac_req(evparam){s.select,2,|});\n" +
+		b.WriteString("\tif ($(uac_req(evparam){s.substr,0,5}) == \"tlso|\") {\n\t\t$var(tn) = $(uac_req(evparam){s.select,1,|});\n\t\t$var(tk) = $var(tn) + \"|\" + $(uac_req(evparam){s.select,2,|});\n" + old("$var(tk)", "\t\t") +
 			"\t\troute(TLSNAME);\n\t\tif ($var(nameok) == 1) {\n\t\t\t$sht(tlsok=>$var(tk)) = 1;\n\t\t} else {\n\t\t\t$sht(tlsok=>$var(tk)) = $null;\n\t\t}\n\t\treturn;\n\t}\n")
 	}
 	if len(tlsAltTrunks(c)) > 0 {
 		// An address of a trunk with alternates: "tlsa|<trunk>|<set>|<host:port>". The certificate it showed sets its entry in tlsok and
 		// its state in the dispatcher together, so a call is only sent where the certificate was seen to name the trunk.
 		b.WriteString("\tif ($(uac_req(evparam){s.substr,0,5}) == \"tlsa|\") {\n\t\t$var(tn) = $(uac_req(evparam){s.select,1,|});\n\t\t$var(dsg) = $(uac_req(evparam){s.select,2,|});\n\t\t$var(dsh) = $(uac_req(evparam){s.select,3,|});\n")
-		b.WriteString("\t\t$var(tk) = $var(tn) + \"|\" + $var(dsh);\n\t\t$var(dsu) = \"sip:\" + $var(dsh) + \";transport=tls\";\n\t\troute(TLSNAME);\n\t\t$sht(tlsflight=>$var(tk)) = $null;\n")
+		b.WriteString("\t\t$var(tk) = $var(tn) + \"|\" + $var(dsh);\n\t\t$var(dsu) = \"sip:\" + $var(dsh) + \";transport=tls\";\n" + old("$var(tk)", "\t\t") + "\t\troute(TLSNAME);\n\t\t$sht(tlsflight=>$var(tk)) = $null;\n")
 		b.WriteString("\t\tif ($var(nameok) == 1) {\n\t\t\t$sht(tlsok=>$var(tk)) = 1;\n\t\t\t$sht(tlsprobed=>$var(tk)) = 1;\n\t\t\t$var(dsst) = \"a\";\n\t\t} else {\n\t\t\t$sht(tlsok=>$var(tk)) = $null;\n\t\t\t$var(dsst) = \"i\";\n")
 		b.WriteString("\t\t\txlog(\"L_WARN\", \"trunk $var(tn): its certificate is not verified or does not name it, or it did not answer, at $var(dsh)\\n\");\n\t\t}\n\t\troute(DSSET);\n\t\treturn;\n\t}\n")
 	}
@@ -226,7 +231,7 @@ func tlsProbeRoutes(c config.Config) string {
 		}
 		fmt.Fprintf(&b, "\tif ($uac_req(evparam) == \"%s\") {\n\t\t$var(tn) = \"%s\";\n\t}\n", t.Name, t.Name)
 	}
-	b.WriteString("\tif ($var(tn) == \"\") {\n\t\treturn;\n\t}\n\troute(TLSNAME);\n")
+	b.WriteString("\tif ($var(tn) == \"\") {\n\t\treturn;\n\t}\n" + old("$var(tn)", "\t") + "\troute(TLSNAME);\n")
 	b.WriteString("\t$sht(tlsflight=>$var(tn)) = $null;\n\tif ($var(nameok) == 1) {\n\t\t$sht(tlsok=>$var(tn)) = 1;\n\t\t$sht(tlsprobed=>$var(tn)) = 1;\n\t} else {\n\t\t$sht(tlsok=>$var(tn)) = $null;\n")
 	b.WriteString("\t\txlog(\"L_WARN\", \"trunk $var(tn): its certificate is not verified or does not name it, or it did not answer\\n\");\n\t}\n}\n")
 

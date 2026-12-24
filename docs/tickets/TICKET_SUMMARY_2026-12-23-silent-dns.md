@@ -47,6 +47,18 @@ The review of the first version found more: calls to 911 refused in the first mo
 - A media relay given by a host name is still looked up by the signalling service. The check of the configuration warns of it.
 - A forwarder that answers "does not exist" when its own upstream is down counts as an answer: calls from the carrier are refused after 1 hour. Enter `sources` for each carrier.
 
+### A TLS trunk that is back
+
+Found with these tests, and older than this change: a probe of a TLS trunk that nobody answered ends 30 s after it was sent, and its end removed what a later probe had seen. A trunk that came back lost calls for 30 s (25 of 44 calls got a 503), also after each failover, because the standby's probes leave from an address it does not hold. The end of an old probe changes nothing now.
+
+### After a failover
+
+Both nodes run the signalling service and the resolver, so the node that takes over has the addresses, in its tables and in its own `/var/lib/osbc-dns`, before it takes over. A call that runs has its trunk's address in the dialog, which both nodes hold. Tested with a pair. The files are not copied between the nodes: a node that is installed, or was off, while the name moved and DNS fell silent does not know what the other one knew.
+
+### A demand the SBC passes on
+
+The 401 or 407 goes to the caller in a reply the SBC builds: at most 8000 characters of the trunk's headers, and none with a lone carriage return. A line feed ends a header for the parser, a folded line stays folded. When nothing is left of the demand, the old address's answer stands.
+
 ### In the support bundle
 
 The bundle takes `/var/lib/osbc-dns/addresses.json` (`dns.json`): which address was used in an outage, and until when it was trusted. A damaged file that was put aside (`addresses.json.bad`) is not taken.

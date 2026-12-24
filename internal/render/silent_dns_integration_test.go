@@ -650,7 +650,11 @@ func TestTheCallerIsAskedForThePasswordOfTheNewAddress(t *testing.T) {
 		"407,486,911": "went=new,old uris=1 final=486", "407,600,911": "went=new,old uris=1 final=600", "407,ring480,911": "went=new,old uris=1 final=480",
 		"407,cancel487,911": "went=new,old uris=1 final=487", "403,486,911": "went=new,old uris=1 final=486",
 		"401,404,911": "went=new,old uris=1 final=401 realm=new",
-		"407,404,911": "went=new,old uris=1 final=407 realm=new", "407,503,911": "went=new,old uris=1 final=407 realm=new", "404,407,911": "went=new,old uris=1 final=407 realm=old"} {
+		// a demand of more than 8000 characters is left out, and without any other the old address's answer stands; a line break in one makes no header
+		"407long,404,911": "went=new,old uris=1 final=407 realm=new demands=1", "407huge,404,911": "went=new,old uris=1 final=404",
+		"407fold,404,911": "went=new,old uris=1 final=407 realm=new demands=1", "407lf,404,911": "went=new,old uris=1 final=407 realm=new demands=1",
+		"407cr,404,911": "went=new,old uris=1 final=407 realm=new demands=1",
+		"407,404,911":   "went=new,old uris=1 final=407 realm=new", "407,503,911": "went=new,old uris=1 final=407 realm=new", "404,407,911": "went=new,old uris=1 final=407 realm=old"} {
 		if got := s.probe("old-address:" + how); got != want {
 			t.Errorf("%s: %q, want %q", how, got, want)
 		}

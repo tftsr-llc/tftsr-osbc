@@ -164,7 +164,7 @@ func TestAnEmergencyCallLeavesTheNewAddressAfterAnyRefusal(t *testing.T) {
 		`if ((isflagset(2) || isflagset(5)) && t_check_status("401|407")) {`, `$avp(dnsauth) = "" + $T_reply_code;`, "route(DNS_MOVE);",
 		"t_reset_fr();", "if ((isflagset(2) || isflagset(5)) && !t_branch_timeout()) {\n\t\t\tt_set_fr(0, 3000);", "t_relay()", "exit;",
 		"if ($dlg_var(rn1) != $null", ` || ($avp(dnsauth) != $null && !t_check_status("^3|486|487|600")))) {`, "$avp(dnsauth) = $null;", "route(ROUTE_MOVE);",
-		`if ($avp(dnsauth) != $null && !t_is_canceled() && $dlg_var(progress) == $null && !t_check_status("^3|401|407|486|487|600")) {`, `t_reply("407"`)
+		`if ($avp(dnsauth) != $null && $avp(dnsdemand) != "" && !t_is_canceled() && $dlg_var(progress) == $null && !t_check_status("^3|401|407|486|487|600")) {`, `t_reply("407"`)
 	// with no_progress_seconds too, an old address that says it is working has the ring time
 	c.Timers.NoProgressSeconds = 5
 	fail = block(t, mustRender(t, c)["kamailio.cfg"], "failure_route[MEDIA_FAIL] {")

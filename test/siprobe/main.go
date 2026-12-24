@@ -3152,6 +3152,8 @@ func main() {
 		res = e.tlsConnLimit()
 	case "tls-trunk":
 		res = e.tlsTrunk("trunk")
+	case "tls-back":
+		res = e.tlsBack()
 	case "tls-old", "tls-old-other":
 		res = e.tlsOld(map[string]string{"tls-old": "trunk", "tls-old-other": "other-trunk"}[os.Args[2]])
 	case "tls-alt":
