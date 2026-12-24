@@ -278,7 +278,7 @@ const (
 // callsMissing says why the standby must not restart for the new configuration yet: this node lost calls in its own restart, and the copies the standby holds are the
 // only ones. It is "" when nothing is missing, and that needs no word of the helper that counts, so the usual change is not held up.
 func callsMissing(now time.Time, last *cfgstore.Restart, st *sigstatus.Status) string {
-	if last == nil && st != nil && st.Restored != nil { // this service was started again since
+	if st != nil && st.Restored != nil && (last == nil || st.Restored.Time.After(last.At)) { // this service was started again since, or the other one was, or its start is known better by now
 		r := st.Restored
 		last = &cfgstore.Restart{At: r.Time, Report: keepcalls.Report{Kept: r.Calls, Lost: r.LeftOut, Problem: r.Problem}}
 	}

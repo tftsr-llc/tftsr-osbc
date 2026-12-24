@@ -29,23 +29,29 @@ func TestTheStandbyWaitsWhileCallsAreMissing(t *testing.T) {
 	down.Kamailio.Active = false
 	again := up(20*time.Second, 40)
 	again.Restored = &keepcalls.Result{Time: at, Calls: 40, LeftOut: 60, Problem: "damaged"}
+	corrected := up(50*time.Second, 40)
+	corrected.Restored = &keepcalls.Result{Time: at.Add(2 * time.Second), Calls: 40, LeftOut: 60, Problem: "not every call came back whole"}
+	older := up(50*time.Second, 40)
+	older.Restored = &keepcalls.Result{Time: at.Add(-time.Hour), Calls: 1, LeftOut: 99}
 	for name, c := range map[string]struct {
 		now  time.Duration
 		last *cfgstore.Restart
 		st   *sigstatus.Status
 		held bool
 	}{
-		"no restart":                               {0, nil, nil, false},
-		"every call kept, at once":                 {0, restart(100, 0, ""), nil, false},
-		"calls lost, nobody counted yet":           {time.Second, restart(40, 60, "damaged"), nil, true},
-		"counted before the copies can have come":  {5 * time.Second, restart(40, 60, "damaged"), up(4*time.Second, 100), true},
-		"the copies did not come":                  {time.Minute, restart(40, 60, "damaged"), up(50*time.Second, 41), true},
-		"they are back, and a few calls ended":     {time.Minute, restart(40, 60, "damaged"), up(50*time.Second, 96), false},
-		"the service is down again":                {time.Minute, restart(40, 60, "damaged"), down, true},
-		"nobody knows how many there were":         {time.Second, restart(0, 0, "the table is no table"), nil, true},
-		"nobody knows, and the copies had time":    {time.Minute, restart(0, 0, "the table is no table"), up(50*time.Second, 7), false},
-		"not for ever":                             {callsHoldMax, restart(40, 60, "damaged"), up(50*time.Second, 41), false},
-		"the management service was started again": {time.Minute, nil, again, true},
+		"no restart":                                                         {0, nil, nil, false},
+		"every call kept, at once":                                           {0, restart(100, 0, ""), nil, false},
+		"calls lost, nobody counted yet":                                     {time.Second, restart(40, 60, "damaged"), nil, true},
+		"counted before the copies can have come":                            {5 * time.Second, restart(40, 60, "damaged"), up(4*time.Second, 100), true},
+		"the copies did not come":                                            {time.Minute, restart(40, 60, "damaged"), up(50*time.Second, 41), true},
+		"they are back, and a few calls ended":                               {time.Minute, restart(40, 60, "damaged"), up(50*time.Second, 96), false},
+		"the service is down again":                                          {time.Minute, restart(40, 60, "damaged"), down, true},
+		"nobody knows how many there were":                                   {time.Second, restart(0, 0, "the table is no table"), nil, true},
+		"nobody knows, and the copies had time":                              {time.Minute, restart(0, 0, "the table is no table"), up(50*time.Second, 7), false},
+		"not for ever":                                                       {callsHoldMax, restart(40, 60, "damaged"), up(50*time.Second, 41), false},
+		"the management service was started again":                           {time.Minute, nil, again, true},
+		"the confirmation found fewer calls than the start had put in place": {time.Minute, restart(100, 0, ""), corrected, true},
+		"what the helper read is older than the last restart":                {time.Minute, restart(100, 0, ""), older, false},
 	} {
 		if got := callsMissing(at.Add(c.now), c.last, c.st); (got != "") != c.held {
 			t.Errorf("%s: %q", name, got)
