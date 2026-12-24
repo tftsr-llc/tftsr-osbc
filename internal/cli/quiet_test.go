@@ -184,3 +184,52 @@ func TestAnAnswerThatDoesNotComeAloneIsNone(t *testing.T) {
 		}
 	}
 }
+
+// Two bytes for one Enter, or Enter twice, is nothing that was pasted. Many of them, and one with a text behind it, are.
+func TestALineEndBehindAnAnswerIsNoText(t *testing.T) {
+	for in, want := range map[string]bool{"\n": false, "\r\n": false, "\x00": false, "\n\n\r\n": false, "\n\n\n\n\n": true, "\npoweroff\n": true, "\n ": true, "\x03": true} {
+		r := strings.NewReader(in)
+		left := len(in)
+		q := &Quiet{In: bufio.NewReader(readFunc(func(b []byte) (int, error) { n, err := r.Read(b); left -= n; return n, err })),
+			Pending: func() int { return left }, Flush: func() { left = 0 }}
+		if some, endless := q.Settle(20*time.Millisecond, 20*time.Millisecond, time.Minute); some != want || endless || left != 0 || q.In.Buffered() != 0 {
+			t.Errorf("%q: %v, left %d", in, some, left+q.In.Buffered())
+		}
+	}
+	// a few in every look are many in the end
+	w := &waiting{}
+	q := w.quiet()
+	q.In = bufio.NewReader(readFunc(func(b []byte) (int, error) { b[0] = '\n'; w.n = 0; return 1, nil }))
+	w.look = func(w *waiting) { w.n = 1 }
+	if some, _ := q.Settle(50*time.Millisecond, 50*time.Millisecond, 200*time.Millisecond); !some {
+		t.Error("line ends without an end are nothing")
+	}
+}
+
+type readFunc func([]byte) (int, error)
+
+func (f readFunc) Read(b []byte) (int, error) { return f(b) }
+
+// On a slow line the second byte of the Enter before comes after the question.
+func TestTheRestOfTheEnterBeforeIsNoAnswer(t *testing.T) {
+	for _, in := range []string{"y\n", "\ny\n", "\x00y\n", "\n\ny\n"} {
+		if l, err := ReadAnswer(bufio.NewReader(iotest.OneByteReader(strings.NewReader(in)))); l != "y" || err != nil {
+			t.Errorf("%q: %q %v", in, l, err)
+		}
+	}
+	r, w := io.Pipe()
+	defer func() { _ = r.Close() }()
+	go func() { time.Sleep(3 * quietGap); _, _ = io.WriteString(w, "\ny\n") }()
+	if l, err := ReadAnswer(bufio.NewReader(r)); l != "" || err != nil {
+		t.Errorf("Enter alone is an answer: %q %v", l, err)
+	}
+}
+
+func TestWithoutEditingANumberThatIsNeverKnownHoldsOneLine(t *testing.T) {
+	e := &Editor{plain: true, Distrust: true, Out: io.Discard, Pending: func() int { return -1 }, In: bufio.NewReader(&chunkReader{chunks: []string{"show status\n", "show alarms\n", "exit\n"}})}
+	for _, want := range []string{"show alarms", "exit"} {
+		if l, err := e.ReadLine("osbc> "); l != want || err != nil {
+			t.Errorf("%q %v, want %q", l, err, want)
+		}
+	}
+}

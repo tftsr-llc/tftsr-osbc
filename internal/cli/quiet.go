@@ -4,6 +4,7 @@ package cli
 
 import (
 	"bufio"
+	"strings"
 	"time"
 )
 
@@ -50,7 +51,7 @@ func (q *Quiet) Drop() (some bool) {
 }
 
 // Settle waits until nothing has come for the time first, throws away what does come, and says whether there was anything. When something came the rest of it is waited for longer:
-// until nothing has come for calm. A terminal that cannot be watched counts as one from which something came. endless says that it went on for longer than long.
+// until nothing has come for calm. A few line ends are no text: some terminals send two bytes for Enter, and some people press it twice. A terminal that cannot be watched counts as one from which something came. endless says that it went on for longer than long.
 //
 // The time is the one in which this process looked, and not the one of the clock: a machine that is paused looks again when it goes on, for the whole time.
 func (q *Quiet) Settle(first, calm, long time.Duration) (some, endless bool) {
@@ -67,13 +68,20 @@ func (q *Quiet) Settle(first, calm, long time.Duration) (some, endless bool) {
 	}
 	step := max(min(first, calm)/50, time.Millisecond)
 	var quiet, watched time.Duration
+	left := maxLineEnds
 	for last := time.Now(); ; time.Sleep(step) {
 		now := time.Now() // before the look: what comes while this process stands still is found by the next one
 		d := min(now.Sub(last), 2*step)
 		last = now
 		quiet, watched = quiet+d, watched+d
 		n := q.waiting()
+		ends := 0
+		if every {
+			ends = q.lineEnds(n, left)
+		}
 		switch {
+		case ends > 0: // and what comes behind them is looked for anew
+			left, quiet = left-ends, 0
 		case every && q.In.Buffered() == 0 && n == 0:
 			// Nothing is there, and nothing is thrown away: what comes from now on is for the next look. Thrown away here, nobody would know of it.
 		case n < 0 && q.In.Buffered() == 0: // something may be there, every time: that must not go on for ever
@@ -89,4 +97,35 @@ func (q *Quiet) Settle(first, calm, long time.Duration) (some, endless bool) {
 			return some, true
 		}
 	}
+}
+
+// ReadAnswer reads the line that answers a question.
+//
+// Some terminals send CR LF or CR NUL for Enter. The second byte of the one that ended the line before can come after the question: an empty line right behind the question, sooner
+// than a person answers, is no answer, and a NUL at the start is not a part of one.
+func ReadAnswer(r *bufio.Reader) (string, error) {
+	for start := time.Now(); ; {
+		l, err := ReadLine(r)
+		l = strings.TrimLeft(l, "\x00")
+		if err != nil || l != "" || time.Since(start) >= quietGap {
+			return l, err
+		}
+	}
+}
+
+// maxLineEnds is how many bytes of line ends behind an answer are still an Enter: two of them, each with two bytes.
+const maxLineEnds = 4
+
+// lineEnds takes what is there when it is nothing but line ends, at most the number left, and says how many it took.
+func (q *Quiet) lineEnds(waiting, left int) int {
+	n := waiting + q.In.Buffered()
+	if waiting < 0 || n == 0 || n > left {
+		return 0
+	}
+	b, err := q.In.Peek(n)
+	if err != nil || strings.Trim(string(b), "\r\n\x00") != "" {
+		return 0
+	}
+	n, _ = q.In.Discard(n)
+	return n
 }

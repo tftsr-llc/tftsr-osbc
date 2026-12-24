@@ -263,6 +263,75 @@ func TestAtATerminalAPersonAnswers(t *testing.T) {
 	}
 }
 
+// Some terminals send two bytes for Enter, and some people press it twice: that is no text behind the answer.
+func TestAtATerminalALineEndIsNoText(t *testing.T) {
+	const calm = 4 * time.Second
+	for end, name := range map[string]string{"\r\n": "CR LF", "\r\x00": "CR NUL", "\r\r": "Enter twice", "\r\n\r\n": "CR LF twice"} {
+		for _, c := range []struct{ line, question, answer, want string }{
+			{"restart", "Go on?", "y" + end, "restart confirm"},
+			{"ha takeover confirm", "Sentence: ", sentence + end, "ha takeover confirm"},
+			{"license install paste", "a dot", "LICENSE" + end + "." + end, "license install paste"},
+			{"console password", "New password", "one one one one" + end, "console password"},
+		} {
+			t.Run(name+", "+c.line, func(t *testing.T) {
+				t.Parallel()
+				l := atATerminal(t, time.Second, patience)
+				l.run(c.line, c.question)
+				l.Send(c.answer)
+				if c.line == "console password" {
+					l.Shows("The same again", 1)
+					time.Sleep(200 * time.Millisecond)
+					l.Send(c.answer)
+				}
+				l.Until("an end", func() bool { return len(l.asked()) > 0 || strings.Contains(l.Screen(), "othing was done") })
+				l.onlyThen(c.want)
+			})
+			t.Run(name+", "+c.line+", and text", func(t *testing.T) {
+				t.Parallel()
+				l := atATerminal(t, calm, patience)
+				l.run(c.line, c.question)
+				l.Send(c.answer)
+				if c.line == "console password" {
+					l.Shows("The same again", 1)
+					time.Sleep(200 * time.Millisecond)
+					l.Send(c.answer)
+				}
+				time.Sleep(calm / 20)
+				l.Send(tail)
+				l.Shows("othing was done", 1)
+				l.onlyThen()
+			})
+		}
+	}
+	t.Run("Enter again, later", func(t *testing.T) {
+		t.Parallel()
+		l := atATerminal(t, calm, patience)
+		l.run("ha takeover confirm", "Sentence: ")
+		l.Send(sentence + "\r")
+		time.Sleep(calm / 4)
+		l.Send("\r")
+		l.Until("the command runs", func() bool { return len(l.asked()) > 0 || strings.Contains(l.Screen(), "othing was done") })
+		l.onlyThen("ha takeover confirm")
+	})
+}
+
+// After Ctrl-C the next line is held again, and the reason is said again.
+func TestAtATerminalTheReasonIsSaidAgain(t *testing.T) {
+	t.Parallel()
+	l := atATerminal(t, 300*time.Millisecond, patience)
+	l.run("restart", "Go on?")
+	l.Send("y\r")
+	l.Until("the command runs", func() bool { return len(l.asked()) == 1 })
+	for i := 1; i <= 2; i++ {
+		time.Sleep(500 * time.Millisecond)
+		l.Send(tail)
+		l.Shows(why, i)
+		l.Send("\x03")
+		l.Shows("^C", i)
+	}
+	l.onlyThen("restart confirm")
+}
+
 func TestAtATerminalThatIsPutBackWhenTheLoginEnds(t *testing.T) {
 	t.Run("a paste without an end", func(t *testing.T) {
 		t.Parallel()

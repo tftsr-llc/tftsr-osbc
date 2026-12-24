@@ -241,7 +241,7 @@ func (e *Editor) ReadLine(prompt string) (string, error) {
 		line, err := ReadLine(e.In)
 		for e.Distrust && err == nil && strings.TrimSpace(line) != "" { // nothing can be left standing here for the person
 			_, _ = fmt.Fprint(e.Out, "This line may be "+restOfAPaste+": it was not run. Type it again.\n"+prompt)
-			e.Distrust = e.In.Buffered() > 0 || e.Pending != nil && e.Pending() != 0
+			e.Distrust = e.In.Buffered() > 0 || e.Pending != nil && e.Pending() > 0 // a number that is never known must not hold every line
 			line, err = ReadLine(e.In)
 		}
 		if err == nil && e.History != nil {
@@ -503,6 +503,7 @@ func (s *editState) endPaste() {
 // cancel drops the line (Ctrl-C): ^C is shown, the prompt comes again, and nothing typed so far is run by the Enter that follows.
 func (s *editState) cancel() {
 	s.write("^C\r\n")
+	s.told = false // the next line is held too, and is another one
 	s.setBuf(nil, 0)
 	if h := s.e.History; h != nil {
 		s.hist = len(h.items)

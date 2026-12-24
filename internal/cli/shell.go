@@ -532,7 +532,7 @@ func (s *Shell) confirm(question string) error {
 		}
 	}
 	_, _ = fmt.Fprint(s.Out, question+" Type yes to go on: ")
-	line, err := ReadLine(s.In)
+	line, err := ReadAnswer(s.In)
 	if err != nil && line == "" {
 		s.outln()
 		return errors.New("cancelled")

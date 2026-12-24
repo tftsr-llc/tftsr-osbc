@@ -361,7 +361,7 @@ func (s *session) prompt(p string) (string, error) {
 	s.asked = true
 	s.drop()
 	_, _ = io.WriteString(s.out, p)
-	l, err := cli.ReadLine(s.in)
+	l, err := cli.ReadAnswer(s.in)
 	return strings.TrimSpace(l), err
 }
 
@@ -390,7 +390,7 @@ func (s *session) secret(a console.Asks) (string, error) {
 		defer func() { back(); s.say("") }()
 		s.drop()
 		_, _ = io.WriteString(s.out, p)
-		l, err := cli.ReadLine(s.in)
+		l, err := cli.ReadAnswer(s.in)
 		if err == nil && (l == "" || len(l) > console.MaxSecret) {
 			err = errors.New("nothing was typed, or too much")
 		}
@@ -509,7 +509,7 @@ func (s *session) paste(c *console.Command) (text string, err error) {
 	for {
 		l, err := cli.ReadLine(s.in)
 		if s.term {
-			l = m.strip(l)
+			l = m.strip(strings.TrimLeft(l, "\x00")) // of a terminal that sends CR NUL for Enter
 			if err == nil && (l == "." || m.behind) {
 				break
 			}

@@ -36,7 +36,7 @@ func Start(t testing.TB, cmd *exec.Cmd) *Terminal {
 	t.Helper()
 	keys, tty, err := open()
 	if err != nil {
-		t.Skipf("no terminal here: %v", err)
+		t.Fatalf("no terminal here: %v", err) // no skip: without these tests nobody would know that they do not run
 	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = tty, tty, tty
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
