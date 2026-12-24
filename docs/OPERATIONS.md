@@ -117,13 +117,26 @@ For `ha.link` and `ha.second` (this node's address, or the peer's). From the fir
 
 If the changed path does not come up, one of the four addresses is wrong. `ha.pair.unformed` shows the addresses each node uses: `local` of the one must be `peer` of the other. Nobody is powered off meanwhile.
 
+**The change stopped half way**: both nodes have the new address, the path stays down, and the active node raises `ha.settings.pending` (5 minutes after its commit). That happens when the standby started again, or was away, between the two commits: the configuration is replicated over the link, so the active node cannot learn that the standby holds it. When the changed path is the second one it does not happen. Nothing is lost: calls run, and no node is powered off. But nobody takes over by itself, so do not leave it. First see on both nodes that the **other** path is up and that no commit waits for its confirmation. Then:
+
+1. On the **standby**: [restart the HA service](#restart-the-ha-service).
+2. Wait until the dashboard of the **active** node shows the other node on the path that did not change: a few seconds.
+3. On the **active** node: restart the HA service. It hands the role to the other node; new calls are refused for about a second.
+4. See both paths up on both nodes, and `ha.pair.unformed` and `ha.settings.pending` gone, within about 10 seconds.
+
+If nobody can restart a service there (a host without the console, and no root): commit the addresses of before on **both** nodes, wait until both paths are up and `ha.replica.behind` is gone, and make the change again from step 1 above, on the standby first.
+
+### Restart the HA service
+
+On the console of the node: `service restart ha`. On a host without the console, as root: `systemctl restart osbc-ha`. An active node hands its role to the other one first. With no other node to take it, calls are refused until this one is active again (about 6 seconds and the time of the fence), and a node that has to wait for a person stays a standby: so read the alarm that sent you here to the end.
+
 ### Change the key of a pair
 
 Remove the fence first. A node that starts again on the **old** key knows its pair from before, does not hear the other node, which has the new key, and can power it off although it is healthy and carries the calls. Refused heartbeats are no proof of life, so they do not hold a fence back. Do this in a quiet hour: calls may be refused for some seconds in step 3.
 
 1. Set `on_fence_failure: hold` (on the active node, if it is not so already), remove `fence` on **both** nodes, and confirm the commits. Wait until both run without it: about a minute, and `ha.settings.pending` is not raised.
 2. Put the new key in `/etc/osbc-ha/key` on **both** nodes (owner `osbc-ha`, mode 0600).
-3. Restart the HA service (`systemctl restart osbc-ha`) on the standby, and right after that on the active node.
+3. [Restart the HA service](#restart-the-ha-service) on the standby, and right after that on the active node.
 4. See on **both** nodes that the other one is `online` with both heartbeat paths up. `ha.heartbeat.refused` means that a node still runs on the old key.
 5. Add `fence` again on each node, and set `on_fence_failure` back if you changed it. Check that `ha.pair.unformed` and `ha.sessions.unwritable` are not raised.
 

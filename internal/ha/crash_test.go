@@ -1,0 +1,434 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package ha
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+)
+
+// What a restart takes besides RestartSec, measured on the lab (EL9, systemd 252): systemd fires the timer up to 250 ms late, and from there to the first heartbeat
+// it was 0.26 s (the condition of the unit, the start, the epoch, the release of the addresses).
+const (
+	timerLate = 250 * time.Millisecond
+	startTook = 350 * time.Millisecond
+)
+
+func unitRestart(t *testing.T) time.Duration {
+	t.Helper()
+	b, err := os.ReadFile("../../packaging/sbc/osbc-ha.service")
+	must(t, err)
+	m := regexp.MustCompile(`(?m)^RestartSec=(\S+)$`).FindSubmatch(b)
+	if m == nil {
+		t.Fatal("no RestartSec")
+	}
+	d, err := time.ParseDuration(string(m[1]))
+	must(t, err)
+	return d
+}
+
+// The dead time of the peer runs from a heartbeat it sent up to two intervals before the crash, and the new process has proved a round trip up to two intervals after
+// its first heartbeat. The start must fit between the two.
+func TestAServiceThatCrashedIsBackBeforeItsPeerCallsItDead(t *testing.T) {
+	away := unitRestart(t) + timerLate + startTook
+	h := config.HA{}
+	beat, dead := time.Duration(h.Heartbeat())*time.Millisecond, time.Duration(h.Dead())*time.Millisecond
+	if room := dead - 4*beat; away > room {
+		t.Errorf("a restart takes %v, and the default dead time leaves %v", away, room)
+	}
+	if want := "`dead_ms` less four times `heartbeat_ms` is 800 or more"; away != 800*time.Millisecond {
+		t.Errorf("a restart takes %v: change what docs/CONFIG.md says (%q)", away, want)
+	} else if b, err := os.ReadFile("../../docs/CONFIG.md"); err != nil || !strings.Contains(string(b), want) {
+		t.Errorf("docs/CONFIG.md does not say %q: %v", want, err)
+	}
+}
+
+// crashSim is two real nodes on a clock of 10 ms, whose heartbeats, steps and starts have a phase of their own.
+type crashSim struct {
+	t      *testing.T
+	now    time.Time
+	epoch  uint64
+	beat   time.Duration
+	dead   time.Duration
+	fence  bool
+	policy FencePolicy
+	x      [2]*crashNode
+	orders int
+	gap    time.Duration // how long nobody had the addresses, the longest
+	none   time.Duration
+	both   time.Duration
+	most   time.Duration // the longest time in which two had the role
+	cut    [2]bool       // a path
+}
+
+type crashNode struct {
+	id           int
+	up, crashed  bool
+	n            *Node
+	tr           *Tracker
+	vip          *fakeVIP
+	log          []string
+	beatAt, step time.Time
+	backAt       time.Time
+	path         string
+	addr         int // the address of the link
+	al           *fakeAlarms
+}
+
+type simNote struct{ was bool }
+
+func (s simNote) Crashed() bool { return s.was }
+func (s simNote) Times() []time.Time {
+	return nil
+}
+func (s simNote) Clean() error { return nil }
+
+func newCrashSim(t *testing.T, beat, dead time.Duration, fence bool, policy FencePolicy) *crashSim {
+	t.Helper()
+	s := &crashSim{t: t, now: time.Unix(1_800_000_000, 0), epoch: 10, beat: beat, dead: dead, fence: fence, policy: policy}
+	for i := range s.x {
+		s.x[i] = &crashNode{id: i + 1, path: filepath.Join(t.TempDir(), "peer-heard")}
+		s.x[i].vip = &fakeVIP{log: &s.x[i].log}
+		must(t, os.Chmod(filepath.Dir(s.x[i].path), 0o700)) //nolint:gosec // a folder
+	}
+	for _, x := range s.x {
+		s.start(x)
+	}
+	return s
+}
+
+func (s *crashSim) start(x *crashNode) {
+	s.epoch++
+	tr, err := NewTracker(x.id, key, s.epoch, s.dead)
+	must(s.t, err)
+	x.tr, x.al = tr, &fakeAlarms{}
+	rt := onAddresses(fmt.Sprintf("10.0.0.%d", x.id+2*x.addr), fmt.Sprintf("10.0.0.%d", 3-x.id+2*x.addr), fmt.Sprintf("10.1.0.%d", x.id), fmt.Sprintf("10.1.0.%d", 3-x.id))
+	rt.NodeID = x.id
+	x.n = &Node{ID: x.id, PeerID: 3 - x.id, Peers: tr, VIP: x.vip, Alarms: x.al, Dead: s.dead, HoldDownFor: s.dead, Policy: s.policy,
+		Gateway: func(context.Context) bool { return true }, Now: func() time.Time { return s.now }, Crashes: simNote{x.crashed}}
+	if s.fence {
+		rt.Fence = &RuntimeFence{SystemUUID: testUUID}
+		x.n.Fence = func(ctx context.Context) error {
+			if err := beforePowerOff(ctx); err != nil {
+				return err
+			}
+			s.orders++
+			o := s.x[2-x.id]
+			o.up, o.backAt, o.vip.held = false, time.Time{}, false
+			return nil
+		}
+	}
+	x.n.Memory = OpenPairRecord(x.path, key, rt)
+	must(s.t, x.n.Start(context.Background()))
+	x.up, x.beatAt, x.step = true, s.now, s.now.Add(s.beat) // the first heartbeat at once, the first step after a tick
+}
+
+// crash ends the process without a word: its addresses stay on until the next one starts.
+func (s *crashSim) crash(x *crashNode, back time.Duration) {
+	x.up, x.crashed, x.backAt = false, true, s.now.Add(back)
+}
+
+func (s *crashSim) run(d time.Duration) {
+	const step = 10 * time.Millisecond
+	for end := s.now.Add(d); s.now.Before(end); {
+		s.now = s.now.Add(step)
+		for _, x := range s.x {
+			o := s.x[2-x.id]
+			if !x.up {
+				if !x.backAt.IsZero() && !s.now.Before(x.backAt) {
+					s.start(x)
+				} else {
+					continue
+				}
+			}
+			if !s.now.Before(x.beatAt) {
+				x.beatAt = x.beatAt.Add(s.beat)
+				for _, p := range []Path{PathLink, PathSecond} {
+					m := x.tr.BuildFor(p, x.n.State(), s.now)
+					if o.up && !s.cut[p] && (p == PathSecond || x.addr == o.addr) {
+						_ = o.tr.Receive(p, m, s.now)
+					}
+				}
+			}
+			if !s.now.Before(x.step) {
+				x.step = x.step.Add(s.beat)
+				_ = x.n.Step(context.Background())
+			}
+		}
+		a, b := s.x[0].vip.held, s.x[1].vip.held
+		if s.none += step; a || b {
+			s.none = 0
+		}
+		if s.both += step; !a || !b {
+			s.both = 0
+		}
+		s.gap, s.most = max(s.gap, s.none), max(s.most, s.both)
+	}
+}
+
+// lead brings the pair up with the node active, and phases of its own.
+func (s *crashSim) lead(active int, phase time.Duration) {
+	s.run(10 * s.dead)
+	if active == 2 {
+		s.crash(s.x[0], 2*s.beat)
+		s.x[0].crashed = true
+		s.run(10 * s.dead)
+	}
+	if s.x[active-1].n.State().Role != Active || !s.x[2-active].n.formed {
+		s.t.Fatalf("node %d does not lead: %+v %+v", active, s.x[0].n.State(), s.x[1].n.State())
+	}
+	s.x[0].beatAt, s.x[1].step = s.x[0].beatAt.Add(phase), s.x[1].step.Add(phase*3/4)
+	s.run(4 * s.beat)
+	s.orders, s.gap, s.most = 0, 0, 0
+	s.x[0].crashed, s.x[1].crashed = false, false
+}
+
+// One crash at each moment of the interval, on either node, with and without a new address of the link waiting for the start: nobody is powered off, there are never two
+// active nodes, and one is active soon.
+func TestACrashIsNotAFence(t *testing.T) {
+	t.Parallel()
+	every, worst := 100*time.Millisecond, time.Duration(0)
+	if testing.Short() {
+		every = 170 * time.Millisecond
+	}
+	away := unitRestart(t) + timerLate + startTook
+	for _, fence := range []bool{true, false} {
+		for _, policy := range []FencePolicy{HoldOnFenceFailure, PromoteOnFenceFailure} {
+			for _, active := range []int{1, 2} {
+				for _, who := range []int{1, 2} {
+					for _, moves := range []bool{false, true} {
+						for at := time.Duration(0); at < 500*time.Millisecond; at += every {
+							for _, phase := range []time.Duration{0, 170 * time.Millisecond, 330 * time.Millisecond} {
+								s := newCrashSim(t, 500*time.Millisecond, 3*time.Second, fence, policy)
+								s.lead(active, phase)
+								s.run(at)
+								if moves {
+									s.x[who-1].addr = 1
+								}
+								s.crash(s.x[who-1], away)
+								s.run(12 * time.Second)
+								one := (s.x[0].n.State().Role == Active) != (s.x[1].n.State().Role == Active)
+								// the addresses of a process that crashed stay on until the next one starts, which takes them off first
+								if limit := 2 * time.Second; s.orders != 0 || s.most != 0 || !one || s.gap > limit || who != active && s.gap != 0 {
+									t.Fatalf("fence %v %v, node %d active, node %d crashes at %v (phase %v, moves %v): %d orders, both for %v, nobody for %v, one active: %v",
+										fence, policy, active, who, at, phase, moves, s.orders, s.most, s.gap, one)
+								}
+								worst = max(worst, s.gap)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	t.Logf("nobody had the addresses for %v at most", worst)
+}
+
+// With the shortest times the configuration allows a restart takes longer than the peer waits: it may be powered off, and the rules hold.
+func TestACrashWithTheShortestTimes(t *testing.T) {
+	t.Parallel()
+	away, orders := unitRestart(t)+timerLate+startTook, 0
+	for _, active := range []int{1, 2} {
+		for at := time.Duration(0); at < 100*time.Millisecond; at += 10 * time.Millisecond {
+			s := newCrashSim(t, config.MinHeartbeatMS*time.Millisecond, 5*config.MinHeartbeatMS*time.Millisecond+DeadMargin, true, HoldOnFenceFailure)
+			s.lead(active, 30*time.Millisecond)
+			s.run(at)
+			s.crash(s.x[active-1], away)
+			s.run(30 * time.Second)
+			if one := s.x[0].vip.held != s.x[1].vip.held; !one || s.most != 0 || s.gap > 2*time.Second {
+				t.Fatalf("node %d crashes at %v: both for %v, nobody for %v, one active: %v", active, at, s.most, s.gap, one)
+			}
+			orders += s.orders
+		}
+	}
+	if orders == 0 {
+		t.Error("no power off: docs/HA-REPLICATION.md says that there may be one")
+	}
+}
+
+// A service that crashes again and again, whatever time it lives in between: the other node has the role in a bounded time and keeps it.
+func TestACrashLoopOfTheActiveNodeEndsWithTheOtherOneActive(t *testing.T) {
+	t.Parallel()
+	away, worst, orders := unitRestart(t)+timerLate+startTook, time.Duration(0), 0
+	for _, active := range []int{1, 2} {
+		for lives := 50 * time.Millisecond; lives < 8*time.Second; lives += max(50*time.Millisecond, lives/5) {
+			for _, phase := range []time.Duration{0, 170 * time.Millisecond, 330 * time.Millisecond} {
+				s := newCrashSim(t, 500*time.Millisecond, 3*time.Second, true, HoldOnFenceFailure)
+				s.lead(active, phase)
+				x, o := s.x[active-1], s.x[2-active]
+				for end := s.now.Add(time.Minute); s.now.Before(end) && s.orders == 0; {
+					s.crash(x, away)
+					s.run(away + lives)
+				}
+				s.run(time.Second)
+				if o.n.State().Role != Active || s.gap > 3*time.Second || s.most != 0 {
+					t.Fatalf("node %d lives for %v (phase %v): the other one is %s, nobody for %v, both for %v, %d orders", active, lives, phase, roleName(o.n.State().Role), s.gap, s.most, s.orders)
+				}
+				worst, orders = max(worst, s.gap), orders+s.orders
+			}
+		}
+	}
+	t.Logf("nobody had the addresses for %v at most, %d power offs", worst, orders)
+	// on the standby nothing happens to the role
+	for lives := 100 * time.Millisecond; lives < 5*time.Second; lives *= 2 {
+		s := newCrashSim(t, 500*time.Millisecond, 3*time.Second, true, HoldOnFenceFailure)
+		s.lead(2, 0)
+		for range 20 {
+			s.crash(s.x[0], away)
+			s.run(away + lives)
+		}
+		if s.x[1].n.State().Role != Active || s.gap != 0 || s.orders != 0 {
+			t.Fatalf("the standby lives for %v: %+v, nobody for %v, %d orders", lives, s.x[1].n.State(), s.gap, s.orders)
+		}
+	}
+}
+
+// crashedRig is a rig whose service before this one left the note.
+func crashedRig(t *testing.T, id int, c CrashMemory, p Peer) *rig {
+	t.Helper()
+	r := newRig(t, id)
+	r.n.started, r.n.Crashes, r.peers.p = false, c, p
+	must(t, r.n.Start(context.Background()))
+	return r
+}
+
+// The word of node 1 that it hands over may be believed for a dead time after it was said. Both paths go around the end of its wait, while node 2 could not take the
+// role before: when node 1 takes it, node 2 must not be able to act on that word any more.
+func TestTheWordOfANodeThatCrashedEndsBeforeItTakesTheRole(t *testing.T) {
+	r := crashedRig(t, 1, simNote{true}, seenStandby())
+	var said time.Time
+	for r.n.State().Role != Active {
+		if r.n.State().HandedOver {
+			said = r.now
+		}
+		if _ = r.step(250 * time.Millisecond); r.now.Sub(r.n.start) > time.Minute {
+			t.Fatal("it never takes the role")
+		}
+	}
+	if d := r.now.Sub(said); d < r.n.Dead {
+		t.Errorf("active %v after it said that the other one may have the role", d)
+	}
+}
+
+// Node 1 that crashed leaves the role to a node 2 that can have it, and takes it when that does not: it is quiesced, has no gateway, or cannot take the addresses.
+func TestANodeThatCrashedLeavesTheRoleToItsPeer(t *testing.T) {
+	r := crashedRig(t, 1, simNote{true}, seenStandby())
+	if !r.n.State().HandedOver {
+		t.Error("it does not say that the other node may have the role")
+	}
+	for r.now.Sub(r.n.start) < 3*r.n.Dead-time.Second {
+		if _ = r.step(time.Second); r.n.State().Role == Active {
+			t.Fatalf("active after %v: the other one may be taking the role", r.now.Sub(r.n.start))
+		}
+	}
+	_ = r.step(time.Second)
+	if _ = r.step(time.Second); r.n.State().Role != Active || r.n.State().HandedOver {
+		t.Errorf("the peer did not take the role, and nobody has it: %+v", r.n.State())
+	}
+	for name, change := range map[string]func(*Peer){"no gateway": func(p *Peer) { p.Gateway = false }, "quiesced": func(p *Peer) { p.HandedOver = true }} {
+		p := seenStandby()
+		change(&p)
+		r := crashedRig(t, 1, simNote{true}, p)
+		_ = r.step(r.n.Dead)
+		if r.n.State().Role != Active {
+			t.Errorf("%s: %+v", name, r.n.State())
+		}
+	}
+	for id, was := range map[int]bool{1: false, 2: true} { // a start after a stop, and node 2, which waits for node 1 anyway
+		r := crashedRig(t, id, simNote{was}, seenStandby())
+		if r.n.State().HandedOver {
+			t.Errorf("node %d, crashed %v, gives the role away", id, was)
+		}
+	}
+}
+
+func TestTheNoteOfACrash(t *testing.T) {
+	dir := t.TempDir()
+	must(t, os.Chmod(dir, 0o700)) //nolint:gosec // a folder
+	path := filepath.Join(dir, "crashes")
+	at := time.Unix(1_800_000_000, 0)
+	c := OpenCrashNote(path, "boot-a", at)
+	if c.Crashed() || len(c.Times()) != 0 {
+		t.Error("the first start is no crash")
+	}
+	c = OpenCrashNote(path, "boot-a", at.Add(time.Minute))
+	if !c.Crashed() || len(c.Times()) != 1 {
+		t.Errorf("a process that left no word: %v %v", c.Crashed(), c.Times())
+	}
+	must(t, c.Clean())
+	c = OpenCrashNote(path, "boot-a", at.Add(2*time.Minute))
+	if c.Crashed() || len(c.Times()) != 1 {
+		t.Errorf("after a stop: %v %v", c.Crashed(), c.Times())
+	}
+	for i := range 100 { // it does not grow, and still says how many
+		c = OpenCrashNote(path, "boot-a", at.Add(3*time.Minute+time.Duration(i)*time.Second))
+	}
+	if n := len(c.Times()); n != maxCrashTimes {
+		t.Errorf("%d times", n)
+	}
+	if c = OpenCrashNote(path, "boot-a", at.Add(time.Hour)); len(c.Times()) != 1 {
+		t.Errorf("old ones count: %v", c.Times())
+	}
+	if c = OpenCrashNote(path, "boot-b", at.Add(time.Hour)); c.Crashed() || len(c.Times()) != 0 {
+		t.Error("a start of the machine is no crash of the service")
+	}
+	for _, bad := range []string{"", "x", "crashes-v1 boot-a run abc\n", "crashes-v1 boot-a run 99999999999\n", strings.Repeat("9 ", 400)} {
+		must(t, os.WriteFile(path, []byte(bad), 0o600))
+		if c = OpenCrashNote(path, "boot-a", at); len(c.Times()) > 1 {
+			t.Errorf("%q: %v", bad, c.Times())
+		}
+	}
+	if c = OpenCrashNote(filepath.Join(dir, "no", "such"), "boot-a", at); c.Crashed() {
+		t.Error("what cannot be read is no crash")
+	}
+}
+
+func TestACrashIsAnAlarm(t *testing.T) {
+	r := crashedRig(t, 2, fixedCrashes{time.Unix(940, 0), time.Unix(1000, 0)}, seenStandby())
+	_ = r.step(500 * time.Millisecond) // it says so before it has settled: it may not live that long
+	if d := r.al.detail("ha.service.crashed"); !strings.Contains(d, "2 times") || !strings.Contains(d, "node 2") {
+		t.Errorf("the alarm: %q", d)
+	}
+	_ = r.step(crashAlarmFor)
+	if r.al.has("ha.service.crashed") {
+		t.Error("it stays for ever")
+	}
+}
+
+type fixedCrashes []time.Time
+
+func (f fixedCrashes) Crashed() bool      { return true }
+func (f fixedCrashes) Times() []time.Time { return f }
+func (f fixedCrashes) Clean() error       { return nil }
+
+type cleanNote struct {
+	simNote
+	n int
+}
+
+func (c *cleanNote) Clean() error { c.n++; return errors.New("no") }
+
+// A service that ends in order says so in its note, and one that ends with an error of its own does not.
+func TestTheServiceNotesThatItEndedInOrder(t *testing.T) {
+	r := newRig(t, 1)
+	c := &cleanNote{}
+	r.n.Crashes = c
+	s := &Service{Node: r.n, Logf: func(string, ...any) {}}
+	s.noteEnd(nil)
+	s.noteEnd(errors.Join(ErrSettingsChanged, errors.New("more")))
+	if c.n != 2 {
+		t.Errorf("%d notes for two ends in order", c.n)
+	}
+	if s.noteEnd(errors.New("the heartbeats stopped")); c.n != 2 {
+		t.Error("an end with an error is one in order")
+	}
+}

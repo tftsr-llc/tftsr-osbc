@@ -30,7 +30,7 @@ type Alarms interface {
 	Sync(managed []string, conds []alarm.Condition) error
 }
 
-var haAlarmIDs = []string{"ha.peer.lost", "ha.path.lost", "ha.gateway.lost", "ha.failover", "ha.split.brain", "ha.fence.hold", "ha.fence.failed", "ha.release.failed", "ha.sessions.unwritable", "ha.standby.quiesced", "ha.active.quiesced", "ha.settings.pending", "ha.pair.unformed", "ha.heartbeat.refused"}
+var haAlarmIDs = []string{"ha.peer.lost", "ha.path.lost", "ha.gateway.lost", "ha.failover", "ha.split.brain", "ha.fence.hold", "ha.fence.failed", "ha.release.failed", "ha.sessions.unwritable", "ha.standby.quiesced", "ha.active.quiesced", "ha.settings.pending", "ha.pair.unformed", "ha.heartbeat.refused", "ha.service.crashed"}
 
 const (
 	noticeFor      = 10 * time.Minute // how long a failover or a split brain stays an alarm after it happened (in memory: a restart forgets it)
@@ -57,7 +57,9 @@ type Node struct {
 	// process has heard the peer).
 	Memory PairMemory
 	// Recent says whether this node was active a moment before its service started (nil: it was not; firstfence.go).
-	Recent      ActiveMemory
+	Recent ActiveMemory
+	// Crashes says how the service before this one ended (nil: in order; crash.go).
+	Crashes     CrashMemory
 	Policy      FencePolicy
 	Gateway     func(ctx context.Context) bool
 	Now         func() time.Time
@@ -73,6 +75,8 @@ type Node struct {
 	term         uint64
 	maxTerm      uint64
 	handedOver   bool
+	yields       bool // after a crash node 1 says that node 2 may have the role (crash.go)
+	waits        bool // and gives it the time to take it
 	peerHeard    bool
 	formed       bool          // the two nodes have heard each other on both paths as they are now, in this process or an earlier one (Memory)
 	heardOn      [2]bool       // on which paths, in this process
@@ -172,6 +176,7 @@ func (n *Node) Start(ctx context.Context) error {
 	}
 	n.start, n.role, n.gw, n.started = n.Now(), Standby, true, true
 	n.lastHeld = n.start
+	n.yields, n.waits = n.givesWay(n.start)
 	n.formed = n.Memory != nil && n.Memory.Formed()
 	n.moved = n.Memory != nil && n.Memory.Proved() != [2]bool{true, true}
 	n.remember(n.start, Peer{}) // a record of other addresses is taken out at once: a service that ends before its first step ran on these all the same
@@ -196,7 +201,7 @@ func (n *Node) publish(role Role, ready bool) {
 		n.changedAt = n.Now()
 	}
 	// a quiesced standby says it will not take the role (the peer then takes it: a restarted peer with the higher id would otherwise wait for it for ever)
-	n.pub = State{Role: role, Term: n.term, Gateway: n.gw, Ready: ready, HandedOver: n.handedOver || (role == Standby && n.q), Quiesced: n.q,
+	n.pub = State{Role: role, Term: n.term, Gateway: n.gw, Ready: ready, HandedOver: n.handedOver || (role == Standby && (n.q || n.yields)), Quiesced: n.q,
 		Moves: n.moved || n.leaving && role != Active} // one that ends and still has its virtual addresses does not say so: its peer has to power it off
 	n.mu.Unlock()
 }
@@ -204,7 +209,7 @@ func (n *Node) publish(role Role, ready bool) {
 func (n *Node) input(now time.Time, p Peer) Input {
 	skipLink, skipSecond := n.switchSkips()
 	return Input{Role: n.role, Term: n.term, Peer: p, Gateway: n.gw, Settled: now.Sub(n.start) >= n.Dead, PeerHeard: n.peerHeard, HandedOver: n.handedOver,
-		HoldDown: !n.lastChange.IsZero() && now.Sub(n.lastChange) < n.HoldDownFor, GatewayRecent: now.Before(n.holdUntil), Grace: n.graceOver(now), Fence: n.fence, FenceFor: n.fenceFor,
+		HoldDown: n.waits || !n.lastChange.IsZero() && now.Sub(n.lastChange) < n.HoldDownFor, GatewayRecent: now.Before(n.holdUntil), Grace: n.graceOver(now), Fence: n.fence, FenceFor: n.fenceFor,
 		Episode: n.episode, OnFenceFailure: n.Policy, ID: n.ID, PeerID: n.PeerID, Switchover: n.switchAsked(now), SkipLink: skipLink, SkipSecond: skipSecond, Quiesced: n.q,
 		Formed: n.formed, WasOff: !n.offAt.IsZero(), Takeover: n.takeoverDue(now)}
 }
@@ -465,6 +470,7 @@ func (n *Node) Step(ctx context.Context) error {
 		return err // a node that is stopping does not probe, decide or fence
 	}
 	var errs []error
+	n.yields, n.waits = n.givesWay(n.Now())
 	n.q = n.quiesced() // once for the step: the decision, the readiness and the alarm must agree
 	if err := n.probeGateway(ctx); err != nil {
 		return err
@@ -750,6 +756,9 @@ func (n *Node) sync(now time.Time, p Peer, seen, settled, holding bool) error {
 	}
 	if why := n.refusedAlarm(now); why != "" {
 		add("ha.heartbeat.refused", why)
+	}
+	if why := n.crashAlarm(now); why != "" {
+		add("ha.service.crashed", why)
 	}
 	if n.role == Active && n.q {
 		add("ha.active.quiesced", fmt.Sprintf("node %d is the active node and is quiesced: it refuses new calls, 911 included; resume it, or switch over to the standby", n.ID))

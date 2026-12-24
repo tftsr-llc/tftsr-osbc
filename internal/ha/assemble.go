@@ -42,6 +42,8 @@ type Wiring struct {
 	RecordPath string
 	// ActivePath, when set, is the file in which the active node notes that it is active, for its next start (firstfence.go).
 	ActivePath string
+	// CrashPath, when set, is the file that says whether the service before this one ended in order (crash.go).
+	CrashPath string
 }
 
 // fill puts the real thing where the wiring has nothing.
@@ -160,6 +162,9 @@ func Assemble(rt Runtime, w Wiring) (*Service, io.Closer, error) {
 	}
 	if w.ActivePath != "" {
 		n.Recent = OpenActiveNote(w.ActivePath, bootID(), w.Now())
+	}
+	if w.CrashPath != "" {
+		n.Crashes = OpenCrashNote(w.CrashPath, bootID(), w.Now())
 	}
 	report := reporter(w.Logf, w.Now)
 	r := &Runner{

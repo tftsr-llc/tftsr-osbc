@@ -140,7 +140,7 @@ func TestAQuestionThatIsNotAnsweredIsAskedAgain(t *testing.T) {
 	}
 	w := aPair(t, 1)
 	a, b := w.nodes[0], w.nodes[1]
-	a.slow = 14 * time.Second
+	a.slow, a.noNote = 14*time.Second, true // node 2 is not told that node 1 leaves the role to it
 	w.cutAll(true)
 	w.run(12 * time.Second)
 	a.moves([2]int{1, 0}, false)

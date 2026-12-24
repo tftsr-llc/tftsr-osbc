@@ -351,7 +351,7 @@ func TestAnOldRecordThatStaysIsAnAlarmInEveryRole(t *testing.T) {
 		r.life.p.Moves = true
 		r.run(2 * time.Second)
 		for _, seen := range []bool{true, false} {
-			if d := r.detail("ha.pair.unformed"); r.n.State().Role != role || !strings.Contains(d, "do not restart osbc-ha while node 2 may run") {
+			if d := r.detail("ha.pair.unformed"); r.n.State().Role != role || !strings.Contains(d, "do not restart the HA service while node 2 may run") {
 				t.Errorf("role %v, heard %v: %q", r.n.State().Role, seen, d)
 			}
 			r.life.p = Peer{}
@@ -373,7 +373,7 @@ func TestAPeerThatSaysForEverThatItMovesHasASentenceOfItsOwn(t *testing.T) {
 	r.life.p.Role, r.life.p.Term, r.life.p.Moves = Active, 3, true
 	r.run(time.Minute)
 	d := r.detail("ha.pair.unformed")
-	for _, want := range []string{"node 2 says that it starts again on other addresses", "restart osbc-ha on node 2", "by hand"} {
+	for _, want := range []string{"node 2 says that it starts again on other addresses", "restart the HA service on node 2", "by hand"} {
 		if !strings.Contains(d, want) {
 			t.Errorf("does not say %q: %q", want, d)
 		}

@@ -173,6 +173,7 @@ loop:
 			out = errors.Join(out, errors.New("ha: the heartbeats did not stop"))
 		}
 	}
+	s.noteEnd(out)
 	return out
 }
 

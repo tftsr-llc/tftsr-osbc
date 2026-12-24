@@ -20,6 +20,9 @@ Description=OSBC high availability (heartbeats, active node, virtual addresses, 
 After=network-online.target osbc-hostnet-boot.service osbc-firewall.service
 Wants=network-online.target
 ConditionPathExists=/etc/osbc-ha-runtime/runtime.json
+# No limit of starts: with the short wait below the default (5 in 10 s) would leave a node without this service for good after a few crashes, and a person would have
+# to notice. A service that crashes again and again does not keep the role (internal/ha/crash.go), and one that cannot start waits 2 s each time (cmd/osbc-ha).
+StartLimitIntervalSec=0
 
 [Service]
 # not when the firewall failed to load (After= alone does not depend on it; a skipped firewall is not a failed one)
@@ -31,7 +34,9 @@ User=osbc-ha
 Group=osbc-ha
 ExecStart=/usr/sbin/osbc-ha run
 Restart=on-failure
-RestartSec=2s
+# After a crash the peer must hear this node again within its dead time, or it powers it off. systemd fires this up to 250 ms late, and the start takes some 0.3 s: with
+# the default times (500 ms, 3 s) there is 1 s for all of it (internal/ha/crash_test.go).
+RestartSec=200ms
 # the service ended to start again on new settings (its runtime file changed): no failure, and always started again
 RestartForceExitStatus=75
 SuccessExitStatus=75

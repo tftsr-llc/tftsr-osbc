@@ -75,6 +75,8 @@ type worldNode struct {
 	with   time.Duration // for how long it has heard the other one since that one last started: it knows by then what that one runs on
 	leaves time.Time     // since when its service is ending: it says goodbye, and then starts again
 	halts  bool          // it does not start again: the machine is shut down
+	crash  bool          // its service ended without a word, and the next one knows
+	noNote bool          // the next one does not know
 }
 
 // ended says whether a service that is ending has said its goodbye for long enough, by the rule of Service.Run.
@@ -101,6 +103,7 @@ func (x *worldNode) moves(addr [2]int, inOrder bool) {
 		return
 	}
 	if !inOrder || x.co != nil || !x.leaves.IsZero() {
+		x.crash = true
 		x.boot()
 		return
 	}
@@ -227,6 +230,7 @@ func (x *worldNode) boot() {
 		x.n.Fence = x.powerOffOther
 	}
 	x.n.Memory = OpenPairRecord(x.path, worldKey(x.key), rt)
+	x.n.Crashes, x.crash = simNote{x.crash && !x.noNote}, false
 	x.n.Recent = &worldNote{x: x, was: !x.last.IsZero() && w.now.Sub(x.last) <= activeNoteFor}
 	x.ctx, x.kill = context.WithCancel(context.Background())
 	must(w.t, x.n.Start(x.ctx))
@@ -450,6 +454,7 @@ func (w *world) something(liar bool) {
 		w.note("controller of node %d %v, stuck %v", x.id, x.bmc, x.stuck)
 	case 8:
 		if x.on { // the service is killed and comes back
+			x.crash = true
 			x.boot()
 		}
 	case 9:

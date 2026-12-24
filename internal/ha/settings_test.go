@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
 )
 
 func (f *fakeAlarms) detail(id string) string {
@@ -698,9 +700,9 @@ func TestTheAlarmOffersARestartOnNewPathsOnlyWhenTheOtherPathIsUp(t *testing.T) 
 		want string
 		not  string
 	}{
-		{"the other path up", func(*Peer) {}, "systemctl restart osbc-ha on the standby, and then", "do not restart"},
-		{"the other path down", func(p *Peer) { p.OnSecond = false }, "do not restart osbc-ha", "systemctl"},
-		{"nobody heard", func(p *Peer) { *p = Peer{} }, "then waits as a standby until it hears the peer on them or a person takes over by hand", "on the standby, and then"},
+		{"the other path up", func(*Peer) {}, "restart the HA service on the standby, wait until it is heard again, and then restart it on this node", "do not restart"},
+		{"the other path down", func(p *Peer) { p.OnSecond = false }, "do not restart the HA service", "systemctl"},
+		{"nobody heard", func(p *Peer) { *p = Peer{} }, "then waits as a standby until it hears the peer on them or a person takes over by hand", "on the standby, wait"},
 	} {
 		r, s, path := settingsRig(t)
 		r.makeActive(t)
@@ -711,8 +713,13 @@ func TestTheAlarmOffersARestartOnNewPathsOnlyWhenTheOtherPathIsUp(t *testing.T) 
 		for i := 0; i < 310; i++ {
 			r.look(s, time.Second)
 		}
-		if d := r.al.detail("ha.settings.pending"); !strings.Contains(d, c.want) || strings.Contains(d, c.not) {
+		d := r.al.detail("ha.settings.pending")
+		if !strings.Contains(d, c.want) || strings.Contains(d, c.not) {
 			t.Errorf("%s: %q", c.name, d)
+		}
+		// on an appliance nobody is root: the way out is a command of the console, and it is not cut off
+		if len(d) > alarm.MaxDetail || !strings.Contains(d, "do not restart") && !strings.Contains(d, "console: service restart ha;") {
+			t.Errorf("%s: %d bytes: %q", c.name, len(d), d)
 		}
 	}
 }
@@ -742,7 +749,7 @@ func TestTheAlarmOffersNoRestartAfterAHandOverThatFailed(t *testing.T) {
 			r.look(s, time.Second)
 		}
 		d := r.al.detail("ha.settings.pending")
-		if !strings.Contains(d, "could not release") || strings.Contains(d, "systemctl") || !strings.Contains(d, "do not restart osbc-ha") {
+		if !strings.Contains(d, "could not release") || strings.Contains(d, "systemctl") || !strings.Contains(d, "do not restart the HA service") {
 			t.Errorf("paths %v: %q", paths, d)
 		}
 		// with a path changed a switchover may be refused, so another way to ask again is named

@@ -24,6 +24,7 @@ type served struct {
 	err    error
 	uid    int   // the user id the lookup gives
 	uidErr error // or the error
+	slept  time.Duration
 }
 
 func (s *served) uidOf(string) (int, error) { return s.uid, s.uidErr }
@@ -77,7 +78,7 @@ func lab(t *testing.T) (dir string, args []string) {
 func exec(t *testing.T, s *served, args ...string) (int, string) {
 	t.Helper()
 	var out, errb bytes.Buffer
-	code := run(args, &out, &errb, env{now: time.Now, serve: s.serve, uidOf: s.uidOf})
+	code := run(args, &out, &errb, env{now: time.Now, serve: s.serve, uidOf: s.uidOf, sleep: func(d time.Duration) { s.slept += d }})
 	return code, out.String() + errb.String()
 }
 
@@ -109,6 +110,27 @@ func TestAFailureOfTheServiceIsAnExitCode(t *testing.T) {
 	s := &served{err: errors.New("the runner cannot run")}
 	if code, out := exec(t, s, args...); code != 1 || !strings.Contains(out, "the runner cannot run") {
 		t.Errorf("%d %s", code, out)
+	}
+	if s.slept != startWait {
+		t.Errorf("a service that cannot start waits %v before the next try", s.slept)
+	}
+	_ = os.Remove(args[4]) // the key: it ends before it serves
+	s = &served{}
+	if code, _ := exec(t, s, args...); code != 1 || s.called || s.slept != startWait {
+		t.Errorf("without a key: %d, waited %v", code, s.slept)
+	}
+	// one that ran for a while is started again at once: its peer listens
+	_, args = lab(t)
+	now, slept := time.Unix(1_800_000_000, 0), time.Duration(0)
+	s = &served{err: errors.New("the heartbeats stopped")}
+	var out bytes.Buffer
+	run(args, &out, &out, env{now: func() time.Time { return now }, uidOf: s.uidOf, sleep: func(d time.Duration) { slept += d },
+		serve: func(ctx context.Context, rt ha.Runtime, w ha.Wiring) error {
+			now = now.Add(time.Minute)
+			return s.serve(ctx, rt, w)
+		}})
+	if !s.called || slept != 0 {
+		t.Errorf("waited %v after a minute of service", slept)
 	}
 }
 
