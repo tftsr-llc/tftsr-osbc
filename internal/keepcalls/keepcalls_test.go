@@ -1381,3 +1381,26 @@ func TestAnOpenQuestionOutlivesARestart(t *testing.T) {
 		}
 	}
 }
+
+// Some tables hold no more than a variable of the call: the row is made from it. A call without the variable has no row.
+func TestRowsThatAreAVariableOfTheCall(t *testing.T) {
+	f := newFixture(t)
+	p := plan
+	p.Rows = []VarRow{{Table: "cdrl", Before: "p", Var: "cdr_p"}, {Table: "cdrl", Before: "s", Var: "cdr_x"}, {Table: "recc", After: "|c", Var: "rcc"}}
+	if got := p.Tables(); !slices.Equal(got, []string{"calls", "cdrl", "recc"}) {
+		t.Fatalf("%v", got)
+	}
+	f.put("dialog", savedDialogs, 0)
+	f.put("dialog_vars", savedVars("carrier-a")+"100:3472:7379:cdr_p:id|1|-|2\n101:3472:7379:cdr_x:end\n102:3472:7379:rcc:0 PCMU\n", 0)
+	f.restore(p, false, 2, FromSave, false)
+	for file, want := range map[string][]string{"cdrl": {":p01233472:0:0:id|1|-|2:0\n", ":s01233472:0:0:end:0\n"}, "recc": {":01233472|c:0:0:0 PCMU:0\n"}} {
+		for _, w := range want {
+			if !strings.Contains(f.get(file), w) {
+				t.Errorf("%s lacks %q:\n%s", file, w, f.get(file))
+			}
+		}
+		if n := strings.Count(f.get(file), "\n") - 1; n != len(want) {
+			t.Errorf("%s has %d rows, want %d", file, n, len(want))
+		}
+	}
+}

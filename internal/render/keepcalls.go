@@ -22,6 +22,9 @@ func keepPlan(c config.Config, topology, record, i3, pair bool) keepcalls.Plan {
 	for _, t := range tlsTrunks(c) {
 		p.TLSCallers = append(p.TLSCallers, tlsCallerAddrs(t)...)
 	}
+	if c.CDR.On() {
+		p.Rows = append(p.Rows, cdrKept...)
+	}
 	if LocalRelay(c) {
 		p.Relay = strings.TrimPrefix(c.RTPEngine.Socket, "udp:") // the same address on TCP (rtpengineConf)
 	}

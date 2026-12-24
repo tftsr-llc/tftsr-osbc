@@ -5,6 +5,7 @@ package render
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -16,6 +17,7 @@ import (
 func TestTheScriptReadsTheCallsThatWereKept(t *testing.T) {
 	c := emergencyConfig()
 	c.Trunks[0].MaxCalls, c.Trunks[0].Preemption = 5, true
+	c.CDR = &config.CDR{}
 	f, err := KamailioFor(c, nenaLicense())
 	if err != nil {
 		t.Fatal(err)
@@ -24,6 +26,14 @@ func TestTheScriptReadsTheCallsThatWereKept(t *testing.T) {
 	plan, err := keepcalls.ReadPlan(s)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !slices.Contains(plan.Tables(), "cdrl") {
+		t.Error("the records of the calls that come back are not whole")
+	}
+	for _, r := range plan.Rows { // a variable that the script does not set would leave its table empty without a word
+		if !strings.Contains(s, "$dlg_var("+r.Var+") = ") {
+			t.Errorf("%+v is of a variable the script does not set", r)
+		}
 	}
 	if len(plan.Trunks) != 1 || !plan.Trunks[0].Preempt || plan.Licensed != licenseProfile {
 		t.Errorf("%+v", plan)

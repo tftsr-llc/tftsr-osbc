@@ -44,6 +44,15 @@ type Trunk struct {
 	Preempt bool   `json:"preempt,omitempty"`
 }
 
+// VarRow is a row that each call has in a table and that holds no more than one of its variables: a node that ended has the variable with the call, not the table. The key
+// is the key of the call (its variable ckey) between Before and After. A call without the variable has no row.
+type VarRow struct {
+	Table  string `json:"table"`
+	Before string `json:"before,omitempty"`
+	After  string `json:"after,omitempty"`
+	Var    string `json:"var"`
+}
+
 // Plan is what the configuration that starts wants of the calls that are brought back. The renderer writes it into kamailio.cfg, so that it is always the plan of
 // the script that starts.
 type Plan struct {
@@ -53,6 +62,8 @@ type Plan struct {
 	Record   bool    `json:"record,omitempty"`
 	I3       bool    `json:"i3,omitempty"`
 	Pair     bool    `json:"pair,omitempty"`
+	// Rows are the tables that are made of variables alone.
+	Rows []VarRow `json:"rows,omitempty"`
 	// TLSCallers are the addresses of the trunks the SBC can open a TLS connection to: a call from one of them is reached at its Contact when its own connection is gone.
 	TLSCallers []string `json:"tls_callers,omitempty"`
 	// Memory is the size of the shared memory the service starts with, in megabytes.
@@ -81,6 +92,11 @@ func (p Plan) Tables() []string {
 	}
 	if some {
 		out = append(out, PreemptTable)
+	}
+	for _, r := range p.Rows {
+		if !slices.Contains(out, r.Table) {
+			out = append(out, r.Table)
+		}
 	}
 	return out
 }
@@ -258,6 +274,11 @@ func (p Plan) build(calls []*Call) map[string][]byte {
 		}
 
 		set(SlotTable, ckey, slotRestored)
+		for _, r := range p.Rows {
+			if x := vars[r.Var]; x != "" {
+				set(r.Table, r.Before+ckey+r.After, x)
+			}
+		}
 		if p.Topology {
 			sum := md5.Sum([]byte(c.CallID)) //nolint:gosec // see the import
 			k := "c:" + hex.EncodeToString(sum[:]) + ":"

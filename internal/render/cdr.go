@@ -11,6 +11,7 @@ import (
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/cdr"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
 )
 
 // The call detail records (docs/CDR.md). When a call ends, or is refused, the script writes one value into the table cdrq under the call's identifier; the CDR
@@ -61,6 +62,10 @@ func cdrPlanFor(shmMB, earlySec int) cdrPlan {
 	return p
 }
 
+// cdrKept is the rows of cdrl that a call has in its variables too. The end of a call can do without them (route[CDR_END] reads the variables); with them the table is after a
+// restart what it was before.
+var cdrKept = []keepcalls.VarRow{{Table: "cdrl", Before: "p", Var: "cdr_p"}, {Table: "cdrl", Before: "s", Var: "cdr_x"}}
+
 // cdrHead is the tables of the records.
 func cdrHead(earlySec, slotAfter int, plan cdrPlan) string {
 	var b strings.Builder
@@ -72,7 +77,7 @@ func cdrHead(earlySec, slotAfter int, plan cdrPlan) string {
 	}
 	fmt.Fprintf(&b, "modparam(\"htable\", \"htable\", \"cdrdone=>size=12;autoexpire=%d;\")\n", earlySec+120)
 	b.WriteString("modparam(\"htable\", \"htable\", \"cdrrate=>size=8;autoexpire=3;\")\n")
-	fmt.Fprintf(&b, "modparam(\"htable\", \"htable\", \"cdrl=>size=14;autoexpire=%d;\")", slotAfter)
+	fmt.Fprintf(&b, "modparam(\"htable\", \"htable\", \"cdrl=>size=14;autoexpire=%d;%s\")", slotAfter, keepTable("cdrl"))
 	return b.String()
 }
 
