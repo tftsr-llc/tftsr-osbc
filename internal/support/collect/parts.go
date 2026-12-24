@@ -125,6 +125,7 @@ func (r *run) status() {
 	r.copied("maintenance.json", "/var/lib/osbc-maint/state.json", maxJSON)
 	r.copied("high-availability.json", "/run/osbc-ha/status.json", maxJSON)
 	r.copied("peer-release.json", "/var/lib/osbc/peer-release.json", maxJSON)
+	r.copied("dns.json", "/var/lib/osbc-dns/addresses.json", maxJSON) // the last known addresses of the host names of the configuration
 	r.copied("signalling.json", "/run/osbc-sigstatus/status.json", maxJSON)
 	r.copied("dialogs.json", "/run/osbc-sigstatus/dialogs.json", maxJSON)
 	r.copied("call-records.json", cdr.StatusFile, maxJSON)

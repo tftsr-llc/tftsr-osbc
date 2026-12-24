@@ -225,6 +225,7 @@ func full(t *testing.T) *host {
 		t.Fatal(err)
 	}
 	h.put("/run/osbc-license/status.json", `{"state":"valid"}`)
+	h.put("/var/lib/osbc-dns/addresses.json", `{"carrier.example.org":["203.0.113.9"]}`)
 	h.put("/run/osbc-ha/status.json", `{"state":"active","peer":{"state":"standby"}}`)
 	dir := filepath.Join(h.env.Root, "/var/lib/osbc-cdr")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -259,7 +260,7 @@ func TestABundleHoldsWhatTheListSays(t *testing.T) {
 	got, st := h.made()
 	for name, want := range map[string]string{
 		"request/request.json": "no sound", "node/node.json": "sbc-1", "node/packages.txt": "rpm prints", "services/units.txt": "systemctl prints", "system/time.json": "192.0.2.123",
-		"alarms/alarms.json": "carrier-a", "audit/audit.jsonl": "config.commit", "license/license.json": "valid", "status/high-availability.json": "standby",
+		"alarms/alarms.json": "carrier-a", "audit/audit.jsonl": "config.commit", "license/license.json": "valid", "status/high-availability.json": "standby", "status/dns.json": "203.0.113.9",
 		"config/running.json": "5061", "config/versions/000001.json": "5060", "config/versions.json": "alice", "network/firewall.txt": "nft prints", "metrics/metrics.json": "calls",
 		"trace/call-0001.json": callerNumber, "calls/calls.jsonl": callerNumber, "calls/call.jsonl": "aaaaaaaaaaaaaaaaaaaaaaaa@x", "journal/kamailio.txt": "journalctl prints", "journal/kernel.txt": "journalctl prints", "contents.json": "1.2.3",
 	} {
@@ -389,6 +390,7 @@ var noSecrets = map[string]string{
 	"/run/osbc-dialog": "a socket", "/run/osbc-ha": "the published state", "/run/osbc-ha-sync": "sockets", "/run/osbc-i3log": "the published state", "/run/osbc-license": "the published state, without the key",
 	"/run/osbc-msrp": "the published state", "/run/osbc-replica": "a socket", "/run/osbc-sigstatus": "the published state", "/run/osbc-siprec": "the published state", "/run/osbc-trace": "a socket",
 	"/run/osbc-upgrade": "the mounted medium of a release", "/run/osbc-snmp": "the state the agent answers with", "/run/osbc-snmp-agent": "the published state", "/run/osbc-support": "an empty folder: the helper works",
+	"/var/lib/osbc-dns":   "the last known addresses of the host names of the configuration",
 	"/var/lib/osbc-apply": "the times of the last apply and load, and the hash of the file of the SNMP agent; not in a bundle", "/var/lib/osbc-cdr": "call records", "/var/lib/osbc-crl": "public lists", "/var/lib/osbc-crl-sources": "addresses and public certificates",
 	"/var/lib/osbc-crl-staging": "public lists", "/var/lib/osbc-firstboot": "the first configuration, which holds no secret", "/var/lib/osbc-ha": "a number", "/var/lib/osbc-hostnet": "links and addresses",
 	"/var/lib/osbc-i3log": "events that wait: calls, no keys", "/var/lib/osbc-logfwd": "a position in the journal", "/var/lib/osbc-maint": "what was asked", "/var/lib/osbc-ocsp-sources": "addresses and public certificates",
