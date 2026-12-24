@@ -111,6 +111,12 @@ func (s *Settings) Look(n *Node) bool {
 	return n.restartForSettings(now, since)
 }
 
+// otherPaths says whether the file has other addresses of the heartbeat paths than the service runs on: it starts again on them. A file that cannot be read says nothing.
+func (s *Settings) otherPaths() bool {
+	rt, err := LoadRuntime(s.Path)
+	return err == nil && (rt.Link != s.Loaded.Link || rt.Second != s.Loaded.Second)
+}
+
 func (n *Node) settingsUnknown(now time.Time) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -169,7 +175,7 @@ func (n *Node) restartForSettings(now, since time.Time) bool {
 }
 
 // hearsAfter says whether the node will still hear its peer once it has started again on the settings that wait: no path changes, or it hears it now on the one that
-// stays. A node that does not takes its healthy peer for dead and powers it off.
+// stays. A node that does not would wait for a person until it hears the peer on the new addresses, and the pair would have no standby until then.
 func (n *Node) hearsAfter(p Peer) bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -219,12 +225,15 @@ var (
 	errSettingsUnread = errors.New("the settings in the file have not been read yet")
 	errSettingsBad    = errors.New("the file of the settings cannot be read")
 	errSettingsOther  = errors.New("the settings that wait are not the ones of that configuration")
-	errSettingsPaths  = errors.New("the addresses of a heartbeat path are changed one path at a time, with the other one up: this node would not hear its healthy peer after a restart and would take it for dead")
+	errSettingsPaths  = errors.New("the addresses of a heartbeat path are changed one path at a time, with the other one up: after a restart this node would not hear its healthy peer, and would not take over by itself until it does")
 	errSettingsPeer   = errors.New("the standby has not started again on these settings yet")
 
 	errSettingsNotReleased = errors.New("this node could not release the virtual addresses to hand the role over for these settings: look at the log of osbc-ha")
 	errSettingsNotTaken    = errors.New("the peer did not take the role when it was handed over for these settings: look at the peer")
 )
+
+// restartHow is the command, for a person who is not root (the closed console of an appliance) and for one who is, on a host without that console.
+const restartHow = "(console: service restart ha; without it: systemctl restart osbc-ha)"
 
 // settingsAlarm is the detail of the alarm for settings that have waited too long; empty: none.
 func (n *Node) settingsAlarm(now time.Time, p Peer) string {
@@ -244,9 +253,9 @@ func (n *Node) settingsAlarm(now time.Time, p Peer) string {
 	why := n.setWhy
 	switch {
 	case !seen && (n.setLink || n.setSecond):
-		why = "the peer is not heard and the addresses of a heartbeat path changed: bring the peer or the network back, or change the addresses back; do not restart the HA service while the peer may be running, or this node takes a healthy peer that it does not hear for dead and powers it off; only if the peer is known to be off and its BMC answers, service restart ha in the console of the SBC takes them at once (with a BMC that does not answer and the policy hold, no node would be active)"
+		why = "the peer is not heard and the addresses of a heartbeat path changed: bring the peer or the network back, or change the addresses back. To take them at once restart the HA service " + restartHow + ", but this node then waits as a standby until it hears the peer on them or a person takes over by hand"
 	case !seen:
-		why = "the peer is not heard, and a restart could leave the pair with no active node: it is taken when the peer is back, or at once with service restart ha in the console of the SBC"
+		why = "the peer is not heard, and a restart could leave the pair with no active node: it is taken when the peer is back, or at once when you restart the HA service " + restartHow
 	case (n.setLink && n.setSecond) || (n.setLink && !p.OnSecond) || (n.setSecond && !p.OnLink):
 		why = errSettingsPaths.Error() + "; bring the other path back, or change one of the two back, and do not restart the HA service before"
 	case n.setFailed != "":
@@ -263,7 +272,7 @@ func (n *Node) settingsAlarm(now time.Time, p Peer) string {
 		why = "the management service has not said that the standby holds the configuration (a commit that waits for its confirmation, or a standby that refuses it)"
 	}
 	if (n.setLink && !n.setSecond && p.OnSecond) || (n.setSecond && !n.setLink && p.OnLink) {
-		why += "; when the new addresses are committed on both nodes and the standby holds the shared configuration of the active node, service restart ha in the console of the standby, and then on the other node, takes them at once"
+		why += "; when both nodes have the new addresses and no other change waits, restart the HA service on the standby, wait until it is heard again, and then restart it on this node " + restartHow
 	}
 	return pending(why)
 }

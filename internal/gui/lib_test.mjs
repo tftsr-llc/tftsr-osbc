@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { accountsNotice, addsAPair, configWarnings, sshKeyProblem, freezeNote, LIFT_PHRASE, traceLadder, traceProblem, traceStatus, traceLeftOut, cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl, schemaKey, fileField, uploadTarget, uploadedText, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState, peerStateLevel, pairStrip, nodeLines, pairEvents, quiesceStatus, ageText, listedPath, fenceKeys, pruneFence, FENCE_METHODS, hostIdentity, switchoverPlan, switchoverProgress, quiesceHelp, recordingsPlace, recordingsWhy, tokenise, fuzzyScore, buildIndex, search, pathToTarget, deepestPresent, SEARCH_MAX, bmcNetworkRead, referenceField, referenceNames, referenceOptions, peerQuiescePlan, cdrCause, CDR_CAUSES, cdrDirection, cdrDuration, cdrQuery, cdrExportName, cdrTrunkOf, cursorPush, cursorPop, cdrRows, cdrNote, CDR_RANGES, supportRequest, supportBusy, supportStatus, supportRefused, supportNode, supportNotes } from './assets/ui/lib.js';
+import { accountsNotice, addsAPair, configWarnings, sshKeyProblem, commitWarning, takeoverPlan, takeoverProgress, takeoverFailedAt, TAKEOVER_PHRASE, freezeNote, LIFT_PHRASE, traceLadder, traceProblem, traceStatus, traceLeftOut, cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl, schemaKey, fileField, uploadTarget, uploadedText, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState, peerStateLevel, pairStrip, nodeLines, pairEvents, quiesceStatus, ageText, listedPath, fenceKeys, pruneFence, FENCE_METHODS, hostIdentity, switchoverPlan, switchoverProgress, quiesceHelp, recordingsPlace, recordingsWhy, tokenise, fuzzyScore, buildIndex, search, pathToTarget, deepestPresent, SEARCH_MAX, bmcNetworkRead, referenceField, referenceNames, referenceOptions, peerQuiescePlan, cdrCause, CDR_CAUSES, cdrDirection, cdrDuration, cdrQuery, cdrExportName, cdrTrunkOf, cursorPush, cursorPop, cdrRows, cdrNote, CDR_RANGES, supportRequest, supportBusy, supportStatus, supportRefused, supportNode, supportNotes } from './assets/ui/lib.js';
 import { niceTicks, scaleLinear, yDomain, linePath, downsample, nearestIndex, formatValue, timeTicks, timeLabel, seriesStats, cleanHistory, seriesStyle, markerPath, HISTORY_RANGES, pickRange, chartMode, HISTORY_UNITS, demoNotice, demoLineX, demoLabelX, DEMO_LABEL, measuredOnly } from './assets/ui/lib.js';
 import { grafanaOrigin, grafanaBase, grafanaFrameUrl, grafanaTheme, cleanDashboards, pickDashboard, scrapeJob, hostForScrape, METRICS_TABS, GRAFANA_SETUP, grafanaSameOrigin, frameSrcOk } from './assets/ui/lib.js';
 
@@ -763,6 +763,24 @@ test('a switchover in progress or failed is a banner, and a peer that was not he
   assert.equal(nul.mine.rows.find(r => r.label === 'Calls up').value, 'not known');
 });
 
+test('a path whose addresses were never heard is named, and so is what follows from it', () => {
+  const paths = [{ name: 'link', up: false, unproven: true }, { name: 'second', up: true, last_heard_ms: 300 }];
+  const n = nodeLines(HA({ role: 'standby', peer: { state: 'degraded', role: 'active', paths } }), 0);
+  const row = l => n.peer.rows.find(r => r.label === l);
+  assert.match(row('Heartbeat link').value, /not heard yet on the addresses set now/);
+  assert.equal(row('Heartbeat link').level, 'bad');
+  assert.equal(row('Heartbeat second').value, 'up, last heard 300 ms ago');
+  assert.equal(n.banner.level, 'warn');
+  for (const w of [/the HA link/, /on both nodes/, /by hand/]) assert.match(n.banner.text, w);
+  assert.doesNotMatch(n.banner.text, /second path/);
+  // a switchover is said first, and nothing is said when all is proven or an older service does not know
+  assert.match(nodeLines(HA({ switchover: { state: 'failed' }, peer: { paths } }), 0).banner.text, /Switchover failed/);
+  assert.equal(nodeLines(HA(), 0).banner, null);
+  const tk = takeoverPlan(HA({ role: 'standby', takeover: { state: 'offered' }, peer: { state: 'offline', paths: [{ name: 'link', unproven: true }, { name: 'second', unproven: true }] } }));
+  assert.match(tk.intro, /not heard .* on the addresses set now for the HA link and the second path/);
+  assert.doesNotMatch(takeoverPlan(HA({ role: 'standby', takeover: { state: 'offered' } })).intro, /addresses/);
+});
+
 test('the holder of the addresses is not guessed for the peer', () => {
   const n = nodeLines(HA({ holds_vips: false }), 0);
   assert.equal(n.mine.rows.find(r => r.label === 'Holds the service address').value, 'no');
@@ -955,6 +973,36 @@ test('the result of a switchover is read from the overview, not from the alarms'
   assert.equal(failed.level, 'error');
   assert.equal(switchoverProgress(act, null).done, false);
   assert.equal(switchoverProgress(act, o(HA({ role: 'active', node_id: 1, switchover: { state: 'in_progress' } }))).done, false);
+});
+
+test('taking over by hand is offered only on a node that waits for a person, and says what a wrong statement does', () => {
+  assert.equal(TAKEOVER_PHRASE, 'THE OTHER NODE IS POWERED OFF');
+  for (const none of [undefined, null, { configured: false }, HA(), HA({ role: 'standby' }), HA({ role: 'active', takeover: { state: 'offered' } })]) assert.equal(takeoverPlan(none), null);
+  const p = takeoverPlan(HA({ role: 'standby', node_id: 2, takeover: { state: 'offered' } }));
+  assert.match(p.intro, /Node 1 is silent.*power it off.*make Node 2 the active node/);
+  assert.match(p.warning, /two nodes are active.*911/);
+  assert.equal(p.last, '');
+  assert.equal(p.running, false);
+  assert.equal(takeoverPlan(HA({ role: 'promoting', takeover: { state: 'in_progress' } })).running, true);
+  assert.match(takeoverPlan(HA({ role: 'standby', takeover: { state: 'failed', reason: 'node 1 was heard' } })).last, /did not happen: node 1 was heard/);
+  assert.ok(pairStrip(HA({ role: 'standby', takeover: { state: 'offered' } }), 'x').flags.some(f => /by hand/.test(f.text) && f.level === 'bad'));
+
+  const o = ha => ({ ha });
+  assert.equal(takeoverProgress(p, null).done, false);
+  assert.equal(takeoverProgress(p, o(HA({ role: 'standby', takeover: { state: 'in_progress' } }))).done, false);
+  const done = takeoverProgress(p, o(HA({ role: 'active', node_id: 2 })));
+  assert.equal(done.level, 'good');
+  assert.match(done.text, /Node 2 is the active node now.*Node 1/);
+  const no = takeoverProgress(p, o(HA({ role: 'standby', takeover: { state: 'failed', reason: 'node 1 was heard' } })));
+  assert.equal(no.level, 'error');
+  assert.match(no.text, /did not take over: node 1 was heard/);
+  // the end of an earlier one is not the end of this one
+  const failed = since => o(HA({ role: 'standby', takeover: { state: 'failed', since, reason: 'x' } }));
+  const before = takeoverFailedAt(failed('2026-12-23T10:00:00Z'));
+  assert.equal(takeoverProgress(p, failed('2026-12-23T10:00:00Z'), before).done, false);
+  assert.equal(takeoverProgress(p, failed('2026-12-23T10:05:00Z'), before).done, true);
+  assert.equal(takeoverFailedAt(o(HA({ takeover: { state: 'offered' } }))), null);
+  assert.equal(takeoverFailedAt(null), null);
 });
 
 test('maintenance says what a quiesce can do on each node of a pair', () => {
@@ -1806,6 +1854,11 @@ test('the note of a freeze says why, and what a change risks once it is lifted',
   const b = freezeNote({ frozen: false, reason: 'releases', release: '1.2.0', peer_release: '1.3.0', lifted_by: 'alice', lifted_until: '2026-12-22T12:00:00Z' });
   assert.equal(b.frozen, false);
   assert.match(b.text, /alice.*lost/);
+});
+
+test('what a commit leaves to do is shown, and nothing when there is nothing', () => {
+  for (const none of [null, {}, 'x', { version: { n: 3 } }, { version: { n: 3 }, warning: 7 }, { warning: '' }]) assert.equal(commitWarning(none), '');
+  assert.equal(commitWarning({ version: { n: 3 }, warning: 'It could not be checked.' }), 'Version 3 is live. It could not be checked.');
 });
 
 // The page Account gives its form in a list within a list: one level less, and the first login shows "[object HTMLFormElement]" where the password is to be changed.

@@ -483,7 +483,7 @@ func haSwitchover(ctx context.Context, j *job) error {
 	return nil
 }
 
-// haTakeover is the place of the takeover by hand: osbc-ha takeover checks the sentence and everything else itself. A release of osbc-ha without it says so.
+// haTakeover is the place of the takeover by hand: osbc-ha takeover checks the sentence and asks the running service, which has the same refusals as for the web page.
 func haTakeover(ctx context.Context, j *job) error {
 	return j.Run(ctx, Proc{Prog: "osbc-ha", Args: []string{"takeover", "-confirm", j.secret}, Out: j.out, Actor: j.who.plain, Limit: 10 * time.Minute})
 }

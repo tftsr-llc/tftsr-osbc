@@ -5,15 +5,20 @@ package ha
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"strings"
 	"time"
 )
 
 // The operator's commands to a running node (docs/MAINTENANCE.md): one socket of the HA service that only the management service's user can use, and one request
-// on it. The management service checks who asked and audits it; this side does what the node's own rules allow and gives the reason when they do not.
+// on it, apart from root on the host, who may ask for a takeover while the management service does not run. The management service checks who asked and audits it; this side does what the node's own rules allow and gives the reason when they do not.
 
 // ctlSwitchover is the request that asks the active node to hand the role to its standby.
 const ctlSwitchover = "switchover"
+
+// ctlTakeover asks this node, a standby, to take over by hand; the phrase that the person typed follows it after a space.
+const ctlTakeover = "takeover"
 
 // ControlSetup is who may use the control socket and where it is.
 type ControlSetup struct {
@@ -26,6 +31,9 @@ type SwitchNode interface{ RequestSwitchover() error }
 
 // roleReader is what a node can also say of itself: its role and whether it is quiesced.
 type roleReader interface{ State() State }
+
+// takeoverNode is a node that can take over by hand.
+type takeoverNode interface{ RequestTakeover() error }
 
 // forwardWait is how long a standby waits for the active node's answer to the request it forwards (less than the time the socket gives a request).
 const forwardWait = 8 * time.Second
@@ -51,8 +59,14 @@ func (c *Control) Run(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = os.Remove(c.Socket) }()
-	s := &LocalServer{UID: c.UID, Logf: c.Logf, HandleTimeout: 10 * time.Second,
+	s := &LocalServer{UID: c.UID, Root: true, Logf: c.Logf, HandleTimeout: 10 * time.Second,
 		Handle: func(ctx context.Context, req []byte) ([]byte, error) {
+			if verb, phrase, _ := strings.Cut(string(req), " "); verb == ctlTakeover {
+				return c.takeover(ctx, phrase)
+			}
+			if callerIsRoot(ctx) && c.UID != 0 {
+				return nil, errors.New("on the host only the takeover is asked here")
+			}
 			if b, ok, err := settingsRequest(c.Node, string(req)); ok {
 				return b, err
 			}
@@ -78,6 +92,41 @@ func (c *Control) Run(ctx context.Context) error {
 			return []byte("asked"), nil
 		}}
 	return s.Serve(ctx, ln)
+}
+
+// takeover hands the statement of a person to the node. Who made it is in the audit log of the management service, or is root on this host: the journal of this
+// service says which, and what came of it.
+func (c *Control) takeover(ctx context.Context, phrase string) ([]byte, error) {
+	t, ok := c.Node.(takeoverNode)
+	switch {
+	case !ok:
+		return nil, errors.New("this node cannot take over by hand")
+	case phrase != TakeoverPhrase:
+		return nil, fmt.Errorf("the phrase that confirms that the other node is powered off is %q", TakeoverPhrase)
+	}
+	from := "through the management service"
+	if callerIsRoot(ctx) {
+		from = "by root on this host"
+	}
+	err := t.RequestTakeover()
+	if c.Logf != nil {
+		if err != nil {
+			c.Logf("osbc-ha: a takeover by hand was asked %s and refused: %v", from, err)
+		} else {
+			c.Logf("osbc-ha: a takeover by hand was asked %s, with the statement that the other node is powered off: this node listens for it once more and then takes over", from)
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return []byte("asked"), nil
+}
+
+// AskTakeover asks the standby whose control socket is at path (served by user uid) to take over by hand, after a person typed TakeoverPhrase. The answers are as
+// those of AskSwitchover.
+func AskTakeover(ctx context.Context, path string, uid int) error {
+	_, err := LocalCall(ctx, path, uid, []byte(ctlTakeover+" "+TakeoverPhrase), 15*time.Second)
+	return err
 }
 
 // AskSwitchover asks the node whose control socket is at path (served by user uid) to hand over. A refusal is a *SyncRefused with the reason; a request that was

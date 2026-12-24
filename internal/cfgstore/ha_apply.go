@@ -42,6 +42,24 @@ var (
 	dbDisableCommands = []string{"/usr/bin/systemctl", "disable", "--now", dbUnit}
 )
 
+// ownUUIDFile says what machine this is (the SMBIOS system UUID; only root can read it, and the applier is root).
+const ownUUIDFile = "sys/class/dmi/id/product_uuid"
+
+// tellOwnFence logs a fence that names this very machine. It refuses nothing: the applier does not know who asks, and the way back of a commit, the recovery of a
+// change that was cut off and a new revocation list must not stop at a fence that runs already. A commit of a person is refused by the store (ownfence.go).
+func (a *SystemApplier) tellOwnFence(c config.Config) {
+	if c.HA == nil || c.HA.Fence == nil {
+		return
+	}
+	b, _, err := readRuntimeFile(filepath.Join(a.Root, ownUUIDFile))
+	if err != nil {
+		return
+	}
+	if err := ownFence(c, string(b)); err != nil {
+		fmt.Fprintf(os.Stderr, "osbc-apply: WARNING: %v\n", err)
+	}
+}
+
 // haService runs the commands of an action of the HA service.
 func haService(ctx context.Context, action string) error {
 	switch action {

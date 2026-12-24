@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/console"
+	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 	"github.com/tftsr-llc/tftsr-osbc/internal/installer"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ptytest"
 )
@@ -148,7 +149,7 @@ func (l *login) shown(want []string) bool {
 }
 
 const (
-	sentence = "THE OTHER NODE IS POWERED OFF"
+	sentence = ha.TakeoverPhrase
 	tail     = "poweroff confirm\r"
 	why      = "the rest of what was pasted"
 )

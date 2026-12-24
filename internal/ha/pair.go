@@ -19,6 +19,8 @@ type PairStatus struct {
 	Peer       PairPeer    `json:"peer"`
 	Switchover PairSwitch  `json:"switchover"`
 	LastChange *PairChange `json:"last_change,omitempty"`
+	// Takeover is there while this node waits for a person to take over by hand, while that is done, and for a while after it was not (takeover.go).
+	Takeover *PairTakeover `json:"takeover,omitempty"`
 }
 
 // PairPeer is what this node hears of its peer. Role is active, standby or unknown (a peer that is only taking over, or is not heard, is unknown), Quiesced yes, no
@@ -35,6 +37,9 @@ type PairPath struct {
 	Up   bool   `json:"up"`
 	// HeardAgoMS is how long ago a heartbeat last arrived on it, in milliseconds; absent when none has since the peer's process began.
 	HeardAgoMS *int64 `json:"last_heard_ms,omitempty"`
+	// Unproven: the two nodes have not heard each other yet on the addresses that this path has now. As long as that is so for a path, this node does not power a silent
+	// peer off and does not take over by itself (heard.go).
+	Unproven bool `json:"unproven,omitempty"`
 }
 
 // PairSwitch is the operator's request for a switchover: idle, in_progress (asked, the standby has not taken over yet) or failed (the request ended with no
@@ -42,6 +47,14 @@ type PairPath struct {
 type PairSwitch struct {
 	State string     `json:"state"`
 	Since *time.Time `json:"since,omitempty"`
+}
+
+// PairTakeover is the taking over by hand: offered (the peer is silent and this node may not take the role by itself), in_progress (a person said that the peer is
+// powered off; this node listens and then acts) or failed (it ended without the role; Reason says why, for ten minutes). Since is absent when it is only offered.
+type PairTakeover struct {
+	State  string     `json:"state"`
+	Since  *time.Time `json:"since,omitempty"`
+	Reason string     `json:"reason,omitempty"`
 }
 
 // PairChange is the last change of role this node made (a process that has not changed role has none).
@@ -91,10 +104,13 @@ func (n *Node) Pair() PairStatus {
 			}
 		}
 	}
+	n.mu.Lock()
+	unproven := n.unproven
+	n.mu.Unlock()
 	if pr, ok := n.Peers.(PathReporter); ok {
 		v := pr.Paths(now)
 		for i, name := range []string{"link", "second"} {
-			pp := PairPath{Name: name, Up: v[i].Up}
+			pp := PairPath{Name: name, Up: v[i].Up, Unproven: unproven[i]}
 			if v[i].Heard {
 				ms := v[i].Ago.Milliseconds()
 				pp.HeardAgoMS = &ms
@@ -114,6 +130,16 @@ func (n *Node) Pair() PairStatus {
 		since := n.switchFailed
 		ps.Switchover = PairSwitch{State: "failed", Since: &since}
 	}
+	switch {
+	case !n.tkAt.IsZero():
+		since := n.tkAt
+		ps.Takeover = &PairTakeover{State: "in_progress", Since: &since}
+	case !n.tkFailed.IsZero() && now.Sub(n.tkFailed) < noticeFor:
+		since := n.tkFailed
+		ps.Takeover = &PairTakeover{State: "failed", Since: &since, Reason: n.tkWhy}
+	case n.tkOffer:
+		ps.Takeover = &PairTakeover{State: "offered"}
+	}
 	if !n.changeAt.IsZero() {
 		ps.LastChange = &PairChange{Time: n.changeAt, Reason: n.changeWhy}
 	}
@@ -129,6 +155,12 @@ func utcPair(p *PairStatus) *PairStatus {
 	if p.Switchover.Since != nil {
 		t := p.Switchover.Since.UTC()
 		c.Switchover.Since = &t
+	}
+	if p.Takeover != nil && p.Takeover.Since != nil {
+		tk := *p.Takeover
+		t := tk.Since.UTC()
+		tk.Since = &t
+		c.Takeover = &tk
 	}
 	if p.LastChange != nil {
 		lc := *p.LastChange

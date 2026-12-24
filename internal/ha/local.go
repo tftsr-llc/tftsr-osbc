@@ -71,7 +71,9 @@ const maxLocalConns = 4
 
 // LocalServer answers the requests of the one user that may call it, one at a time.
 type LocalServer struct {
-	UID    int
+	UID int
+	// Root also serves root, whom no socket keeps out anyway (a command of the operator on the host). The handler tells the two apart with callerIsRoot.
+	Root   bool
 	Handle func(ctx context.Context, req []byte) ([]byte, error)
 	// Timeout bounds the reading of a request and the writing of the answer; HandleTimeout bounds Handle (a handler that ignores its context is left behind).
 	Timeout       time.Duration
@@ -186,7 +188,7 @@ func (s *LocalServer) serveOne(ctx context.Context, c net.Conn, to, hto time.Dur
 	if err != nil {
 		return err
 	}
-	if uid != s.UID {
+	if uid != s.UID && (!s.Root || uid != 0) {
 		return fmt.Errorf("a connection of user %d (only %d is served)", uid, s.UID)
 	}
 	_ = c.SetDeadline(time.Now().Add(to))
@@ -202,7 +204,7 @@ func (s *LocalServer) serveOne(ctx context.Context, c net.Conn, to, hto time.Dur
 		_ = c.SetDeadline(time.Now().Add(to))
 		return writePlain(c, append([]byte{answerRefused}, "busy: an earlier request is still running"...))
 	}
-	hctx, cancel := context.WithTimeout(ctx, hto)
+	hctx, cancel := context.WithTimeout(context.WithValue(ctx, callerKey{}, uid), hto)
 	defer cancel()
 	type result struct {
 		out []byte
@@ -236,6 +238,14 @@ func (s *LocalServer) serveOne(ctx context.Context, c net.Conn, to, hto time.Dur
 		return writePlain(c, append([]byte{answerRefused}, reason...))
 	}
 	return writePlain(c, append([]byte{answerOK}, out...))
+}
+
+type callerKey struct{}
+
+// callerIsRoot says whether the request that is being handled came from root.
+func callerIsRoot(ctx context.Context) bool {
+	uid, ok := ctx.Value(callerKey{}).(int)
+	return ok && uid == 0
 }
 
 // LocalCall sends req to the server at path, which must be run by user uid, and returns its answer.

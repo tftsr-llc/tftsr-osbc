@@ -36,6 +36,8 @@ const (
 	WarnMediaEmergency = "media_source_emergency"
 	// WarnMediaUnused: media_networks are written, and the ports of a media address nobody uses stay open.
 	WarnMediaUnused = "media_address_unused"
+	// WarnHACrash: the dead time of a pair is so short that the other node powers a node off whose HA service has only crashed and is on its way back.
+	WarnHACrash = "ha_dead_time_short"
 )
 
 // Warning is something that is legal in the configuration but worth a person's eye. Everyone who may see the state of the SBC sees it, so it is made of the names
@@ -185,10 +187,14 @@ func anySource(r RoutingRule) bool { return len(r.FromTrunks)+len(r.FromRules) =
 
 // Warnings are what is legal in the configuration but worth a person's eye; they never stop it from being used.
 func (c Config) Warnings() []Warning {
-	return append(c.emergencyWarnings(), c.mediaWarnings()...)
+	out := c.emergencyWarnings()
+	if c.HA != nil {
+		out = append(out, c.HA.warnings()...)
+	}
+	return append(out, c.mediaWarnings()...)
 }
 
-// emergencyWarnings are those about emergency calls. A configuration with fewer than two trunks has none: there is no choice to make for such a call.
+// emergencyWarnings are the ones about emergency calls. A configuration with fewer than two trunks has none: there is no choice to make for an emergency call.
 func (c Config) emergencyWarnings() []Warning {
 	if len(c.Trunks) < 2 {
 		return nil

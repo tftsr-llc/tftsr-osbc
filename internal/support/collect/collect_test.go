@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -987,5 +988,70 @@ func TestTheNewestRecordsThatWaitStay(t *testing.T) {
 	text := got["console/waiting-records.jsonl"]
 	if n := strings.Count(text, "\n"); n != maxWaiting || strings.Contains(text, "n-2-") || !strings.Contains(text, "n-3-") || !strings.Contains(text, fmt.Sprintf("n-%d-", maxWaiting+2)) {
 		t.Errorf("%d lines", n)
+	}
+}
+
+// What the HA service keeps for its next start explains why a node waited for a person or took over: it is in the bundle, without the codes made with the key.
+func TestABundleHoldsWhatThePairRemembers(t *testing.T) {
+	h := full(t)
+	code := func(c string) string { return strings.Repeat(c, 64) }
+	at := now.Add(-time.Minute)
+	unix := strconv.FormatInt(at.Unix(), 10)
+	h.put("/run/osbc-ha/crashes", "crashes-v1 boot-1 run peer-active "+unix+"\n")
+	h.put("/run/osbc-ha/last-active", "active-v1 boot-1 "+unix+"\n")
+	h.put("/run/osbc-ha/peer-off", "peer-off-v1 boot-1 3600 hand "+code("a")+" "+code("b")+"\n")
+	h.put("/var/lib/osbc-ha/peer-heard", "pair-heard-v2 "+code("c")+" "+code("d")+" "+code("e")+" -\n")
+	h.put("/var/lib/osbc-ha/epoch", "17\n")
+	h.ask(nil)
+	got, st := h.made()
+	var m struct {
+		Epoch   int
+		Heard   *struct{ Machine, Link, Second bool }
+		PeerOff *struct {
+			Boot, How string
+			Uptime    int64 `json:"uptime_seconds"`
+		} `json:"peer_off"`
+		LastActive *struct {
+			Boot string
+			At   time.Time
+		} `json:"last_active"`
+		Crashes *struct {
+			Boot       string
+			Running    bool
+			PeerActive bool `json:"peer_active"`
+			Times      []time.Time
+		}
+	}
+	if err := json.Unmarshal([]byte(got["status/pair-memory.json"]), &m); err != nil {
+		t.Fatal(err, st.Parts)
+	}
+	if m.Epoch != 17 || m.Heard == nil || !m.Heard.Machine || !m.Heard.Link || m.Heard.Second || m.PeerOff == nil || m.PeerOff.How != "hand" || m.PeerOff.Boot != "boot-1" || m.PeerOff.Uptime != 3600 ||
+		m.LastActive == nil || !m.LastActive.At.Equal(at) || m.Crashes == nil || !m.Crashes.Running || !m.Crashes.PeerActive || len(m.Crashes.Times) != 1 || !m.Crashes.Times[0].Equal(at) {
+		t.Errorf("%s", got["status/pair-memory.json"])
+	}
+	for name, text := range got {
+		for _, c := range []string{"a", "b", "c", "d", "e"} {
+			if strings.Contains(text, strings.Repeat(c, 32)) {
+				t.Errorf("%s holds a code made with the key of the pair", name)
+			}
+		}
+	}
+
+	// a damaged file is told and not given
+	h = full(t)
+	for _, p := range []string{"/run/osbc-ha/crashes", "/run/osbc-ha/last-active", "/run/osbc-ha/peer-off", "/var/lib/osbc-ha/peer-heard", "/var/lib/osbc-ha/epoch"} {
+		h.put(p, "strange-text "+code("a")+"\n")
+	}
+	h.ask(nil)
+	got, st = h.made()
+	for name, text := range got {
+		if strings.Contains(text, "strange-text") {
+			t.Errorf("%s holds a damaged file", name)
+		}
+	}
+	for _, p := range st.Parts {
+		if p.ID == "status" && strings.Count(strings.Join(p.Notes, "\n"), "is damaged") != 5 {
+			t.Errorf("%q", p.Notes)
+		}
 	}
 }
