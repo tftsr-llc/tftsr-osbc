@@ -160,11 +160,11 @@ func (t *tool) spare(ctx context.Context, to netip.Addr, ports []int) error {
 		if n, err := netip.ParsePrefix(p); err == nil {
 			peer = n.Contains(to)
 		} else {
-			as, err := (&tool{}).resolve(ctx, p)
+			as, err := (&tool{Request: Request{Known: t.Known}}).resolve(ctx, p)
 			if err != nil {
 				return fmt.Errorf("%w. It is a peer of this SBC, so whether udp port %d can carry the audio of a call is not known: nothing was sent", err, ports[i])
 			}
-			peer = slices.Contains(as, to)
+			peer = slices.Contains(as, to) || slices.Contains(t.known(p), to)
 		}
 		if peer {
 			return fmt.Errorf("%s is a peer of this SBC or the SBC itself, and udp port %d can carry the audio of a call: nothing was sent", to, ports[i])

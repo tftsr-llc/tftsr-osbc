@@ -97,6 +97,23 @@ func TestATrunkKnownByItsNameIsBelievedAfterATakeover(t *testing.T) {
 	}
 }
 
+// A side that names itself by a host name is sent the SBC's own BYE at the address it signals from (route[PEER_NAMES]). The node that took the call over knows it too.
+func TestTheByesOfTheNodeThatTookOverReachPeersKnownByName(t *testing.T) {
+	skipWhenTopologyIsForced(t, "the names are read in the Contact as the peers wrote it")
+	a, b := movedPairWith(t, func(*config.Config, string) {}, nil)
+	result := a.probeAsync("moved-named-sbc")
+	a.waitFor("established", 20*time.Second)
+	heldBy(t, b)
+	time.Sleep(5 * time.Second) // the names are taken into the cache of the other node within seconds
+	a.killKamailio()
+	a.moveCallsTo(b)
+	a.waitFor("moved-1", 10*time.Second)
+	b.endAllDialogs()
+	if got := result(); got != "trunk=BYE caller=BYE" {
+		t.Errorf("the ends of the call: %q", got)
+	}
+}
+
 // The relay's session of a call whose answer held the offer is released by the node on which the call ends.
 func TestALateOfferCallReleasesItsMediaAfterATakeover(t *testing.T) {
 	for by, want := range map[string]string{"caller": "OK", "trunk": "OK", "sbc": "trunk=BYE caller=BYE"} {

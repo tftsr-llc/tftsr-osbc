@@ -185,3 +185,33 @@ func (e *env) movedPreempt() string {
 	tb, cb := p.trunkFirst("BYE ", "pvC"), p.callerFirst("BYE ", "pvC")
 	return fmt.Sprintf("byes=%d trunk=%v,%s caller=%v,%s emergency=%v", byes, tb != "", reasonOf(tb), cb != "", reasonOf(cb), p.callerFirst("SIP/2.0 200", "pvE") != "")
 }
+
+// movedNamed is movedCall for a call whose two sides name themselves by a host name in their Contact, which only the SBC that saw the answer was told: the other one ends it.
+func (e *env) movedNamed() string {
+	named := func(m, side string) string {
+		return strings.Replace(m, fmt.Sprintf("Contact: <sip:%s@%s:", side, e.ip), fmt.Sprintf("Contact: <sip:%s@%s.peer.example:", side, side), 1)
+	}
+	c := &call{id: "mn1", fromTag: "fmn1", ip: e.ip}
+	e.caller.send(sbcPort, named(c.request("INVITE", fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), "", 1, nil, ""), "caller"))
+	inv := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
+	if inv == "" {
+		return "FAIL no-invite"
+	}
+	e.trunk.send(sbcPort, named(fixLength(strings.ReplaceAll(reply(inv, "200 OK", "ttmn1", true), "TRUNKIP", e.ip)), "trunk"))
+	ok200 := e.caller.recvMatching(3*time.Second, isStatus("200"))
+	if ok200 == "" {
+		return "FAIL no-200"
+	}
+	e.caller.send(sbcPort, c.request("ACK", fmt.Sprintf("sip:trunk@%s:%d", e.ip, trunkPort), "ttmn1", 1, headers(ok200, "Record-Route"), ""))
+	if e.trunk.recvMatching(3*time.Second, isRequest("ACK")) == "" {
+		return "FAIL no-ack"
+	}
+	signal("established")
+	ip, ok := waitMove()
+	if !ok {
+		return "FAIL not-moved"
+	}
+	e.moveTo(ip, "")
+	signal("moved-1")
+	return e.byesFromTheSBC()
+}

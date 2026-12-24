@@ -3,6 +3,7 @@
 package render
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 	"testing"
@@ -153,7 +154,7 @@ func TestAChosenTrunkThatFailsHandsTheCallOnToTheDefaultTrunk(t *testing.T) {
 	}
 	wantIn(t, "DISPATCH_OVF", ovf, "$var(ovfno) = 0;", "$var(ovfno) = 1;", `$var(rt) = "psap";`, `$var(trunkid) = "psap";`, "$var(retx) = 0;", "$avp(lrt) = $null;")
 	// the default trunk's setup is the same one the dispatcher has
-	if !strings.Contains(dispatchBlock(t, routes, "psap"), `$du = "sip:psap.example.com:5070;transport=tcp";`) || !strings.Contains(ovf, `$du = "sip:psap.example.com:5070;transport=tcp";`) {
+	if !strings.Contains(dispatchBlock(t, routes, "psap"), `$du = "sip:" + $var(dnsa) + ":5070;transport=tcp";`) || !strings.Contains(ovf, `$du = "sip:" + $var(dnsa) + ":5070;transport=tcp";`) {
 		t.Error("the two setups of the default trunk differ")
 	}
 	// a call that rang is not sent on: progress is remembered for these calls too
@@ -287,6 +288,9 @@ func TestTheReplyRouteIsUnchangedWithoutLoST(t *testing.T) {
 	c := emergencyConfig()
 	c.Trunks[0].Host = "203.0.113.5"
 	c.Trunks[0].Alternates = []config.Alternate{{Host: "203.0.113.6", Port: 5060}}
+	for i := range c.Trunks { // (a trunk with a host name adds the address before it moved)
+		c.Trunks[i].Host = fmt.Sprintf("203.0.113.%d", 5+10*i)
+	}
 	f, err := KamailioFor(c, nenaLicense())
 	if err != nil {
 		t.Fatal(err)

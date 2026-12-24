@@ -63,7 +63,7 @@ RUN set -eu; flags="-s -w"; \
     if [ -n "$OSBC_VERSION" ]; then flags="$flags -X github.com/tftsr-llc/tftsr-osbc/internal/buildinfo.Version=$OSBC_VERSION"; fi; \
     if [ -n "$OSBC_RELEASE_DATE" ]; then flags="$flags -X github.com/tftsr-llc/tftsr-osbc/internal/buildinfo.ReleaseDate=$OSBC_RELEASE_DATE"; fi; \
     if [ "$OSBC_TEST_RELEASE" = 1 ]; then flags="$flags -X github.com/tftsr-llc/tftsr-osbc/internal/buildinfo.TestRelease=1"; fi; \
-    CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "$flags" -o /out/ ./cmd/osbc-render ./cmd/osbc-audit ./cmd/osbc-api ./cmd/osbc-apply ./cmd/osbc-license ./cmd/osbc-cli ./cmd/osbc-sigstatus ./cmd/osbc-reaper ./cmd/osbc-crl ./cmd/osbc-ha ./cmd/osbc-maint ./cmd/osbc-upgrade ./cmd/osbc-upgrade-web ./cmd/osbc-files ./cmd/osbc-logfwd ./cmd/osbc-lost ./cmd/osbc-i3log ./cmd/osbc-msrp ./cmd/osbc-siprec ./cmd/osbc-dialog ./cmd/osbc-cdr ./cmd/osbc-trace ./cmd/osbc-support ./cmd/osbc-snmp ./cmd/osbc-console ./cmd/osbc-console-helper; \
+    CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "$flags" -o /out/ ./cmd/osbc-render ./cmd/osbc-audit ./cmd/osbc-api ./cmd/osbc-apply ./cmd/osbc-license ./cmd/osbc-dns ./cmd/osbc-cli ./cmd/osbc-sigstatus ./cmd/osbc-reaper ./cmd/osbc-crl ./cmd/osbc-ha ./cmd/osbc-maint ./cmd/osbc-upgrade ./cmd/osbc-upgrade-web ./cmd/osbc-files ./cmd/osbc-logfwd ./cmd/osbc-lost ./cmd/osbc-i3log ./cmd/osbc-msrp ./cmd/osbc-siprec ./cmd/osbc-dialog ./cmd/osbc-cdr ./cmd/osbc-trace ./cmd/osbc-support ./cmd/osbc-snmp ./cmd/osbc-console ./cmd/osbc-console-helper; \
     built=$(/out/osbc-api version); \
     if [ -n "$OSBC_SOURCE_URL" ]; then echo "$built" | grep -qxF "source code: $OSBC_SOURCE_URL" || { echo "the build does not offer $OSBC_SOURCE_URL as its source" >&2; exit 1; }; fi; \
     if [ -n "$OSBC_VERSION" ]; then echo "$built" | grep -qxF "osbc-api $OSBC_VERSION" || { echo "the build does not carry the version $OSBC_VERSION" >&2; exit 1; }; fi; \
@@ -153,17 +153,8 @@ RUN --mount=type=bind,from=rpms,target=/snap --mount=type=bind,from=osbc-rpm,sou
     rpm -qa | sort > /etc/osbc-sbc-packages.txt; \
     rtpengine --version
 
-# The generated resolver script (osbc-dns.sh) runs these programs on a timer. Fail the build here rather than
-# find out on a live SBC; keep the list equal to render.DNSScriptTools (a test checks it).
-RUN set -eu; \
-    for tool in sh xargs timeout getent grep cut head cat sort awk logger kamcmd; do \
-        command -v "$tool" >/dev/null || { echo "osbc-dns.sh needs $tool, which this image does not have" >&2; exit 1; }; \
-    done; \
-    timeout -k 1 5 true; \
-    printf 'a\n' | xargs -n 1 -P 2 true; \
-    getent ahosts localhost | grep -q STREAM; \
-    printf 'a\n' | cat -n >/dev/null; \
-    printf '1 a\n' | sort -k1,1n >/dev/null
+# The resolver of the signalling service (/usr/sbin/osbc-dns) is run under timeout.
+RUN timeout -k 5 5 true && test -x /usr/sbin/osbc-dns
 
 # What the package put in place is as it says: every file, mode and owner; and the configuration folders of the service users are root's.
 RUN set -eu; \

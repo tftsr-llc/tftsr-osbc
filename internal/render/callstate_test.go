@@ -104,6 +104,29 @@ func TestOnlyTheActiveNodeActsAtTheCap(t *testing.T) {
 	}
 }
 
+// The names the peers gave for themselves are copied to the other node of a pair, and taken into its DNS cache there: the BYEs it makes after a takeover need them.
+func TestThePeersNamesAreCopiedOnAPairOnly(t *testing.T) {
+	if alone := mustRender(t, base())["kamailio.cfg"]; strings.Contains(grepLine(alone, `"dnspeer=>`), "dmqreplicate") || strings.Contains(alone, "PEER_TAKE") {
+		t.Error("a node without a peer has something of a pair")
+	}
+	c, e := haPairConfig()
+	f, err := KamailioWith(c, e, Runtime{SessionPassword: testSessionPassword})
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := f["kamailio.cfg"]
+	if !strings.Contains(grepLine(k, `"dnspeer=>`), "dmqreplicate=1;") || !strings.Contains(k, `"timer=peernames;route=PEER_TAKE;"`) {
+		t.Error("the names are not copied, or not taken into the cache")
+	}
+	// a name that was given up leaves the cache of the other node too, and no name of the configuration is taken over
+	take := scriptPart(t, k, "route[PEER_TAKE]")
+	for _, want := range []string{"dns.add_", "dns.delete_a", "dns.delete_aaaa", `sht_iterator_start("pni", "dnspeer")`, `sht_iterator_start("pnd", "dnspeerin")`} {
+		if !strings.Contains(take, want) {
+			t.Errorf("route[PEER_TAKE] lacks %s", want)
+		}
+	}
+}
+
 // The role is read from the file osbc-ha writes, which says the role of the peer as well.
 func TestTheStandbyIsKnownByItsOwnRole(t *testing.T) {
 	re := regexp.MustCompile(standbyRe)

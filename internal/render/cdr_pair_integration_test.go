@@ -215,7 +215,7 @@ func TestACallThatIsTakenOverTwiceHasOneRecord(t *testing.T) {
 	a.killKamailio()
 	a.moveCallsTo(b)
 	a.waitFor("moved-1", 10*time.Second)
-	a.startKamailio()
+	a.launchKamailio()
 	wait(t, 60*time.Second, "the node that came back answers", func() bool {
 		_, err := a.exec("kamcmd", "core.uptime")
 		return err == nil

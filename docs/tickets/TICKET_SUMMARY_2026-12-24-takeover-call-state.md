@@ -26,6 +26,7 @@ And with or without a takeover:
 - `internal/render/callstate.go`: one table, `up`, written once at the answer with what the other node lacks, copied, and read into the dialog by a node that did not see the answer, before it judges a request of the call and before the end of the dialog.
 - The entry runs out at the cap, and that ends the call. Only the active node acts (`/run/osbc-ha/status.json`): the standby keeps the calls that got there for five minutes and acts if it takes over. The timer of the dialog module, which both nodes have, comes 4 minutes later and ends only what nobody ended. The dialog module's `timeout_bye` is not used: it is not copied to the other node, and the first of the two timers to fire would silence the other node.
 - The standby sends no BYE: the role is read from `/run/osbc-ha/status.json`. A role that cannot be read does not stop the BYEs.
+- The names that the peers give for themselves (table `dnspeer`, from the change for DNS outages) are copied too, and put into the DNS cache of the other node (`route[PEER_TAKE]`): without it the node that took a call over could send no BYE of its own to a side whose `Contact` or `Record-Route` is a host name.
 - Calls to an emergency number, with an emergency marker, and PSAP call backs get no BYE at the cap; a warning is logged.
 - The registry of preemption stays right for a call that moved to another trunk (its place is in the entry).
 - `rtimer.so` is now loaded in every configuration.

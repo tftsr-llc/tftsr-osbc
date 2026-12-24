@@ -177,7 +177,8 @@ func TestAFullDestinationIsPassedOverAfterAReply(t *testing.T) {
 
 // A destination whose name does not resolve cannot be sent to: the call goes on to the one after it.
 func TestADestinationThatCannotBeSentToIsPassedOverAfterAReply(t *testing.T) {
-	s := startSBCConfig(t, destinationList(func(c *config.Config) { trunkNamed(c, "two").Host = "nowhere.invalid" }), nil)
+	s := newSBCWith(t, "--dns", silentNameServer) // whatever the name server of the machine does with the name, this one says nothing
+	s.boot(destinationList(func(c *config.Config) { trunkNamed(c, "two").Host = "nowhere.invalid" }), nil, nil)
 	if got := s.probe("list:503,ok,ok"); !strings.HasPrefix(got, "seen=one,three ") || !strings.Contains(got, "status=200") {
 		t.Errorf("got %q", got)
 	}
@@ -195,8 +196,7 @@ func TestAFirstDestinationThatCannotBeSentToIsPassedOver(t *testing.T) {
 	}
 }
 
-// When no destination of the list resolves, each but the last is passed over and the last is tried as before (tm answers the caller): an emergency call is
-// never refused on a lookup that failed.
+// When no destination of the list has an address, each is passed over and the last refuses the call: the caller gets a 503 and may try elsewhere.
 func TestAListWhoseDestinationsCannotAllBeSentToEndsWithTheLastOne(t *testing.T) {
 	s := startSBCConfig(t, destinationList(func(c *config.Config) {
 		for _, n := range []string{"one", "two", "three"} {
@@ -204,7 +204,7 @@ func TestAListWhoseDestinationsCannotAllBeSentToEndsWithTheLastOne(t *testing.T)
 		}
 	}), nil)
 	waitForNameDown(t, s)
-	if got := s.probe("list:ok,ok,ok"); strings.Contains(got, "status=200") || !strings.Contains(got, "final=") {
+	if got := s.probe("list:ok,ok,ok"); !strings.Contains(got, "final=503") {
 		t.Errorf("got %q", got)
 	}
 	if n := s.stat("route_skipped"); n != 2 {
@@ -216,16 +216,10 @@ func TestAListWhoseDestinationsCannotAllBeSentToEndsWithTheLastOne(t *testing.T)
 	}
 }
 
-// waitForNameDown waits until the resolver has found that a destination's name does not resolve (it runs a few seconds after the start).
+// waitForNameDown waits until the resolver has found that a destination's name does not resolve (it runs right after the start).
 func waitForNameDown(t *testing.T, s *sbc) {
 	t.Helper()
-	for i := 0; i < 60; i++ {
-		if strings.Contains(s.kamcmd("htable.dump", "dnsdest"), "down") {
-			return
-		}
-		time.Sleep(time.Second)
-	}
-	t.Fatalf("the resolver never marked the name down:\n%s", s.kamcmd("htable.dump", "dnsdest"))
+	s.waitDNS("nowhere.invalid", "3")
 }
 
 // A move from the failure route passes over a name that did not resolve too, without a send that tm would answer with 478.

@@ -159,6 +159,25 @@ If the standby raises `ha.pair.unformed` because it was not heard on the address
 
 If somebody restarts `osbc-ha` or the machine on this node while the other one is still off, take over again: the statement is not kept. After a **crash** of `osbc-ha` it is: the node asks the controller of the other one, and with no answer it is active again after some seconds ([HA-REPLICATION.md](HA-REPLICATION.md#a-crash-while-the-other-node-is-off)). Before you switch the other node on again, see that its heartbeat cables are in.
 
+## When DNS does not answer
+
+A trunk or an allowed source with a host name goes on working for a while when the name servers are silent, for two different times: calls **to** it for **7 days**, calls **from** it, 911 included, for **24 hours**. Both count from the last good answer, and a restart does not start them again. The rules are in [CONFIG.md](CONFIG.md) (Host names).
+
+**Before it happens.** Enter the addresses of each carrier under `sources` of its trunk (ask the carrier for all of them). Its calls are then taken however long an outage lasts. This also covers a name server of your own that answers "does not exist" when the server behind it is down: that counts as an answer, and calls from the carrier would be refused after **1 hour**.
+
+**When it happens.**
+
+1. `trunk.dns` (for an allowed source `source.dns`) comes after 5 minutes. Its text says whether nobody answers or whether the name is said not to exist, and the time at which calls from it will be refused. When it says **write the name in full**, the trunk is written with a part of its name only (`trunk.site`), which is not completed with the search list of the host: enter the name it gives. When it also says that **the name moved shortly before**, it has two addresses: calls go to the new one, and to the old one when that does not take it (a call to 911 after any refusal but busy). Ask the carrier which one is right. A wrong new address costs each call 3 seconds, and an address that somebody else forged gets the calls first: enter the right address as the `host` of the trunk until DNS is back.
+2. Repair DNS if you can: nothing else is to be done then, the alarms end within a minute.
+3. If that will take longer than the time in the text, enter the last known addresses under `sources` (for an allowed source under `security.allowed_sources`) and commit. A commit restarts the signalling service: calls that are up are lost, so do it in a quiet hour, before the time in the text.
+4. `dns.trust_ending` is the last call, 6 hours before the end. `dns.trust_ended` says that calls from it are refused now: step 3 brings them back.
+
+The last known addresses are in `/var/lib/osbc-dns/addresses.json` of each node. A host that starts with its **clock far ahead** (by days) while DNS is silent takes those addresses for too old: it refuses calls from the carrier, and beyond 7 days it does not send calls **to** the trunk either, until the clock is right (within the first 6 hours after the start; the times are then measured again) or DNS answers. `sources` of the trunk avoid the first; an address as the `host` of the trunk avoids both. In a pair each node has its own: both signalling services run all the time and both ask DNS, so a node that takes over in an outage has the addresses and what is left of the times. A node that was installed or started for the first time during the outage has none.
+
+`dns.not_kept` says that this file cannot be written: the disk is full, or read-only after an error. The addresses are kept in memory and nothing changes for the calls, but a restart of the host would lose them. The system log (tag `osbc-dns`) has the reason. A file `addresses.json.bad` beside it is one that could not be read, or not whole; it is only there for you to look at, and may be deleted.
+
+`dns.stalled` says that the resolver itself does not finish its runs. Look in the system log for `osbc-dns`; a restart of the signalling service starts it again, and ends the calls that are up.
+
 ## The audit log: segments, retention, pruning
 
 The active file `/var/lib/osbc/audit/audit.log` becomes a segment (`audit-<first record number>.log`) at 32 MiB. In the [console](CONSOLE.md), `audit verify` checks

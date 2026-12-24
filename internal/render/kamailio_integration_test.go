@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/hostdns"
 	"github.com/tftsr-llc/tftsr-osbc/internal/license"
 	"github.com/tftsr-llc/tftsr-osbc/internal/testimage"
 )
@@ -118,14 +119,16 @@ type sbc struct {
 	name string
 	ip   string
 	dir  string // fixture directory shared with the container as /work
-	// shmMB is the shared memory the signalling service was started with
-	shmMB int
 	// ent is what the host's license carries when it is not the usual one of these tests (a pair needs the HA feature)
 	ent *license.Entitlements
 	// capped keeps the license's bound on the calls held at once; every other test runs without one, as they open more calls than the free tier has
 	capped bool
 	// noLabCapture keeps the lab capture feed out of this SBC's configuration: the tests of load and floods are exempt (capture_harness_integration_test.go)
 	noLabCapture bool
+	// kamailio is the command that starts the signalling service (startKamailio)
+	kamailio string
+	// ready says that the signalling service answers, for a configuration the usual OPTIONS cannot reach
+	ready func() bool
 	// captureKeys are the passwords of the capture receivers the host read (Runtime.CaptureKeys)
 	captureKeys map[string]string
 }
@@ -325,7 +328,7 @@ func newSBCWith(t *testing.T, dockerArgs ...string) *sbc {
 
 	// Build the probe for Linux, same architecture as the host's Docker VM.
 	if out, err := run(120*time.Second, root, append(os.Environ(), "GOOS=linux", "CGO_ENABLED=0"),
-		"go", "build", "-o", filepath.Join(dir, "siprobe"), "./test/siprobe"); err != nil {
+		"go", "build", "-o", dir+string(filepath.Separator), "./test/siprobe", "./cmd/osbc-dns"); err != nil {
 		t.Fatalf("building siprobe: %v\n%s", err, out)
 	}
 
@@ -390,7 +393,7 @@ func (s *sbc) boot(cfg func(*config.Config), post func(Files), prep func(dir, ip
 	}
 	// the checker is installed under /etc/kamailio on a real SBC; here it sits next to the config
 	files["kamailio.cfg"] = strings.ReplaceAll(files["kamailio.cfg"], EgressJSPath, "/work/osbc-egress.js")
-	files["routes.cfg"] = strings.ReplaceAll(files["routes.cfg"], DNSScriptPath, "/work/osbc-dns.sh")
+	files["routes.cfg"] = strings.NewReplacer(DNSNamesPath, "/work/osbc-dns.json", DNSProgram, "/work/osbc-dns").Replace(files["routes.cfg"])
 	// the certificates and the profiles that name them sit in the work directory too
 	files["kamailio.cfg"] = strings.ReplaceAll(files["kamailio.cfg"], TLSConfigPath, "/work/tls.cfg")
 	files["kamailio.cfg"] = strings.ReplaceAll(files["kamailio.cfg"], "/etc/osbc/tls/", "/work/tls/") // the files a capture feed's probe reads
@@ -427,13 +430,32 @@ func (s *sbc) boot(cfg func(*config.Config), post func(Files), prep func(dir, ip
 			t.Fatal(err)
 		}
 	}
-	if out, err := s.exec("mkdir", "-p", "/run/kamailio"); err != nil {
+	// (the second is where the resolver keeps the addresses it found: systemd-tmpfiles makes it on an SBC)
+	if out, err := s.exec("mkdir", "-p", "/run/kamailio", filepath.Dir(hostdns.StatePath)); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	s.startRTPEngine()
-	s.shmMB = c.Security.Limits.SharedMemory()
-	s.startKamailio()
+	s.kamailio = "ulimit -c unlimited; kamailio -m " + strconv.Itoa(c.Security.Limits.SharedMemory()) + " -M " + strconv.Itoa(config.PrivateMemoryMB) + " -DD -E -w /work -f /work/kamailio.cfg >>/work/kamailio.log 2>&1"
+	s.startKamailio(quiesced)
+}
+
+// launchKamailio starts the signalling service of the rendered files and does not wait for it: for a test in which a probe holds the port the question needs.
+func (s *sbc) launchKamailio() {
+	s.t.Helper()
+	if out, err := run(30*time.Second, "", nil, "docker", "exec", "-d", s.name, "sh", "-c", s.kamailio); err != nil {
+		s.t.Fatalf("starting kamailio: %v\n%s", err, out)
+	}
+}
+
+// startKamailio starts the signalling service of the rendered files and waits until it answers.
+func (s *sbc) startKamailio(quiesced bool) {
+	t := s.t
+	t.Helper()
+	s.launchKamailio()
 	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(500 * time.Millisecond) {
+		if s.ready != nil && s.ready() {
+			return
+		}
 		// a table that quiesces from the start answers OPTIONS with the refusal
 		if out, err := s.exec("/work/siprobe", s.ip, "options"); err == nil && (strings.Contains(out, "RESULT SIP/2.0 200") || quiesced && strings.Contains(out, "RESULT SIP/2.0 ")) {
 			return
@@ -444,12 +466,12 @@ func (s *sbc) boot(cfg func(*config.Config), post func(Files), prep func(dir, ip
 	}
 }
 
-// startKamailio starts the signalling service on the configuration in the work directory.
-func (s *sbc) startKamailio() {
-	t := s.t
-	t.Helper()
-	if out, err := run(30*time.Second, "", nil, "docker", "exec", "-d", s.name, "sh", "-c", "ulimit -c unlimited; kamailio -m "+strconv.Itoa(s.shmMB)+" -M "+strconv.Itoa(config.PrivateMemoryMB)+" -DD -E -w /work -f /work/kamailio.cfg >>/work/kamailio.log 2>&1"); err != nil {
-		t.Fatalf("starting kamailio: %v\n%s", err, out)
+// stopKamailio ends the signalling service and waits until its processes are gone.
+func (s *sbc) stopKamailio() {
+	s.t.Helper()
+	if out, err := s.exec("sh", "-c", `gone() { for d in /proc/[0-9]*; do read -r c < $d/comm && [ "$c" = kamailio ] && [ "$1" ] && kill -TERM ${d#/proc/}; [ "$c" = kamailio ] && left=1; done 2>/dev/null; [ -z "$left" ]; }
+left=; gone kill; for i in $(seq 100); do left=; gone && exit 0; sleep 0.1; done; exit 1`); err != nil {
+		s.t.Fatalf("stopping kamailio: %v\n%s", err, out)
 	}
 }
 
@@ -1123,12 +1145,21 @@ func TestProbeDetectsCaseInsensitiveCookie(t *testing.T) {
 	}
 }
 
+// sendToTheName takes the check of the trunk's name out and sends calls to the name itself, which is in no table: the relay of the INVITE fails.
+func sendToTheName(t *testing.T, f Files, hostPort string) {
+	t.Helper()
+	host, port, _ := strings.Cut(hostPort, ":")
+	weakenRoutes(t, f, `$du = "sip:" + $var(dnsa) + ":`+port, `$du = "sip:`+hostPort)
+	weakenRoutes(t, f, `$var(dnsa) =~ "^-$"`, "false")
+	weakenRoutes(t, f, "$sht(dnsname=>"+host+") == $null", "false")
+}
+
 func TestAnUnresolvableTrunkReleasesTheMediaSession(t *testing.T) {
 	cfg := func(c *config.Config) {
 		c.Trunks = append(c.Trunks, config.Trunk{Name: "nohost", Host: "nohost.invalid", Port: 5060, Transport: "udp"})
 		c.Routes = append(c.Routes, config.Route{Name: "nohost", Prefix: "2", Trunk: "nohost"})
 	}
-	s := startSBCConfig(t, cfg, nil)
+	s := startSBCConfig(t, cfg, func(f Files) { sendToTheName(t, f, "nohost.invalid:5060") })
 	got := s.probe("unresolvable")
 	if strings.HasPrefix(got, "SIP/2.0 100") || got == "" {
 		t.Fatalf("an unresolvable trunk must produce an error response, got %q", got)
@@ -1148,6 +1179,7 @@ func TestProbeDetectsMediaLeakOnRelayFailure(t *testing.T) {
 		c.Routes = append(c.Routes, config.Route{Name: "nohost", Prefix: "2", Trunk: "nohost"})
 	}
 	s := startSBCConfig(t, cfg, func(f Files) {
+		sendToTheName(t, f, "nohost.invalid:5060")
 		weaken(t, f, `if (isflagset(1)) {
 				rtpengine_delete();`, `if (isflagset(1)) {
 				$var(noop) = 0;`)
@@ -2721,13 +2753,18 @@ func TestARetransmittedInviteIsNotCountedAgain(t *testing.T) {
 	if got := startSBCConfig(t, cfg, nil).probe("retransmit-after-burst"); got != "x_got_503=false" {
 		t.Fatalf("an admitted INVITE's retransmission must reach the transaction, not a 503, got %q", got)
 	}
-	w := startSBCConfig(t, cfg, func(f Files) {
-		weaken(t, f, "if (t_lookup_request() > 0) {", "if (false) {")
-		weaken(t, f, "if ($via0(branch) != $null && $sht(calls=>$var(fk)) != $null && $sht(calls=>$var(fk)) == $via0(branch)) {", "if (false) {")
-	})
-	if got := w.probe("retransmit-after-burst"); got != "x_got_503=true" {
-		t.Fatalf("probe failed to detect retransmissions being counted, got %q", got)
+	// the counters are per second: on a loaded machine the SBC may read the burst in two of them, and refuses nothing then
+	got := ""
+	for range 4 {
+		w := startSBCConfig(t, cfg, func(f Files) {
+			weaken(t, f, "if (t_lookup_request() > 0) {", "if (false) {")
+			weaken(t, f, "if ($via0(branch) != $null && $sht(calls=>$var(fk)) != $null && $sht(calls=>$var(fk)) == $via0(branch)) {", "if (false) {")
+		})
+		if got = w.probe("retransmit-after-burst"); got == "x_got_503=true" {
+			return
+		}
 	}
+	t.Fatalf("probe failed to detect retransmissions being counted, got %q", got)
 }
 
 func TestStrangersInsideDialogsAreBannedToo(t *testing.T) {
@@ -2806,7 +2843,7 @@ func TestAHostNameInTheAllowListIsTrustedByItsAddress(t *testing.T) {
 		t.Fatalf("an address the allowed host name resolves to must be routed, got %q", got)
 	}
 	w := startSBCConfig(t, cfg, func(f Files) {
-		f["osbc-dns.sh"] = strings.ReplaceAll(f["osbc-dns.sh"], "localhost", "nonexistent.invalid")
+		f["osbc-dns.json"] = strings.ReplaceAll(f["osbc-dns.json"], "localhost", "nonexistent.invalid")
 	})
 	time.Sleep(5 * time.Second)
 	if got := w.probe("acl-invite"); !strings.Contains(got, `resp="SIP/2.0 403`) {
@@ -2824,8 +2861,7 @@ func TestEveryAddressOfAHostNameIsTrustedAndAnUnresolvedNameIsRetried(t *testing
 		t.Fatalf("%v\n%s", err, out)
 	}
 	time.Sleep(5 * time.Second)
-	// both addresses of the name must be in the table (getent lists 127.0.0.1 first, so the probe alone proves
-	// nothing about the second)
+	// both addresses of the name must be in the table (the probe alone proves nothing about the second)
 	dump := s.kamcmd("htable.dump", "dnstrusted")
 	if !strings.Contains(dump, "10.9.9.1") || !strings.Contains(dump, "127.0.0.1") {
 		t.Fatalf("every address of the name must be stored, the table holds:\n%s", dump)

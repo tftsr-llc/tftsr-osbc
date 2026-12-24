@@ -209,7 +209,7 @@ Not overflowed: a call that was not routed by location, and a call that the chos
 
 Per trunk, `emergency_request_uri`: `keep` (default) leaves the service URN and adds a `Route` to the trunk; `rewrite` sends `sip:911@trunk` for
 `urn:service:sos` and its sub-services. With either setting a call that was dialled as a number keeps that number (`sip:NUMBER@trunk`), and
-`urn:service:test.sos` stays the URN with a `Route`: a test or address-verification call must not reach the PSAP as a 911 call. When the trunk has alternate addresses, the `Route` of each attempt names the address that attempt goes to.
+`urn:service:test.sos` stays the URN with a `Route`: a test or address-verification call must not reach the PSAP as a 911 call. The `Route` names the trunk as it is configured: a trunk with a host name by that name, whatever address the call is sent to. When the trunk has alternate addresses, the `Route` of each attempt names the address that attempt goes to.
 
 ## License
 
