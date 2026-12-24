@@ -215,6 +215,11 @@ func (s *Server) SyncAlarms() error {
 		conds = append(conds, sc...)
 		managed = append(managed, ids...)
 	}
+	if s.deps.SNMP != nil {
+		sc, ids := s.snmpConditions()
+		conds = append(conds, sc...)
+		managed = append(managed, ids...)
+	}
 	if s.deps.CDRStatus != nil {
 		cc, ids := s.cdrConditions()
 		conds = append(conds, cc...)

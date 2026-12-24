@@ -1,0 +1,75 @@
+# Installed as /usr/lib/systemd/system/osbc-snmp.service. The SNMPv3 agent (docs/MONITORING.md, "SNMPv3 polling"): a monitoring system reads the state of the SBC from
+# it. It answers on the management link only, the sources and users of the configuration only, and changes nothing. It is enabled in the image and stays inert until a
+# configuration with an snmp section is installed as /etc/osbc-snmp/osbc.json (the condition below). An apply writes that file and osbc-snmp-setup.service then
+# restarts this unit.
+#
+# It runs as a user of its own with no other group: it reads its configuration (which holds the passwords of its users), the state the management service writes for it
+# (/run/osbc-snmp/state.json) and the counters of the kernel. It asks no other service, so a poll costs the signalling service nothing. It writes its status
+# (/run/osbc-snmp-agent, read by the management service for the alarms) and the state of its engine (/var/lib/osbc-snmp: the engine ID and the count of starts).
+
+[Unit]
+Description=OSBC SNMPv3 agent
+Documentation=file:///usr/share/doc/osbc/MONITORING.md
+After=network-online.target osbc-firewall.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+ConditionPathExists=/etc/osbc-snmp/osbc.json
+
+[Service]
+Type=simple
+User=osbc-snmp
+Group=osbc-snmp
+ExecStart=/usr/sbin/osbc-snmp run -config /etc/osbc-snmp/osbc.json
+StateDirectory=osbc-snmp
+StateDirectoryMode=0700
+RuntimeDirectory=osbc-snmp-agent
+RuntimeDirectoryMode=0755
+UMask=0077
+Restart=on-failure
+# exit status 2 is a mistake in the arguments or the configuration: restarting cannot cure it
+RestartPreventExitStatus=2
+RestartSec=5s
+# its memory holds the keys of the users: neither a core file nor the swap has it
+LimitCORE=0
+MemorySwapMax=0
+LimitNOFILE=1024
+MemoryMax=128M
+TasksMax=64
+# a flood of requests must not take the processor from the calls
+CPUWeight=20
+Nice=10
+
+# port 161 is below 1024: the one capability it has
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+# adjtimex: asks the kernel whether the clock is synchronised (it only reads)
+SystemCallFilter=@system-service adjtimex
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+# (no ProtectClock=yes: it denies adjtimex, also the read; without CAP_SYS_TIME the clock cannot be set)
+# (no ProcSubset=pid: it reads /proc/stat, /proc/meminfo and /proc/uptime)
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+PrivateIPC=yes
+RemoveIPC=yes
+KeyringMode=private
+MemoryDenyWriteExecute=yes
+# directories only, each with a leading - (see osbc-trace.service)
+InaccessiblePaths=-/etc/osbc -/etc/osbc-snmp-keys -/etc/osbc-cdr -/var/lib/osbc-cdr -/etc/kamailio -/etc/osbc-ha -/etc/osbc-api -/etc/osbc-capture -/var/lib/osbc -/run/kamailio
+RestrictAddressFamilies=AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

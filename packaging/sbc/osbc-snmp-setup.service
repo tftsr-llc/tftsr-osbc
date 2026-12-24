@@ -1,0 +1,33 @@
+# Installed as /usr/lib/systemd/system/osbc-snmp-setup.service. Started by the apply helper (osbc-apply) when the SNMPv3 agent's file in /etc/osbc-snmp changed; never
+# enabled. It restarts the agent (or stops it when the file is gone), which the helper may not. It does nothing but run /usr/sbin/osbc-snmp-setup.
+[Unit]
+Description=OSBC SNMPv3 agent set-up
+Documentation=file:///usr/share/doc/osbc/MONITORING.md
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/osbc-snmp-setup
+TimeoutStartSec=30
+UMask=0022
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectClock=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX

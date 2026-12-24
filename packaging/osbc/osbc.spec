@@ -61,6 +61,8 @@ getent group osbc-cdr >/dev/null || groupadd --system --gid 261 osbc-cdr
 getent passwd osbc-cdr >/dev/null || useradd --system --uid 261 --gid 261 --groups kamailio --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin osbc-cdr
 getent group osbc-trace >/dev/null || groupadd --system --gid 262 osbc-trace
 getent passwd osbc-trace >/dev/null || useradd --system --uid 262 --gid 262 --groups kamailio --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin osbc-trace
+getent group osbc-snmp >/dev/null || groupadd --system --gid 263 osbc-snmp
+getent passwd osbc-snmp >/dev/null || useradd --system --uid 263 --gid 263 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin osbc-snmp
 
 # The last copy goes: nothing of it runs on, and no link to a unit that is gone stays.
 %preun
@@ -68,11 +70,20 @@ if [ "$1" -eq 0 ]; then
 	systemctl --quiet disable --now osbc-api.service osbc-ha.service osbc-apply.path $(grep -v '^#' /usr/share/osbc/units-enabled | grep '^osbc-') || :
 fi
 
+%postun
+# a release that has no SNMPv3 agent (back from this one), or none at all: the file with the passwords of its users is of no use to anybody. The hash beside it says what
+# the agent was set up with, and must not outlive it
+if [ ! -e /usr/sbin/osbc-snmp ]; then
+	systemctl --quiet stop osbc-snmp.service 2>/dev/null || :
+	rm -f /etc/osbc-snmp/osbc.json /var/lib/osbc-apply/osbc-snmp.json.sha256 || :
+fi
+
 %posttrans
 /usr/libexec/osbc-settle
 
 %files -f files.rpm
 %dir %attr(0755,root,root) /usr/share/osbc
+%dir %attr(0755,root,root) /usr/share/osbc/mibs
 %dir %attr(0755,root,root) /usr/share/licenses/osbc
 # where the operator places certificates and private keys: readable by root and the group of the signalling service only
 %dir %attr(0710,root,kamailio) /etc/osbc

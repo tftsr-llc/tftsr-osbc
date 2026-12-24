@@ -5,7 +5,6 @@ package alarm
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -14,10 +13,12 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/tftsr-llc/tftsr-osbc/internal/pen"
 	"github.com/tftsr-llc/tftsr-osbc/internal/snmpv3"
 )
 
@@ -32,7 +33,7 @@ type SNMPConfig struct {
 	Priv         bool
 	PrivPassFile string
 	EngineID     []byte // when empty, the one kept in the state file (made at the first start)
-	Enterprise   string // default 1.3.6.1.4.1.32473 (reserved for documentation: register your own enterprise number)
+	Enterprise   string // the root of the notifications; default the product's own (internal/pen)
 	Context      string
 	StateFile    string // the engine ID and the count of boots, kept across restarts
 	Name         string // the channel's name, for the messages
@@ -50,9 +51,8 @@ type SNMP struct {
 	client  *snmpv3.Client // INFORM channels; the sender is for traps
 }
 
-// DefaultEnterprise is the OID under which the notifications are defined when none is configured: the enterprise number RFC 5612 reserves for
-// documentation. A site that wants its own tree asks IANA for an enterprise number and sets it.
-const DefaultEnterprise = "1.3.6.1.4.1.32473"
+// DefaultEnterprise is the OID under which the notifications are defined when none is configured: the product's. A site that wants them in its own tree sets its own.
+const DefaultEnterprise = pen.OID
 
 type engineState struct {
 	EngineID string `json:"engine_id"`
@@ -177,21 +177,15 @@ func (st engineState) save(path string) error {
 }
 
 func newEngineID(enterprise string) ([]byte, error) {
-	// the enterprise number is the arc after 1.3.6.1.4.1; the documentation number when the OID is some other
-	num := uint32(32473)
-	if rest, ok := strings.CutPrefix(enterprise, "1.3.6.1.4.1."); ok {
+	// the enterprise number is the arc after 1.3.6.1.4.1; the product's when the OID is some other
+	number := pen.Number
+	if rest, ok := strings.CutPrefix(enterprise, pen.Arc+"."); ok {
 		first, _, _ := strings.Cut(rest, ".")
-		var n uint32
-		if _, err := fmt.Sscanf(first, "%d", &n); err == nil && n > 0 {
-			num = n
+		if n, err := strconv.ParseUint(first, 10, 32); err == nil && n > 0 {
+			number = first
 		}
 	}
-	id := []byte{0x80 | byte(num>>24&0xff), byte(num >> 16 & 0xff), byte(num >> 8 & 0xff), byte(num & 0xff), 5}
-	r := make([]byte, 8)
-	if _, err := rand.Read(r); err != nil {
-		return nil, err
-	}
-	return append(id, r...), nil
+	return snmpv3.NewEngineID(number)
 }
 
 func readStateFile(path string) ([]byte, error) {
@@ -246,16 +240,14 @@ func writeFileAtomic(path string, b []byte) error {
 	return d.Sync()
 }
 
-// The notifications and their objects, under <enterprise>.10 (docs/OSBC-ALARM-MIB.txt).
+// The notifications and their objects, under <enterprise>.10 (internal/mib, docs/OSBC-ALARM-MIB.txt).
 var trapNumber = map[string]int{"raised": 1, "cleared": 2, "acked": 3, "repeated": 4, "heartbeat": 5}
 
-// Send sends the notification. A trap is not acknowledged: a send that did not fail is a delivery as far as the SBC can tell, and a trap lost on
-// the way is lost (delivery over UDP, which SNMP notifications use, is at most once; an alarm that must not be missed should also go to a channel
-// with an acknowledgement, or be sent as an INFORM). An INFORM is sent again until the receiver confirms it, and fails when it does not.
-func (s *SNMP) Send(ctx context.Context, ev Event) error {
+// notification is the notification of an event: its OID and its objects.
+func (s *SNMP) notification(ev Event) (string, []snmpv3.VarBind, error) {
 	n, ok := trapNumber[ev.Kind]
 	if !ok {
-		return fmt.Errorf("an event of the kind %q has no notification", ev.Kind)
+		return "", nil, fmt.Errorf("an event of the kind %q has no notification", ev.Kind)
 	}
 	a := ev.Alarm
 	base := s.ent + ".10"
@@ -263,7 +255,7 @@ func (s *SNMP) Send(ctx context.Context, ev Event) error {
 	if a.Seq <= 0xffffffff {
 		seq = uint32(a.Seq & 0xffffffff)
 	}
-	binds := []snmpv3.VarBind{
+	return fmt.Sprintf("%s.0.%d", base, n), []snmpv3.VarBind{
 		{OID: base + ".1.1", Value: snmpv3.String(clip255(a.ID))},
 		{OID: base + ".1.2", Value: snmpv3.String(clip255(a.Key))},
 		{OID: base + ".1.3", Value: snmpv3.String(string(a.Severity))},
@@ -272,8 +264,17 @@ func (s *SNMP) Send(ctx context.Context, ev Event) error {
 		{OID: base + ".1.6", Value: snmpv3.String(clip255(a.Detail))},
 		{OID: base + ".1.7", Value: snmpv3.String(clip255(s.host))},
 		{OID: base + ".1.8", Value: snmpv3.String(clip255(a.AckedBy))},
+	}, nil
+}
+
+// Send sends the notification. A trap is not acknowledged: a send that did not fail is a delivery as far as the SBC can tell, and a trap lost on
+// the way is lost (delivery over UDP, which SNMP notifications use, is at most once; an alarm that must not be missed should also go to a channel
+// with an acknowledgement, or be sent as an INFORM). An INFORM is sent again until the receiver confirms it, and fails when it does not.
+func (s *SNMP) Send(ctx context.Context, ev Event) error {
+	oid, binds, err := s.notification(ev)
+	if err != nil {
+		return err
 	}
-	oid := fmt.Sprintf("%s.0.%d", base, n)
 	if s.client != nil {
 		return informError(s.client.Inform(ctx, s.addr, oid, binds))
 	}

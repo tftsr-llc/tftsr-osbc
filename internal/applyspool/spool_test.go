@@ -495,7 +495,6 @@ func TestARequestThatMixesAConfirmationWithAConfigurationIsRefused(t *testing.T)
 	for name, body := range map[string]string{
 		"confirm with a configuration": `{"id":"` + strings.Repeat("a", 32) + `","op":"confirm-network","tag":"x","config":{}}`,
 		"apply with a tag":             `{"id":"` + strings.Repeat("a", 32) + `","tag":"x","config":{}}`,
-		"an unknown operation":         `{"id":"` + strings.Repeat("a", 32) + `","op":"reboot"}`,
 		"a tag that is not a digest":   `{"id":"` + strings.Repeat("a", 32) + `","op":"confirm-network","tag":"x y"}`,
 	} {
 		dir := newSpool(t)
@@ -509,6 +508,41 @@ func TestARequestThatMixesAConfirmationWithAConfigurationIsRefused(t *testing.T)
 		if len(ap.tags) != 0 || ap.n() != 0 {
 			t.Errorf("%s: acted on it", name)
 		}
+	}
+}
+
+// A service that is newer than its helper gets an answer to an operation the helper does not know, and does not wait until its patience is at an end. Nothing is
+// done, and a request that is not honest gets no answer as before.
+func TestAnOperationThatIsNotKnownIsAnswered(t *testing.T) {
+	id := strings.Repeat("a", 32)
+	for body, answered := range map[string]bool{
+		`{"id":"` + id + `","op":"reboot"}`:                          true,
+		`{"id":"` + id + `","op":"reboot","tag":"x","config":{}}`:    true,
+		`{"id":"` + id + `","op":"re\nboot"}`:                        false,
+		`{"id":"` + id + `","op":"` + strings.Repeat("a", 65) + `"}`: false,
+		`{"id":"x","op":"reboot"}`:                                   false,
+		`{"id":"` + id + `","op":"reboot","surprise":1}`:             false,
+		`{"id":"` + id + `","tag":"x"}`:                              false,
+	} {
+		dir := newSpool(t)
+		if err := os.WriteFile(filepath.Join(dir, RequestFile), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ap := &confirmingApplier{}
+		res, err := Handle(dir, ap, os.Geteuid())
+		if (err == nil) != answered || res.OK || (res.ID == id) != answered || answered && !strings.Contains(res.Error, "reboot") {
+			t.Errorf("%s: %+v %v", body, res, err)
+		}
+		if len(ap.tags) != 0 || ap.n() != 0 {
+			t.Errorf("%s: acted on it", body)
+		}
+	}
+	dir := newSpool(t)
+	runHelper(t.Context(), t, dir, &fakeApplier{})
+	c := &Client{Dir: dir, Timeout: time.Minute, Poll: 5 * time.Millisecond}
+	start := time.Now()
+	if err := c.send("something-new", cfg(5060)); err == nil || !strings.Contains(err.Error(), "something-new") || time.Since(start) > 30*time.Second {
+		t.Errorf("%v after %v", err, time.Since(start))
 	}
 }
 

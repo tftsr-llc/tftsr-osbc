@@ -32,7 +32,7 @@ If a step fails, the installer says which one and removes the partition table, s
 
 ## How it is built
 
-`make iso OSBC_VERSION=X.Y.Z OSBC_RELEASE_DATE=YYYY-MM-DD OSBC_MIN_FROM=X.Y.Z RELEASE_PUB=FILE` with `SIGN_VAULT_KEY=MOUNT/KEY` (the release key, [UPGRADE.md](UPGRADE.md)) or `SIGN_KEY=FILE` (a test key) writes `packaging/iso/out/osbc-X.Y.Z.iso` and its SHA-256. With a key in a file the name ends in `-test.iso`: a node installed from it trusts that key for its upgrades. The first screen of the installer shows the id of the key. The build runs the checks of the appliance (`check-appliance.sh`) on the system that goes on the ISO.
+`make iso OSBC_VERSION=X.Y.Z OSBC_RELEASE_DATE=YYYY-MM-DD OSBC_MIN_FROM=X.Y.Z RELEASE_PUB=FILE` with `SIGN_VAULT_KEY=MOUNT/KEY` (the release key, [UPGRADE.md](UPGRADE.md)) or `SIGN_KEY=FILE` (a test key) writes `packaging/iso/out/osbc-X.Y.Z.iso` and its SHA-256. With a key in a file the name ends in `-test.iso`: a node installed from it trusts that key for its upgrades. A build with the release key is refused while the enterprise number of the SNMP modules is the one reserved for documentation (`internal/pen`); a test ISO is not. The first screen of the installer shows the id of the key. The build runs the checks of the appliance (`check-appliance.sh`) on the system that goes on the ISO.
 
 | On the ISO | What it is |
 |---|---|
@@ -40,6 +40,7 @@ If a step fails, the installer says which one and removes the partition table, s
 | `images/installer.sqfs` | the few files of the live system: the installer, its units and the public key |
 | `images/SHA256SUMS` | finds a damaged medium |
 | `repo/`, `manifest.json`, `manifest.json.sig` | the signed packages: the upgrade medium |
+| `mibs/` | the SNMP MIB modules, for your monitoring system ([ALARMS.md](ALARMS.md)) |
 | `boot/` | GRUB for BIOS and UEFI, the kernel, and an initramfs with our module (`packaging/iso/dracut`) that finds the medium the machine was started from, by its label `OSBC_INSTALL` and the sum of its images |
 
 The live system lays `installer.sqfs` over `root.sqfs` and keeps every change in memory. It starts the installer and no service of the SBC, and it has no login. The build fails when a package in `repo/` is not the very one installed in the image.
