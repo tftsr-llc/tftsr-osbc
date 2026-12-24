@@ -119,7 +119,7 @@ func TestSnmptrapdReadsTheNotifications(t *testing.T) {
 			t.Errorf("snmptrapd did not read the notification of %s\n%s", c.user, logs)
 		}
 	}
-	for _, want := range []string{"enterprises.32473.10.0.1", `STRING: "license.grace"`, "Timeticks"} {
+	for _, want := range []string{"enterprises.68265.10.0.1", `STRING: "license.grace"`, "Timeticks"} {
 		if !strings.Contains(logs, want) {
 			t.Errorf("snmptrapd's log lacks %q:\n%s", want, logs)
 		}
@@ -169,7 +169,7 @@ func TestSnmptrapdReadsTheNotifications(t *testing.T) {
 	}
 	time.Sleep(2 * time.Second)
 	il, _ := exec.CommandContext(context.Background(), "docker", "logs", name).CombinedOutput() //nolint:gosec // a test: docker with arguments the test made
-	if !strings.Contains(string(il), "enterprises.32473.10.0.5") || !strings.Contains(string(il), "every 300 seconds") {
+	if !strings.Contains(string(il), "enterprises.68265.10.0.5") || !strings.Contains(string(il), "every 300 seconds") {
 		t.Error("snmptrapd did not log the heartbeat")
 	}
 	for _, c := range combos {
