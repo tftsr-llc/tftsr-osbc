@@ -429,7 +429,7 @@ func TestATestMediumIsRefusedUnlessItIsAskedFor(t *testing.T) {
 	}
 	h = newHost(t)
 	h.iso.m.Test = true
-	h.iso.write(t)
+	h.iso.carry(t, release("2.1.0-0.test", "6.1.5-1", "26.3.1.5-1"))
 	env := h.env()
 	env.TakeTest = true
 	if err := Apply(h.iso.root, []ed25519.PublicKey{h.iso.pub}, "2.0.0", "x86_64", env); err != nil || !h.auditHas("medium=test") {
@@ -819,6 +819,41 @@ func TestAMediumThatLacksAPackageIsRefused(t *testing.T) {
 	h.iso.carry(t, release("2.0.9-1", "6.1.5-1", "26.3.1.5-1")) // the manifest says 2.1.0
 	if err := h.apply(); err == nil || h.idx("quiesce") >= 0 {
 		t.Errorf("a package of another version than the medium's: %v", err)
+	}
+}
+
+// The mark in the manifest and the name of the package say the same: a test build is not taken as a release, nor a release from a test medium, and a build of a developer
+// from none.
+func TestThePackageIsOfTheKindTheMediumSays(t *testing.T) {
+	for v, kind := range map[string]string{"2.1.0-1": "release", "2.1.0-0.test": "test", "2.1.0-0.dev": "", "2.1.0-1.1": "", "2.1.0-2": ""} {
+		for _, test := range []bool{false, true} {
+			h := newHost(t)
+			h.iso.m.Test = test
+			h.iso.carry(t, release(v, "6.1.5-1", "26.3.1.5-1"))
+			env := h.env()
+			env.TakeTest = true
+			err := Apply(h.iso.root, h.keys(), "2.0.0", "x86_64", env)
+			if good := kind == map[bool]string{false: "release", true: "test"}[test]; (err == nil) != good || !good && h.idx("quiesce") >= 0 {
+				t.Errorf("%s on a medium with test=%v: %v", v, test, err)
+			}
+		}
+	}
+}
+
+// Test media of before had the name of a release. A host that runs one is not kept from its next upgrade.
+func TestAnOlderTestReleaseCanBeUpgraded(t *testing.T) {
+	h := newHost(t)
+	old := &rig{root: t.TempDir(), pub: h.iso.pub, priv: h.iso.priv}
+	old.m = Manifest{Format: 1, Product: "osbc", Version: "2.0.0", MinFrom: "1.0.0", Arch: "x86_64", Released: "2026-06-01", Test: true}
+	old.carry(t, release("2.0.0-1", "6.1.4-1", "26.3.1.4-1"))
+	if err := os.RemoveAll(filepath.Join(h.stage, "previous")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Stage(old.root, h.keys(), filepath.Join(h.stage, "previous")); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.apply(); err != nil {
+		t.Error(err)
 	}
 }
 

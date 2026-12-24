@@ -320,23 +320,44 @@ func supportMake(ctx context.Context, j *job) error {
 	begun := j.Now().Add(-time.Second)
 	// the helper has 14 minutes
 	if err := j.Run(ctx, Proc{Prog: "osbc-support", Args: args, Out: j.out, Actor: j.who.plain, Limit: 20 * time.Minute}); err != nil {
-		if st, serr := j.bundles().Status(); serr == nil && errors.Is(err, context.Canceled) && st.State == support.StateRunning && st.By == j.who.plain && st.Started.After(begun) {
-			j.found("bundle", st.ID)
-			j.found("left", "it was still being made")
+		if errors.Is(err, context.Canceled) { // Ctrl-C or a lost login: the helper goes on
+			j.foundBundle(begun)
 		}
 		return err
 	}
-	if st, err := j.bundles().Status(); err == nil {
-		for _, e := range slices.Backward(st.Ends) { // another one can have followed at once
-			if e.By == j.who.plain && e.State == support.StateDone && e.At.After(begun) {
-				j.found("bundle", e.ID)
-				j.found("sha256", e.SHA256)
-				break
-			}
-		}
-	}
+	j.foundBundle(begun)
 	j.say("An administrator downloads it in the web interface, on the page Support bundle, or copies it to a USB medium with support export. A pair needs one of each node.")
 	return nil
+}
+
+// foundBundle puts into the record what became of the bundle that this person asked for since begun.
+func (j *job) foundBundle(begun time.Time) {
+	st, err := j.bundles().Status()
+	if err != nil {
+		return
+	}
+	mine := func(by string, at time.Time) bool { return by == j.who.plain && at.After(begun) }
+	switch st.State {
+	case support.StateRunning:
+		if mine(st.By, st.Started) {
+			j.found("bundle", st.ID)
+			j.found("left", "it was still being made")
+			return
+		}
+	case support.StateWaiting:
+		if r, ok := j.bundles().Pending(); ok && r.Action == support.ActionMake && mine(r.By, st.Started) {
+			j.found("bundle", r.ID)
+			j.found("left", "it was asked for and had not begun")
+			return
+		}
+	}
+	for _, e := range slices.Backward(st.Ends) { // another one can have followed at once
+		if e.State == support.StateDone && mine(e.By, e.At) {
+			j.found("bundle", e.ID)
+			j.found("sha256", e.SHA256)
+			return
+		}
+	}
 }
 
 func (j *job) bundles() support.Client {
@@ -350,6 +371,15 @@ func supportDelete(ctx context.Context, j *job) error {
 func supportExport(ctx context.Context, j *job) error {
 	f, st, err := j.bundles().Open()
 	if errors.Is(err, support.ErrNoBundle) {
+		switch st.State {
+		case support.StateRunning:
+			return errors.New("the bundle is being made: export it when support status says that it is there")
+		case support.StateWaiting:
+			if r, ok := j.bundles().Pending(); ok && r.Action == support.ActionDelete {
+				return errors.New("the bundle is being deleted: look at support status")
+			}
+			return errors.New("a bundle was asked for, and making it has not begun: export it when support status says that it is there")
+		}
 		return errors.New("there is no bundle: make one with support make")
 	}
 	if err != nil {

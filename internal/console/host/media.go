@@ -238,6 +238,15 @@ func (j *job) toUSB(ctx context.Context, name string, r io.Reader, size int64, s
 	ctx, end := context.WithTimeout(ctx, copyLimit(size))
 	defer end()
 	name = filepath.Base(name)
+	part := name + partExt
+	made := false
+	// what must not stay is removed; what cannot be, because the medium is gone or does not take it, is told to the person and in the record
+	discard := func(err error) error {
+		if !made || j.withMedium(context.WithoutCancel(ctx), d, false, func(dir string) error { return j.removePart(dir, part) }) == nil {
+			return err
+		}
+		return fmt.Errorf("%w; %s", err, j.partLeft(name))
+	}
 	if err := j.withMedium(ctx, d, false, func(dir string) error {
 		j.removeLeftovers(dir)
 		switch _, err := os.Lstat(filepath.Join(dir, name)); {
@@ -246,50 +255,86 @@ func (j *job) toUSB(ctx context.Context, name string, r io.Reader, size int64, s
 		case !errors.Is(err, os.ErrNotExist):
 			return errors.New("the medium cannot be read")
 		}
-		got, err := j.writePart(ctx, filepath.Join(dir, name+partExt), r)
+		var got string
+		var err error
+		got, made, err = j.writePart(ctx, filepath.Join(dir, part), r)
 		if err == nil && sum != "" && got != sum {
-			_ = os.Remove(filepath.Join(dir, name+partExt))
 			err = errors.New("the file was changed meanwhile: try again")
+		}
+		if err != nil && made {
+			made = j.removePart(dir, part) != nil
 		}
 		sum = got
 		return err
 	}); err != nil {
-		return err
+		return discard(err)
 	}
 	err = j.withMedium(ctx, d, true, func(dir string) error {
-		got, err := sumOf(ctx, filepath.Join(dir, name+partExt))
+		got, err := sumOf(ctx, filepath.Join(dir, part))
 		if err == nil && got != sum {
 			err = errNotSame
 		}
 		return err
 	})
 	if err != nil {
-		_ = j.withMedium(context.WithoutCancel(ctx), d, false, func(dir string) error { return os.Remove(filepath.Join(dir, name+partExt)) })
 		if errors.Is(err, errNotSame) {
-			return errNotSame
+			return discard(errNotSame)
 		}
-		return fmt.Errorf("the copy could not be checked, so there is none: %w", err)
-	}
-	// it is whole now: a login that ends here does not leave it with the other name
-	if err := j.withMedium(context.WithoutCancel(ctx), d, false, func(dir string) error {
-		if err := os.Rename(filepath.Join(dir, name+partExt), filepath.Join(dir, name)); err != nil {
-			return errors.New("the medium cannot be written")
-		}
-		f, err := os.Open(dir) //nolint:gosec // the medium
-		if err != nil {
-			return errors.New("the medium cannot be read")
-		}
-		defer func() { _ = f.Close() }()
-		if err := j.sync(f); err != nil {
-			return errors.New("the medium did not take the name of the file")
-		}
-		return nil
-	}); err != nil {
-		return fmt.Errorf("the file was not written: %w", err)
+		return discard(fmt.Errorf("the copy could not be checked, so there is none: %w", err))
 	}
 	j.found("sha256", sum)
+	// it is whole now: a login that ends here does not leave it with the other name
+	named, sure := false, false
+	err = j.withMedium(context.WithoutCancel(ctx), d, false, func(dir string) error {
+		if os.Rename(filepath.Join(dir, part), filepath.Join(dir, name)) != nil {
+			return errors.New("the medium cannot be written")
+		}
+		named = true
+		if j.syncMedium(dir) != nil {
+			return errors.New("the medium did not take the name of the file")
+		}
+		sure = true
+		return nil
+	})
+	switch {
+	case err != nil && !named:
+		return discard(fmt.Errorf("the file was not written: %w", err))
+	case err != nil && !sure: // which of the two names it has is seen when the medium is read again
+		return fmt.Errorf("%s: %w; %s", errOnMedium, err, j.partLeft(name))
+	case err != nil:
+		return fmt.Errorf("%s: %w", errOnMedium, err)
+	}
 	j.say("Written: %s\nSHA-256  %s\nThe medium can be removed.", name, sum)
 	return nil
+}
+
+const errOnMedium = "the file is on the medium, but it could not be unmounted as it should"
+
+// partLeft says to the person and in the record that a file can still be on the medium. What is not sealed is told: somebody else can read it there.
+func (j *job) partLeft(name string) string {
+	s := "a file " + name + partExt + " can still be on the medium: delete it"
+	if ext := filepath.Ext(name); ext != ".osbcsup" && ext != ".osbc" {
+		s += ", it is not encrypted"
+	}
+	j.found("left", s)
+	return s
+}
+
+// removePart removes the file that is not finished, and says so only when the medium has taken it: one that was pulled out takes nothing, while the system still says yes.
+func (j *job) removePart(dir, part string) error {
+	if err := os.Remove(filepath.Join(dir, part)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return j.syncMedium(dir)
+}
+
+func (j *job) syncMedium(dir string) error {
+	f, err := os.Open(dir) //nolint:gosec // the medium
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	return j.sync(f)
 }
 
 var errNotSame = errors.New("what is on the medium is not what was written: use another medium")
@@ -304,12 +349,12 @@ func (j *job) removeLeftovers(dir string) {
 	}
 }
 
-// writePart writes a new file and gives its SHA-256. It writes to the medium every few MB: so a slow one is ended soon after ctx is, and one that is full or was taken out is seen
-// at once.
-func (j *job) writePart(ctx context.Context, p string, r io.Reader) (string, error) {
+// writePart writes a new file and gives its SHA-256, and whether there is a file now that it made. It writes to the medium every few MB: so a slow one is ended soon after ctx
+// is, and one that is full or was taken out is seen at once.
+func (j *job) writePart(ctx context.Context, p string, r io.Reader) (sum string, made bool, err error) {
 	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600) //nolint:gosec // a checked name on the medium
 	if err != nil {
-		return "", errors.New("the medium cannot be written")
+		return "", false, errors.New("the medium cannot be written")
 	}
 	h := sha256.New()
 	w := io.MultiWriter(f, h)
@@ -328,10 +373,9 @@ func (j *job) writePart(ctx context.Context, p string, r io.Reader) (string, err
 		err = cerr
 	}
 	if err != nil {
-		_ = os.Remove(p)
-		return "", fmt.Errorf("the file was not written: %w", said(err))
+		return "", true, fmt.Errorf("the file was not written: %w", said(err))
 	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return hex.EncodeToString(h.Sum(nil)), true, nil
 }
 
 // said is an error of a copy in the words of an operator: without the folder of the system in it.
