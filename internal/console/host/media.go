@@ -4,12 +4,15 @@ package host
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -133,7 +136,7 @@ func (j *job) findRelease(ctx context.Context) (blockDev, error) {
 }
 
 // withMedium mounts the medium for as long as f runs.
-func (j *job) withMedium(ctx context.Context, d blockDev, readOnly bool, f func(dir string) error) (err error) {
+func (j *job) withMedium(ctx context.Context, d blockDev, readOnly bool, f func(dir string) error) error {
 	opts := "nodev,nosuid,noexec"
 	switch {
 	case readOnly:
@@ -146,11 +149,7 @@ func (j *job) withMedium(ctx context.Context, d blockDev, readOnly bool, f func(
 	if d.FSType != "iso9660" {
 		opts += ",nosymfollow"
 	}
-	err = j.mounted(ctx, d.Path, d.FSType, opts, mediumDir, f)
-	if err == nil && !readOnly {
-		j.say("The medium can be removed.")
-	}
-	return err
+	return j.mounted(ctx, d.Path, d.FSType, opts, mediumDir, f)
 }
 
 // mounted mounts a file system for as long as f runs. One that a command left there when it was cut off goes first: otherwise the next medium is mounted over it.
@@ -218,35 +217,152 @@ func (j *job) fromUSB(ctx context.Context, name string, limit int64) (b []byte, 
 	return b, err
 }
 
-// toUSB writes one new file to the top folder of the medium: a file that is there is never replaced.
-func (j *job) toUSB(ctx context.Context, name string, write func(w io.Writer) error) error {
+// partExt is at the end of the name of a file that is not finished.
+const partExt = ".part"
+
+var leftover = regexp.MustCompile(`^osbc-[A-Za-z0-9_.-]{1,200}\.part$`)
+
+// copyLimit is the time for a copy of a size: a slow medium takes 256 KB in a second.
+func copyLimit(size int64) time.Duration {
+	return 5*time.Minute + time.Duration(size/(256<<10))*time.Second
+}
+
+// toUSB copies one file of the SBC to the top folder of the medium. A file that is there is never replaced. It is written under another name and read again after the medium
+// was unmounted: until then what is read can come from memory. Only then it gets its name, so that a file with the right name is a whole one. sum is the SHA-256 it must have,
+// "" when nobody knows it before.
+func (j *job) toUSB(ctx context.Context, name string, r io.Reader, size int64, sum string) error {
 	d, err := j.filesMedium(ctx, true)
 	if err != nil {
 		return err
 	}
-	return j.withMedium(ctx, d, false, func(dir string) error {
-		p := filepath.Join(dir, filepath.Base(name))
-		f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600) //nolint:gosec // a checked name on the medium
-		if errors.Is(err, os.ErrExist) {
-			return fmt.Errorf("there is a file %s on the medium already", filepath.Base(name))
+	ctx, end := context.WithTimeout(ctx, copyLimit(size))
+	defer end()
+	name = filepath.Base(name)
+	if err := j.withMedium(ctx, d, false, func(dir string) error {
+		j.removeLeftovers(dir)
+		switch _, err := os.Lstat(filepath.Join(dir, name)); {
+		case err == nil:
+			return fmt.Errorf("there is a file %s on the medium already", name)
+		case !errors.Is(err, os.ErrNotExist):
+			return errors.New("the medium cannot be read")
 		}
-		if err != nil {
+		got, err := j.writePart(ctx, filepath.Join(dir, name+partExt), r)
+		if err == nil && sum != "" && got != sum {
+			_ = os.Remove(filepath.Join(dir, name+partExt))
+			err = errors.New("the file was changed meanwhile: try again")
+		}
+		sum = got
+		return err
+	}); err != nil {
+		return err
+	}
+	err = j.withMedium(ctx, d, true, func(dir string) error {
+		got, err := sumOf(ctx, filepath.Join(dir, name+partExt))
+		if err == nil && got != sum {
+			err = errNotSame
+		}
+		return err
+	})
+	if err != nil {
+		_ = j.withMedium(context.WithoutCancel(ctx), d, false, func(dir string) error { return os.Remove(filepath.Join(dir, name+partExt)) })
+		if errors.Is(err, errNotSame) {
+			return errNotSame
+		}
+		return fmt.Errorf("the copy could not be checked, so there is none: %w", err)
+	}
+	// it is whole now: a login that ends here does not leave it with the other name
+	if err := j.withMedium(context.WithoutCancel(ctx), d, false, func(dir string) error {
+		if err := os.Rename(filepath.Join(dir, name+partExt), filepath.Join(dir, name)); err != nil {
 			return errors.New("the medium cannot be written")
 		}
-		err = write(f)
-		if err == nil {
+		f, err := os.Open(dir) //nolint:gosec // the medium
+		if err != nil {
+			return errors.New("the medium cannot be read")
+		}
+		defer func() { _ = f.Close() }()
+		if err := j.sync(f); err != nil {
+			return errors.New("the medium did not take the name of the file")
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("the file was not written: %w", err)
+	}
+	j.found("sha256", sum)
+	j.say("Written: %s\nSHA-256  %s\nThe medium can be removed.", name, sum)
+	return nil
+}
+
+var errNotSame = errors.New("what is on the medium is not what was written: use another medium")
+
+// removeLeftovers removes what a copy left that was cut off.
+func (j *job) removeLeftovers(dir string) {
+	l, _ := os.ReadDir(dir)
+	for _, e := range l {
+		if e.Type().IsRegular() && leftover.MatchString(e.Name()) {
+			_ = os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
+}
+
+// writePart writes a new file and gives its SHA-256. It writes to the medium every few MB: so a slow one is ended soon after ctx is, and one that is full or was taken out is seen
+// at once.
+func (j *job) writePart(ctx context.Context, p string, r io.Reader) (string, error) {
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600) //nolint:gosec // a checked name on the medium
+	if err != nil {
+		return "", errors.New("the medium cannot be written")
+	}
+	h := sha256.New()
+	w := io.MultiWriter(f, h)
+	for err == nil {
+		if err = ctx.Err(); err != nil {
+			break
+		}
+		if _, err = io.CopyN(w, r, 4<<20); err == nil {
 			err = j.sync(f)
 		}
-		if cerr := f.Close(); err == nil {
-			err = cerr
+	}
+	if errors.Is(err, io.EOF) {
+		err = j.sync(f)
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = os.Remove(p)
+		return "", fmt.Errorf("the file was not written: %w", said(err))
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// said is an error of a copy in the words of an operator: without the folder of the system in it.
+func said(err error) error {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return errors.New("the medium is too slow")
+	case errors.Is(err, context.Canceled):
+		return errors.New("it was ended")
+	case errors.Is(err, syscall.ENOSPC):
+		return errors.New("the medium is full")
+	}
+	return errors.New("the medium does not take it: it may be damaged, or was taken out")
+}
+
+func sumOf(ctx context.Context, p string) (string, error) {
+	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // a checked name on the medium
+	if err != nil {
+		return "", errors.New("the medium does not have the file")
+	}
+	defer func() { _ = f.Close() }()
+	h := sha256.New()
+	for err == nil {
+		if err = ctx.Err(); err == nil {
+			_, err = io.CopyN(h, f, 4<<20)
 		}
-		if err != nil {
-			_ = os.Remove(p)
-			return fmt.Errorf("the file was not written: %w", err)
-		}
-		j.say("Written: %s", filepath.Base(name))
-		return nil
-	})
+	}
+	if !errors.Is(err, io.EOF) {
+		return "", said(err)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // fileName is a name for a file on a medium: what it is, the host and the time.

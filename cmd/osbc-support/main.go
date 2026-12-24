@@ -1,22 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 // Command osbc-support makes the encrypted support bundle of this node (docs/SUPPORT-BUNDLE.md). It is the root helper of the management service, started by a systemd
-// path unit when a request lies in the spool, and the tool of root and of the console, which works also when the management service does not run.
+// path unit when a request lies in the spool, and the tool of root and of the console, which works also when the management service does not run. The console copies the finished
+// file to a USB medium itself (internal/console/host).
 //
 //	osbc-support run    [-spool DIR] [-state DIR] -owner USER     carry out the request that waits (the service)
 //	osbc-support clean  [-spool DIR] [-state DIR]                 delete a bundle whose time is over, and what a crash left (the timer)
 //	osbc-support list                                             what a bundle holds
 //	osbc-support make   [-hours N] [-call-id ID] [-what TEXT] [-when TEXT] [-expected TEXT] [-by NAME]
 //	osbc-support status
-//	osbc-support copy   -to DIR                                   copy the finished bundle, for example to a USB medium
 //	osbc-support delete [-by NAME]
 package main
 
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -24,7 +22,6 @@ import (
 	"os"
 	"os/exec"
 	"os/user"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -42,7 +39,7 @@ var programs = map[string]string{
 	"df": "/usr/bin/df", "ps": "/usr/bin/ps", "rpm": "/usr/bin/rpm",
 }
 
-const usageText = `usage: osbc-support list | make | status | copy -to DIR | delete
+const usageText = `usage: osbc-support list | make | status | delete
   make takes: -hours N (the last N hours, default 2), -call-id ID, -what TEXT, -when TEXT, -expected TEXT
 `
 
@@ -72,7 +69,7 @@ func (t tool) run(args []string) int {
 	fs.StringVar(&c.Spool, "spool", support.DefaultSpool, "")
 	fs.StringVar(&c.State, "state", support.DefaultState, "")
 	fs.StringVar(&c.Run, "running", support.DefaultRun, "")
-	owner, by, to, hours := fs.String("owner", "osbc", ""), fs.String("by", "root on the console", ""), fs.String("to", "", ""), fs.Int("hours", int(support.DefaultWindow/time.Hour), "")
+	owner, by, hours := fs.String("owner", "osbc", ""), fs.String("by", "root on the console", ""), fs.Int("hours", int(support.DefaultWindow/time.Hour), "")
 	r := support.Request{Action: support.ActionMake}
 	fs.StringVar(&r.CallID, "call-id", "", "")
 	fs.StringVar(&r.What, "what", "", "")
@@ -102,8 +99,6 @@ func (t tool) run(args []string) int {
 		if st, err = c.Status(); err == nil {
 			t.status(st)
 		}
-	case "copy":
-		err = t.copy(c, *to)
 	case "delete":
 		if _, err = c.Ask(support.Request{Action: support.ActionDelete, By: *by}, nil); err == nil {
 			t.say("The bundle is being deleted.")
@@ -253,56 +248,4 @@ func (t tool) status(st support.Status) {
 	default:
 		t.say("%s %s", st.State, strings.TrimSpace(st.Part+" "+st.Detail))
 	}
-}
-
-// copy copies the finished file into a folder, and reads it there again: a USB medium that is pulled out too early must not go unnoticed.
-func (t tool) copy(c support.Client, to string) error {
-	if to == "" {
-		return errors.New("name the folder: copy -to DIR")
-	}
-	f, st, err := c.Open()
-	if err != nil {
-		return err
-	}
-	defer func() { _ = f.Close() }()
-	name := filepath.Join(to, st.Name)
-	out, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600) //nolint:gosec // the folder root names
-	if errors.Is(err, os.ErrExist) {
-		return fmt.Errorf("there is a file %s already", st.Name)
-	}
-	if err != nil {
-		return errors.New("the file cannot be written there")
-	}
-	_, err = io.Copy(out, f)
-	if err == nil {
-		err = out.Sync()
-	}
-	if cerr := out.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = sameSum(name, st.SHA256)
-	}
-	if err != nil {
-		_ = os.Remove(name)
-		return fmt.Errorf("the copy failed: %w", err)
-	}
-	t.say("%s: SHA-256 %s", st.Name, st.SHA256)
-	return nil
-}
-
-func sameSum(name, want string) error {
-	f, err := os.Open(name) //nolint:gosec // the file just written
-	if err != nil {
-		return err
-	}
-	defer func() { _ = f.Close() }()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return err
-	}
-	if hex.EncodeToString(h.Sum(nil)) != want {
-		return errors.New("the copy is not the same as the file")
-	}
-	return nil
 }

@@ -26,7 +26,7 @@ osbc> support export
 osbc> support delete
 ```
 
-`support export` copies the finished file to a USB medium (FAT32 or exFAT) and reads it there again. Without a medium, download the same bundle in the web interface or with `osbc-cli`. No file can be copied from an SBC over SSH. The console takes no sentences: write what happened in your message to support.
+`support export` copies the finished file to a USB medium (FAT32 or exFAT) and checks it there; the page Support bundle and the audit log show the same SHA-256. Without a medium, download the same bundle in the web interface or with `osbc-cli`. No file can be copied from an SBC over SSH. The console takes no sentences: write what happened in your message to support.
 
 - One bundle at a time. A new one takes the place of the one before. When a new one is refused (too little free disk), the one before it stays, and its status says beside it who asked and why there is no newer one.
 - It is deleted after 24 hours, or by hand.

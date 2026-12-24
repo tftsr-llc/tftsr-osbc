@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -22,6 +21,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/console/nettool"
 	"github.com/tftsr-llc/tftsr-osbc/internal/console/spool"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
+	"github.com/tftsr-llc/tftsr-osbc/internal/support"
 )
 
 // ToolUser runs the network tools: it owns nothing, and its one right is to use raw packets.
@@ -296,7 +296,7 @@ func captureExport(ctx context.Context, j *job) error {
 	if err != nil {
 		return err
 	}
-	return j.toUSB(ctx, name, func(w io.Writer) error { _, err := w.Write(b); return err })
+	return j.toUSB(ctx, name, bytes.NewReader(b), int64(len(b)), "")
 }
 
 func captureDelete(_ context.Context, j *job) error {
@@ -317,12 +317,26 @@ func supportMake(ctx context.Context, j *job) error {
 			args = append(args, "-"+a, v)
 		}
 	}
+	begun := j.Now().Add(-time.Second)
 	// the helper has 14 minutes
 	if err := j.Run(ctx, Proc{Prog: "osbc-support", Args: args, Out: j.out, Actor: j.who.plain, Limit: 20 * time.Minute}); err != nil {
 		return err
 	}
+	if st, err := j.bundles().Status(); err == nil {
+		for _, e := range slices.Backward(st.Ends) { // another one can have followed at once
+			if e.By == j.who.plain && e.State == support.StateDone && e.At.After(begun) {
+				j.found("bundle", e.ID)
+				j.found("sha256", e.SHA256)
+				break
+			}
+		}
+	}
 	j.say("An administrator downloads it in the web interface, on the page Support bundle, or copies it to a USB medium with support export. A pair needs one of each node.")
 	return nil
+}
+
+func (j *job) bundles() support.Client {
+	return support.Client{Spool: j.path(support.DefaultSpool), State: j.path(support.DefaultState), Run: j.path(support.DefaultRun), Now: j.Now}
 }
 
 func supportDelete(ctx context.Context, j *job) error {
@@ -330,10 +344,14 @@ func supportDelete(ctx context.Context, j *job) error {
 }
 
 func supportExport(ctx context.Context, j *job) error {
-	d, err := j.filesMedium(ctx, true)
-	if err != nil {
-		return err
+	f, st, err := j.bundles().Open()
+	if errors.Is(err, support.ErrNoBundle) {
+		return errors.New("there is no bundle: make one with support make")
 	}
-	// it reads what it wrote again and compares the SHA-256
-	return j.withMedium(ctx, d, false, func(dir string) error { return j.run(ctx, "osbc-support", "copy", "-to", dir) })
+	if err != nil {
+		return errors.New("the state of the support bundle cannot be read")
+	}
+	defer func() { _ = f.Close() }()
+	j.found("bundle", st.ID)
+	return j.toUSB(ctx, st.Name, f, st.Size, st.SHA256)
 }
