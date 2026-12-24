@@ -123,6 +123,6 @@ and the test does not fail.
 
 - The TLS check is of the certificate chain against the CA of the context: any certificate that CA signed is accepted, whatever its name. Give the feed a `tls_context`
   whose CA signs only the capture receivers, not one shared with trunks or PSAPs.
-- A host name is resolved by the SBC (only for a SIP feed: an `rtcp` feed is an IP address); a name that resolves to a loopback or link-local address is not refused. Prefer an IP address, and always one with `include_bodies`.
+- A host name is resolved by the SBC in a timer process (see [host names](CONFIG.md#security-source-acl-and-flood-limits); while DNS does not answer the last known address is used; only for a SIP feed: an `rtcp` feed is an IP address); a name that resolves to a loopback or link-local address is not refused. Prefer an IP address, and always one with `include_bodies`.
 - A headers-only copy is not free of personal data: it still carries From, P-Asserted-Identity, Call-Info and a Geolocation URI (a reference, not the location itself).
 - The rate cap counts messages before the source checks of the SBC, so a flood from a refused source can use up `max_pps` and blind the feed for its duration.

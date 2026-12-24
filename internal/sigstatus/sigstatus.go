@@ -55,6 +55,10 @@ type Status struct {
 	// that showed a certificate naming the trunk.
 	TLSKnown bool     `json:"tls_known"`
 	TLSOK    []string `json:"tls_ok,omitempty"`
+	// DNSKnown says the table dnsname was read (it exists only when the configuration has host names). DNS is what the resolver last found of each host name the
+	// SBC sends to, in lower case: DNSResolved, DNSLastKnown or DNSNone.
+	DNSKnown bool             `json:"dns_known,omitempty"`
+	DNS      map[string]int64 `json:"dns,omitempty"`
 	// Maintenance is the refusal the running service gives while quiesced, 0 when it takes calls; nil when it is not known.
 	Maintenance *int `json:"maintenance,omitempty"`
 	// Dialogs says when the call IDs of the dialogs were last listed (and how many there were): the listing is what keeps the relay's sessions from
@@ -252,8 +256,18 @@ func Collect(run Run, now time.Time) Status {
 		}
 		sort.Strings(st.TLSOK)
 	}
+	if names, err := table(run, "dnsname"); err == nil {
+		st.DNSKnown, st.DNS = true, names
+	}
 	return st
 }
+
+// What the resolver says of a host name (osbc-dns.sh).
+const (
+	DNSResolved  = 1
+	DNSLastKnown = 2 // it did not resolve, and calls go to its last known address
+	DNSNone      = 3 // no address is known, and calls are not sent to it
+)
 
 // shmem reads `kamcmd stats.get_statistics shmem:` (the memory in use, fragmentation included, against the total), or nil when it cannot be read or makes no sense.
 func shmem(run Run) *MemUsage {

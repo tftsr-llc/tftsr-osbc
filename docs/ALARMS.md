@@ -68,7 +68,7 @@ unknown or damaged file stops the service from starting instead of being ignored
   alarms of the signalling service and the media relay come from `osbc-sigstatus` (a helper run every 30 s by `osbc-sigstatus.timer` as a user of its own in the group of the signalling service, not as root; it
   asks systemd and the signalling service's control socket (mode 0660) and publishes `/run/osbc-sigstatus/status.json`): the service down (`signalling.down`),
   three restarts in ten minutes (`signalling.restarting`), the media relay down when it runs on this host (`media.relay.down`), a TLS trunk
-  with no address that showed a certificate naming it for a minute (`trunk.tls`, one per trunk), and an emergency call refused (`emergency.refused`,
+  with no address that showed a certificate naming it for a minute (`trunk.tls`, one per trunk), a trunk whose host name does not resolve (`trunk.dns`, one per trunk: after a minute when no address is known, after five when its last known address is in use), and an emergency call refused (`emergency.refused`,
   while an emergency refusal counter has risen in the last ten minutes). A control socket that gives no counters is `signalling.counters.unknown`. A status older than two minutes is `signalling.status.unknown` (the helper
   is itself watched), and the alarms of the signalling service stay as they were until a current status says otherwise.
   The LoST sidecar (see [LoST routing](#lost-routing)) is read the same way. **Not built yet:** worker saturation (Kamailio keeps no count of busy workers) (the call detail record alarms are [below](#call-detail-records)).
@@ -93,6 +93,7 @@ unknown or damaged file stops the service from starting instead of being ignored
 | `audit.forward.failing` | major | The audit log cannot be forwarded to the collector |
 | `audit.rotation.failing` | major | The audit log cannot be rotated |
 | `trunk.tls` | major | A TLS trunk has no address with a verified certificate that names it |
+| `trunk.dns` | major | The host name of a trunk does not resolve: calls go to its last known address, or are not sent to it when none is known |
 | `signalling.down` | critical | The signalling service is not running |
 | `maintenance.quiesced` | critical | The SBC is quiesced and refuses new calls |
 | `signalling.restarting` | critical | The signalling service keeps restarting |
@@ -244,7 +245,7 @@ the worker processes: Kamailio keeps no count of busy workers to read; an overlo
 `invite.refused` (major) is raised when `cac_refused`, `cps_refused` or `license_refused` rose between two looks of the management service (30 s apart): a trunk over its call limit or its rate of calls, or the SBC at the number of calls its license allows, which is lost traffic of a peer. `invite.ratelimited`
 (minor) is the same for `rate_refused_source` (a source over `trusted_invite_per_sec`) and `rate_refused_global` (over `global_invite_per_sec`): a flood, which a spoofed source address in a UDP trunk's range can cause without being
 the peer, so it is kept apart and does not hide the first. Both are held for 5 minutes after the last rise, and the detail names the counters that rose in the run and when it began (it does not change while the refusals go on, so the
-alarm file is not written every half minute). Emergency calls have their own alarm, `emergency.refused`; `tls_gate_refused` is `trunk.tls`. A counter that falls (a restart, or the script's reset at 2^30) counts in full; the first look sets
+alarm file is not written every half minute). Emergency calls have their own alarm, `emergency.refused`; `tls_gate_refused` is `trunk.tls`, `dns_refused` is `trunk.dns`. A counter that falls (a restart, or the script's reset at 2^30) counts in full; the first look sets
 the baseline. Refusals of unknown sources (`unknown_invite_per_sec`) are not counted: they are the ban list's business.
 
 ## LoST routing

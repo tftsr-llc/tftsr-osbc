@@ -125,6 +125,18 @@ server_signature=no
 {{- if .IPv6}}
 dns_try_ipv6=yes
 {{- end}}
+# No process that handles a packet asks a name server: one that does not answer would hold it for seconds, and sixteen calls would hold them all. The addresses of
+# the names this SBC sends to are put into Kamailio's own DNS cache by a script a timer process runs (osbc-dns.sh); a name that is not there fails at once.
+{{- if .RelayName}}
+# (The media relay is configured by a host name, which its module looks up when a process starts: each name server is asked once, for a second.)
+dns_retr_time=1
+dns_retr_no=1
+{{- else}}
+dns_servers_no=0
+{{- end}}
+# in KB: the names of 1,000 trunks take about 200, the names peers give for themselves the rest; when it is full the entry not used for longest goes
+dns_cache_mem=4096
+dns_cache_del_nonexp=yes
 # the replies the SBC sends run onsend_route too: without this a trace (docs/TRACE.md), a capture feed (docs/CAPTURE.md) and i3 logging see only the replies the SBC receives
 onsend_route_reply=yes
 {{- range .UDP}}
@@ -180,10 +192,10 @@ loadmodule "dialog.so"
 loadmodule "db_text.so"
 loadmodule "htable.so"
 loadmodule "ipops.so"
-{{- if .Hosts}}
+{{- if .Names}}
 loadmodule "exec.so"
 {{- end}}
-{{- if or .Hosts .TLSTrunks .Failover .Preempt .Capture}}
+{{- if or .Names .TLSTrunks .Failover .Preempt .Capture}}
 loadmodule "rtimer.so"
 {{- end}}
 loadmodule "rtpengine.so"
@@ -326,11 +338,13 @@ modparam("htable", "htable", "trusted=>size=10;")
 # keeps its last known addresses for an hour.
 modparam("htable", "htable", "dnstrusted=>size=10;autoexpire=3600;")
 modparam("htable", "htable", "dnsctl=>size=4;")
-{{- if .ListHosts}}
-# Whether the name of a destination in a routing list resolved at the last run of the resolver (up or down; no entry: not known, treated as up). A destination
-# whose name is down is passed over before anything is sent: tm answers a send to a name it cannot resolve with 478 itself and runs no failure route.
-modparam("htable", "htable", "dnsdest=>size=6;autoexpire=300;")
+{{- if .Names}}
+# What the resolver script last found of each name this SBC sends to: 1 it has an address, 2 it did not resolve and its last known address is in use, 3 no address
+# is known (a call is not sent to it: route[DISPATCH]). The addresses themselves are in Kamailio's DNS cache.
+modparam("htable", "htable", "dnsname=>size=8;")
 {{- end}}
+# The host name a peer gives for itself, and the address it signals from (route[PEER_NAMES]).
+modparam("htable", "htable", "dnspeer=>size=10;autoexpire={{.SlotAfter}};")
 {{- if .TLSTrunks}}
 # A TLS trunk is called only while it is listed in tlsok: set by a probe that saw a verified certificate naming the trunk, gone
 # 30 s after the last good probe. tlsprobed paces the probes of a trunk that passes (one every 10 s), tlsflight holds back a
@@ -362,16 +376,13 @@ modparam("htable", "htable", "stats=>size=8;")
 {{- if .Preempt}}
 {{.PreemptTables}}
 {{- end}}
-{{- if .ForkRPC}}
-# The branch of a fork that answers second is acknowledged and ended by the script (route[FORK_LOSER]), through the transaction module's RPC.
+# The script itself uses some of the RPCs (route[PEER_NAMES] is one place).
 loadmodule "jsonrpcs.so"
-{{- end}}
 {{- if .Failover}}
 # A trunk with alternate addresses: the list of addresses (dispatcher.list) and the order a call tries them in. Whether an address
 # is up is decided by the script (route[DSPROBE], every 5 s: an OPTIONS to each address, two misses mark it down, one answer up):
 # the module's own pings never marked an address down.
 loadmodule "dispatcher.so"
-loadmodule "jsonrpcs.so"
 modparam("dispatcher", "list_file", "{{.DispatcherList}}")
 modparam("dispatcher", "flags", 2)
 modparam("rtimer", "timer", "name=dsprobe;interval=5;mode=1;")
@@ -384,14 +395,12 @@ loadmodule "uac.so"
 modparam("uac", "restore_mode", "none")
 {{- end}}
 {{- end}}
-{{- if .Hosts}}
-# Host names are resolved by a generated script (osbc-dns.sh: getent, which reads /etc/hosts and DNS and returns
-# every address of every family; each lookup bounded by timeout) in a timer process: the first time shortly
-# after start (and every 2 s until something resolved), then every 30 s.
-modparam("rtimer", "timer", "name=dnsfirst;interval=2;mode=1;")
-modparam("rtimer", "exec", "timer=dnsfirst;route=DNS_FIRST;")
-modparam("rtimer", "timer", "name=dnsrefresh;interval=30;mode=1;")
-modparam("rtimer", "exec", "timer=dnsrefresh;route=DNS_REFRESH;")
+{{- if .Names}}
+# Host names are resolved by a generated script (osbc-dns.sh: getent, which reads /etc/hosts and DNS and returns every address of every family; each lookup
+# bounded by timeout) in one timer process, so that two runs never overlap: at once after the start with the last known addresses, then the lookups, every 2 s until
+# every name has an address, then every 30 s (route[DNS_TICK]).
+modparam("rtimer", "timer", "name=dnstick;interval={{.DNSTickUs}}u;mode=1;")
+modparam("rtimer", "exec", "timer=dnstick;route=DNS_TICK;")
 {{- end}}
 {{- if .TLSTrunks}}
 # The pre-flight to the TLS trunks (route[TLSPROBE] in routes.cfg), every 2 s.
@@ -3715,6 +3724,7 @@ failure_route[MEDIA_FAIL] {
 event_route[dialog:start] {
 	$shtex(calls=>$dlg_var(ckey)) = {{.SlotAfter}};
 	$dlg_var(answered) = "1";
+	route(PEER_NAMES);
 	route(TEXT_COUNT);
 {{- if .CDR}}
 	route(CDR_ANSWER);
@@ -3729,6 +3739,66 @@ event_route[dialog:start] {
 {{- if .Preempt}}
 {{.PreemptStart}}
 {{- end}}
+}
+
+# The BYEs the SBC makes itself (the cap on the length of a call, a force, a preemption) go where each side said it is: the first Record-Route of its side, or its
+# Contact. A side may say a host name there. It is not looked up: the name is taken for the address the side signals from, which is where every other request of the call
+# goes too. A name of the configuration is never taken for anything else than what the resolver found.
+# (The dialog does not have the callee's side yet when this runs: it is read from the answer. With two proxies on that side only the far one is seen.)
+route[PEER_NAMES] {
+	$var(pnu) = "";
+	if ($dlg(from_rs) =~ "<sips?:") {
+		$var(pnu) = $(dlg(from_rs){nameaddr.uri});
+	} else if ($dlg(from_contact) =~ "^sips?:") {
+		$var(pnu) = $dlg(from_contact);
+	}
+	$var(pna) = "";
+	if ($dlg_var(to_caller) =~ "^sips?:") {
+		$var(pna) = $(dlg_var(to_caller){uri.host});
+	}
+	route(PEER_NAME);
+	$var(pna) = $si;
+	$var(pnu) = "";
+	if ($hdr(Record-Route) =~ "<sips?:") {
+		$var(pnu) = $(hdr(Record-Route){nameaddr.uri});
+	}
+	route(PEER_NAME);
+	if ($var(pnn) == "" && $hdr(Contact) =~ "sips?:") {
+		$var(pnu) = $(hdr(Contact){nameaddr.uri});
+		route(PEER_NAME);
+	}
+}
+
+# route[PEER_NAME]: the host of the URI $var(pnu), when it is a name ($var(pnn), empty when it is not), is taken for the address $var(pna).
+route[PEER_NAME] {
+	$var(pnn) = "";
+	if (!($var(pnu) =~ "^sips?:")) {
+		return;
+	}
+	$var(pnn) = $(var(pnu){uri.host}{s.tolower});
+	if (!($var(pnn) =~ "^[a-z0-9_.-]+$") || $var(pnn) =~ "^[0-9.]+$") {
+		$var(pnn) = "";
+		return;
+	}
+	if (!($var(pna) =~ "^[0-9a-fA-F.:]+$")) {
+		return;
+	}
+{{- if .Names}}
+	if ($sht(dnsname=>$var(pnn)) != $null) {
+		return;
+	}
+{{- end}}
+	$var(pnt) = "a";
+	if ($var(pna) =~ ":") {
+		$var(pnt) = "aaaa";
+	}
+	# two peers of one name: the address of the last call counts (the BYE of the other's call may miss it, as it would with any name two hosts have)
+	if ($sht(dnspeer=>$var(pnn)) != $null && $sht(dnspeer=>$var(pnn)) != $var(pna)) {
+		jsonrpc_exec('{"jsonrpc":"2.0","id":1,"method":"dns.delete_a","params":["$var(pnn)"]}');
+		jsonrpc_exec('{"jsonrpc":"2.0","id":1,"method":"dns.delete_aaaa","params":["$var(pnn)"]}');
+	}
+	$sht(dnspeer=>$var(pnn)) = $var(pna);
+	jsonrpc_exec('{"jsonrpc":"2.0","id":1,"method":"dns.add_$var(pnt)","params":["$var(pnn)",{{.SlotAfter}},"$var(pna)",0]}');
 }
 
 # A BYE the SBC makes itself (a force, the cap on the length of a call, no ACK, route[ENDCALL]). Kamailio 6.1.5 skips the end event below
@@ -3888,7 +3958,6 @@ type mainData struct {
 	ClearKeys                                                             bool   // security.allow_clear_srtp_keys: SDES keys may cross a signalling that is not encrypted (lab and load tests)
 	Record                                                                bool   // a routing rule or a trunk records its calls: the answered ones are listed for the recording service
 	Fork                                                                  bool   // a routing rule rings its destinations at once
-	ForkRPC                                                               bool   // the fork loads the JSON-RPC module itself
 	ForkWinner                                                            string // route[FORK_WIN]: what each trunk of a fork is to the call it answers
 	RouteReplies                                                          string // the condition on the reply that moves such a call on
 	CapUnset                                                              string
@@ -3924,8 +3993,9 @@ type mainData struct {
 	EgressJS   string // path of the generated egress checker
 	// Flood limits (config.Limits with the defaults applied). UnknownAll caps all unknown sources together.
 	Unknown, Trusted, Global, UnknownAll, TrustedAll, Ban, TCPLimit int
-	Hosts                                                           []string // host names to resolve (trunks and allowed sources)
-	ListHosts                                                       []string // host names of destinations in routing lists: only whether they resolve is kept
+	Names                                                           bool // there are host names to resolve (osbc-dns.sh)
+	RelayName                                                       bool // the media relay is configured by a host name, which its module looks up itself
+	DNSTickUs                                                       int  // how often the timer of the resolver looks whether there is something to do
 }
 
 // Kamailio renders kamailio.cfg and routes.cfg. The configuration is validated
@@ -4039,10 +4109,9 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	// Fixed, not derived from the global limit: these bound the memory spoofed addresses can take (about 200 bytes
 	// an entry, entries gone after a few seconds).
 	d.UnknownAll, d.TrustedAll = 2000, 20000
-	d.Hosts = c.Plan().Hosts()
-	d.ListHosts = listHosts(c)
+	d.Names, d.DNSTickUs, d.RelayName = len(dnsNames(c)) > 0, dnsTickMS*1000, relayByName(c)
 	if captureSIP(c) {
-		head, err := captureHead(c, rt, len(d.Hosts) > 0)
+		head, err := captureHead(c, rt, d.Names)
 		if err != nil {
 			return nil, err
 		}
@@ -4078,7 +4147,6 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	d.Fork = forkOn(c)
 	d.ClearKeys = c.Security.AllowClearSRTPKeys
 	d.Record = recordOn(c)
-	d.ForkRPC = d.Fork && !d.Failover // the module is loaded once, by the alternate addresses or by the fork
 	if d.Fork {
 		d.ForkWinner = forkWinner(c)
 		d.CapUnset = capUnset(c)
@@ -4128,8 +4196,8 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	if j := JournalRetention(c); j != "" {
 		files["journal-retention-days"] = j
 	}
-	if len(d.Hosts) > 0 {
-		files["osbc-dns.sh"] = dnsScript(d.Hosts, d.ListHosts)
+	if d.Names {
+		files["osbc-dns.sh"] = dnsScript(c)
 	}
 	if d.Failover {
 		files["dispatcher.list"] = dispatcherList(c)
@@ -4402,10 +4470,7 @@ func routes(c config.Config) string {
 		}
 		b.WriteString("}\n")
 	}
-	if len(hosts) > 0 {
-		b.WriteString("\n# Once: ticks every 2 s from a few seconds after start until a resolution stored an address (30 tries, then the 30 s refresh carries on alone).\nroute[DNS_FIRST] {\n\tif ($sht(dnsctl=>done) != $null) {\n\t\treturn;\n\t}\n\tif ($sht(dnsctl=>tries) == $null) {\n\t\t$sht(dnsctl=>tries) = 0;\n\t}\n\tif ($sht(dnsctl=>tries) >= 30) {\n\t\treturn;\n\t}\n\t$var(tries) = $sht(dnsctl=>tries) + 1;\n\t$sht(dnsctl=>tries) = $var(tries);\n\troute(DNS_REFRESH);\n\tif ($var(dnsok) == 1) {\n\t\t$sht(dnsctl=>done) = 1;\n\t}\n}\n")
-		b.WriteString("\n# Runs the generated resolver script (it prints how many addresses it stored).\nroute[DNS_REFRESH] {\n\t$var(dnsok) = 0;\n\texec_avp(\"sh " + DNSScriptPath + "\", \"$avp(dnsn)\");\n\tif ($avp(dnsn) != $null && $avp(dnsn) != \"0\") {\n\t\t$var(dnsok) = 1;\n\t} else {\n\t\txlog(\"L_WARN\", \"no trusted host name resolved to an address\\n\");\n\t}\n\t$avp(dnsn) = $null;\n}\n")
-	}
+	b.WriteString(dnsRoutes(c))
 
 	// Who may send requests and replies as the trunk of a dialog. Addresses are canonical IP text, the
 	// form Kamailio reports in $si.
@@ -4470,50 +4535,6 @@ func requestURI(c config.Config, t config.Trunk) string {
 		return fmt.Sprintf("\t\tif ($var(lostcall) == 1 && $ru =~ \"^urn:service:sos([.;]|$)\") {\n\t\t\t$ru = \"sip:911@%s\";\n\t\t} else %s", hostPort(t), keep)
 	}
 	return "\t\t" + keep
-}
-
-// dnsScript is the resolver Kamailio runs in a timer process. For each name it asks getent (/etc/hosts and DNS,
-// every address of every family; at most 64 addresses, five seconds per name) and stores the addresses in the
-// dnstrusted table through Kamailio's control socket; the table renews them. It prints how many it stored, so the
-// first-run logic can tell a start with DNS not ready from a good one. The names are validated configuration
-// (letters, digits, dots and hyphens, never starting with a hyphen).
-func dnsScript(hosts, listed []string) string {
-	var b strings.Builder
-	b.WriteString("#!/bin/sh\n# Generated by tftsr-osbc. Do not edit: changes are overwritten.\n")
-	b.WriteString("# Resolves the trusted host names and renews their addresses in Kamailio's dnstrusted table.\n")
-	b.WriteString("# The names are looked up 16 at a time (a dead name costs its 5 s once, not once per name in a row).\n")
-	b.WriteString("# Each name's addresses are numbered 1..64 and the run is cut at cap addresses by that number, so a cut takes\n")
-	b.WriteString("# every name's LAST addresses and never a whole name; an address two names share is stored once.\n")
-	b.WriteString("cap=4096\n")
-	b.WriteString("names=\"" + strings.Join(hosts, " ") + "\"\n")
-	b.WriteString("ips=$(printf '%s\\n' $names | xargs -n 1 -P 16 sh -c '\n")
-	b.WriteString("\tout=$(timeout -k 1 5 getent ahosts \"$1\" 2>/dev/null | grep STREAM | cut -d\" \" -f1 | head -n 64)\n")
-	b.WriteString("\tif [ -z \"$out\" ]; then\n")
-	b.WriteString("\t\techo \"osbc-dns: $1 did not resolve\" >&2\n")
-	b.WriteString("\t\tlogger -t osbc-dns \"$1 did not resolve\" 2>/dev/null\n")
-	b.WriteString("\telse\n\t\tprintf \"%s\\n\" \"$out\" | cat -n\n\tfi\n")
-	b.WriteString("\texit 0' _ | sort -k1,1n | awk '!seen[$2]++ { print $2 }')\n")
-	b.WriteString("n=0\ni=0\nfor ip in $ips; do\n")
-	b.WriteString("\tcase \"$ip\" in 0.0.0.0|::) continue ;; esac\n")
-	b.WriteString("\ti=$((i + 1))\n")
-	b.WriteString("\tif [ \"$i\" -gt \"$cap\" ]; then\n")
-	b.WriteString("\t\techo \"osbc-dns: more than $cap addresses, the rest are not trusted\" >&2\n")
-	b.WriteString("\t\tlogger -t osbc-dns \"more than $cap addresses, the rest are not trusted\" 2>/dev/null\n")
-	b.WriteString("\t\tbreak\n\tfi\n")
-	b.WriteString("\t# kamcmd exits 0 when the server refused the command and says so on its output\n")
-	b.WriteString("\tr=$(kamcmd htable.sets dnstrusted \"$ip\" 1 2>&1) || continue\n")
-	b.WriteString("\tcase \"$r\" in *rror*) ;; *) n=$((n + 1)) ;; esac\n")
-	b.WriteString("done\n")
-	if len(listed) > 0 {
-		// whether each destination of a routing list resolves: up or down in dnsdest (an entry lapses after 5 minutes, and a name with no entry is taken as up)
-		b.WriteString("# The names of destinations in routing lists: only whether they resolve is kept (a call is not sent to a name that does not).\n")
-		b.WriteString("printf '%s\\n' " + strings.Join(listed, " ") + " | xargs -n 1 -P 16 sh -c '\n")
-		b.WriteString("\ttimeout -k 1 5 getent ahosts \"$1\" >/dev/null 2>&1\n\t# only exit 2 (not found) is down: a lookup that timed out or failed otherwise leaves the last answer\n")
-		b.WriteString("\tcase $? in 0) v=up ;; 2) v=down ;; *) exit 0 ;; esac\n")
-		b.WriteString("\tkamcmd htable.sets dnsdest \"$1\" \"$v\" >/dev/null 2>&1\n\texit 0' _\n")
-	}
-	b.WriteString("echo \"$n\"\n")
-	return b.String()
 }
 
 // singleAddress is a network of one address written as the address, as Kamailio's table holds it; any other stays a network.
@@ -4602,7 +4623,7 @@ func trunkBlock(c config.Config, t config.Trunk) string {
 	b.WriteString(numberCall(c, t.Name))
 	b.WriteString(requestURI(c, t))
 	fmt.Fprintf(&b, "\t\t$var(trunkid) = \"%s\";\n\t\t$var(trunkdyn) = %d;\n", t.Name, dyn)
-	b.WriteString(reachGate(c, t, listHosts(c)))
+	b.WriteString(dnsGate(c, t))
 	if realms(c) {
 		fmt.Fprintf(&b, "\t\t$var(trealm) = \"%s\";\n", realmOf(c, t.MediaOf(c)))
 	}

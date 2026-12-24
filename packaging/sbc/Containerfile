@@ -144,14 +144,14 @@ RUN --mount=type=bind,from=rpms,target=/snap --mount=type=bind,from=osbc-rpm,sou
 # The generated resolver script (osbc-dns.sh) runs these programs on a timer. Fail the build here rather than
 # find out on a live SBC; keep the list equal to render.DNSScriptTools (a test checks it).
 RUN set -eu; \
-    for tool in sh xargs timeout getent grep cut head cat sort awk logger kamcmd; do \
+    for tool in sh xargs timeout getent grep head sort awk logger kamcmd date mv sync; do \
         command -v "$tool" >/dev/null || { echo "osbc-dns.sh needs $tool, which this image does not have" >&2; exit 1; }; \
     done; \
     timeout -k 1 5 true; \
     printf 'a\n' | xargs -n 1 -P 2 true; \
     getent ahosts localhost | grep -q STREAM; \
-    printf 'a\n' | cat -n >/dev/null; \
-    printf '1 a\n' | sort -k1,1n >/dev/null
+    printf 'a\n' | sort -u >/dev/null; \
+    sync /etc/passwd
 
 # What the package put in place is as it says: every file, mode and owner; and the configuration folders of the service users are root's.
 RUN set -eu; \

@@ -7,8 +7,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -20,11 +22,13 @@ import (
 
 // The alarms of the signalling service and the media relay, from the status osbc-sigstatus publishes.
 const (
-	restartWindow = 10 * time.Minute // restarts counted
-	restartLimit  = 3                // this many in the window is a restart loop
-	refusalHold   = 5 * time.Minute  // a refused call keeps its alarm this long
-	emergencyHold = 10 * time.Minute // an emergency refusal keeps its alarm this long
-	tlsMissingFor = time.Minute      // a TLS trunk with no verified address this long is an alarm (the first probe takes a few seconds)
+	restartWindow   = 10 * time.Minute // restarts counted
+	restartLimit    = 3                // this many in the window is a restart loop
+	refusalHold     = 5 * time.Minute  // a refused call keeps its alarm this long
+	emergencyHold   = 10 * time.Minute // an emergency refusal keeps its alarm this long
+	tlsMissingFor   = time.Minute      // a TLS trunk with no verified address this long is an alarm (the first probe takes a few seconds)
+	dnsNoneFor      = time.Minute      // a trunk whose host name has no address this long is an alarm (the first lookups take some seconds)
+	dnsLastKnownFor = 5 * time.Minute  // and one whose last known address is in use this long
 
 	lostRoutingHold  = 10 * time.Minute // calls routed to the default trunk keep their alarm this long after the last
 	lostUnmappedHold = 30 * time.Minute // a mapping that names no configured trunk keeps its alarm this long after the last
@@ -51,7 +55,7 @@ const (
 )
 
 // emergencyCounters are the counters of emergency calls the signalling service refused.
-var emergencyCounters = []string{"cac_refused_emergency", "license_refused_emergency", "emergency_refused_cap", "emergency_refused_source", "emergency_guarantee_refused", "tls_gate_refused_emergency", "lost_overflow_unavailable_emergency", "route_failover_unavailable_emergency", "replay_too_large_emergency"}
+var emergencyCounters = []string{"cac_refused_emergency", "license_refused_emergency", "emergency_refused_cap", "emergency_refused_source", "emergency_guarantee_refused", "tls_gate_refused_emergency", "dns_refused_emergency", "lost_overflow_unavailable_emergency", "route_failover_unavailable_emergency", "replay_too_large_emergency"}
 
 // refusalCounters are the counters of calls (not emergency calls) the signalling service refused with a 503: over a trunk's call limit or rate of calls, over its
 // source's rate or the global rate.
@@ -153,9 +157,10 @@ type sigTracker struct {
 	lostSeen    bool   // the status had a LoST block (or an alarm of LoST was kept): its alarms are managed
 	lostWhy     string // the detail of lost.unreachable
 	missingFrom map[string]time.Time
-	shmemLevel  int       // 0: no alarm, 1: high, 2: critical (and high)
-	portsLevel  int       // 0: no alarm, 1: high, 2: critical (and high)
-	listedAt    time.Time // when the dialogs were last listed, or when this was first asked (the first listing is awaited from then)
+	dnsFrom     map[string]time.Time // since when the host name of a trunk does not resolve
+	shmemLevel  int                  // 0: no alarm, 1: high, 2: critical (and high)
+	portsLevel  int                  // 0: no alarm, 1: high, 2: critical (and high)
+	listedAt    time.Time            // when the dialogs were last listed, or when this was first asked (the first listing is awaited from then)
 	seeded      bool
 }
 
@@ -197,6 +202,11 @@ func (t *sigTracker) seed(now time.Time, active []alarm.Alarm) {
 				t.missingFrom = map[string]time.Time{}
 			}
 			t.missingFrom[a.Key] = now.Add(-tlsMissingFor)
+		case "trunk.dns": // whichever of the two it was, it stood long enough
+			if t.dnsFrom == nil {
+				t.dnsFrom = map[string]time.Time{}
+			}
+			t.dnsFrom[a.Key] = now.Add(-dnsLastKnownFor)
 		case "signalling.restarting":
 			for i := 0; i < restartLimit; i++ {
 				t.restartAt = append(t.restartAt, now)
@@ -530,6 +540,41 @@ func (t *sigTracker) tls(now time.Time, st sigstatus.Status, trunks []string) []
 		}
 	}
 	return out
+}
+
+// dns raises trunk.dns for each trunk whose host name does not resolve: soon when no address is known (its calls are refused, or go to the next destination), and
+// after some minutes when its last known address is in use (one lookup that failed is nothing). named gives the host name of the trunks that have one.
+func (t *sigTracker) dns(now time.Time, st sigstatus.Status, err error, named map[string]string) (conds []alarm.Condition, managed []string) {
+	if err != nil || !st.DNSKnown && len(named) > 0 {
+		return nil, nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.dnsFrom == nil {
+		t.dnsFrom = map[string]time.Time{}
+	}
+	for name := range t.dnsFrom {
+		if v := st.DNS[named[name]]; v != sigstatus.DNSLastKnown && v != sigstatus.DNSNone {
+			delete(t.dnsFrom, name)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(named)) {
+		v := st.DNS[named[name]]
+		if v != sigstatus.DNSLastKnown && v != sigstatus.DNSNone {
+			continue
+		}
+		from, had := t.dnsFrom[name]
+		if !had {
+			t.dnsFrom[name], from = now, now
+		}
+		switch age := now.Sub(from); {
+		case v == sigstatus.DNSNone && age >= dnsNoneFor:
+			conds = append(conds, alarm.Condition{ID: "trunk.dns", Key: name, Detail: "no address is known for " + named[name] + ": calls are not sent to the trunk"})
+		case v == sigstatus.DNSLastKnown && age >= dnsLastKnownFor:
+			conds = append(conds, alarm.Condition{ID: "trunk.dns", Key: name, Detail: "calls go to the last known address of " + named[name] + " (it is kept for 7 days)"})
+		}
+	}
+	return conds, []string{"trunk.dns"}
 }
 
 // lost decides the alarms of the LoST sidecar from the block of the status. They are managed while the status has the block, and for one look after it went

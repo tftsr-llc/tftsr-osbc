@@ -11,9 +11,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 )
 
 // What osbc-render installs must be what the real Kamailio loads: run the command into a temporary root and
@@ -43,7 +46,7 @@ func TestInstalledFilesPassTheRealKamailioCheck(t *testing.T) {
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "docker", "run", "--rm", "--network=none", "--cap-drop=ALL", "--read-only", //nolint:gosec // constants and a test temp dir
 		"-v", filepath.Join(root, "etc/kamailio")+":/etc/kamailio:ro", "osbc-sbc:dev",
-		"kamailio", "-c", "-f", "/etc/kamailio/kamailio.cfg").CombinedOutput()
+		"kamailio", "-M", strconv.Itoa(config.PrivateMemoryMB), "-c", "-f", "/etc/kamailio/kamailio.cfg").CombinedOutput()
 	if err != nil {
 		t.Fatalf("kamailio -c rejected the installed files: %v\n%s", err, out)
 	}
@@ -176,14 +179,11 @@ func TestTheHardenedServiceRunsUnderSystemd(t *testing.T) {
 		out, err := exec.CommandContext(ctx, name, args...).CombinedOutput() //nolint:gosec // constants and test temp dirs
 		return string(out), err
 	}
-	arch, err := sh("docker", "run", "--rm", "osbc-sbc:dev", "uname", "-m")
+	arch, err := sh("docker", "image", "inspect", "-f", "{{.Architecture}}", "osbc-sbc:dev")
 	if err != nil {
 		t.Fatal(arch)
 	}
-	goarch := map[string]string{"aarch64": "arm64", "x86_64": "amd64"}[strings.TrimSpace(arch)]
-	if goarch == "" {
-		t.Fatalf("unknown image architecture %q", arch)
-	}
+	goarch := strings.TrimSpace(arch)
 	build := exec.CommandContext(ctx, "go", "build", "-o", filepath.Join(dir, "osbc-render"), ".") //nolint:gosec // constants
 	build.Env = append(os.Environ(), "GOOS=linux", "GOARCH="+goarch, "CGO_ENABLED=0")
 	if out, err := build.CombinedOutput(); err != nil {
@@ -199,8 +199,14 @@ func TestTheHardenedServiceRunsUnderSystemd(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "osbc.json"), []byte(cfg), 0o644); err != nil { //nolint:gosec // read by a container
 		t.Fatal(err)
 	}
+	// the drop-in and the directories of this tree, not those the image was built with
+	sbcDir, err := filepath.Abs("../../packaging/sbc")
+	if err != nil {
+		t.Fatal(err)
+	}
 	name := fmt.Sprintf("osbc-systemd-%d", time.Now().UnixNano())
-	if out, err := sh("docker", "run", "-d", "--rm", "--name", name, "--privileged", "--cgroupns=host", "-v", "/sys/fs/cgroup:/sys/fs/cgroup:rw", "-v", "/dev/null:/etc/systemd/system/systemd-sysctl.service", "-v", dir+":/work", "osbc-sbc:dev", "/sbin/init"); err != nil {
+	if out, err := sh("docker", "run", "-d", "--rm", "--name", name, "--privileged", "--cgroupns=host", "-v", "/sys/fs/cgroup:/sys/fs/cgroup:rw", "-v", "/dev/null:/etc/systemd/system/systemd-sysctl.service", "-v", dir+":/work",
+		"-v", sbcDir+"/osbc-hardening.conf:/usr/lib/systemd/system/kamailio.service.d/osbc-hardening.conf:ro", "-v", sbcDir+"/osbc-tmpfiles.conf:/usr/lib/tmpfiles.d/osbc.conf:ro", "osbc-sbc:dev", "/sbin/init"); err != nil {
 		t.Skipf("this Docker cannot run systemd in a container: %v\n%s", err, out)
 	}
 	t.Cleanup(func() { _, _ = exec.Command("docker", "rm", "-f", name).CombinedOutput() }) //nolint:gosec,noctx // cleanup must run after the context ended
@@ -228,13 +234,19 @@ for d in /proc/[0-9]*; do [ "$(awk '/^Uid:/ {print $2}' "$d/status" 2>/dev/null)
 if nsenter -t "$pid" -m -- sh -c ': > /etc/kamailio/new-file' 2>/dev/null; then echo "WRITABLE: /etc/kamailio inside the service's namespace"; exit 1; fi
 if nsenter -t "$pid" -m -- sh -c 'echo x >> /etc/kamailio/kamailio.cfg' 2>/dev/null; then echo "WRITABLE: kamailio.cfg inside the service's namespace"; exit 1; fi
 nsenter -t "$pid" -m -- sh -c ': > /run/kamailio/probe' && echo "run-dir-writable"
+i=0
+until grep -q '^k psap.example.org .* 192.0.2.77$' /var/lib/osbc-dns/addresses; do
+	i=$((i + 1)); [ "$i" -le 10 ] || { ls -la /var/lib/osbc-dns; echo "the resolver did not keep the address"; exit 1; }
+	sleep 1
+done
+stat -c 'dns-file %U %a' /var/lib/osbc-dns
 echo "sandbox-ok"
 `)
 	t.Logf("output:\n%s", out)
 	if err != nil {
 		t.Fatalf("deploy and start under systemd failed: %v", err)
 	}
-	for _, want := range []string{"resolver-ok", "ActiveState=active", "User=kamailio", "NoNewPrivileges=yes", "ProtectSystem=strict", "PrivateTmp=yes", "AmbientCapabilities=\n", "run-dir-writable", "sandbox-ok", "NoNewPrivs: 1"} {
+	for _, want := range []string{"resolver-ok", "ActiveState=active", "User=kamailio", "NoNewPrivileges=yes", "ProtectSystem=strict", "PrivateTmp=yes", "AmbientCapabilities=\n", "run-dir-writable", "dns-file kamailio 700", "sandbox-ok", "NoNewPrivs: 1"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q", want)
 		}

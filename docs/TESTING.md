@@ -78,6 +78,9 @@ under the package directory because VM-backed Docker (Colima, Docker Desktop) on
   SDP in the reply to OPTIONS is replaced; ring time and the INVITE timer units are exercised with real waits (10 s answer
   succeeds, 38 s answer after a 30 s limit is ended; 6 s answer works with the default); the media relay recovers within
   8 s of a restart.
+- A name server that does not answer (`silent_dns_integration_test.go`, container with `--dns 192.0.2.1`): 20 calls for a name hold nobody up, the last
+  known address is used through the outage and a restart, a peer's own name is never looked up, TLS and IPv6 trunks with a name, 1,000 named trunks. One test
+  weakens the configuration to what it was and must see the workers wait.
 - Still not exercised: a hung (not dead) RTPEngine blocking workers, TCP and TLS flows, shared-memory exhaustion, Kamailio
   restarts, and anything that needs waiting for the 12 h call cap.
 

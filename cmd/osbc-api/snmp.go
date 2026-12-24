@@ -47,11 +47,25 @@ func snmpTrunksOf(running func() (config.Config, bool)) func() []api.SNMPTrunk {
 		out := make([]api.SNMPTrunk, 0, len(c.Trunks))
 		sets := render.FailoverSets(c)
 		for _, t := range c.Trunks {
-			x := api.SNMPTrunk{Name: t.Name, TLS: t.Transport == "tls", Capped: t.MaxCalls > 0}
+			x := api.SNMPTrunk{Name: t.Name, TLS: t.Transport == "tls", Capped: t.MaxCalls > 0, Host: render.HostKey(t.Host)}
 			for _, a := range t.CheckedAddresses() {
 				x.Addresses = append(x.Addresses, sigstatus.AddressKey(sets[t.Name], a))
 			}
 			out = append(out, x)
+		}
+		return out
+	}
+}
+
+// namedTrunks gives the host name of each trunk of the running configuration that has one, as the resolver's table writes it.
+func namedTrunks(running func() (config.Config, bool)) func() map[string]string {
+	return func() map[string]string {
+		c, _ := running()
+		out := map[string]string{}
+		for _, t := range c.Trunks {
+			if h := render.HostKey(t.Host); h != "" {
+				out[t.Name] = h
+			}
 		}
 		return out
 	}

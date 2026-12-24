@@ -253,7 +253,7 @@ func (g demoGen) event(kind string, t int64) float64 {
 		return g.rate(key, t, 0.002, 8)
 	case "tls_gate_refused":
 		return g.rate(key, t, 0.004, 6)
-	case "license_refused":
+	case "license_refused", "dns_refused":
 		return 0
 	case "cac_refused_emergency":
 		if g.in(t, 4*3600, 420) {

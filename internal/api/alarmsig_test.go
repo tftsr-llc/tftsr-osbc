@@ -214,6 +214,58 @@ func TestATLSTrunkWithNoVerifiedAddressIsAnAlarmAfterAMinute(t *testing.T) {
 	}
 }
 
+// A trunk whose host name does not resolve: an alarm that names the trunk and says whether calls still have an address to go to.
+func TestATrunkWhoseNameDoesNotResolveIsAnAlarm(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	var tr sigTracker
+	named := map[string]string{"one": "one.example.com", "two": "two.example.com", "three": "three.example.com"}
+	st := up()
+	st.DNSKnown = true
+	st.DNS = map[string]int64{"one.example.com": 1, "two.example.com": 2, "three.example.com": 3}
+	look := func(want string) []alarm.Condition {
+		t.Helper()
+		c, m := tr.dns(now, st, nil, named)
+		if ids(c) != want || len(m) != 1 || m[0] != "trunk.dns" {
+			t.Errorf("%s, managed %v; want %q", ids(c), m, want)
+		}
+		return c
+	}
+	look("")
+	now = now.Add(dnsNoneFor)
+	if c := look("trunk.dns/three"); len(c) == 1 && !strings.Contains(c[0].Detail, "no address is known for three.example.com") {
+		t.Errorf("%q", c[0].Detail)
+	}
+	now = now.Add(dnsLastKnownFor)
+	c := look("trunk.dns/three,trunk.dns/two")
+	for _, x := range c {
+		if x.Key == "two" && !strings.Contains(x.Detail, "last known address of two.example.com") {
+			t.Errorf("%q", x.Detail)
+		}
+	}
+	st.DNS["two.example.com"], st.DNS["three.example.com"] = 1, 1
+	look("")
+
+	// a table that is not there says nothing of the trunks, unless none of them has a name; and with no current status nothing is managed
+	st.DNSKnown, st.DNS = false, nil
+	if _, m := tr.dns(now, st, nil, named); len(m) != 0 {
+		t.Errorf("managed %v without the table", m)
+	}
+	if c, m := tr.dns(now, st, nil, nil); len(c) != 0 || len(m) != 1 {
+		t.Errorf("a leftover alarm could never clear: %v", m)
+	}
+	if _, m := tr.dns(now, st, sigstatus.ErrStale, named); len(m) != 0 {
+		t.Errorf("managed %v without a status", m)
+	}
+
+	// what stood before a restart of this service goes on standing
+	var again sigTracker
+	again.seed(now, []alarm.Alarm{{ID: "trunk.dns", Key: "two"}})
+	st.DNSKnown, st.DNS = true, map[string]int64{"one.example.com": 1, "two.example.com": 2, "three.example.com": 1}
+	if c, _ := again.dns(now, st, nil, named); ids(c) != "trunk.dns/two" {
+		t.Errorf("after a restart: %s", ids(c))
+	}
+}
+
 func TestTheSignallingAlarmsAreSyncedOnlyWhileTheStatusIsCurrent(t *testing.T) {
 	e, err := alarm.New(filepath.Join(t.TempDir(), "alarms.json"), time.Now)
 	if err != nil {

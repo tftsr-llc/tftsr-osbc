@@ -23,10 +23,13 @@ func TestTheTrunksForTheAgent(t *testing.T) {
 		{Name: "one", Host: "192.0.2.1", Port: 5060, Transport: "udp", MaxCalls: 5}, {Name: "tcp", Host: "192.0.2.3", Port: 5060, Transport: "tcp"},
 		{Name: "two", Host: "SBC.example.com", Port: 5061, Transport: "tls", Alternates: []config.Alternate{{Host: "2001:db8::1", Port: 5061}}}}}
 	got := snmpTrunksOf(func() (config.Config, bool) { return c, true })()
-	want := []api.SNMPTrunk{{Name: "zwei", TLS: true, Addresses: []string{"2 sip:" + config.CanonicalHost("SBC.example.com") + ":5061;transport=tls", "2 sip:192.0.2.9:5061;transport=tls"}},
-		{Name: "one", Capped: true}, {Name: "tcp"}, {Name: "two", TLS: true, Addresses: []string{"1 sip:" + config.CanonicalHost("SBC.example.com") + ":5061;transport=tls", "1 sip:[2001:db8::1]:5061;transport=tls"}}}
+	want := []api.SNMPTrunk{{Name: "zwei", TLS: true, Addresses: []string{"2 sip:" + config.CanonicalHost("SBC.example.com") + ":5061;transport=tls", "2 sip:192.0.2.9:5061;transport=tls"}, Host: "sbc.example.com"},
+		{Name: "one", Capped: true}, {Name: "tcp"}, {Name: "two", TLS: true, Addresses: []string{"1 sip:" + config.CanonicalHost("SBC.example.com") + ":5061;transport=tls", "1 sip:[2001:db8::1]:5061;transport=tls"}, Host: "sbc.example.com"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("%+v", got)
+	}
+	if named := namedTrunks(func() (config.Config, bool) { return c, true })(); !reflect.DeepEqual(named, map[string]string{"zwei": "sbc.example.com", "two": "sbc.example.com"}) {
+		t.Errorf("%v", named)
 	}
 	if snmpTrunksOf(func() (config.Config, bool) { return c, false })() != nil {
 		t.Error("no configuration, and trunks")

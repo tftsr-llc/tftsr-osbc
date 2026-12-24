@@ -73,6 +73,7 @@
 //
 // lost-*, fake-sidecar:*   LoST routing, see lost.go
 // msrp-*   MSRP calls through the relay, see msrp.go
+// silent-dns, named-*, dns-sink   host names and a name server that does not answer, see silentdns.go
 //
 // The attacker is this tool bound to 127.0.0.1, so the SBC sees a different source address.
 package main
@@ -2914,12 +2915,20 @@ func main() {
 		fmt.Fprintln(os.Stderr, fakeSidecar(mode))
 		os.Exit(1)
 	}
+	if os.Args[2] == "dns-sink" { // binds no SIP port either: it stands beside the scenarios
+		fmt.Println("RESULT " + dnsSink())
+		return
+	}
 	e, err := newEnv(os.Args[1])
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 	var res string
+	if res, ok := e.silentScenario(os.Args[2]); ok {
+		fmt.Println("RESULT " + res)
+		return
+	}
 	if res, ok := e.lostScenario(os.Args[2]); ok {
 		fmt.Println("RESULT " + res)
 		return

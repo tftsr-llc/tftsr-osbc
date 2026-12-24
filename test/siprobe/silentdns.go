@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package main
+
+// A name server that does not answer (docs/CONFIG.md, host names):
+//
+//	silent-dns:N        N calls for a trunk that has a host name (1555...), and beside them an OPTIONS every 100 ms and one call for a trunk with an address (1310...)
+//	named-call:PORT     one call for the trunk that has a host name, answered at the port
+//	named-peers:HOW     a call whose two sides name themselves by a host name in their Contact ("contact") or in a Record-Route of their own ("route"); the SBC ends it.
+//	                    With "stolen" both write the host name of a trunk in their Contact, and the call goes on
+//	named-911           one call for 911: where it goes and how it ends
+//	dns-sink            a name server on 127.0.0.1 that answers nothing and writes the names it is asked for to /work/dns-asked
+
+import (
+	"fmt"
+	"os"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// silentDNS counts what the SBC answers while calls go to a name that nobody resolves: every answer within a second, or not.
+func (e *env) silentDNS(n int) string {
+	other, err := listen(e.ip, e.ip, 5071) // the OPTIONS and the call that have nothing to do with the name
+	if err != nil {
+		return "ERROR " + err.Error()
+	}
+	sent := map[string]time.Time{}
+	took := map[string]time.Duration{}
+	options := func(i int) {
+		id := fmt.Sprintf("sdo%d", i)
+		sent[id] = time.Now()
+		other.send(sbcPort, fmt.Sprintf("OPTIONS sip:%s:%d SIP/2.0\r\nVia: SIP/2.0/UDP %s:5071;rport;branch=z9hG4bK%s\r\nMax-Forwards: 70\r\nFrom: <sip:a@%s>;tag=%s\r\nTo: <sip:%s>\r\nCall-ID: %s@probe\r\nCSeq: 1 OPTIONS\r\nContent-Length: 0\r\n\r\n",
+			e.ip, sbcPort, e.ip, id, e.ip, id, e.ip, id))
+	}
+	for i := range n {
+		c := &call{id: fmt.Sprintf("sdn%d", i), fromTag: fmt.Sprintf("fsdn%d", i), ip: e.ip}
+		e.caller.send(sbcPort, c.request("INVITE", fmt.Sprintf("sip:1555123%04d@%s:%d", i, e.ip, sbcPort), "", 1, nil, ""))
+		time.Sleep(20 * time.Millisecond)
+	}
+	good := &call{id: "sdgood", fromTag: "fsdgood", ip: e.ip}
+	start := time.Now()
+	e.caller.send(sbcPort, good.request("INVITE", fmt.Sprintf("sip:13105551000@%s:%d", e.ip, sbcPort), "", 1, nil, ""))
+	call := time.Duration(-1)
+	count := 0
+	for next := time.Now(); time.Since(start) < 6*time.Second; {
+		if time.Now().After(next) && count < 40 {
+			options(count)
+			count++
+			next = next.Add(100 * time.Millisecond)
+		}
+		if m := other.recvMatching(5*time.Millisecond, isStatus("200")); m != "" {
+			id := strings.TrimSuffix(headers(m, "Call-ID")[0], "@probe")
+			if _, ok := took[id]; !ok {
+				took[id] = time.Since(sent[id])
+			}
+		}
+		if call < 0 && e.trunk.recvMatching(5*time.Millisecond, forCall("sdgood", isRequest("INVITE"))) != "" {
+			call = time.Since(start)
+		}
+	}
+	late := 0
+	for id := range sent {
+		if d, ok := took[id]; !ok || d > time.Second {
+			late++
+		}
+	}
+	finals := map[string]int{}
+	seen := map[string]bool{}
+	for {
+		m := e.caller.recvMatching(300*time.Millisecond, func(m string) bool {
+			return strings.HasPrefix(m, "SIP/2.0 ") && !strings.HasPrefix(m, "SIP/2.0 1") && strings.Contains(m, "Call-ID: sdn")
+		})
+		if m == "" {
+			break
+		}
+		if id := headers(m, "Call-ID")[0]; !seen[id] {
+			seen[id] = true
+			finals[status(m)]++
+		}
+	}
+	var named []string
+	for s, k := range finals {
+		named = append(named, fmt.Sprintf("%s*%d", s, k))
+	}
+	sort.Strings(named)
+	return fmt.Sprintf("late=%d call=%v named=%s", late, call >= 0 && call < time.Second, strings.Join(named, ","))
+}
+
+// namedCall is one whole call for the trunk that has a host name; at says whether it came to the port of this container's address or of the loopback.
+func (e *env) namedCall(port int) string {
+	id := fmt.Sprintf("nc%d", time.Now().UnixNano())
+	var at []*peer
+	for _, a := range []string{e.ip, "127.0.0.1"} {
+		p, err := listen(a, e.ip, port)
+		if err != nil {
+			return "ERROR " + err.Error()
+		}
+		at = append(at, p)
+	}
+	c := &call{id: id, fromTag: "f" + id, ip: e.ip}
+	e.caller.send(sbcPort, c.request("INVITE", fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), "", 1, nil, ""))
+	for end := time.Now().Add(2 * time.Second); time.Now().Before(end); {
+		for i, p := range at {
+			if inv := p.recvMatching(20*time.Millisecond, forCall(id, isRequest("INVITE"))); inv != "" {
+				p.send(sbcPort, reply(inv, "486 Busy Here", "tt", false))
+				return fmt.Sprintf("at=%s ruri=%s to=%s final=%s", []string{"own", "loopback"}[i], strings.Fields(inv)[1], headers(inv, "To")[0], status(e.caller.recvMatching(2*time.Second, finalFor(id))))
+			}
+		}
+	}
+	return "at=none final=" + status(e.caller.recvMatching(2*time.Second, finalFor(id)))
+}
+
+// named911 says whether a call for 911 reached the trunk with an address, how fast, and otherwise the answer.
+func (e *env) named911() string {
+	id := fmt.Sprintf("n9%d", time.Now().UnixNano())
+	c := &call{id: id, fromTag: "f" + id, ip: e.ip}
+	start := time.Now()
+	e.caller.send(sbcPort, c.request("INVITE", fmt.Sprintf("sip:911@%s:%d", e.ip, sbcPort), "", 1, nil, ""))
+	if inv := e.trunk.recvMatching(time.Second, forCall(id, isRequest("INVITE"))); inv != "" {
+		e.trunk.send(sbcPort, reply(inv, "486 Busy Here", "tt", false))
+		return fmt.Sprintf("reached=true soon=%v", time.Since(start) < time.Second)
+	}
+	return "reached=false final=" + status(e.caller.recvMatching(12*time.Second, finalFor(id)))
+}
+
+// namedPeers: a call whose sides are reached, by what they say of themselves, at a host name only; the test then has the SBC end it.
+func (e *env) namedPeers(how string) string {
+	rename := func(m, side string) string {
+		name := side + ".peer.example"
+		if how == "stolen" {
+			name = "trunk.example.com"
+		}
+		port := map[string]int{"caller": callerPort, "trunk": trunkPort}[side]
+		if how == "route" {
+			return strings.Replace(m, "Contact: ", fmt.Sprintf("Record-Route: <sip:%s:%d;lr>\r\nContact: ", name, port), 1)
+		}
+		return strings.Replace(m, fmt.Sprintf("Contact: <sip:%s@%s:", side, e.ip), fmt.Sprintf("Contact: <sip:%s@%s:", side, name), 1)
+	}
+	c := &call{id: "np1", fromTag: "fnp1", ip: e.ip}
+	e.caller.send(sbcPort, rename(c.request("INVITE", fmt.Sprintf("sip:13105551000@%s:%d", e.ip, sbcPort), "", 1, nil, ""), "caller"))
+	inv := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
+	if inv == "" {
+		return "FAIL no-invite"
+	}
+	e.trunk.send(sbcPort, rename(fixLength(strings.ReplaceAll(reply(inv, "200 OK", "ttnp1", true), "TRUNKIP", e.ip)), "trunk"))
+	ok200 := e.caller.recvMatching(3*time.Second, isStatus("200"))
+	if ok200 == "" {
+		return "FAIL no-200"
+	}
+	e.caller.send(sbcPort, c.request("ACK", fmt.Sprintf("sip:trunk@%s:%d", e.ip, trunkPort), "ttnp1", 1, headers(ok200, "Record-Route"), ""))
+	if e.trunk.recvMatching(3*time.Second, isRequest("ACK")) == "" {
+		return "FAIL no-ack"
+	}
+	if how == "stolen" {
+		return "established"
+	}
+	signal("established")
+	return e.byesFromTheSBC()
+}
+
+// dnsSink takes the questions of the resolver and answers none.
+func dnsSink() string {
+	p, err := listen("127.0.0.1", "127.0.0.1", 53)
+	if err != nil {
+		return "ERROR " + err.Error()
+	}
+	f, err := os.OpenFile(workDir+"/dns-asked", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644) //nolint:gosec // read by the test outside the container
+	if err != nil {
+		return "ERROR " + err.Error()
+	}
+	for end := time.Now().Add(9 * time.Minute); time.Now().Before(end); {
+		m := p.recv(time.Second)
+		if len(m) < 13 {
+			continue
+		}
+		var labels []string
+		for i := 12; i < len(m) && m[i] != 0; i += int(m[i]) + 1 {
+			if i+1+int(m[i]) > len(m) {
+				break
+			}
+			labels = append(labels, m[i+1:i+1+int(m[i])])
+		}
+		_, _ = fmt.Fprintln(f, strings.Join(labels, "."))
+	}
+	return "OK"
+}
+
+func (e *env) silentScenario(name string) (string, bool) {
+	head, rest, _ := strings.Cut(name, ":")
+	n, _ := strconv.Atoi(rest)
+	switch head {
+	case "silent-dns":
+		return e.silentDNS(n), true
+	case "named-call":
+		return e.namedCall(n), true
+	case "named-911":
+		return e.named911(), true
+	case "named-peers":
+		return e.namedPeers(rest), true
+	}
+	return "", false
+}

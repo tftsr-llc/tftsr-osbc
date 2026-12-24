@@ -161,12 +161,6 @@ func tlsProbeRoutes(c config.Config) string {
 	if len(ts) == 0 {
 		return ""
 	}
-	// A trunk named by a host name may block the probe process while its name resolves: probe the IP trunks first.
-	sort.SliceStable(ts, func(i, j int) bool {
-		_, a := certNames(ts[i])
-		_, b := certNames(ts[j])
-		return a && !b
-	})
 	var b strings.Builder
 	b.WriteString("\n# Pre-flight to every TLS trunk (see the comment in tls_probe.go; run every 2 s by the rtimer module): a trunk whose last probe is older than 10 s\n# gets an OPTIONS over a connection set up like a call's.\nroute[TLSPROBE] {\n")
 	for _, t := range ts {

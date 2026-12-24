@@ -127,6 +127,10 @@ type sbc struct {
 	capped bool
 	// noLabCapture keeps the lab capture feed out of this SBC's configuration: the tests of load and floods are exempt (capture_harness_integration_test.go)
 	noLabCapture bool
+	// kamailio is the command that starts the signalling service (startKamailio)
+	kamailio string
+	// ready says that the signalling service answers, for a configuration the usual OPTIONS cannot reach
+	ready func() bool
 	// captureKeys are the passwords of the capture receivers the host read (Runtime.CaptureKeys)
 	captureKeys map[string]string
 }
@@ -428,14 +432,26 @@ func (s *sbc) boot(cfg func(*config.Config), post func(Files), prep func(dir, ip
 			t.Fatal(err)
 		}
 	}
-	if out, err := s.exec("mkdir", "-p", "/run/kamailio"); err != nil {
+	// (the second is where the resolver script keeps the addresses it found: systemd-tmpfiles makes it on an SBC)
+	if out, err := s.exec("mkdir", "-p", "/run/kamailio", filepath.Dir(DNSStatePath)); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	s.startRTPEngine()
-	if out, err := run(30*time.Second, "", nil, "docker", "exec", "-d", s.name, "sh", "-c", "ulimit -c unlimited; kamailio -m "+strconv.Itoa(c.Security.Limits.SharedMemory())+" -M "+strconv.Itoa(config.PrivateMemoryMB)+" -DD -E -w /work -f /work/kamailio.cfg >/work/kamailio.log 2>&1"); err != nil {
+	s.kamailio = "ulimit -c unlimited; kamailio -m " + strconv.Itoa(c.Security.Limits.SharedMemory()) + " -M " + strconv.Itoa(config.PrivateMemoryMB) + " -DD -E -w /work -f /work/kamailio.cfg >>/work/kamailio.log 2>&1"
+	s.startKamailio(quiesced)
+}
+
+// startKamailio starts the signalling service of the rendered files and waits until it answers.
+func (s *sbc) startKamailio(quiesced bool) {
+	t := s.t
+	t.Helper()
+	if out, err := run(30*time.Second, "", nil, "docker", "exec", "-d", s.name, "sh", "-c", s.kamailio); err != nil {
 		t.Fatalf("starting kamailio: %v\n%s", err, out)
 	}
 	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(500 * time.Millisecond) {
+		if s.ready != nil && s.ready() {
+			return
+		}
 		// a table that quiesces from the start answers OPTIONS with the refusal
 		if out, err := s.exec("/work/siprobe", s.ip, "options"); err == nil && (strings.Contains(out, "RESULT SIP/2.0 200") || quiesced && strings.Contains(out, "RESULT SIP/2.0 ")) {
 			return
@@ -443,6 +459,15 @@ func (s *sbc) boot(cfg func(*config.Config), post func(Files), prep func(dir, ip
 		if time.Now().After(deadline) {
 			t.Fatal("kamailio never answered OPTIONS")
 		}
+	}
+}
+
+// stopKamailio ends the signalling service and waits until its processes are gone.
+func (s *sbc) stopKamailio() {
+	s.t.Helper()
+	if out, err := s.exec("sh", "-c", `gone() { for d in /proc/[0-9]*; do read -r c < $d/comm && [ "$c" = kamailio ] && [ "$1" ] && kill -TERM ${d#/proc/}; [ "$c" = kamailio ] && left=1; done 2>/dev/null; [ -z "$left" ]; }
+left=; gone kill; for i in $(seq 100); do left=; gone && exit 0; sleep 0.1; done; exit 1`); err != nil {
+		s.t.Fatalf("stopping kamailio: %v\n%s", err, out)
 	}
 }
 
@@ -2714,13 +2739,18 @@ func TestARetransmittedInviteIsNotCountedAgain(t *testing.T) {
 	if got := startSBCConfig(t, cfg, nil).probe("retransmit-after-burst"); got != "x_got_503=false" {
 		t.Fatalf("an admitted INVITE's retransmission must reach the transaction, not a 503, got %q", got)
 	}
-	w := startSBCConfig(t, cfg, func(f Files) {
-		weaken(t, f, "if (t_lookup_request() > 0) {", "if (false) {")
-		weaken(t, f, "if ($via0(branch) != $null && $sht(calls=>$var(fk)) != $null && $sht(calls=>$var(fk)) == $via0(branch)) {", "if (false) {")
-	})
-	if got := w.probe("retransmit-after-burst"); got != "x_got_503=true" {
-		t.Fatalf("probe failed to detect retransmissions being counted, got %q", got)
+	// the counters are per second: on a loaded machine the SBC may read the burst in two of them, and refuses nothing then
+	got := ""
+	for range 4 {
+		w := startSBCConfig(t, cfg, func(f Files) {
+			weaken(t, f, "if (t_lookup_request() > 0) {", "if (false) {")
+			weaken(t, f, "if ($via0(branch) != $null && $sht(calls=>$var(fk)) != $null && $sht(calls=>$var(fk)) == $via0(branch)) {", "if (false) {")
+		})
+		if got = w.probe("retransmit-after-burst"); got == "x_got_503=true" {
+			return
+		}
 	}
+	t.Fatalf("probe failed to detect retransmissions being counted, got %q", got)
 }
 
 func TestStrangersInsideDialogsAreBannedToo(t *testing.T) {

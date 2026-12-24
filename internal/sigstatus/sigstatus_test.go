@@ -90,10 +90,23 @@ func TestACounterDumpIsParsedAndTextIsLeftOut(t *testing.T) {
 
 func collectCmds() map[string]string {
 	return map[string]string{
-		"systemctl show kamailio -p LoadState,ActiveState,NRestarts":  "LoadState=loaded\nActiveState=active\nNRestarts=2\n",
-		"systemctl show rtpengine -p LoadState,ActiveState,NRestarts": "LoadState=loaded\nActiveState=active\nNRestarts=0\n",
-		"kamcmd -s unix:/run/kamailio/kamailio_ctl htable.dump stats": dumpStats,
-		"kamcmd -s unix:/run/kamailio/kamailio_ctl htable.dump tlsok": dumpTLS,
+		"systemctl show kamailio -p LoadState,ActiveState,NRestarts":    "LoadState=loaded\nActiveState=active\nNRestarts=2\n",
+		"systemctl show rtpengine -p LoadState,ActiveState,NRestarts":   "LoadState=loaded\nActiveState=active\nNRestarts=0\n",
+		"kamcmd -s unix:/run/kamailio/kamailio_ctl htable.dump stats":   dumpStats,
+		"kamcmd -s unix:/run/kamailio/kamailio_ctl htable.dump tlsok":   dumpTLS,
+		"kamcmd -s unix:/run/kamailio/kamailio_ctl htable.dump dnsname": "{\n\tentry: 1\n\tslot: {\n\t\t{\n\t\t\tname: trunk.example.com\n\t\t\tvalue: 2\n\t\t\ttype: int\n\t\t}\n\t}\n}\n",
+	}
+}
+
+// What the resolver found of the host names of the trunks; a configuration without host names has no such table, and that is not the same as an empty one.
+func TestTheHostNamesOfTheTrunksAreRead(t *testing.T) {
+	cmds := collectCmds()
+	if st := Collect(fakeRun(cmds, nil), time.Now()); !st.DNSKnown || len(st.DNS) != 1 || st.DNS["trunk.example.com"] != DNSLastKnown {
+		t.Errorf("%+v", st)
+	}
+	cmds["kamcmd -s unix:/run/kamailio/kamailio_ctl htable.dump dnsname"] = "error: 500 - No such htable\n"
+	if st := Collect(fakeRun(cmds, nil), time.Now()); st.DNSKnown || st.DNS != nil {
+		t.Errorf("%+v", st)
 	}
 }
 
