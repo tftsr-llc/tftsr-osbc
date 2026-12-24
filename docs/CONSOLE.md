@@ -221,6 +221,8 @@ What would close this, and is **not built**: a disk encrypted with a key in the 
 
 ### Test images
 
+The screen above the login (also on a serial line) and the greeting of SSH show OSBC and its version, also before the set-up, and not the operating system or its kernel. They come from files of the package `osbc`, so they are right after an upgrade.
+
 The tests of this product need root. An image that was built with `OSBC_TEST_ACCESS=1` has `-test` in its name, says at every login and in `show status` that root can log in, cannot be signed as a release, and must never carry real calls.
 
 ## Licenses

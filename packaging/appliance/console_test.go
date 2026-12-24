@@ -3,6 +3,7 @@
 package appliance
 
 import (
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -51,6 +52,15 @@ func TestATestImageIsNeverARelease(t *testing.T) {
 	if !strings.Contains(iso, `[ "$test_image" = 0 ] || OSBC_TEST_RELEASE=1`) || !strings.Contains(iso, `[ "$OSBC_TEST_RELEASE" != 1 ] || name=osbc-$OSBC_VERSION-test.iso`) || !strings.Contains(build, "name=$name-test") {
 		t.Error("the name does not say that it is for tests")
 	}
+	sbc := file(t, "../sbc/Containerfile")
+	for _, want := range []string{`if [ "$OSBC_TEST_RELEASE" = 1 ]; then release=0.test; fi`, `rpm.vercmp`} { // the package too, and it is older than the one of the release
+		if !strings.Contains(sbc, want) {
+			t.Errorf("packaging/sbc/Containerfile lacks %q", want)
+		}
+	}
+	if !strings.Contains(iso, `"osbc-$OSBC_VERSION-$package_release.x86_64.rpm"`) || !strings.Contains(iso, `[ "$OSBC_TEST_RELEASE" != 1 ] || package_release=0.test`) {
+		t.Error("a medium can hold the package of the other kind")
+	}
 	if !strings.Contains(check, `check "the image is a release, or a test image`) {
 		t.Error("the image is not checked for it")
 	}
@@ -89,6 +99,48 @@ func TestATestImageIsNeverARelease(t *testing.T) {
 	} {
 		if !got {
 			t.Errorf("wrong for %s", name)
+		}
+	}
+}
+
+// The screen above the login, on a serial line too, and the greeting of SSH say which product and version this is, and nothing of what it is made of.
+func TestTheLoginNamesTheProductAlone(t *testing.T) {
+	spec, check := file(t, "../osbc/osbc.spec"), file(t, "check-appliance.sh")
+	for _, want := range []string{"%{buildroot}/etc/issue.d/osbc.issue", "%{buildroot}/usr/share/osbc/ssh-banner", "\n%attr(0644,root,root) /etc/issue.d/osbc.issue\n", "\n%attr(0644,root,root) /usr/share/osbc/ssh-banner\n"} {
+		if !strings.Contains(spec, want) {
+			t.Errorf("the package lacks %s", want)
+		}
+	}
+	i, j := strings.Index(check, "names_the_product_alone() {"), strings.Index(check, "# The shell of every account")
+	if i < 0 || j < i || !strings.Contains(check, `check "the login names the product and its version alone" names_the_product_alone`) {
+		t.Fatal("the image is not checked for it")
+	}
+	for name, x := range map[string]struct {
+		change map[string]string
+		good   bool
+	}{
+		"as built":              {nil, true},
+		"the system's own":      {map[string]string{"etc/issue": "\\S\nKernel \\r on \\m\n"}, false},
+		"the kernel":            {map[string]string{"etc/issue": "OSBC Session Border Controller\nLinux 5.14\n"}, false},
+		"the net form":          {map[string]string{"etc/issue.net": "Rocky Linux 9.9\n"}, false},
+		"another file":          {map[string]string{"etc/issue.d/cockpit.issue": "\\S\n"}, false},
+		"no version":            {map[string]string{"etc/issue.d/osbc.issue": "\n"}, false},
+		"SSH without a version": {map[string]string{"usr/share/osbc/ssh-banner": "OSBC Session Border Controller\n"}, false},
+	} {
+		root := t.TempDir()
+		files := map[string]string{"etc/issue": "\nOSBC Session Border Controller\n", "etc/issue.net": "OSBC Session Border Controller\n", "etc/issue.d/osbc.issue": "Version         1.2.3\n\n", "usr/share/osbc/ssh-banner": "OSBC Session Border Controller 1.2.3\n"}
+		maps.Copy(files, x.change)
+		for p, s := range files {
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(root, p)), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, p), []byte(s), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		c := exec.CommandContext(t.Context(), "/bin/sh", "-c", "root=$1\nchroot() { echo 1.2.3; }\n"+check[i:j]+"\nnames_the_product_alone", "sh", root) //nolint:gosec // the script of this repository
+		if got := c.Run() == nil; got != x.good {
+			t.Errorf("%s: %v", name, got)
 		}
 	}
 }

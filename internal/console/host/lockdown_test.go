@@ -4,6 +4,7 @@ package host
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -818,5 +819,45 @@ func TestAPowerLossAtEveryStep(t *testing.T) {
 	}
 	if cuts < 10 {
 		t.Errorf("only %d places", cuts)
+	}
+}
+
+const rockyIssue = "\\S\nKernel \\r on \\m\n"
+
+// The screen above the login says which product this is, before the set-up too, and nothing of what it is made of.
+func TestTheLoginScreenNamesTheProductAlone(t *testing.T) {
+	for name, image := range map[string]bool{"in the build of the appliance": true, "at an upgrade": false} {
+		m, _ := oldHost(t)
+		m.put(t, "/etc/issue", rockyIssue)
+		m.put(t, "/etc/issue.net", rockyIssue)
+		if err := m.Lockdown(t.Context(), image, io.Discard); err != nil {
+			t.Fatal(name, err)
+		}
+		for _, f := range []string{"/etc/issue", "/etc/issue.net"} {
+			if s := m.get(t, f); strings.Contains(s, "\\") || !strings.Contains(s, "OSBC Session Border Controller\n") {
+				t.Errorf("%s: %s is %q", name, f, s)
+			}
+		}
+		if !strings.Contains(m.get(t, sshdDropIn), "\nBanner /usr/share/osbc/ssh-banner\n") {
+			t.Errorf("%s: SSH does not say what this is", name)
+		}
+	}
+	m, _ := oldHost(t)
+	m.put(t, TestMarker, "x")
+	m.put(t, "/etc/issue", rockyIssue)
+	if err := m.Lockdown(t.Context(), true, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if s := m.get(t, "/etc/issue"); !strings.Contains(s, "OSBC TEST IMAGE: root can log in") {
+		t.Errorf("a test image does not say so: %q", s)
+	}
+	const set = "\nOSBC Session Border Controller\nHost name       \\n\nWeb interface   https://10.0.0.5:8443 (as of 2026-12-23)\n\n"
+	m, _ = oldHost(t)
+	m.put(t, "/etc/issue", set)
+	if err := m.Lockdown(t.Context(), false, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if s := m.get(t, "/etc/issue"); s != set {
+		t.Errorf("the address of the web interface is gone: %q", s)
 	}
 }

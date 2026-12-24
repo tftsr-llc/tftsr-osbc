@@ -358,9 +358,13 @@ func (e *Env) writeIssue(conf string) error {
 	if m == nil {
 		return nil
 	}
-	text := installer.Issue(m[2], "as of "+e.Now().UTC().Format("2006-01-02"))
+	return e.putIssue(installer.Issue(m[2], "as of "+e.Now().UTC().Format("2006-01-02")))
+}
+
+// putIssue writes the screen above the login. The version comes after it, from a file of the package (/etc/issue.d): so it is right after an upgrade.
+func (e *Env) putIssue(text string) error {
 	if e.exists(TestMarker) {
-		text += "*** OSBC TEST IMAGE: root can log in. It must never carry real calls. ***\n\n"
+		text += "*** OSBC TEST IMAGE: root can log in. It must never carry real calls. ***\n"
 	}
 	return e.writeFile("/etc/issue", []byte(text), 0o644, "")
 }

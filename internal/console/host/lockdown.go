@@ -18,6 +18,7 @@ import (
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/console"
 	"github.com/tftsr-llc/tftsr-osbc/internal/console/spool"
+	"github.com/tftsr-llc/tftsr-osbc/internal/installer"
 )
 
 // The lockdown (docs/CONSOLE.md, "What closes the system"): the console is the only thing a login gives, and nobody becomes root. The image is made with it, and osbc-settle
@@ -230,6 +231,9 @@ func (l *lockdown) run(ctx context.Context, image bool) error {
 	}
 	if err := l.SyncKeys(); err != nil {
 		_, _ = fmt.Fprintln(out, "osbc-console: the keys of the users wait:", err)
+	}
+	if err := l.nameProduct(); err != nil {
+		return err
 	}
 	put, err := l.putFiles(test)
 	if err != nil {
@@ -565,6 +569,20 @@ func (e *Env) mask(p string) error {
 		return err
 	}
 	return os.Symlink("/dev/null", p)
+}
+
+// nameProduct takes the name and the kernel of the operating system off the screen above the login. One that has the address of the web interface stays.
+func (l *lockdown) nameProduct() error {
+	for p, put := range map[string]func(string) error{"/etc/issue": l.putIssue, "/etc/issue.net": func(s string) error { return l.writeFile("/etc/issue.net", []byte(s), 0o644, "") }} {
+		b, err := readPlain(l.path(p), 64<<10)
+		if errors.Is(err, os.ErrNotExist) || err == nil && strings.Contains(string(b), installer.Product) {
+			continue
+		}
+		if err := l.check(put("\n" + installer.Product + "\n")); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // trySSH reads the settings of sshd as sshd reads them.
