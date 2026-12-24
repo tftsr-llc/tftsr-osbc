@@ -95,6 +95,8 @@ type Version struct {
 	// JournalRestartFailed is set on the Version that Commit and Rollback return when the apply made the configuration live but journald did not take a new log
 	// retention. It is not part of the history (it is not written), and it belongs to this result alone: no other apply can change it.
 	JournalRestartFailed bool `json:"-"`
+	// FenceUnchecked is set in the same way when the change brought another fence and it could not be checked that it does not name this very machine.
+	FenceUnchecked bool `json:"-"`
 	// HAPathsUnchecked is set in the same way when an address of a heartbeat path changed while there was no HA service to ask (ErrPathsUnchecked).
 	HAPathsUnchecked bool `json:"-"`
 }
@@ -142,6 +144,7 @@ type Store struct {
 	now        func() time.Time
 	haSettings func(run config.Config) error // SetHASettingsCheck
 	haPaths    func(to config.Config) error  // SetHAPathCheck
+	ownUUID    func() (string, error)        // SetOwnUUID
 
 	commitMu sync.Mutex // one commit, revert or rollback at a time
 
@@ -154,18 +157,22 @@ type Store struct {
 	revertFail      int // failed reverts of the pending commit (or of an interrupted change) so far
 	notify          func(Event)
 	lastFailAt      time.Time
-	suppressedFails int                                 // failures not told since
-	lastReplicaFail string                              // the last failure told of a version from the active node (replica.go)
-	frozen          func(paired bool) bool              // says whether changes are refused because of an upgrade (replica.go)
-	standby         func() bool                         // says whether this node is the standby of its pair (replica.go)
-	release         string                              // the release this node runs; an offer from a peer more than one release away is refused (replica.go)
-	callsAdopter    func(n int) error                   // takes the count of dialogs of the active node (replica.go)
-	adopter         func(doc []byte) error              // takes the alarm state of the active node (replica.go)
-	authAdopter     func(doc []byte) error              // takes the users, tokens and sessions of the active node, sealed (replica.go)
-	sshAdopter      func(doc []byte) error              // takes the SSH keys of those users, sealed (replica.go)
-	maintAdopter    func(action string, code int) error // carries out a quiesce or a resume the active node asks for (replica.go)
-	stagingRev      int                                 // the revision of the candidate that ApplyStaged commits (0: none)
-	cdrAdopter      func(recs []cdr.Record) error       // takes the records of calls of the active node, sealed (replica.go)
+	suppressedFails int                                    // failures not told since
+	lastReplicaFail string                                 // the last failure told of a version from the active node (replica.go)
+	frozen          func(paired bool) bool                 // says whether changes are refused because of an upgrade (replica.go)
+	standby         func() bool                            // says whether this node is the standby of its pair (replica.go)
+	release         string                                 // the release this node runs; an offer from a peer more than one release away is refused (replica.go)
+	callsAdopter    func(n int) error                      // takes the count of dialogs of the active node (replica.go)
+	adopter         func(doc []byte) error                 // takes the alarm state of the active node (replica.go)
+	authAdopter     func(doc []byte) error                 // takes the users, tokens and sessions of the active node, sealed (replica.go)
+	sshAdopter      func(doc []byte) error                 // takes the SSH keys of those users, sealed (replica.go)
+	maintAdopter    func(action string, code int) error    // carries out a quiesce or a resume the active node asks for (replica.go)
+	stagingRev      int                                    // the revision of the candidate that ApplyStaged commits (0: none)
+	cdrAdopter      func(recs []cdr.Record) error          // takes the records of calls of the active node, sealed (replica.go)
+	cdrLack         func(marks []cdr.Mark) ([]bool, error) // says which records of the active node this node lacks
+	cdrOldAdopter   func(recs []cdr.Record) error          // takes those
+	cdrOwn          func(start bool) ([]cdr.Mark, error)   // the marks of this node's own records, for the active node (SetCDRSource)
+	cdrGive         func([]cdr.Mark) ([]cdr.Record, error) // ... and the records
 
 	pathsUnchecked atomic.Bool // the commit that is made changes a heartbeat path with nobody to ask (commitMu)
 	journalFailed  atomic.Bool // the last apply could not make journald take a new log retention (see RetentionDetail)
@@ -1015,8 +1022,17 @@ func (s *Store) Commit(actor string, baseRev int, confirm time.Duration) (Versio
 	s.pathsUnchecked.Store(false)
 	s.mu.Lock()
 	cc, own := s.cand, s.stagingRev == 0 || baseRev != s.stagingRev
+	waiting := s.st.Pending != nil || s.st.Intent != nil
 	s.mu.Unlock()
+	unchecked := false
 	if cc != nil && own && baseRev == s.CandidateRevision() {
+		if waiting { // before the questions below, which take seconds and keep the confirmation of that commit out
+			return Version{}, ErrPending
+		}
+		var err error
+		if unchecked, err = s.fenceReady(*cc); err != nil {
+			return Version{}, err
+		}
 		if err := s.haReady(*cc); err != nil { // an edit that comes meanwhile is a conflict below
 			return Version{}, err
 		}
@@ -1085,6 +1101,7 @@ func (s *Store) Commit(actor string, baseRev int, confirm time.Duration) (Versio
 	prevRender := s.st.NetRender
 	v := s.recordLocked(actor, "", digest, cand)
 	v.JournalRestartFailed = s.journalFailed.Load() // commitMu is held: this is the flag of the apply above
+	v.FenceUnchecked = unchecked
 	v.HAPathsUnchecked = s.pathsUnchecked.Load()
 	if confirm > 0 { // the network of this commit is confirmed by Confirm
 		s.st.NetRender = prevRender
@@ -1341,6 +1358,10 @@ func (s *Store) Rollback(actor string, version int) (Version, error) {
 	if err != nil {
 		return Version{}, err
 	}
+	unchecked, err := s.fenceReady(c)
+	if err != nil {
+		return Version{}, err
+	}
 	if err := s.haReady(c); err != nil {
 		return Version{}, err
 	}
@@ -1384,6 +1405,7 @@ func (s *Store) Rollback(actor string, version int) (Version, error) {
 	}
 	v := s.recordLocked(actor, fmt.Sprintf("rollback to version %d", version), digest, c)
 	v.JournalRestartFailed = s.journalFailed.Load() // commitMu is held: this is the flag of the apply above
+	v.FenceUnchecked = unchecked
 	v.HAPathsUnchecked = s.pathsUnchecked.Load()
 	s.st.Intent, s.applying = nil, ""
 	s.trimLocked()

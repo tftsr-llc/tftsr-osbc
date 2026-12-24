@@ -30,6 +30,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/configdoc"
 	"github.com/tftsr-llc/tftsr-osbc/internal/console"
 	"github.com/tftsr-llc/tftsr-osbc/internal/console/spool"
+	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sshkey"
 	"github.com/tftsr-llc/tftsr-osbc/internal/support"
 )
@@ -619,7 +620,7 @@ func TestAHostileFileOnAMedium(t *testing.T) {
 	m.say = nil
 	j := &job{Env: m.Env, out: io.Discard}
 	m.plug(stick)
-	if err := j.toUSB(t.Context(), "link.lic", func(w io.Writer) error { _, err := w.Write([]byte("x")); return err }); err == nil {
+	if err := j.toUSB(t.Context(), "link.lic", strings.NewReader("x"), 1, ""); err == nil {
 		t.Error("a link was written through")
 	}
 	if m.get(t, "/root/secret") != "the password of somebody" {
@@ -1304,11 +1305,8 @@ func TestTheSupportBundle(t *testing.T) {
 	line, fp := sshKeyOf(t)
 	m.users = []auth.ConsoleUser{person("alice", auth.RoleAdmin, line, fp)}
 	m.say = func(p Proc) (string, error) {
-		switch {
-		case p.Prog == "lsblk":
+		if p.Prog == "lsblk" {
 			return lsblkOf(stick), nil
-		case p.Prog == "osbc-support" && p.Args[0] == "copy":
-			return "osbc-support-20261223T120000Z-abcd2345.osbcsup: SHA-256 0123\n", os.WriteFile(filepath.Join(p.Args[2], "osbc-support-20261223T120000Z-abcd2345.osbcsup"), []byte("sealed"), 0o600)
 		}
 		return "", nil
 	}
@@ -1325,14 +1323,10 @@ func TestTheSupportBundle(t *testing.T) {
 	}
 	for words, want := range map[string]string{
 		"support contents": "list", "support status": "status", "support delete": "delete -by alice", "support make": "make -by alice", "support make hours 6 call-id 3c26701a@203.0.113.7": "make -by alice -hours 6 -call-id 3c26701a@203.0.113.7",
-		"support export": "copy -to " + m.path(mediumDir),
 	} {
 		out, code, args := asked(words, fp)
 		if code != 0 || strings.Join(args, " ") != want {
 			t.Errorf("%s: %d %q, want %q\n%s", words, code, args, want, out)
-		}
-		if words == "support export" && !strings.Contains(out, "can be removed") {
-			t.Error("nobody is told when the medium can be removed:", out)
 		}
 	}
 	if out, _, args := asked("support make", ""); !slices.Contains(args, AdminUser) || !strings.Contains(out, "support export") || !strings.Contains(out, "Support bundle") {
@@ -1356,7 +1350,78 @@ func TestTheSupportBundle(t *testing.T) {
 	}
 	m.users[0].Role = auth.RoleAdmin
 	m.say = func(p Proc) (string, error) { return lsblkOf(), nil }
+	m.bundle(t, support.Status{ID: "0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d"}, "sealed")
 	if out, code, args := asked("support export", fp); code != exitFailed || args != nil || !strings.Contains(out, "USB") {
 		t.Errorf("%d %q %s", code, args, out)
+	}
+}
+
+// The tools know the last known addresses of the names, and a trunk whose name moved shortly before DNS fell silent is asked at both.
+func TestTheNetworkToolsKnowTheLastKnownAddresses(t *testing.T) {
+	m := newMachine(t)
+	c := testConfig(t)
+	c.Trunks[0].Host, c.Trunks[0].Alternates = "Sip.Example.com", nil
+	doc, err := configdoc.Export(c, nil, m.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.say = func(p Proc) (string, error) {
+		if p.Prog == "osbc-api" {
+			return string(doc), nil
+		}
+		return "", nil
+	}
+	st, err := json.Marshal(sigstatus.Status{Version: 1, Time: m.Now(), DNSKnown: true, DNS: map[string]sigstatus.DNSName{
+		"sip.example.com": {State: sigstatus.DNSLastKnown, Addrs: []string{"192.0.2.1", "192.0.2.2"}, Use: "192.0.2.2", Old: "192.0.2.1"},
+		"ok.example.com":  {State: sigstatus.DNSResolved, Addrs: []string{"192.0.2.9"}, Use: "192.0.2.9"}, "none.example.com": {State: sigstatus.DNSNone, Addrs: []string{"192.0.2.9"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.put(t, sigstatus.DefaultFile, string(st))
+	const known = `"known":{"sip.example.com":["192.0.2.2","192.0.2.1"]}`
+	if out, code := m.line(t, "net ping sip.example.com"); code != 0 || !strings.Contains(m.ran("helper")[0].Stdin, known) {
+		t.Errorf("%d %s %s", code, out, m.ran("helper")[0].Stdin)
+	}
+	m.procs = nil
+	out, code := m.line(t, "net sip-check trunk esinet")
+	if ran := m.ran("helper"); code != 0 || len(ran) != 2 || !strings.Contains(ran[0].Stdin, `"host":"Sip.Example.com"`) || !strings.Contains(ran[0].Stdin, known) || !strings.Contains(ran[1].Stdin, `"host":"192.0.2.1"`) ||
+		!strings.Contains(out, "moved") {
+		t.Errorf("%d %s %+v", code, out, ran)
+	}
+}
+
+// What the signalling service knows of the certificate at the address before a move is shown for that address, and not taken from the new one.
+func TestASIPCheckKnowsTheCertificateAtTheOldAddress(t *testing.T) {
+	const bad, good = "The signalling service: esinet has no good answer", "The signalling service: esinet is good"
+	for old, key := range map[string]string{"192.0.2.1": "esinet|192.0.2.1", "2001:db8::1": "esinet|[2001:db8::1]"} {
+		for entry, want := range map[string][2]string{key: {bad, good}, "esinet": {good, bad}} {
+			m := newMachine(t)
+			c := testConfig(t)
+			c.TLSContexts = []config.TLSContext{{Name: "carrier", CAFile: "/etc/osbc/tls/ca.pem", CertificateFile: "/etc/osbc/tls/c.crt", PrivateKeyFile: "/etc/osbc/tls/c.key"}}
+			c.Listen.TLSPort, c.Listen.TLSContext = 5061, "carrier"
+			c.Trunks[0].Host, c.Trunks[0].Alternates, c.Trunks[0].Transport, c.Trunks[0].TLSContext = "sip.example.com", nil, "tls", "carrier"
+			doc, err := configdoc.Export(c, nil, m.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.say = func(p Proc) (string, error) {
+				if p.Prog == "osbc-api" {
+					return string(doc), nil
+				}
+				return "", nil
+			}
+			m.put(t, "/etc/osbc/tls/ca.pem", "a bundle")
+			st, err := json.Marshal(sigstatus.Status{Version: 1, Time: m.Now(), TLSKnown: true, TLSOK: []string{entry}, DNSKnown: true,
+				DNS: map[string]sigstatus.DNSName{"sip.example.com": {State: sigstatus.DNSLastKnown, Use: "192.0.2.2", Old: old}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.put(t, sigstatus.DefaultFile, string(st))
+			out, code := m.line(t, "net sip-check trunk esinet")
+			i, k := strings.Index(out, want[0]), strings.Index(out, want[1])
+			if code != 0 || i < 0 || k < i {
+				t.Errorf("%s, %s: %d %s", old, entry, code, out)
+			}
+		}
 	}
 }

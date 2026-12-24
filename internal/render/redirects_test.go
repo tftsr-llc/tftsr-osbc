@@ -41,7 +41,7 @@ func TestTheRedirectBlockFailsClosed(t *testing.T) {
 		t.Errorf("only the passing trunk should be named, and everything else blocked:\n%s", got)
 	}
 	c.Trunks[0].Redirects = "pass"
-	if strings.Contains(fail(c), "t_reply(") {
+	if strings.Contains(fail(c), `t_reply("502"`) {
 		t.Error("with every trunk passing redirects nothing should be blocked")
 	}
 }

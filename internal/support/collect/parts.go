@@ -26,6 +26,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/configdoc"
+	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 )
 
 const (
@@ -124,6 +125,7 @@ func (r *run) alarms() { r.copied("alarms.json", "/var/lib/osbc/alarms.json", ma
 func (r *run) status() {
 	r.copied("maintenance.json", "/var/lib/osbc-maint/state.json", maxJSON)
 	r.copied("high-availability.json", "/run/osbc-ha/status.json", maxJSON)
+	r.pairMemory()
 	r.copied("peer-release.json", "/var/lib/osbc/peer-release.json", maxJSON)
 	r.copied("dns.json", "/var/lib/osbc-dns/addresses.json", maxJSON) // the last known addresses of the host names of the configuration
 	r.copied("signalling.json", "/run/osbc-sigstatus/status.json", maxJSON)
@@ -132,6 +134,29 @@ func (r *run) status() {
 	r.copied("crl-fetched.json", "/run/osbc-crl/fetch.json", maxJSON)
 	r.copied("crl-installed.json", "/run/osbc-crl-installed/status.json", maxJSON)
 	r.copied("ocsp.json", "/run/osbc-crl-installed/ocsp.json", maxJSON)
+}
+
+// pairMemory is what the HA service keeps for its next start, field by field, without the codes made with the key of the pair.
+func (r *run) pairMemory() {
+	var m ha.Memory
+	found := false
+	for _, f := range ha.MemoryFiles {
+		b, err := r.read(f.Path, 4<<10)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err == nil {
+			err = f.Put(&m, string(b))
+		}
+		if err != nil {
+			r.note("pair-memory.json: %s: %v", path.Base(f.Path), err)
+			continue
+		}
+		found = true
+	}
+	if found {
+		r.value("pair-memory.json", m)
+	}
 }
 
 func (r *run) license() { r.copied("license.json", "/run/osbc-license/status.json", smallFile) }

@@ -109,7 +109,7 @@ func (e *env) topologyUp(id string) (c *call, routes []string, contact, got stri
 func (e *env) topologyUpWith(id string, tweak func(string) string) (c *call, routes []string, contact, got string, out []string, ok bool) {
 	c = &call{id: id, fromTag: "f" + id, ip: e.ip}
 	add := func(k string, v any) { out = append(out, fmt.Sprintf("%s=%v", k, v)) }
-	inv := c.request("INVITE", fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), "", 1, nil, "Record-Route: <sip:"+topoCallerProxy+";lr>\r\n")
+	inv := c.request("INVITE", fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), "", 1, nil, e.callerRR())
 	inv = strings.Replace(inv, "\r\nMax-Forwards", "\r\n"+via2+"\r\nMax-Forwards", 1)
 	inv = strings.Replace(inv, fmt.Sprintf("Contact: <sip:caller@%s:%d>", e.ip, callerPort), "Contact: <sip:caller@"+topoCallerURI+">", 1)
 	e.caller.send(sbcPort, tweak(inv))
@@ -138,6 +138,9 @@ func (e *env) topologyUpWith(id string, tweak func(string) string) (c *call, rou
 	add("200_own_record_route", slices.ContainsFunc(headers(ok200, "Record-Route"), func(v string) bool { return strings.Contains(v, topoCallerProxy) }))
 	routes = topologyRoute(headers(ok200, "Record-Route"))
 	contact = uriOf(strings.Join(headers(ok200, "Contact"), ""))
+	if e.topoRR != "" {
+		add("200_proxies", strings.Count(strings.Join(headers(ok200, "Record-Route"), ","), "<sip:"+topoCallerProxy))
+	}
 	if len(routes) == 0 || contact == "" {
 		return c, nil, "", got, append(out, "no_route_set"), false
 	}
@@ -154,6 +157,14 @@ func (e *env) topologyUpWith(id string, tweak func(string) string) (c *call, rou
 	return c, routes, contact, got, out, true
 }
 
+// callerRR is the Record-Route lines of the caller's INVITE: one of its proxy, unless the scenario has others.
+func (e *env) callerRR() string {
+	if e.topoRR != "" {
+		return e.topoRR
+	}
+	return "Record-Route: <sip:" + topoCallerProxy + ";lr>\r\n"
+}
+
 func (e *env) topologyCall() string {
 	c, routes, contact, got, out, ok := e.topologyUp("tp1")
 	if !ok {
@@ -162,7 +173,7 @@ func (e *env) topologyCall() string {
 	id := c.id
 	add := func(k string, v any) { out = append(out, fmt.Sprintf("%s=%v", k, v)) }
 	// a re-INVITE from the caller, with its Contact: the trunk gets the real Request-URI and none of the caller's addresses; its 200 comes back as the first one did
-	re := c.request("INVITE", contact, "tt"+id, 2, routes, "Record-Route: <sip:"+topoCallerProxy+";lr>\r\n")
+	re := c.request("INVITE", contact, "tt"+id, 2, routes, e.callerRR())
 	re = strings.Replace(re, "\r\nMax-Forwards", "\r\n"+via2+"\r\nMax-Forwards", 1)
 	re = strings.Replace(re, fmt.Sprintf("Contact: <sip:caller@%s:%d>", e.ip, callerPort), "Contact: <sip:caller@"+topoCallerURI+">", 1)
 	e.caller.send(sbcPort, re)
@@ -200,6 +211,9 @@ func (e *env) topologyCall() string {
 	add("bye_uri", requestURI(gb) == "sip:caller@"+topoCallerURI)
 	add("bye_internal", addrIn(gb, topoTrunkNet, "Via", "Record-Route", "Contact", "Route"))
 	add("bye_route", strings.Contains(strings.Join(headers(gb, "Route"), ","), topoCallerProxy))
+	if e.topoRR != "" {
+		add("bye_proxies", strings.Count(strings.Join(headers(gb, "Route"), ","), "<sip:"+topoCallerProxy))
+	}
 	e.caller.send(sbcPort, fixLength(strings.ReplaceAll(reply(gb, "200 OK", "", false), "TRUNKIP", e.ip)))
 	end := e.trunk.recvMatching(3*time.Second, isStatus("200"))
 	add("bye_200", end != "")

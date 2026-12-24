@@ -209,8 +209,8 @@ func apply(iso string, keys []ed25519.PublicKey, host, arch string, env Env) err
 		return refuse(err)
 	}
 	want, err := nevras(m.Files)
-	if err != nil || !whole(want, m.Version) {
-		return refuse(refusal("medium", errors.New("upgrade: the medium does not carry every package of its release")))
+	if err != nil || !whole(want, m.Version) || want["osbc"] != m.Version+"-"+packageRelease(m.Test) {
+		return refuse(refusal("medium", errors.New("upgrade: the medium does not carry every package of its release, or one of another kind of build")))
 	}
 	prevDir := filepath.Join(env.StageRoot, previousDir)
 	prev, err := openPrevious(env.StageRoot, keys)
@@ -564,6 +564,15 @@ func whole(have map[string]string, version string) bool {
 		}
 	}
 	return strings.HasPrefix(have["osbc"], version+"-")
+}
+
+// packageRelease is the release of the package osbc on a medium: packaging/sbc/Containerfile gives it. It is not asked of the kept copy: test media of before had the one of a
+// release, and a host that runs one is not kept from its next upgrade.
+func packageRelease(test bool) string {
+	if test {
+		return "0.test"
+	}
+	return "1"
 }
 
 func installedVersions(env Env) (map[string]string, error) {

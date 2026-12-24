@@ -28,6 +28,10 @@ const (
 	WarnEmergencyElsewhere = "emergency_not_by_rule"
 	// WarnEmergencyNoFallback: an emergency call that fails on its first trunk does not move on to some other trunk.
 	WarnEmergencyNoFallback = "emergency_no_fallback"
+	// WarnRelayByName: the media relay has a host name, which the signalling service itself looks up.
+	WarnRelayByName = "media_relay_by_name"
+	// WarnHACrash: the dead time of a pair is so short that the other node powers a node off whose HA service has only crashed and is on its way back.
+	WarnHACrash = "ha_dead_time_short"
 )
 
 // Warning is something that is legal in the configuration but worth a person's eye. Everyone who may see the state of the SBC sees it, so it is made of the names
@@ -175,9 +179,27 @@ func origins(classes []sourceClass, addresses []string) []string {
 
 func anySource(r RoutingRule) bool { return len(r.FromTrunks)+len(r.FromRules) == 0 }
 
-// Warnings are what is legal in the configuration but worth a person's eye; they never stop it from being used. A configuration with fewer than two trunks
-// has none: there is no choice to make for an emergency call.
+// Warnings are what is legal in the configuration but worth a person's eye; they never stop it from being used.
 func (c Config) Warnings() []Warning {
+	out := append(c.relayWarnings(), c.emergencyWarnings()...)
+	if c.HA != nil {
+		out = append(out, c.HA.warnings()...)
+	}
+	return out
+}
+
+func (c Config) relayWarnings() []Warning {
+	host, _, _ := strings.Cut(strings.TrimPrefix(c.RTPEngine.Socket, "udp:"), ":")
+	if host == "" || strings.EqualFold(host, "localhost") || net.ParseIP(host) != nil {
+		return nil
+	}
+	return []Warning{{Code: WarnRelayByName, Level: LevelWarning,
+		Text: "The media relay is given by a host name: the signalling service looks it up when it starts, and may ask a name server for other names too. Each name server that does not answer holds a process that handles calls for a second.",
+		Do:   "Enter the address of the media relay in rtpengine.socket."}}
+}
+
+// emergencyWarnings are the ones about emergency calls. A configuration with fewer than two trunks has none: there is no choice to make for an emergency call.
+func (c Config) emergencyWarnings() []Warning {
 	if len(c.Trunks) < 2 {
 		return nil
 	}

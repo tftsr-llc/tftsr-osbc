@@ -219,6 +219,8 @@ type Deps struct {
 	// MSRP, when set, gives the status of the MSRP relay and whether the running configuration has one: the msrp.* alarms and metrics.
 	MSRP      func() (st msrp.Status, configured bool, err error)
 	TLSTrunks func() []string
+	// NamedHosts, when set, gives the host names of the running configuration that calls go to or may come from: the alarms of DNS.
+	NamedHosts func() []NamedHost
 	// GrafanaURL, when set, gives monitoring.grafana_url of the running configuration (empty when there is none): the dashboards route says it, so that the page knows where the
 	// Grafana is. It is checked again before it is given on.
 	GrafanaURL func() string
@@ -273,6 +275,8 @@ type Deps struct {
 	Maintenance *Maintenance
 	// Switchover, when set, asks the HA service of this node to hand the role to the standby (a *SwitchRefused is its refusal with the reason).
 	Switchover func(ctx context.Context) error
+	// Takeover, when set, tells the HA service of this node, a standby, that a person said that the other node is powered off (refusals as for Switchover).
+	Takeover func(ctx context.Context) error
 	// PeerMaintenance, when set, asks the standby of the pair, through the HA service's relay, to quiesce (with the answer code) or to resume: action is "quiesce" or
 	// "resume". Its refusal is a *replica.PeerRefused, and no answer from it replica.ErrPeerUnreachable. Only the active node's service asks it (maintpeer.go).
 	PeerMaintenance func(ctx context.Context, action string, code int) error

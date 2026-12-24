@@ -26,7 +26,7 @@ osbc> support export
 osbc> support delete
 ```
 
-`support export` copies the finished file to a USB medium (FAT32 or exFAT) and reads it there again. Without a medium, download the same bundle in the web interface or with `osbc-cli`. No file can be copied from an SBC over SSH. The console takes no sentences: write what happened in your message to support.
+`support export` copies the finished file to a USB medium (FAT32 or exFAT) and checks it there; the page Support bundle and the audit log show the same SHA-256. Without a medium, download the same bundle in the web interface or with `osbc-cli`. No file can be copied from an SBC over SSH. The console takes no sentences: write what happened in your message to support.
 
 - One bundle at a time. A new one takes the place of the one before. When a new one is refused (too little free disk), the one before it stays, and its status says beside it who asked and why there is no newer one.
 - It is deleted after 24 hours, or by hand.
@@ -44,7 +44,7 @@ Sizes are before compression. A part that reaches its limit says so in the bundl
 | `services` | the state of every unit, and those that failed | 2 MB |
 | `system` | disk, memory, load, and what the time service says of its sources (`time.json`) | 2 MB |
 | `alarms` | active and cleared | 8 MB |
-| `status` | maintenance, high availability with what is known of the peer, trunks and calls in progress, the last known addresses of host names (on a release that keeps them) | 8 MB |
+| `status` | maintenance, high availability with what is known of the peer and what the HA service keeps for its next start (`pair-memory.json`: its crashes, when it was last active, whether the other node was heard on each path or confirmed off; without the codes made with the key of the pair), trunks and calls in progress, the last known addresses of host names (on a release that keeps them) | 8 MB |
 | `console` | what the [console](CONSOLE.md) keeps, see below | 8 MB |
 | `license` | state, limits, dates; not the license file | 1 MB |
 | `features` | state of the recording, the i3 logging, the text relay and the SNMP agent | 4 MB |

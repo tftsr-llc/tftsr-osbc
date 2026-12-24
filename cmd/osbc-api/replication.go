@@ -45,6 +45,11 @@ type replicationOpts struct {
 	maint       *api.Maintenance                                    // this node's own maintenance helper, which carries out the quiesce or resume the active node asks of the standby; nil: none is carried out
 	cdrSource   func(afterEnd int64, max int) ([]cdr.Record, error) // the records of calls this node made that ended at or after the time, oldest first; nil keeps them out of the replication
 	cdrAdopt    func(recs []cdr.Record) error                       // takes the records the active node tells (adoptPeerCDRs); nil refuses them
+	cdrWalk     func() *cdr.Walk                                    // starts a look at the records this node made, newest first; nil: the history is told from the oldest on
+	cdrLack     func(marks []cdr.Mark) ([]bool, error)              // says which records of the active node this node lacks; nil: it does not know the question
+	cdrOld      func(recs []cdr.Record) error                       // takes those
+	cdrOwn      func(start bool) ([]cdr.Mark, error)                // the marks of the records this node made, a part at a time, for the active node; nil: it does not know the question
+	cdrGive     func(marks []cdr.Mark) ([]cdr.Record, error)        // ... and the records
 	freeze      *freeze.Gate                                        // hears the release of the other node and tells this one's; nil: neither
 	uidOf       func(name string) (int, error)
 	logf        func(format string, args ...any)
@@ -86,7 +91,7 @@ func pathsReady(ctx context.Context, may func() (bool, error), fresh func() bool
 		case ok:
 			return nil
 		case err == nil:
-			return errors.New("with this change the HA service of this node would not hear its peer on any path that it hears it on now, and could power it off while it is healthy: change one path at a time, on both nodes, and only while the other path is up on the addresses the service uses. If the last change of a path still waits, wait until it is taken or take it back first")
+			return errors.New("with this change the HA service of this node would not hear its peer on any path that it hears it on now, and neither node would take over by itself until they hear each other again: change one path at a time, on both nodes, and only while the other path is up on the addresses the service uses. If the last change of a path still waits, wait until it is taken or take it back first")
 		case ctx.Err() != nil: // every question fails now, which says nothing of the service
 			return errors.New("the management service is ending: commit again when it is back")
 		case !now().Before(end) && errors.Is(err, ha.ErrStarting):
@@ -491,10 +496,15 @@ func startReplication(ctx context.Context, cs *cfgstore.Store, o replicationOpts
 		cs.SetAlarmAdopter(adoptAlarmState(o.alarms))
 	}
 	if o.cdrSource != nil {
-		snd.CDR = o.cdrSource
+		snd.CDR, snd.CDRHistory = o.cdrSource, o.cdrWalk
 	}
 	if o.cdrAdopt != nil {
 		cs.SetCDRAdopter(o.cdrAdopt)
+		cs.SetCDRHistory(o.cdrLack, o.cdrOld)
+		snd.CDRLack, snd.CDRAdopt = o.cdrLack, o.cdrOld
+	}
+	if o.cdrOwn != nil {
+		cs.SetCDRSource(o.cdrOwn, o.cdrGive)
 	}
 	var watch *replica.CallWatch
 	if o.dialogs != nil {

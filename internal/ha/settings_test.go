@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
 )
 
 func (f *fakeAlarms) detail(id string) string {
@@ -366,6 +368,7 @@ func TestTheServiceEndsWithItsOwnErrorWhenTheSettingsChanged(t *testing.T) {
 	writeSettings(t, path, settingsRuntime())
 	p.svc[1].Settings = &Settings{Path: path, Loaded: settingsRuntime()}
 	p.svc[1].Control = &Control{Socket: sockPath(t), UID: 4242, Node: p.svc[1].Node} // it ends with the loop, not only with the signal to stop
+	p.svc[1].Node.Crashes = OpenCrashNote(filepath.Join(dir, "crashes"), "boot-a", time.Now())
 	p.start(t, 0)
 	p.start(t, 1)
 	within(t, "one active, one standby", func() bool {
@@ -381,6 +384,9 @@ func TestTheServiceEndsWithItsOwnErrorWhenTheSettingsChanged(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the service goes on")
+	}
+	if note := noteFile(t, dir); !strings.HasPrefix(note, "crashes-v1 boot-a ended") {
+		t.Errorf("a start for new settings is no crash: %q", note)
 	}
 	if p.svc[0].Node.State().Role != Active {
 		t.Fatal("the active node lost the role")
@@ -698,9 +704,9 @@ func TestTheAlarmOffersARestartOnNewPathsOnlyWhenTheOtherPathIsUp(t *testing.T) 
 		want string
 		not  string
 	}{
-		{"the other path up", func(*Peer) {}, "service restart ha in the console of the standby, and then", "do not restart"},
-		{"the other path down", func(p *Peer) { p.OnSecond = false }, "do not restart the HA service", "service restart"},
-		{"nobody heard", func(p *Peer) { *p = Peer{} }, "only if the peer is known to be off and its BMC answers", "on the standby, and then"},
+		{"the other path up", func(*Peer) {}, "restart the HA service on the standby, wait until it is heard again, and then restart it on this node", "do not restart"},
+		{"the other path down", func(p *Peer) { p.OnSecond = false }, "do not restart the HA service", "systemctl"},
+		{"nobody heard", func(p *Peer) { *p = Peer{} }, "then waits as a standby until it hears the peer on them or a person takes over by hand", "on the standby, wait"},
 	} {
 		r, s, path := settingsRig(t)
 		r.makeActive(t)
@@ -711,8 +717,13 @@ func TestTheAlarmOffersARestartOnNewPathsOnlyWhenTheOtherPathIsUp(t *testing.T) 
 		for i := 0; i < 310; i++ {
 			r.look(s, time.Second)
 		}
-		if d := r.al.detail("ha.settings.pending"); !strings.Contains(d, c.want) || strings.Contains(d, c.not) {
+		d := r.al.detail("ha.settings.pending")
+		if !strings.Contains(d, c.want) || strings.Contains(d, c.not) {
 			t.Errorf("%s: %q", c.name, d)
+		}
+		// on an appliance nobody is root: the way out is a command of the console, and it is not cut off
+		if len(d) > alarm.MaxDetail || !strings.Contains(d, "do not restart") && !strings.Contains(d, "console: service restart ha;") {
+			t.Errorf("%s: %d bytes: %q", c.name, len(d), d)
 		}
 	}
 }
@@ -742,7 +753,7 @@ func TestTheAlarmOffersNoRestartAfterAHandOverThatFailed(t *testing.T) {
 			r.look(s, time.Second)
 		}
 		d := r.al.detail("ha.settings.pending")
-		if !strings.Contains(d, "could not release") || strings.Contains(d, "service restart") || !strings.Contains(d, "do not restart the HA service") {
+		if !strings.Contains(d, "could not release") || strings.Contains(d, "systemctl") || !strings.Contains(d, "do not restart the HA service") {
 			t.Errorf("paths %v: %q", paths, d)
 		}
 		// with a path changed a switchover may be refused, so another way to ask again is named

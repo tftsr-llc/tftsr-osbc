@@ -223,6 +223,17 @@ func (f *ProxmoxFencer) Fence(ctx context.Context) error {
 	if err := identity(); err != nil {
 		return fmt.Errorf("ha: the identity of the Proxmox VM could not be confirmed: %w", err)
 	}
+	if askOnly(ctx) {
+		switch st, err := status(); {
+		case err != nil:
+			return fmt.Errorf("ha: the status of the Proxmox VM could not be read: %w", err)
+		case st == "stopped":
+			return nil
+		case st == "":
+			return errors.New("ha: the Proxmox VM has no status")
+		}
+		return errPeerOn
+	}
 	pause := f.Pause
 	if pause == nil {
 		pause = func(ctx context.Context) error {
@@ -249,6 +260,7 @@ func (f *ProxmoxFencer) Fence(ctx context.Context) error {
 		}
 		return nil
 	}()
+	on := false
 	for i := 0; i < fenceChecks; i++ {
 		err := identity()
 		var st string
@@ -263,11 +275,12 @@ func (f *ProxmoxFencer) Fence(ctx context.Context) error {
 		case st == "stopped":
 			return nil
 		default:
+			on = on || st != ""
 			last = fmt.Errorf("ha: the peer is not stopped: its status is %q", clip(st))
 		}
 		if err := pause(ctx); err != nil {
-			return errors.Join(fmt.Errorf("ha: the fence was stopped: %w", err), last)
+			return peerStillOn(on, errors.Join(fmt.Errorf("ha: the fence was stopped: %w", err), last))
 		}
 	}
-	return fmt.Errorf("ha: the peer could not be confirmed stopped: %w", last)
+	return peerStillOn(on, fmt.Errorf("ha: the peer could not be confirmed stopped: %w", last))
 }

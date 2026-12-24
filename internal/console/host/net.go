@@ -8,12 +8,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -22,6 +22,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/console/nettool"
 	"github.com/tftsr-llc/tftsr-osbc/internal/console/spool"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
+	"github.com/tftsr-llc/tftsr-osbc/internal/support"
 )
 
 // ToolUser runs the network tools: it owns nothing, and its one right is to use raw packets.
@@ -100,7 +101,26 @@ func know(q *nettool.Request, c config.Config) {
 	}
 }
 
+// lastKnown are the last known addresses of the names that do not resolve now, the one the calls go to first.
+func lastKnown(st sigstatus.Status) map[string][]string {
+	out := map[string][]string{}
+	for name, d := range st.DNS {
+		if d.State != sigstatus.DNSLastKnown {
+			continue
+		}
+		for _, a := range append([]string{d.Use, d.Old}, d.Addrs...) {
+			if a != "" && !slices.Contains(out[name], a) {
+				out[name] = append(out[name], a)
+			}
+		}
+	}
+	return out
+}
+
 func (j *job) tool(ctx context.Context, q nettool.Request, limit time.Duration, file *os.File) error {
+	if st, err := sigstatus.Read(j.path(sigstatus.DefaultFile), j.Now()); err == nil {
+		q.Known = lastKnown(st)
+	}
 	b, err := json.Marshal(q)
 	if err != nil {
 		return err
@@ -164,10 +184,25 @@ func sipCheckTrunk(ctx context.Context, j *job) error {
 		list = append(list, at{a.Host, a.Port})
 	}
 	st, serr := sigstatus.Read(j.path(sigstatus.DefaultFile), j.Now())
+	alone := len(list) == 1
+	if d := st.DNS[strings.TrimSuffix(strings.ToLower(t.Host), ".")]; serr == nil && d.Old != "" {
+		j.say("The name %s moved from %s to %s shortly before the name servers stopped answering: a call that the new address does not take goes to the old one, so both are asked.", t.Host, d.Old, d.Use)
+		list = append(list, at{d.Old, t.Port})
+	}
+	key := func(a at) string { // under which the signalling service keeps that an address of a TLS trunk is good
+		if alone && a.host != t.Host {
+			host := a.host
+			if strings.Contains(host, ":") {
+				host = "[" + host + "]"
+			}
+			return t.Name + "|" + host
+		}
+		return tlsKey(t.Name, a.host, a.port, alone)
+	}
 	for _, a := range list {
 		if t.Transport == "tls" && serr == nil && st.TLSKnown {
 			known := "has no good answer to its last probes: no call goes there now"
-			if slices.Contains(st.TLSOK, tlsKey(t.Name, a.host, a.port, len(list) == 1)) {
+			if slices.Contains(st.TLSOK, key(a)) {
 				known = "is good, with the right certificate"
 			}
 			j.say("The signalling service: %s %s", t.Name, known)
@@ -296,7 +331,7 @@ func captureExport(ctx context.Context, j *job) error {
 	if err != nil {
 		return err
 	}
-	return j.toUSB(ctx, name, func(w io.Writer) error { _, err := w.Write(b); return err })
+	return j.toUSB(ctx, name, bytes.NewReader(b), int64(len(b)), "")
 }
 
 func captureDelete(_ context.Context, j *job) error {
@@ -317,12 +352,51 @@ func supportMake(ctx context.Context, j *job) error {
 			args = append(args, "-"+a, v)
 		}
 	}
+	begun := j.Now().Add(-time.Second)
 	// the helper has 14 minutes
 	if err := j.Run(ctx, Proc{Prog: "osbc-support", Args: args, Out: j.out, Actor: j.who.plain, Limit: 20 * time.Minute}); err != nil {
+		if errors.Is(err, context.Canceled) { // Ctrl-C or a lost login: the helper goes on
+			j.foundBundle(begun)
+		}
 		return err
 	}
+	j.foundBundle(begun)
 	j.say("An administrator downloads it in the web interface, on the page Support bundle, or copies it to a USB medium with support export. A pair needs one of each node.")
 	return nil
+}
+
+// foundBundle puts into the record what became of the bundle that this person asked for since begun.
+func (j *job) foundBundle(begun time.Time) {
+	st, err := j.bundles().Status()
+	if err != nil {
+		return
+	}
+	mine := func(by string, at time.Time) bool { return by == j.who.plain && at.After(begun) }
+	switch st.State {
+	case support.StateRunning:
+		if mine(st.By, st.Started) {
+			j.found("bundle", st.ID)
+			j.found("left", "it was still being made")
+			return
+		}
+	case support.StateWaiting:
+		if r, ok := j.bundles().Pending(); ok && r.Action == support.ActionMake && mine(r.By, st.Started) {
+			j.found("bundle", r.ID)
+			j.found("left", "it was asked for and had not begun")
+			return
+		}
+	}
+	for _, e := range slices.Backward(st.Ends) { // another one can have followed at once
+		if e.State == support.StateDone && mine(e.By, e.At) {
+			j.found("bundle", e.ID)
+			j.found("sha256", e.SHA256)
+			return
+		}
+	}
+}
+
+func (j *job) bundles() support.Client {
+	return support.Client{Spool: j.path(support.DefaultSpool), State: j.path(support.DefaultState), Run: j.path(support.DefaultRun), Now: j.Now}
 }
 
 func supportDelete(ctx context.Context, j *job) error {
@@ -330,10 +404,23 @@ func supportDelete(ctx context.Context, j *job) error {
 }
 
 func supportExport(ctx context.Context, j *job) error {
-	d, err := j.filesMedium(ctx, true)
-	if err != nil {
-		return err
+	f, st, err := j.bundles().Open()
+	if errors.Is(err, support.ErrNoBundle) {
+		switch st.State {
+		case support.StateRunning:
+			return errors.New("the bundle is being made: export it when support status says that it is there")
+		case support.StateWaiting:
+			if r, ok := j.bundles().Pending(); ok && r.Action == support.ActionDelete {
+				return errors.New("the bundle is being deleted: look at support status")
+			}
+			return errors.New("a bundle was asked for, and making it has not begun: export it when support status says that it is there")
+		}
+		return errors.New("there is no bundle: make one with support make")
 	}
-	// it reads what it wrote again and compares the SHA-256
-	return j.withMedium(ctx, d, false, func(dir string) error { return j.run(ctx, "osbc-support", "copy", "-to", dir) })
+	if err != nil {
+		return errors.New("the state of the support bundle cannot be read")
+	}
+	defer func() { _ = f.Close() }()
+	j.found("bundle", st.ID)
+	return j.toUSB(ctx, st.Name, f, st.Size, st.SHA256)
 }

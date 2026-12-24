@@ -26,6 +26,8 @@ func TestTheHAUnitCanBeEnabledAndOrdersAfterTheAddresses(t *testing.T) {
 		"After=network-online.target osbc-hostnet-boot.service osbc-firewall.service",
 		"ConditionPathExists=/etc/osbc-ha-runtime/runtime.json",
 		"Restart=on-failure",
+		"RestartSec=200ms",          // the peer powers a node off that is not back within the dead time (internal/ha/crash_test.go)
+		"StartLimitIntervalSec=0",   // with the short wait a few crashes would reach the default limit, and the node would have no HA service for good
 		"RestartForceExitStatus=75", // cmd/osbc-ha exitSettings: a service that ended to take new settings comes back
 		"SuccessExitStatus=75",
 		"KillMode=mixed", // a stop signals the service alone: the ip command that takes the addresses off must not be ended with it

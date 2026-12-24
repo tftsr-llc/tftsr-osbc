@@ -63,7 +63,7 @@ RUN set -eu; flags="-s -w"; \
     if [ -n "$OSBC_VERSION" ]; then flags="$flags -X github.com/tftsr-llc/tftsr-osbc/internal/buildinfo.Version=$OSBC_VERSION"; fi; \
     if [ -n "$OSBC_RELEASE_DATE" ]; then flags="$flags -X github.com/tftsr-llc/tftsr-osbc/internal/buildinfo.ReleaseDate=$OSBC_RELEASE_DATE"; fi; \
     if [ "$OSBC_TEST_RELEASE" = 1 ]; then flags="$flags -X github.com/tftsr-llc/tftsr-osbc/internal/buildinfo.TestRelease=1"; fi; \
-    CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "$flags" -o /out/ ./cmd/osbc-render ./cmd/osbc-audit ./cmd/osbc-api ./cmd/osbc-apply ./cmd/osbc-license ./cmd/osbc-cli ./cmd/osbc-sigstatus ./cmd/osbc-reaper ./cmd/osbc-crl ./cmd/osbc-ha ./cmd/osbc-maint ./cmd/osbc-upgrade ./cmd/osbc-upgrade-web ./cmd/osbc-files ./cmd/osbc-logfwd ./cmd/osbc-lost ./cmd/osbc-i3log ./cmd/osbc-msrp ./cmd/osbc-siprec ./cmd/osbc-dialog ./cmd/osbc-cdr ./cmd/osbc-trace ./cmd/osbc-support ./cmd/osbc-snmp ./cmd/osbc-console ./cmd/osbc-console-helper; \
+    CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "$flags" -o /out/ ./cmd/osbc-render ./cmd/osbc-audit ./cmd/osbc-api ./cmd/osbc-apply ./cmd/osbc-license ./cmd/osbc-dns ./cmd/osbc-cli ./cmd/osbc-sigstatus ./cmd/osbc-reaper ./cmd/osbc-crl ./cmd/osbc-ha ./cmd/osbc-maint ./cmd/osbc-upgrade ./cmd/osbc-upgrade-web ./cmd/osbc-files ./cmd/osbc-logfwd ./cmd/osbc-lost ./cmd/osbc-i3log ./cmd/osbc-msrp ./cmd/osbc-siprec ./cmd/osbc-dialog ./cmd/osbc-cdr ./cmd/osbc-trace ./cmd/osbc-support ./cmd/osbc-snmp ./cmd/osbc-console ./cmd/osbc-console-helper; \
     built=$(/out/osbc-api version); \
     if [ -n "$OSBC_SOURCE_URL" ]; then echo "$built" | grep -qxF "source code: $OSBC_SOURCE_URL" || { echo "the build does not offer $OSBC_SOURCE_URL as its source" >&2; exit 1; }; fi; \
     if [ -n "$OSBC_VERSION" ]; then echo "$built" | grep -qxF "osbc-api $OSBC_VERSION" || { echo "the build does not carry the version $OSBC_VERSION" >&2; exit 1; }; fi; \
@@ -83,6 +83,7 @@ ARG RPMS_STRICT=1
 ARG OSBC_VERSION=
 ARG OSBC_RELEASE=
 ARG OSBC_RELEASE_DATE=
+ARG OSBC_TEST_RELEASE=
 COPY packaging/rpms.list packaging/rpms.lock /tmp/osbc-rpms/
 COPY packaging/rpm-keys /tmp/osbc-rpms/rpm-keys
 COPY packaging/rpms/install.sh /tmp/osbc-rpms/install.sh
@@ -93,12 +94,16 @@ COPY docs/OSBC-ALARM-MIB.txt docs/OSBC-STATUS-MIB.txt /build/tree/docs/
 COPY packaging/sbc /build/tree/packaging/sbc
 COPY packaging/osbc /build/tree/packaging/osbc
 COPY --from=tools /out /build/tree/bin
+# The package of a test build has 0.test in its name. It is older than the package of the release with the same version, and newer than that of the version before.
 # The same sources give the same package, byte for byte: the dates in it are the release's and not the build's. The package on the ISO must be the one that is
 # installed in the image, and the two can come of two builds.
 RUN set -eu; \
     if [ -n "$OSBC_VERSION" ] && [ "$OSBC_RELEASE" != 1 ]; then echo "a build with OSBC_VERSION is a release build (OSBC_RELEASE=1): its package would not have the version of its programs" >&2; exit 1; fi; \
     version=0.0.0; release=0.dev; \
     if [ "$OSBC_RELEASE" = 1 ]; then version="$OSBC_VERSION"; release=1; fi; \
+    if [ "$OSBC_TEST_RELEASE" = 1 ]; then release=0.test; fi; \
+    older() { [ "$(rpm --eval "%{lua:print(rpm.vercmp('$1','$2'))}")" = -1 ] || { echo "rpm does not take $1 for older than $2" >&2; exit 1; }; }; \
+    older 1.2.3-0.dev 1.2.3-0.test; older 1.2.3-0.test 1.2.3-1; older 1.2.3-1 1.2.4-0.test; older 0.0.0-0.test 1.0.0-0.test; \
     printf '%s' "$version" | grep -Eqx '[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}'; \
     SOURCE_DATE_EPOCH="$(date -u -d "${OSBC_RELEASE_DATE:-2026-01-01}" +%s)"; export SOURCE_DATE_EPOCH; \
     find /build/tree -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +; \
@@ -148,17 +153,8 @@ RUN --mount=type=bind,from=rpms,target=/snap --mount=type=bind,from=osbc-rpm,sou
     rpm -qa | sort > /etc/osbc-sbc-packages.txt; \
     rtpengine --version
 
-# The generated resolver script (osbc-dns.sh) runs these programs on a timer. Fail the build here rather than
-# find out on a live SBC; keep the list equal to render.DNSScriptTools (a test checks it).
-RUN set -eu; \
-    for tool in sh xargs timeout getent grep cut head cat sort awk logger kamcmd; do \
-        command -v "$tool" >/dev/null || { echo "osbc-dns.sh needs $tool, which this image does not have" >&2; exit 1; }; \
-    done; \
-    timeout -k 1 5 true; \
-    printf 'a\n' | xargs -n 1 -P 2 true; \
-    getent ahosts localhost | grep -q STREAM; \
-    printf 'a\n' | cat -n >/dev/null; \
-    printf '1 a\n' | sort -k1,1n >/dev/null
+# The resolver of the signalling service (/usr/sbin/osbc-dns) is run under timeout.
+RUN timeout -k 5 5 true && test -x /usr/sbin/osbc-dns
 
 # What the package put in place is as it says: every file, mode and owner; and the configuration folders of the service users are root's.
 RUN set -eu; \
