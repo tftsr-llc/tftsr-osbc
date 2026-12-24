@@ -24,7 +24,7 @@ var discovery = func(p *msgParams) { p.authKey, p.privKey, p.engineID, p.user = 
 
 // Somebody who can send with the address of the monitoring system cannot lock it out: what it signs is answered whatever else comes from its address.
 func TestAFloodWithTheAddressOfTheManagerDoesNotLockItOut(t *testing.T) {
-	wrong := func(p *msgParams) { p.authKey = localize(SHA256, []byte("another password"), testEngine) }
+	wrong := func(p *msgParams) { p.authKey = keyOf(SHA256, []byte("another password"), testEngine) }
 	for name, junk := range map[string][]byte{
 		"damaged":          {0x30, 0},
 		"wrong password":   ask(t, SHA256, pduGet, 0, 0, nil, wrong),

@@ -256,7 +256,7 @@ func TestTheConfigurationIsChecked(t *testing.T) {
 }
 
 func TestOIDsAreEncodedAndBadOnesRefused(t *testing.T) {
-	for oid, want := range map[string]string{"1.3.6.1.2.1.1.3.0": "2b06010201010300", "1.3.6.1.4.1.32473": "2b0601040181fd59", "2.100.3": "813403"} {
+	for oid, want := range map[string]string{"1.3.6.1.2.1.1.3.0": "2b06010201010300", "1.3.6.1.4.1.32473": "2b0601040181fd59", "1.3.6.1.4.1.68265": "2b06010401849529", "2.100.3": "813403"} {
 		got, err := encodeOID(oid)
 		if err != nil || hex.EncodeToString(got) != want {
 			t.Errorf("%s: %x %v", oid, got, err)
@@ -273,6 +273,13 @@ func TestOIDsAreEncodedAndBadOnesRefused(t *testing.T) {
 	}
 	if _, err := s.Trap(time.Now(), "not an oid", nil); err == nil {
 		t.Error("a trap with a bad OID was built")
+	}
+}
+
+func TestAnEngineIDBeginsWithTheEnterpriseNumber(t *testing.T) {
+	id, err := NewEngineID("68265")
+	if got := hex.EncodeToString(id); err != nil || !strings.HasPrefix(got, "80010aa905") {
+		t.Errorf("%s %v", got, err)
 	}
 }
 

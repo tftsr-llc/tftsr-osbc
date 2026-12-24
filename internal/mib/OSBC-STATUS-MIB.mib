@@ -16,11 +16,13 @@ IMPORTS
         FROM SNMP-FRAMEWORK-MIB;
 
 osbcStatusMib MODULE-IDENTITY
-    LAST-UPDATED "202612230000Z"
+    LAST-UPDATED "202612240000Z"
     ORGANIZATION "TFTSR"
     CONTACT-INFO "TFTSR support"
     DESCRIPTION  "The state of the OSBC session border controller: health, place in a pair, calls, license, trunks, alarms, host, services and
                   certificates. The network interfaces are in the IF-MIB."
+    REVISION     "202612240000Z"
+    DESCRIPTION  "The root is the enterprise number of TFTSR, 68265."
     REVISION     "202612230000Z"
     DESCRIPTION  "First version."
     ::= { enterprises @ENTERPRISE@ 20 }

@@ -282,7 +282,7 @@ func TestRecordsAreForwardedInOrderAsRFC5424OverTLS(t *testing.T) {
 		if _, err := time.Parse(time.RFC3339Nano, fields[1]); err != nil || !strings.HasSuffix(fields[1], "Z") {
 			t.Errorf("timestamp %q: %v", fields[1], err)
 		}
-		if !strings.HasPrefix(fields[6], `[osbc@32473`) && !strings.HasPrefix(fields[6]+" "+fields[7], `[osbc@32473`) {
+		if !strings.HasPrefix(fields[6], `[osbc@68265`) && !strings.HasPrefix(fields[6]+" "+fields[7], `[osbc@68265`) {
 			t.Errorf("structured data of message %d: %q", i, m)
 		}
 		for _, p := range []string{fmt.Sprintf(`seq="%d"`, i+1), `actor="alice"`, `role="admin"`, `source="192.0.2.7"`, `result="ok"`, `target="config"`,
@@ -441,7 +441,7 @@ func TestValuesAreEscapedInStructuredData(t *testing.T) {
 	if !strings.Contains(m, `detail="{\"k=1 \]\":\"v\\\"\]\\\\\"}"`) {
 		t.Errorf("the details are one JSON value, escaped as a parameter value, so that no key is changed or lost: %q", m)
 	}
-	if strings.Count(m, "[osbc@32473") != 1 {
+	if strings.Count(m, "[osbc@68265") != 1 {
 		t.Errorf("%q", m)
 	}
 	e := format(audit.Record{Seq: 1, Actor: "a", Action: "x", Result: audit.ResultError, Prev: "p", MAC: "m"}, "")

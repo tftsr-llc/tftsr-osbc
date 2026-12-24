@@ -152,7 +152,7 @@ Download them on the Configuration page at the `snmp` section, at an SNMPv3 chan
 
 ### What the agent answers
 
-The root of the table is the enterprise number, `1.3.6.1.4.1.N`; the status module is `N.20`.
+The root of the table is the enterprise number, `1.3.6.1.4.1.68265` (TFTSR, registered with IANA); the status module is `1.3.6.1.4.1.68265.20`.
 
 | Group | Objects |
 |---|---|

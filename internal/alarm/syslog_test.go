@@ -30,7 +30,7 @@ func sampleEvent() Event {
 
 func TestAnAlarmIsWrittenAsAnRFC5424Message(t *testing.T) {
 	got := string(FormatSyslog(sampleEvent(), "sbc one"))
-	want := `<130>1 2026-12-01T12:30:00.123456Z sbc_one osbc-alarm - license.grace [osbc@32473 seq="7" id="license.grace" key="" severity="critical" state="raised"`
+	want := `<130>1 2026-12-01T12:30:00.123456Z sbc_one osbc-alarm - license.grace [osbc@68265 seq="7" id="license.grace" key="" severity="critical" state="raised"`
 	if !strings.HasPrefix(got, want) {
 		t.Fatalf("got  %q\nwant %q", got, want)
 	}

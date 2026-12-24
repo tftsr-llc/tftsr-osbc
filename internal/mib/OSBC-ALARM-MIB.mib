@@ -14,10 +14,12 @@ IMPORTS
         FROM SNMP-FRAMEWORK-MIB;
 
 osbcAlarmMib MODULE-IDENTITY
-    LAST-UPDATED "202612230000Z"
+    LAST-UPDATED "202612240000Z"
     ORGANIZATION "TFTSR"
     CONTACT-INFO "TFTSR support"
     DESCRIPTION  "Alarm notifications of the OSBC session border controller."
+    REVISION     "202612240000Z"
+    DESCRIPTION  "The root is the enterprise number of TFTSR, 68265."
     REVISION     "202612230000Z"
     DESCRIPTION  "Conformance groups. No object or notification was changed."
     REVISION     "202612010000Z"

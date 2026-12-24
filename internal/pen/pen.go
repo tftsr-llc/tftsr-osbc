@@ -4,11 +4,11 @@
 // makes and the name of its structured data in syslog are all built from it.
 package pen
 
-// Number is the enterprise number (IANA, "Private Enterprise Numbers"). Until the product has its own, it is Documentation, and a release is refused with that one
-// (make release-check, the installer medium). To change it, write the new number here and run `go run ./cmd/osbc-snmp mibs -dir docs`.
-const Number = "32473"
+// Number is the enterprise number that IANA gave TFTSR ("Private Enterprise Numbers", 2026-12-24). Customers have it in their monitoring: it never changes. The files
+// in docs are made from it with `go run ./cmd/osbc-snmp mibs -dir docs`.
+const Number = "68265"
 
-// Documentation is the number RFC 5612 reserves for examples in documentation: a product must not be released under it.
+// Documentation is the number RFC 5612 reserves for examples in documentation: a product must not be released under it, and the checks of a release refuse it (make release-check, the installer medium).
 const Documentation = "32473"
 
 // Arc is the root of all enterprise numbers.

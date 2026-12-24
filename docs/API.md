@@ -88,7 +88,7 @@ auditors only and is rate-limited.
 
 **Forwarding.** With `-syslog-addr HOST:PORT` the service sends every record to a collector as an RFC 5424 message over TLS with
 octet-counting framing (RFC 5425; facility 13, severity 6 for ok, 4 for denied, 3 for error; application `osbc-audit`; the message id is the
-action; the timestamp has microseconds; the structured data element `osbc@32473` carries `seq`, `prev` and `mac` first, then `actor`, `role`,
+action; the timestamp has microseconds; the structured data element `osbc@68265` carries `seq`, `prev` and `mac` first, then `actor`, `role`,
 `source`, `target`, `result` and `detail` (the details as one JSON object, so no name is cut or lost; an empty field is left out), so the
 collector can check the chain links itself). The collector's certificate is always verified (against `-syslog-ca`, or the system's
 CAs, for `-syslog-server-name` or the host of the address); `-syslog-cert` and `-syslog-key` present a client certificate. The audit log is the
