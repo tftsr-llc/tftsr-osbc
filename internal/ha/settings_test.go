@@ -203,7 +203,7 @@ func TestALoneActiveNodeNeverRestartsByItself(t *testing.T) {
 					t.Fatalf("%s, heard %v: the role was given up", name, heard)
 				}
 			}
-			if d := r.al.detail("ha.settings.pending"); !strings.Contains(d, "systemctl restart osbc-ha") {
+			if d := r.al.detail("ha.settings.pending"); !strings.Contains(d, "service restart ha") {
 				t.Fatalf("%s: the alarm does not say what to do: %q", name, d)
 			}
 		}

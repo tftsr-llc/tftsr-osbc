@@ -71,7 +71,7 @@ func (s *Server) maintenance() (*Maintenance, error) {
 func (s *Server) asking() (*Maintenance, error) {
 	m, err := s.maintenance()
 	if err == nil && m.Helper == nil {
-		return nil, errf(http.StatusNotFound, "not_available", "the maintenance helper cannot be asked on this host (on the host, as root: osbc-maint resume)")
+		return nil, errf(http.StatusNotFound, "not_available", "the maintenance helper cannot be asked on this host (in the console of the SBC: maintenance resume)")
 	}
 	return m, err
 }

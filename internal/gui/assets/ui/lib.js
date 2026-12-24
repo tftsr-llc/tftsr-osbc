@@ -60,6 +60,15 @@ export function listOf(v) {
   return Array.isArray(v) ? v : [];
 }
 
+// sshKeyProblem says why a text cannot be a public key, before it leaves the browser: a private key above all. Empty: the service judges it.
+export function sshKeyProblem(text) {
+  const t = String(text === undefined || text === null ? '' : text).trim();
+  if (/PRIVATE KEY|PuTTY-User-Key-File/i.test(t)) return 'This is a private key: never paste that here. It was not sent. Give the public key, the file that ends in .pub.';
+  if (t === '') return 'Paste a public key, or choose its file.';
+  if (/[\r\n]/.test(t)) return 'A public key is one line. Add one key at a time.';
+  return '';
+}
+
 // The warnings the server gives of a configuration, as they are shown: those that ask for a change first, then the notes. A level that is not known is a warning.
 export function configWarnings(v) {
   const all = listOf(v).filter(isObj).map(w => {
@@ -269,15 +278,15 @@ export function maintenanceText(r) {
   return text + d;
 }
 
-// ---- the upgrade page: what is read and said here; the upgrade itself is made on the host (a package upgrade as root is not started from the web)
+// ---- the upgrade page: what is read and said here
 
 export const UPGRADE_STEPS = [
-  'From the web (administrators): stage the ISO on this page, check it, then upgrade. Or on the host: mount the release ISO read-only and check it with osbc-upgrade verify -iso <folder>.',
-  'In a pair, start with the standby (this page refuses the active node; on the host: osbc-upgrade apply -iso <folder>). The standby is quiesced, installed, checked, restarted and taken back into service.',
+  'From the web (administrators): stage the ISO on this page, check it, then upgrade. Or in the console of the SBC, with the release on a USB medium or disc: upgrade verify usb.',
+  'In a pair, start with the standby (this page refuses the active node; in the console: upgrade apply usb). The standby is quiesced, installed, checked, restarted and taken back into service.',
   'On the active node, hand over the role (Maintenance, Pair switchover, or osbc-cli). The upgraded node takes it. There is no switch back, so the pair has one glitch only.',
-  'On the node that is now standby: osbc-upgrade apply -iso <folder>.',
+  'On the node that is now standby: the same, on this page or with upgrade apply usb in its console.',
   'Look at the alarms and at this page: both nodes must show the new release.',
-  'After a power loss or a failed run, the node recovers by itself at boot (osbc-upgrade recover).',
+  'After a power loss or a failed run, the node recovers by itself at boot (in the console: upgrade recover).',
 ];
 
 // What stands in the way of an upgrade of this node: the release, a quiesce that was made on purpose, a critical alarm, an unknown state.
@@ -1729,6 +1738,7 @@ const SECTIONS = [
   { page: 'maintenance', title: 'End the calls that are left', help: 'Force every call that is still up to end. Emergency calls included. Cannot be undone.', heading: 'End the calls that are left', act: true, needs: 'maintenance.manage' },
   { page: 'maintenance', title: 'Pair switchover', help: 'Hand the active role to the standby node of a pair (failover on purpose). Calls and media are not kept yet.', heading: 'Pair switchover', act: true, needs: 'maintenance.manage' },
   { page: 'maintenance', title: 'Take over by hand', help: 'On a standby that waits because the other node is dead: say that the other node is powered off, and make this node the active one.', heading: 'Take over by hand', act: true, needs: 'maintenance.manage' },
+  { page: 'maintenance', title: 'Files of the console', help: 'Download captures and encrypted backups that were made in the console of this node.', heading: 'Files of the console', needs: 'console.files' },
   { page: 'maintenance', title: 'System clock', help: 'Say that the system clock is right after a clock rollback, so that the license lock and grace are cleared.', heading: 'System clock', act: true, needs: 'license.manage' },
   { page: 'recordings', title: 'Record a call', help: 'Start recording a call that is up, by its Call-ID.', heading: 'Record a call', act: true, needs: 'recordings.manage' },
   { page: 'calls', title: 'Call history filters', help: 'Filter the calls by time range, number, direction, end cause, trunk, emergency, result or Call-ID.', heading: 'Filters' },
@@ -1740,6 +1750,7 @@ const SECTIONS = [
   { page: 'upgrade', title: 'Install from this page', help: 'Stage a release image, check it against the installed keys and apply it to this node.', heading: 'Install from this page', act: true, needs: 'upgrade.manage' },
   { page: 'users', title: 'Users', help: 'The accounts of this SBC and their roles.', heading: 'Users' },
   { page: 'users', title: 'Add a user', help: 'Create an account with a role and a first password.', heading: 'Add a user', act: true },
+  { page: 'users', title: 'SSH keys', help: 'The public keys with which a user opens the console of the SBC.', heading: 'Users' },
   { page: 'users', title: 'API tokens', help: 'Tokens for programs that call the API.', heading: 'API tokens' },
   { page: 'users', title: 'Issue a token', help: 'Create an API token for a role. It is shown once.', heading: 'Issue a token', act: true },
   { page: 'sso', title: 'OpenID Connect', help: 'Sign in through Keycloak or another OpenID Connect provider: issuer, client, secret file and role mapping.', heading: 'OpenID Connect (Keycloak and other providers)' },

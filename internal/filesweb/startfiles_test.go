@@ -57,7 +57,7 @@ func TestTheFilesThatDecideHowTheServiceStartsAreNotReplacedOrRemoved(t *testing
 		{AreaChannels, "web.pem"}, {AreaChannels, "log-ca.pem"}, {AreaSSO, "log.key"}} {
 		p := filepath.Join(r.env.Areas[f[0]], f[1])
 		before, _ := os.ReadFile(p) //nolint:gosec // the test's own folder
-		if res := put(f[0], f[1], content(f[1])); res.OK || !strings.Contains(res.Error, "on the host") {
+		if res := put(f[0], f[1], content(f[1])); res.OK || !strings.Contains(res.Error, "in the console") {
 			t.Errorf("%s was replaced: %+v", f[1], res)
 		}
 		if res := del(f[0], f[1]); res.OK {

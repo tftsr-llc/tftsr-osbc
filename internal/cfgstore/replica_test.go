@@ -1252,3 +1252,27 @@ func TestAFrozenStandbyStillTakesWhatTheActiveNodeRuns(t *testing.T) {
 		t.Errorf("heard %q", n.heard)
 	}
 }
+
+func TestTheSSHKeysAreTakenOnlySealedAndOnlyByTheStandby(t *testing.T) {
+	s, _, _, on := standbyStore(t)
+	h := ReplicaHandler(s, "replica", nil, nil)
+	req := map[string]any{"op": "sshkeys", "ssh_keys": json.RawMessage(`{"version":1}`)}
+	if _, err := sealedCall(t, h, req); err == nil || !strings.Contains(err.Error(), "does not know") {
+		t.Fatal(err)
+	}
+	n := 0
+	s.SetSSHKeysAdopter(func([]byte) error { n++; return nil })
+	if r, err := sealedCall(t, h, req); err != nil || r["status"] != "adopted" || n != 1 {
+		t.Fatal(r, err, n)
+	}
+	if _, err := replicaCall(t, h, req); err == nil || !strings.Contains(err.Error(), "encrypted") {
+		t.Fatalf("keys in the clear were taken: %v", err)
+	}
+	if _, err := sealedCall(t, h, map[string]any{"op": "sshkeys"}); err == nil {
+		t.Fatal("a request with no keys was taken")
+	}
+	*on = false
+	if _, err := sealedCall(t, h, req); err == nil || n != 1 {
+		t.Fatal("an active node took keys", err, n)
+	}
+}

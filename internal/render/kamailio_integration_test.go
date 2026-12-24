@@ -5,7 +5,6 @@
 package render
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -19,6 +18,7 @@ import (
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/license"
+	"github.com/tftsr-llc/tftsr-osbc/internal/testimage"
 )
 
 // run executes name with args under a deadline and returns its combined output.
@@ -36,9 +36,6 @@ func run(timeout time.Duration, dir string, env []string, name string, args ...s
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
-
-// image is built by `make sbc-image`: pinned Kamailio plus our RTPEngine RPM. OSBC_SBC_IMAGE names another tag, so that two runs need not share one.
-var image = cmp.Or(os.Getenv("OSBC_SBC_IMAGE"), "osbc-sbc:dev")
 
 // mkFixtureDir makes a scratch directory under the package directory (a VM-backed Docker, Colima or Docker Desktop, shares only the home
 // directory, so t.TempDir() is no use) and returns its absolute path. It is removed with the test. The containers run with every capability
@@ -81,7 +78,7 @@ func runKamailioCheck(t *testing.T, f Files) (string, error) {
 		}
 	}
 	return run(60*time.Second, "", nil, "docker", "run", "--rm", "--network=none", "--cap-drop=ALL", "--read-only",
-		"-v", dir+":/etc/kamailio:ro", image, "kamailio", "-M", strconv.Itoa(config.CheckMemoryMB), "-c", "-f", "/etc/kamailio/kamailio.cfg")
+		"-v", dir+":/etc/kamailio:ro", testimage.SBC(), "kamailio", "-M", strconv.Itoa(config.CheckMemoryMB), "-c", "-f", "/etc/kamailio/kamailio.cfg")
 }
 
 func TestRenderedConfigPassesKamailioCheck(t *testing.T) {
@@ -331,7 +328,7 @@ func newSBCWith(t *testing.T, dockerArgs ...string) *sbc {
 	}
 
 	s := &sbc{t: t, dir: dir, name: fmt.Sprintf("osbc-sbc-test-%d", time.Now().UnixNano())}
-	if out, err := run(60*time.Second, "", nil, "docker", append(append([]string{"run", "-d", "--rm", "--name", s.name, "-v", dir + ":/work"}, dockerArgs...), image, "sleep", "600")...); err != nil {
+	if out, err := run(60*time.Second, "", nil, "docker", append(append([]string{"run", "-d", "--rm", "--name", s.name, "-v", dir + ":/work"}, dockerArgs...), testimage.SBC(), "sleep", "600")...); err != nil {
 		t.Fatalf("starting container: %v\n%s", err, out)
 	}
 	t.Cleanup(func() {
@@ -3196,7 +3193,7 @@ func TestTheImageCarriesItsLicenseTexts(t *testing.T) {
 		"README.md":               "Kamailio",
 	}
 	for file, marker := range want {
-		out, err := run(60*time.Second, ".", nil, "docker", "run", "--rm", "--network=none", "--cap-drop=ALL", "--read-only", "--entrypoint", "cat", image, "/usr/share/licenses/osbc/"+file)
+		out, err := run(60*time.Second, ".", nil, "docker", "run", "--rm", "--network=none", "--cap-drop=ALL", "--read-only", "--entrypoint", "cat", testimage.SBC(), "/usr/share/licenses/osbc/"+file)
 		if err != nil {
 			t.Errorf("%s is not in the image: %v: %s", file, err, out)
 			continue

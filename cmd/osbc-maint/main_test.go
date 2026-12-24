@@ -188,3 +188,28 @@ func TestTheHelperKnowsWhoseStatusFileTheHAServiceWrites(t *testing.T) {
 		t.Skip("a user osbc-ha exists on this host")
 	}
 }
+
+// The console of the SBC refuses new calls with it, also when the management service is broken.
+func TestRootCanQuiesceWithoutTheManagementService(t *testing.T) {
+	asRoot(t, 0)
+	root, state := t.TempDir(), t.TempDir()
+	if err := deploy.SetMaintenance(root, 0); err != nil {
+		t.Fatal(err)
+	}
+	var out, errs bytes.Buffer
+	if code := run([]string{"quiesce", "-code", "480", "-root", root, "-state-dir", state}, &out, &errs, stopped); code != 0 {
+		t.Fatalf("%d %s", code, errs.String())
+	}
+	if code, err := deploy.ReadMaintenance(root); err != nil || code != 480 {
+		t.Errorf("%d %v", code, err)
+	}
+	for _, args := range [][]string{{"quiesce", "-code", "200"}, {"quiesce", "-code", "x"}, {"quiesce", "now"}, {"resume", "-code", "503"}} {
+		if code := run(append(args, "-root", root, "-state-dir", state), &out, &errs, stopped); code == 0 {
+			t.Errorf("%q was taken", args)
+		}
+	}
+	asRoot(t, 1000)
+	if code := run([]string{"quiesce", "-root", root, "-state-dir", state}, &out, &errs, stopped); code != 1 {
+		t.Errorf("%d", code)
+	}
+}

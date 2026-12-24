@@ -26,6 +26,8 @@
 0755 bin/osbc-trace /usr/sbin/osbc-trace
 0755 bin/osbc-support /usr/sbin/osbc-support
 0755 bin/osbc-snmp /usr/sbin/osbc-snmp
+0755 bin/osbc-console /usr/sbin/osbc-console
+0755 bin/osbc-console-helper /usr/libexec/osbc-console-helper
 
 # the scripts the setup units run, and the one the package itself runs at the end of every installation, upgrade and downgrade
 0755 packaging/sbc/osbc-lost-setup /usr/sbin/osbc-lost-setup
@@ -89,6 +91,17 @@
 0644 packaging/sbc/osbc-siprec-setup.service /usr/lib/systemd/system/osbc-siprec-setup.service
 0644 packaging/sbc/osbc-snmp.service /usr/lib/systemd/system/osbc-snmp.service
 0644 packaging/sbc/osbc-snmp-setup.service /usr/lib/systemd/system/osbc-snmp-setup.service
+0644 packaging/sbc/osbc-console.socket /usr/lib/systemd/system/osbc-console.socket
+0644 packaging/sbc/osbc-console@.service /usr/lib/systemd/system/osbc-console@.service
+0644 packaging/sbc/osbc-console-lockdown.service /usr/lib/systemd/system/osbc-console-lockdown.service
+0644 packaging/sbc/osbc-console-lockdown-again.service /usr/lib/systemd/system/osbc-console-lockdown-again.service
+0644 packaging/sbc/osbc-console-boot.service /usr/lib/systemd/system/osbc-console-boot.service
+0644 packaging/sbc/osbc-console-keys.path /usr/lib/systemd/system/osbc-console-keys.path
+0644 packaging/sbc/osbc-console-keys.service /usr/lib/systemd/system/osbc-console-keys.service
+0644 packaging/sbc/osbc-console-clean.service /usr/lib/systemd/system/osbc-console-clean.service
+0644 packaging/sbc/osbc-console-clean.timer /usr/lib/systemd/system/osbc-console-clean.timer
+0644 packaging/sbc/osbc-console-wait.service /usr/lib/systemd/system/osbc-console-wait.service
+0644 packaging/sbc/osbc-console-wait.timer /usr/lib/systemd/system/osbc-console-wait.timer
 
 # the drop-ins of the units of other packages: what confines them, and their boot order
 0644 packaging/sbc/osbc-hardening.conf /usr/lib/systemd/system/kamailio.service.d/osbc-hardening.conf

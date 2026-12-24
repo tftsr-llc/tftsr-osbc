@@ -30,7 +30,7 @@ grep -v '^#' "$tree/packaging/osbc/files.list" | while read -r mode src dst; do
 	install -D -p -m "$mode" "$tree/$src" "%{buildroot}$dst"
 	echo "%%attr($mode,root,root) $dst"
 done > files.rpm
-install -d %{buildroot}/etc/osbc/tls %{buildroot}/etc/systemd/system/osbc-msrp.socket.d %{buildroot}/etc/systemd/system/osbc-lost.service.d
+install -d %{buildroot}/usr/share/osbc/console-home %{buildroot}/etc/osbc/tls %{buildroot}/etc/systemd/system/osbc-msrp.socket.d %{buildroot}/etc/systemd/system/osbc-lost.service.d
 
 # The users have fixed ids, at the low end of the system range and away from where packages are given theirs, so that the state they own keeps its owner whatever the order
 # of installation. A user or group that is there already is left alone.
@@ -63,6 +63,11 @@ getent group osbc-trace >/dev/null || groupadd --system --gid 262 osbc-trace
 getent passwd osbc-trace >/dev/null || useradd --system --uid 262 --gid 262 --groups kamailio --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin osbc-trace
 getent group osbc-snmp >/dev/null || groupadd --system --gid 263 osbc-snmp
 getent passwd osbc-snmp >/dev/null || useradd --system --uid 263 --gid 263 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin osbc-snmp
+getent group osbc-console >/dev/null || groupadd --system --gid 264 osbc-console
+getent passwd osbc-console >/dev/null || useradd --system --uid 264 --gid 264 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin osbc-console
+# the operator: the console of the SBC is the shell, and there is no password until the installation sets one (docs/CONSOLE.md)
+getent group osbcadmin >/dev/null || groupadd osbcadmin
+getent passwd osbcadmin >/dev/null || useradd --gid osbcadmin --no-create-home --home-dir /usr/share/osbc/console-home --shell /usr/sbin/osbc-console --comment "OSBC administrator" osbcadmin
 
 # The last copy goes: nothing of it runs on, and no link to a unit that is gone stays.
 %preun
@@ -77,6 +82,11 @@ if [ ! -e /usr/sbin/osbc-snmp ]; then
 	systemctl --quiet stop osbc-snmp.service 2>/dev/null || :
 	rm -f /etc/osbc-snmp/osbc.json /var/lib/osbc-apply/osbc-snmp.json.sha256 || :
 fi
+# An upgrade was undone and the release that came back has no console: its operator gets the shell and the rights of before again. Otherwise nobody could log in.
+if [ "$1" -ge 1 ] && [ ! -e /usr/sbin/osbc-console ] && [ -f /var/lib/osbc-console/before/restore ]; then
+	# as a unit of its own: the upgrade may run in one that does not see /home
+	env -u SYSTEMD_OFFLINE systemd-run --quiet --wait --collect /bin/sh /var/lib/osbc-console/before/restore || /bin/sh /var/lib/osbc-console/before/restore || :
+fi
 
 %posttrans
 /usr/libexec/osbc-settle
@@ -84,6 +94,8 @@ fi
 %files -f files.rpm
 %dir %attr(0755,root,root) /usr/share/osbc
 %dir %attr(0755,root,root) /usr/share/osbc/mibs
+# the home of osbcadmin: empty, and not theirs
+%dir %attr(0755,root,root) /usr/share/osbc/console-home
 %dir %attr(0755,root,root) /usr/share/licenses/osbc
 # where the operator places certificates and private keys: readable by root and the group of the signalling service only
 %dir %attr(0710,root,kamailio) /etc/osbc

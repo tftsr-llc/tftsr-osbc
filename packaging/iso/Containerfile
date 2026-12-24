@@ -46,6 +46,8 @@ RUN set -eu; chmod 0755 /usr/lib/dracut/modules.d/95osbc-iso/*.sh; \
 
 FROM tools AS iso-build
 COPY iso/osbc-installer.target iso/osbc-installer@.service /layer/usr/lib/systemd/system/
+COPY iso/halt.conf /layer/etc/systemd/system/emergency.service.d/90-osbc-console.conf
+COPY iso/halt.conf /layer/etc/systemd/system/rescue.service.d/90-osbc-console.conf
 COPY iso/out/osbc-installer /layer/usr/sbin/osbc-installer
 COPY iso/out/release.pub /layer/etc/osbc/upgrade-keys/release.pub
 COPY iso/grub.cfg /iso/boot/grub/grub.cfg
@@ -53,9 +55,11 @@ COPY iso/out/medium/ /iso/
 COPY --from=live /out/ /iso/boot/
 RUN --mount=type=bind,from=appliance,target=/image set -eu; \
     if [ -e /image/.dockerenv ] || [ -e /image/run/.containerenv ]; then echo "the image has the marker of a container" >&2; exit 1; fi; \
-    mkdir -p /iso/images /out /layer/etc/cloud; \
+    mkdir -p /iso/images /out /layer/etc/systemd/system; \
     chmod 0755 /layer/usr/sbin/osbc-installer; \
-    : > /layer/etc/fstab; : > /layer/etc/cloud/cloud-init.disabled; echo osbc-installer > /layer/etc/hostname; \
+    : > /layer/etc/fstab; echo osbc-installer > /layer/etc/hostname; \
+    for u in getty@ serial-getty@ autovt@ console-getty container-getty@ systemd-logind sshd debug-shell osbc-console@; do ln -s /dev/null "/layer/etc/systemd/system/$u.service"; done; \
+    ln -s /dev/null /layer/etc/systemd/system/osbc-console.socket; \
     chmod -R go-w /layer; chmod -R a+rX,go-w /iso; \
     mksquashfs /image /iso/images/root.sqfs -comp zstd -xattrs -noappend -no-progress -quiet; \
     mksquashfs /layer /iso/images/installer.sqfs -comp zstd -all-root -noappend -no-progress -quiet; \

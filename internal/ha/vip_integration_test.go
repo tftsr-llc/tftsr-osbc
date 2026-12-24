@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/testimage"
 )
 
 func dockerOut(timeout time.Duration, args ...string) (string, error) {
@@ -26,9 +28,7 @@ func dockerOut(timeout time.Duration, args ...string) (string, error) {
 // The virtual addresses on a real interface of a real Linux: they are added with the ip command, and the network sees the gratuitous ARP and the unsolicited
 // neighbour advertisement (a listener on the other end of a veth pair).
 func TestLiveTheVirtualAddressesAreHeldAndAnnounced(t *testing.T) {
-	if _, err := dockerOut(20*time.Second, "image", "inspect", "osbc-sbc:dev"); err != nil {
-		t.Skip("no image osbc-sbc:dev")
-	}
+	image := testimage.Need(t)
 	dir, err := os.MkdirTemp(".", "ha-run-")
 	if err != nil {
 		t.Fatal(err)
@@ -43,7 +43,7 @@ func TestLiveTheVirtualAddressesAreHeldAndAnnounced(t *testing.T) {
 		t.Fatalf("building halab: %v\n%s", err, out)
 	}
 	name := fmt.Sprintf("osbc-ha-%d", time.Now().UnixNano()%1e9)
-	if out, err := dockerOut(120*time.Second, "run", "-d", "--rm", "--privileged", "--name", name, "-v", dir+":/work", "osbc-sbc:dev", "sleep", "300"); err != nil {
+	if out, err := dockerOut(120*time.Second, "run", "-d", "--rm", "--privileged", "--name", name, "-v", dir+":/work", image, "sleep", "300"); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	t.Cleanup(func() { _, _ = dockerOut(30*time.Second, "rm", "-f", name) })
@@ -108,9 +108,7 @@ grep -q listening /work/listen.out`)
 // The gateway probe on a real Linux with a raw socket: a gateway in a namespace of its own on the other end of a veth pair answers (IPv4 and IPv6), and stops
 // answering when its link goes down or when nobody has the address.
 func TestLiveTheGatewayProbe(t *testing.T) {
-	if _, err := dockerOut(20*time.Second, "image", "inspect", "osbc-sbc:dev"); err != nil {
-		t.Skip("no image osbc-sbc:dev")
-	}
+	image := testimage.Need(t)
 	dir, err := os.MkdirTemp(".", "ha-run-")
 	if err != nil {
 		t.Fatal(err)
@@ -125,7 +123,7 @@ func TestLiveTheGatewayProbe(t *testing.T) {
 		t.Fatalf("building halab: %v\n%s", err, out)
 	}
 	name := fmt.Sprintf("osbc-hagw-%d", time.Now().UnixNano()%1e9)
-	if out, err := dockerOut(120*time.Second, "run", "-d", "--rm", "--privileged", "--name", name, "-v", dir+":/work", "osbc-sbc:dev", "sleep", "120"); err != nil {
+	if out, err := dockerOut(120*time.Second, "run", "-d", "--rm", "--privileged", "--name", name, "-v", dir+":/work", image, "sleep", "120"); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	t.Cleanup(func() { _, _ = dockerOut(30*time.Second, "rm", "-f", name) })

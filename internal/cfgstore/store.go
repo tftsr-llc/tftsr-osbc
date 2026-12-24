@@ -97,6 +97,8 @@ type Version struct {
 	JournalRestartFailed bool `json:"-"`
 	// FenceUnchecked is set in the same way when the change brought another fence and it could not be checked that it does not name this very machine.
 	FenceUnchecked bool `json:"-"`
+	// HAPathsUnchecked is set in the same way when an address of a heartbeat path changed while there was no HA service to ask (ErrPathsUnchecked).
+	HAPathsUnchecked bool `json:"-"`
 }
 
 // Pending is a commit that waits for its confirmation.
@@ -163,11 +165,13 @@ type Store struct {
 	callsAdopter    func(n int) error                   // takes the count of dialogs of the active node (replica.go)
 	adopter         func(doc []byte) error              // takes the alarm state of the active node (replica.go)
 	authAdopter     func(doc []byte) error              // takes the users, tokens and sessions of the active node, sealed (replica.go)
+	sshAdopter      func(doc []byte) error              // takes the SSH keys of those users, sealed (replica.go)
 	maintAdopter    func(action string, code int) error // carries out a quiesce or a resume the active node asks for (replica.go)
 	stagingRev      int                                 // the revision of the candidate that ApplyStaged commits (0: none)
 	cdrAdopter      func(recs []cdr.Record) error       // takes the records of calls of the active node, sealed (replica.go)
 
-	journalFailed atomic.Bool // the last apply could not make journald take a new log retention (see RetentionDetail)
+	pathsUnchecked atomic.Bool // the commit that is made changes a heartbeat path with nobody to ask (commitMu)
+	journalFailed  atomic.Bool // the last apply could not make journald take a new log retention (see RetentionDetail)
 
 	crashAfterApply bool // tests: the process "dies" after the applier ran, before the state is saved
 	failSave        bool // tests: the state cannot be saved
@@ -573,7 +577,7 @@ func (s *Store) WhileSettled(c config.Config, f func()) bool {
 	return true
 }
 
-// SetHASettingsCheck sets the question whether the HA service of this node runs on the settings of the configuration that runs (nil: it does; else why not). It is
+// SetHASettingsCheck sets the question whether the HA service of this node runs on the settings of the configuration that runs (nil: it does; else why not). With no question set, a change that needs it is refused. It is
 // asked before a change of the timing of the heartbeats, without the store's lock.
 func (s *Store) SetHASettingsCheck(f func(run config.Config) error) {
 	s.mu.Lock()
@@ -581,7 +585,7 @@ func (s *Store) SetHASettingsCheck(f func(run config.Config) error) {
 	s.haSettings = f
 }
 
-// SetHAPathCheck sets the question whether the addresses of the heartbeat paths may become the ones of a configuration (nil: yes; else why not): not when the HA
+// SetHAPathCheck sets the question whether the addresses of the heartbeat paths may become the ones of a configuration (nil: yes; else why not; with no question set such a change is refused): not when the HA
 // service would then hear its peer on no path. It is asked without the store's lock.
 func (s *Store) SetHAPathCheck(f func(to config.Config) error) {
 	s.mu.Lock()
@@ -589,22 +593,34 @@ func (s *Store) SetHAPathCheck(f func(to config.Config) error) {
 	s.haPaths = f
 }
 
+// ErrPathsUnchecked is the answer to the question of SetHAPathCheck when there is nobody to ask: the change is made, and the Version says so.
+var ErrPathsUnchecked = errors.New("cfgstore: there is no HA service to ask")
+
+// errNoHACheck is a store whose owner set no such question: a node that hears its peer on no path powers it off while it is healthy, so nothing is taken for granted.
+var errNoHACheck = errors.New("the HA service of this node cannot be asked whether it would still hear its peer, so this is not changed")
+
 // haReady refuses a change of the heartbeats, of their timing or of their addresses, that has to wait until the HA service has taken the last one. The caller holds
 // commitMu and not s.mu.
 func (s *Store) haReady(c config.Config) error {
+	s.pathsUnchecked.Store(false)
 	if err := s.timingReady(c); err != nil {
 		return err
 	}
 	s.mu.Lock()
 	run, check := s.run, s.haPaths
 	s.mu.Unlock()
-	if check == nil || run == nil || run.HA == nil || c.HA == nil {
+	if run == nil || run.HA == nil || c.HA == nil {
 		return nil
 	}
 	if link, second := run.HA.PathsChanged(*c.HA); link == second { // none, or both, which stepGateLocked refuses
 		return nil
 	}
-	if err := check(c); err != nil {
+	if check == nil {
+		return fmt.Errorf("%w: the addresses of a heartbeat path (ha.link, ha.second): %w", ErrInvalid, errNoHACheck)
+	}
+	if err := check(c); errors.Is(err, ErrPathsUnchecked) {
+		s.pathsUnchecked.Store(true)
+	} else if err != nil {
 		return fmt.Errorf("%w: the addresses of a heartbeat path (ha.link, ha.second): %w", ErrInvalid, err)
 	}
 	return nil
@@ -616,8 +632,11 @@ func (s *Store) timingReady(c config.Config) error {
 	s.mu.Lock()
 	run, check := s.run, s.haSettings
 	s.mu.Unlock()
-	if check == nil || run == nil || run.HA == nil || c.HA == nil || (run.HA.Heartbeat() == c.HA.Heartbeat() && run.HA.Dead() == c.HA.Dead()) {
+	if run == nil || run.HA == nil || c.HA == nil || (run.HA.Heartbeat() == c.HA.Heartbeat() && run.HA.Dead() == c.HA.Dead()) {
 		return nil
+	}
+	if check == nil {
+		return fmt.Errorf("%w: ha.heartbeat_ms and ha.dead_ms: %w", ErrInvalid, errNoHACheck)
 	}
 	if err := check(*run); err != nil {
 		return fmt.Errorf("%w: ha.heartbeat_ms and ha.dead_ms are not changed before both nodes run on the last change of the ha section: %w", ErrInvalid, err)
@@ -996,6 +1015,7 @@ func (s *Store) Commit(actor string, baseRev int, confirm time.Duration) (Versio
 	}
 	s.commitMu.Lock()
 	defer s.commitMu.Unlock()
+	s.pathsUnchecked.Store(false)
 	s.mu.Lock()
 	cc, own := s.cand, s.stagingRev == 0 || baseRev != s.stagingRev
 	waiting := s.st.Pending != nil || s.st.Intent != nil
@@ -1078,6 +1098,7 @@ func (s *Store) Commit(actor string, baseRev int, confirm time.Duration) (Versio
 	v := s.recordLocked(actor, "", digest, cand)
 	v.JournalRestartFailed = s.journalFailed.Load() // commitMu is held: this is the flag of the apply above
 	v.FenceUnchecked = unchecked
+	v.HAPathsUnchecked = s.pathsUnchecked.Load()
 	if confirm > 0 { // the network of this commit is confirmed by Confirm
 		s.st.NetRender = prevRender
 	}
@@ -1243,7 +1264,7 @@ func (s *Store) Tick() bool {
 		}
 		return false
 	}
-	s.recordLocked("system", fmt.Sprintf("commit of version %d not confirmed in time: reverted", pc.Version), pc.Previous, prev)
+	s.recordLocked("system", fmt.Sprintf(revertedNote, pc.Version), pc.Previous, prev)
 	s.st.Pending = nil
 	s.revertErr, s.retryAt, s.revertFail = nil, time.Time{}, 0
 	s.trimLocked()
@@ -1381,6 +1402,7 @@ func (s *Store) Rollback(actor string, version int) (Version, error) {
 	v := s.recordLocked(actor, fmt.Sprintf("rollback to version %d", version), digest, c)
 	v.JournalRestartFailed = s.journalFailed.Load() // commitMu is held: this is the flag of the apply above
 	v.FenceUnchecked = unchecked
+	v.HAPathsUnchecked = s.pathsUnchecked.Load()
 	s.st.Intent, s.applying = nil, ""
 	s.trimLocked()
 	if err := s.saveLocked(); err != nil {

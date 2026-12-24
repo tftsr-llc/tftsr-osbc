@@ -169,6 +169,10 @@ func (b *ConnLimit) permitted(c net.Conn) (netip.Addr, bool) {
 			return a, true
 		}
 	}
+	// from the address it goes to: the SBC itself, whose console asks whether the interface answers. A request still has to come from the list, and to log in
+	if l, err := netip.ParseAddrPort(c.LocalAddr().String()); err == nil && l.Addr().Unmap() == a {
+		return a, true
+	}
 	return netip.Addr{}, false
 }
 

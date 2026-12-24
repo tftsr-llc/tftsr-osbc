@@ -20,6 +20,8 @@ Description=OSBC high availability (heartbeats, active node, virtual addresses, 
 After=network-online.target osbc-hostnet-boot.service osbc-firewall.service
 Wants=network-online.target
 ConditionPathExists=/etc/osbc-ha-runtime/runtime.json
+# a node that left the pair with the command ha leave stays out of it, also after a restart, until ha join (docs/CONSOLE.md)
+ConditionPathExists=!/etc/osbc-console/ha-left
 # No limit of starts: with the short wait below the default (5 in 10 s) would leave a node without this service for good after a few crashes, and a person would have
 # to notice. A service that crashes again and again does not keep the role (internal/ha/crash.go), and one that cannot start waits 2 s each time (cmd/osbc-ha).
 StartLimitIntervalSec=0
