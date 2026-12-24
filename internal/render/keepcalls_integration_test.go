@@ -321,3 +321,40 @@ func TestTheCallsSurviveACommitTheServiceDoesNotStartOn(t *testing.T) {
 		t.Errorf("after the way back:\n%s\nwant\n%s", got, everythingWorks)
 	}
 }
+
+// The commit itself: the calls that are up go on under the new configuration. What a change does to them is what cfgstore.ImpactOf says before it.
+func TestCallsGoOnUnderANewConfiguration(t *testing.T) {
+	for name, tc := range map[string]struct {
+		from, to func(*config.Config)
+		want     string
+	}{
+		"another route": {nil, func(c *config.Config) {
+			c.Routes = append(c.Routes, config.Route{Name: "uk", Prefix: "44", Trunk: "carrier-a"})
+		}, everythingWorks},
+		"a limit on the trunk":  {nil, func(c *config.Config) { c.Trunks[0].MaxCalls = 20 }, everythingWorks},
+		"topology hiding goes":  {topologyOn, nil, everythingWorks},
+		"topology hiding comes": {nil, topologyOn, everythingWorks},
+		"another name":          {nil, func(c *config.Config) { c.Trunks[0].Name, c.Routes[0].Trunk = "carrier-b", "carrier-b" }, everythingWorks},
+		// a new INVITE of what is now a stranger is refused as such
+		"the trunk is gone": {nil, func(c *config.Config) {
+			c.Trunks[0].Host = "203.0.113.77"
+			c.Security.AllowedSources = nil
+		}, strings.Replace(everythingWorks, "reuse=482", "reuse=403", 1)},
+		"another port": {nil, func(c *config.Config) { c.Listen.TCPPort = 5066 }, everythingWorks},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := startSBCConfig(t, tc.from, nil)
+			result := s.probeAsyncFor(3*time.Minute, "keep")
+			s.waitFor("established", 30*time.Second)
+			s.install(tc.to, nil)
+			s.restartKamailio("TERM")
+			if n := s.callSlots(); n != 9 {
+				t.Errorf("%d slots, want 9", n)
+			}
+			s.signal("continue")
+			if got := result(); got != tc.want {
+				t.Errorf("under the new configuration:\n%s\nwant\n%s", got, tc.want)
+			}
+		})
+	}
+}

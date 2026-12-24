@@ -156,6 +156,11 @@ func (p Plan) build(calls []*Call) map[string][]byte {
 			set(PreemptTable, pk+"_q", vars["init_cseq"])
 			set(PreemptTable, pk+"_k", ckey)
 		}
+		// The trunk may have another name or be gone in this configuration. Its requests are then taken from the address this SBC sent the call to, as from that
+		// of a trunk that has only a name (route[TRUNK_SOURCE]).
+		if a, _, _, ok := hostPort(vars["to_trunk"]); ok && vars["trunk_dyn"] != "1" {
+			vars["trunk_dyn"], vars["trunk_ip"] = "1", a.String()
+		}
 		type prof struct {
 			Name string `json:"name"`
 			ID   string `json:"puid"`

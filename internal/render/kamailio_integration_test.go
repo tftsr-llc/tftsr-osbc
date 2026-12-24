@@ -360,11 +360,21 @@ func newSBCWith(t *testing.T, dockerArgs ...string) *sbc {
 }
 
 func (s *sbc) boot(cfg func(*config.Config), post func(Files), prep func(dir, ip string)) {
-	t, dir := s.t, s.dir
 	if prep != nil {
-		prep(dir, s.ip)
+		prep(s.dir, s.ip)
 	}
+	quiesced := s.install(cfg, post)
+	if out, err := s.exec("mkdir", "-p", "/run/kamailio"); err != nil {
+		s.t.Fatalf("%v\n%s", err, out)
+	}
+	s.startRTPEngine()
+	s.startKamailio(quiesced)
+}
 
+// install writes the files of a configuration to /work, as a commit does; nothing reads them before the next start. It says whether they quiesce the SBC.
+func (s *sbc) install(cfg func(*config.Config), post func(Files)) (quiesced bool) {
+	s.t.Helper()
+	t, dir := s.t, s.dir
 	c := base()
 	c.Listen.Address = s.ip
 	c.Trunks = []config.Trunk{{Name: "carrier-a", Host: s.ip, Port: 5080, Transport: "udp"}}
@@ -418,7 +428,7 @@ func (s *sbc) boot(cfg func(*config.Config), post func(Files), prep func(dir, ip
 			t.Fatal(err)
 		}
 	}
-	quiesced := strings.Contains(files["maint.dbtext"], ":code:")
+	quiesced = strings.Contains(files["maint.dbtext"], ":code:")
 	if tbl, ok := files["maint.dbtext"]; ok {
 		delete(files, "maint.dbtext")
 		if err := os.MkdirAll(filepath.Join(dir, "dbtext"), 0o755); err != nil { //nolint:gosec // fixture read by a container
@@ -433,12 +443,8 @@ func (s *sbc) boot(cfg func(*config.Config), post func(Files), prep func(dir, ip
 			t.Fatal(err)
 		}
 	}
-	if out, err := s.exec("mkdir", "-p", "/run/kamailio"); err != nil {
-		t.Fatalf("%v\n%s", err, out)
-	}
-	s.startRTPEngine()
 	s.shm = c.Security.Limits.SharedMemory()
-	s.startKamailio(quiesced)
+	return quiesced
 }
 
 // launchKamailio starts the signalling service on the files in /work; what it says is added to /work/kamailio.log.

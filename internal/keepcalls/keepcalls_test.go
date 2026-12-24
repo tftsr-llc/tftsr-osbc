@@ -352,6 +352,24 @@ func TestTheTablesOfACall(t *testing.T) {
 	}
 }
 
+// A commit may rename or remove the trunk of a call that is up. What the SBC sent the call to stays the other side of it.
+func TestTheTrunkOfACallMayBeGoneFromTheConfiguration(t *testing.T) {
+	f := newFixture(t)
+	f.save(0)
+	f.restore(plan, false, 2, FromSave, false)
+	if v := f.get("dialog_vars"); strings.Count(v, ":trunk_dyn:1\n") != 2 || strings.Count(v, ":trunk_ip:172.17.0.5\n") != 2 {
+		t.Error(v)
+	}
+	// a trunk with a name of its own: the address it was learned to have stays
+	f = newFixture(t)
+	f.put("dialog", savedDialogs, 0)
+	f.put("dialog_vars", savedVars("carrier-a")+"300:3472:7379:trunk_dyn:1\n301:3472:7379:trunk_ip:192.0.2.9\n", 0)
+	f.restore(plan, false, 2, FromSave, false)
+	if v := f.get("dialog_vars"); !strings.Contains(v, ":trunk_ip:192.0.2.9\n") || strings.Count(v, ":trunk_ip:") != 2 {
+		t.Error(v)
+	}
+}
+
 func TestAnEmergencyCallIsNeverPutAmongThoseThatMayBeEnded(t *testing.T) {
 	f := newFixture(t)
 	f.put("dialog", savedDialogs, 0)

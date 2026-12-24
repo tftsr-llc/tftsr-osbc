@@ -307,7 +307,7 @@ func tlsDialogRoute(c config.Config) string {
 // tlsCallerAddrs is the addresses a TLS trunk's calls come from, as the script sees them: those the configuration gives as single addresses.
 func tlsCallerAddrs(t config.Trunk) []string {
 	var out []string
-	for _, s := range append([]string{t.Host}, t.Sources...) {
+	for _, s := range t.StaticAddresses() {
 		if a, err := netip.ParseAddr(s); err == nil && !slices.Contains(out, a.String()) {
 			out = append(out, a.String())
 		}
