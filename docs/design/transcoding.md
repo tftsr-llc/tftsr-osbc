@@ -160,4 +160,7 @@ core: measure G.711 to Opus, G.722 and G.729 before stating a number in [SYSTEM-
 3. Emergency calls: **only as a rescue**, opt-in (section 6).
 4. G.729 is **part of `transcoding`**, no feature of its own.
 
-Open: who records the spoken message, what words, which languages.
+5. The spoken message: a **synthetic English voice**, "This call has no audio and will be disconnected. Call back the caller now."; sites can
+   replace the file ([packaging/prompts](../../packaging/prompts/README.md)).
+
+Open for the wiring piece: where a site puts its own file on the locked appliance, so that an upgrade keeps it.

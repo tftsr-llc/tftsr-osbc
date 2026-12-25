@@ -19,6 +19,7 @@ by `make bom` from the image itself (re-run it when the image changes).
 | `packaging/rtpengine/rtpengine.spec` | **GPL-3.0-only** | Derived from the upstream `el/rtpengine.spec` (Sipwise, GPL-3.0). It stays GPL-3.0-only and carries that license header; it is not relicensed to the AGPL (the two licenses may be combined, AGPL-3.0 section 13). |
 | `packaging/rpm-keys/RPM-GPG-KEY-kamailio`, `RPM-GPG-KEY-Rocky-9`, `RPM-GPG-KEY-EPEL-9` | third-party data | The public signing keys of the Kamailio, Rocky Linux and EPEL RPM repositories, used to verify packages. Not our work; included unmodified, their fingerprints are pinned in `packaging/rpm-keys/FINGERPRINTS` and checked at build time. |
 | `packaging/ffmpeg-key/ffmpeg-devel.asc` | third-party data | The public release signing key of the FFmpeg project, used to verify the source tarball. Not our work; included unmodified, its fingerprint and sha256 are pinned by a test. |
+| `packaging/prompts/no-audio.wav` | CMU Flite license (permissive, `packaging/prompts/LICENSE.flite`) | A spoken message made with the CMU flite 2.2 synthesiser and its `slt` voice (`packaging/prompts/README.md`). The engine is not shipped. |
 | `packaging/rpms/upstream/*.repo` | third-party configuration | Describe the upstream repositories the RPM snapshot is made from; short configuration text. |
 
 ## 2. Run-time components in the SBC image (separate programs, not linked with our code)
