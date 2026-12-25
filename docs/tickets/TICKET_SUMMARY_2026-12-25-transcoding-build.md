@@ -26,7 +26,7 @@ Design: [transcoding.md](../design/transcoding.md).
 
 ## Testing Needed
 
-- Owner: push the two images, `--verify` them, pin the digests (`packaging/rpms.digest`, `packaging/ffmpeg-src.digest`, the Containerfiles, the Makefile).
-- Then `make sbc-image` and `make integration` with the new relay. Not run yet: the integration suite against a relay built with transcoding.
+- Done: the two images are pushed, verified and pinned; the strict image build passes with them (built under separate tags).
+- `make integration` with the new relay: not run yet.
 - Appliance and ISO build with the new snapshot.
 - Later pieces: media tests of actual transcoding, DTMF, T.38, SRTP, kernel mode, load.

@@ -144,7 +144,7 @@ core: measure G.711 to Opus, G.722 and G.729 before stating a number in [SYSTEM-
 |---|---|---|---|
 | 1 | Spike: build rtpengine with transcoding against EPEL libraries in a throwaway container, list codecs | S | no other integration run |
 | 2 | (done) Way B: FFmpeg source image, package, hygiene tests; or way A: snapshot lines | L (B), S (A) | question 1; owner's Harbor push |
-| 3 | (done, owner push pending) Spec and image: transcoding on, spandsp, bcg729, codec list test; docs (RTPENGINE-BUILD, BUILD-INPUTS, ROADMAP) | M | 2 |
+| 3 | (done) Spec and image: transcoding on, spandsp, bcg729, codec list test; docs (RTPENGINE-BUILD, BUILD-INPUTS, ROADMAP) | M | 2 |
 | 4 | Config `transcode_codecs`, render, script codec check, emergency exclusion | M | 3 |
 | 5 | License: feature gate | S | 4 |
 | 6 | License: number (`pkg/licensefile`, license server, counting, alarm) | M | question 2 |
