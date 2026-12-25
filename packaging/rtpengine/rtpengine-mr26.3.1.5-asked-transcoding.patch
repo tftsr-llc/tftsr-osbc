@@ -1,0 +1,57 @@
+Local change to sipwise rtpengine mr26.3.1.5 (GPL-3.0, same license as the rest of the package). Not an upstream commit; upstream master had the same
+behaviour on 2026-12-25.
+
+A daemon built with transcoding starts to transcode by itself whenever an offer and its answer disagree about a codec, its payload type or its parameters.
+Both descriptions come from the two ends of the call, so anyone who can send one could set up decoders and encoders of their choice and feed them media of
+their choice, in a process that carries every call. The daemon now transcodes only when the control protocol asked for it: a codec-transcode (or
+codec-accept, codec-consume) flag, or a force flag. Otherwise it passes the media through, as a daemon built without transcoding does. A supplemental codec
+(telephone-event, comfort noise) asked for on its own does not count.
+
+diff --git a/daemon/codec.c b/daemon/codec.c
+--- a/daemon/codec.c
++++ b/daemon/codec.c
+@@ -1448,6 +1448,17 @@
+ }
+ 
+ 
++// a codec that a flag such as codec-transcode asked for. Supplemental codecs do not count: the relay marks
++// ones it adds by itself
++static bool __codec_asked(struct codec_store *cs) {
++	for (__auto_type l = cs->codec_prefs.head; l; l = l->next) {
++		rtp_payload_type *pt = l->data;
++		if (pt->for_transcoding && !(pt->codec_def && pt->codec_def->supplemental))
++			return true;
++	}
++	return false;
++}
++
+ /**
+  * receiver - media / sink - other_media
+  * call must be locked in W
+@@ -1561,6 +1572,10 @@
+ 		force_transcoding = true;
+ 		ML_SET(sink_ml, FORCE_TRANSCODING);
+ 	}
++
++	// Was transcoding asked for? Two descriptions that merely disagree are not a request for it.
++	bool asked_to_transcode = force_transcoding || do_dtmf_detect || ML_ISSET(sink_ml, INJECT_DTMF)
++		|| __codec_asked(&source->codecs) || __codec_asked(&sink->codecs);
+ 
+ 	for (__auto_type l = source->codecs.codec_prefs.head; l; ) {
+ 		rtp_payload_type *pt = l->data;
+@@ -1816,6 +1831,15 @@
+ 		goto next;
+ 
+ transcode:
++		if (!asked_to_transcode) {
++			ilogs(codec, LOG_DEBUG, "No transcoding was asked for: passing " STR_FORMAT "/" STR_FORMAT " through",
++					STR_FMT(&pt->encoding_with_params),
++					STR_FMT0(&pt->format_parameters));
++			__make_passthrough_gsl(handler, &passthrough_handlers, sink_dtmf_pt, sink_cn_pt,
++					use_ssrc_passthrough);
++			goto next;
++		}
++
+ 		// enable audio player if not explicitly disabled
+ 		if (!use_audio_player && ((rtpe_config.use_audio_player == UAP_TRANSCODING
+ 					&& (!a.flags || a.flags->audio_player != AP_OFF))

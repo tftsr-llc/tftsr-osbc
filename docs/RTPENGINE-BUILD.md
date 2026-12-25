@@ -46,6 +46,10 @@ spec, release `-2`) backports seven commits that are only on upstream master; th
 - A third patch, `rtpengine-mr26.3.1.5-reply-size.patch` (release `-4`), is our own too: a rewritten SDP longer than the 99,999 bytes that a string of the
   control protocol may have ended the daemon (an assertion), and the media of every call with it. It is now an error of that one command, and so is a reply
   that does not fit in a datagram. The SBC does not let a message get there by itself ([SDP-LIMITS.md](SDP-LIMITS.md)); the patch is the second line of defence.
+- Two more of our own (release `-6`), both for the build with transcoding. `rtpengine-mr26.3.1.5-encoder-failure.patch`: an encoder that cannot be set up (Opus at a rate or channel count it
+  refuses, redundancy in mismatched sections) or a packet time of minutes no longer ends the process. `rtpengine-mr26.3.1.5-asked-transcoding.patch`: the daemon transcodes only when the
+  SBC sends a `codec-transcode` flag (or `codec-accept`, `codec-consume`, or a force flag). Upstream starts to transcode whenever an offer and its answer disagree,
+  which lets either end of a call choose what the relay decodes; OSBC passes such media through, as the build without transcoding did.
 - Left out: upstream `9aa4cd06e` ("missing lock in notify_tcp_client"). It locks `tcp_connections_lock` then the stream,
   while closing a stream locks them the other way round, a deadlock when DTMF notification over TCP (`--dtmf-log-ng-tcp`,
   not set by the SBC) is on. The lock adds nothing: closing takes `tcp_connections_lock` to remove the stream before it closes

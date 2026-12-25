@@ -14,7 +14,7 @@
 
 Name:           ngcp-rtpengine
 Version:        %{upstream_version}
-Release:        5%{?dist}
+Release:        6%{?dist}
 Summary:        The Sipwise NGCP rtpengine media proxy (userspace, audio transcoding)
 License:        GPL-3.0-only
 # Upstream fixes not in the tag: a TCP control connection could be closed twice (docs/RTPENGINE-BUILD.md).
@@ -22,6 +22,10 @@ Patch0:         rtpengine-mr26.3.1.5-tcp-close-race.patch
 Patch1:         rtpengine-mr26.3.1.5-redis-endpoint-log.patch
 # An answer that is too large is an error, not the end of the process (docs/SDP-LIMITS.md).
 Patch2:         rtpengine-mr26.3.1.5-reply-size.patch
+# Our own: an encoder that cannot be set up, or a huge packet time, no longer ends the process
+Patch3:         rtpengine-mr26.3.1.5-encoder-failure.patch
+# Our own: transcode only when the control protocol asked for it, never because two descriptions disagree
+Patch4:         rtpengine-mr26.3.1.5-asked-transcoding.patch
 URL:            https://github.com/sipwise/rtpengine
 Source0:        %{name}-%{version}.tar.gz
 # Copied from the verified upstream checkout (el/rtpengine.sysusers).
@@ -168,6 +172,9 @@ install -p -m644 LICENSE $KMOD_SRC/LICENSE
 %{_mandir}/man1/%{binname}-ng-client.1*
 
 %changelog
+* Fri Dec 25 2026 Packaging <packaging@localhost> - %{version}-6
+- Do not end the process on a description that makes an encoder fail; transcode only when asked
+
 * Fri Dec 25 2026 Packaging <packaging@localhost> - %{version}-5
 - Build with transcoding (osbc-ffmpeg, spandsp, bcg729, opus)
 

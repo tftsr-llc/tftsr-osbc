@@ -22,11 +22,14 @@ Design: [transcoding.md](../design/transcoding.md).
   CI fetch step, Makefile and public-build variant.
 - `packaging/rtpengine/osbc-ffmpeg.spec` (packages `osbc-ffmpeg-libs`, `osbc-ffmpeg-devel`), `codecs-check.sh`, `rtpengine.spec` built with transcoding
   (release 4), the SBC image installs `osbc-ffmpeg-libs`.
+- The full run found that a description could end the transcoding relay, and every call with it. Two patches (relay release 6): encoder failures and
+  huge packet times no longer end the process; the relay transcodes only when a flag asks. Tests: `internal/render/relay_transcoder_integration_test.go`.
 - Tests (`internal/hygiene/transcoding_test.go` and the input tests), written first; documents and third-party list updated.
 
 ## Testing Needed
 
 - Done: the two images are pushed, verified and pinned; the strict image build passes with them (built under separate tags).
-- `make integration` with the new relay: not run yet.
+- `make integration` with the patched relay: the last full run predates the patches and failed on the relay crash. Run it again.
+- Fuzzing of the media path of calls that did ask for transcoding, with hostile RTP, before any trunk setting can ask.
 - Appliance and ISO build with the new snapshot.
 - Later pieces: media tests of actual transcoding, DTMF, T.38, SRTP, kernel mode, load.
