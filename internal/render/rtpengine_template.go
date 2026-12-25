@@ -68,5 +68,5 @@ log-level = 4
 # DSCP EF for media.
 tos = 184
 
-# No transcoding (compiled out), no recording, no Redis, no templates.
+# No recording, no Redis, no templates. Transcoding is built in and happens only when a call's signalling asks for it.
 `

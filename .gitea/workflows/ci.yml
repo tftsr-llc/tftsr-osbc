@@ -99,7 +99,7 @@ jobs:
       - name: Test, vet, gofmt, lint
         env:
           CGO_ENABLED: "1"
-          # RED BY DESIGN while packaging/rpms.digest or packaging/rtpengine-src.digest says digest=PENDING: this job is the required check, so a change
+          # RED BY DESIGN while packaging/rpms.digest or a source image digest (packaging/*-src.digest) says digest=PENDING: this job is the required check, so a change
           # whose images the owner has not pushed and pinned cannot be merged (docs/BUILD-INPUTS.md section 3).
           OSBC_REQUIRE_DIGESTS: "1"
         run: |
@@ -165,7 +165,7 @@ jobs:
           govulncheck -mode=source ./...
 
   # The RPM snapshot and the RTPEngine source image (docs/BUILD-INPUTS.md section 7) exist in Harbor under the digests the repository pins, and hold exactly
-  # what packaging/rpms.lock and packaging/rtpengine-src.lock say. While a digest is PENDING (the owner has not pushed the image yet) this job stops
+  # what packaging/rpms.lock, packaging/rtpengine-src.lock and packaging/ffmpeg-src.lock say. While a digest is PENDING (the owner has not pushed the image yet) this job stops
   # with the commands the owner has to run, which is what keeps such a change from being merged.
   inputs:
     runs-on: ubuntu-latest
@@ -214,6 +214,11 @@ jobs:
           HARBOR_PULL_USER: ${{ secrets.HARBOR_PULL_USER }}
           HARBOR_PULL_PASSWORD: ${{ secrets.HARBOR_PULL_PASSWORD }}
         run: sh scripts/ci-fetch-inputs.sh rtpengine-src
+      - name: Fetch the FFmpeg source from Harbor (pinned by digest) and check it against ffmpeg-src.lock
+        env:
+          HARBOR_PULL_USER: ${{ secrets.HARBOR_PULL_USER }}
+          HARBOR_PULL_PASSWORD: ${{ secrets.HARBOR_PULL_PASSWORD }}
+        run: sh scripts/ci-fetch-inputs.sh ffmpeg-src
       - name: The pins hold real digests
         env:
           OSBC_REQUIRE_DIGESTS: "1"
@@ -272,6 +277,11 @@ jobs:
           HARBOR_PULL_USER: ${{ secrets.HARBOR_PULL_USER }}
           HARBOR_PULL_PASSWORD: ${{ secrets.HARBOR_PULL_PASSWORD }}
         run: sh scripts/ci-fetch-inputs.sh rtpengine-src
+      - name: Fetch the FFmpeg source from Harbor (pinned by digest) and check it against ffmpeg-src.lock
+        env:
+          HARBOR_PULL_USER: ${{ secrets.HARBOR_PULL_USER }}
+          HARBOR_PULL_PASSWORD: ${{ secrets.HARBOR_PULL_PASSWORD }}
+        run: sh scripts/ci-fetch-inputs.sh ffmpeg-src
       - name: make integration (Harbor inputs, strict)
         env:
           OSBC_REQUIRE_DIGESTS: "1"

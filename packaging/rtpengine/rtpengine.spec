@@ -3,9 +3,10 @@
 # RPM spec for the RTPEngine userspace daemon on Enterprise Linux 9.
 #
 # Derived from the upstream el/rtpengine.spec, reduced to what this build
-# needs: the userspace daemon plus the utils package. Transcoding (ffmpeg),
-# the recording daemon and the kernel module packages are intentionally not
-# built. See docs/RTPENGINE-BUILD.md.
+# needs: the userspace daemon plus the utils package. Transcoding is built in,
+# against OSBC's own audio-only FFmpeg (osbc-ffmpeg.spec), spandsp, bcg729 and
+# opus. The recording daemon and the kernel module packages are intentionally
+# not built. See docs/RTPENGINE-BUILD.md.
 #
 # The version is passed in by the Containerfile (rpmbuild --define).
 
@@ -13,8 +14,8 @@
 
 Name:           ngcp-rtpengine
 Version:        %{upstream_version}
-Release:        3%{?dist}
-Summary:        The Sipwise NGCP rtpengine media proxy (userspace, no transcoding)
+Release:        4%{?dist}
+Summary:        The Sipwise NGCP rtpengine media proxy (userspace, audio transcoding)
 License:        GPL-3.0-only
 # Upstream fixes not in the tag: a TCP control connection could be closed twice (docs/RTPENGINE-BUILD.md).
 Patch0:         rtpengine-mr26.3.1.5-tcp-close-race.patch
@@ -37,7 +38,10 @@ BuildRequires:  hiredis-devel libpcap-devel libevent-devel json-glib-devel
 BuildRequires:  libnftnl-devel iptables-devel mosquitto-devel libjwt-devel
 BuildRequires:  libwebsockets-devel opus-devel mariadb-connector-c-devel systemd-devel systemd-rpm-macros
 BuildRequires:  gperf perl-IPC-Cmd perl-podlators libatomic ncurses-devel pandoc
+BuildRequires:  osbc-ffmpeg-devel spandsp-devel bcg729-devel
 
+# the relay's codec libraries from OSBC's own folder (its run path); everything else it links is required by soname
+Requires:       osbc-ffmpeg-libs%{?_isa}
 # systemd-sysusers (run from the pre scriptlet) comes from systemd.
 Requires(pre):  systemd
 Requires:       perl-Config-Tiny
@@ -52,7 +56,8 @@ The Sipwise NGCP rtpengine is a proxy for RTP traffic and other UDP based
 media traffic. It is meant to be used with the Kamailio SIP proxy and forms a
 drop-in replacement for other RTP and media proxies.
 
-This build contains the daemon only. Transcoding is compiled out. Media is forwarded
+This build contains the daemon only. It can transcode audio between G.711, G.722,
+Opus and G.729; a call is transcoded only when its signalling asks for it. Media is forwarded
 in the kernel when the nft_rtpengine module is installed and loads (rtpengine-forwarding),
 and in userspace otherwise. The module is not built here: ngcp-rtpengine-kmod-src has its
 source, built for one kernel at image build time.
@@ -76,17 +81,28 @@ kernel of an image (kernel-devel of that kernel) when the image is made, see
 packaging/appliance and docs/RTPENGINE-BUILD.md. Nothing is built from it here.
 
 %global binname rtpengine
+%global ffdir %{_libdir}/osbc-ffmpeg
 
 %prep
 %autosetup -p1
 
 %build
 %{set_build_flags}
-RTPENGINE_VERSION="\"%{version}-%{release}\"" make with_transcoding=no all
+export PKG_CONFIG_PATH=%{ffdir}/lib/pkgconfig
+export LDFLAGS="$LDFLAGS -Wl,-rpath,%{ffdir}/lib"
+# the daemon only: with transcoding, the top level target would build the recording daemon too
+RTPENGINE_VERSION="\"%{version}-%{release}\"" make with_transcoding=yes -C daemon
 
 %install
 %{set_build_flags}
-RTPENGINE_VERSION="\"%{version}-%{release}\"" make with_transcoding=no DESTDIR=%{buildroot} install
+export PKG_CONFIG_PATH=%{ffdir}/lib/pkgconfig
+export LDFLAGS="$LDFLAGS -Wl,-rpath,%{ffdir}/lib"
+RTPENGINE_VERSION="\"%{version}-%{release}\"" make with_transcoding=yes -C daemon DESTDIR=%{buildroot} install
+# the utilities, as the top level install target puts them
+install -d -m755 %{buildroot}%{_libexecdir}/%{binname} %{buildroot}%{_bindir} %{buildroot}%{_mandir}/man1
+install -p -m755 utils/%{binname}-get-table %{buildroot}%{_libexecdir}/%{binname}/
+install -p -m755 utils/%{binname}-ctl utils/%{binname}-ng-client %{buildroot}%{_bindir}/
+install -p -m644 utils/%{binname}-ctl.1 utils/%{binname}-ng-client.1 %{buildroot}%{_mandir}/man1/
 
 install -D -p -m644 %{SOURCE1} %{buildroot}%{_sysusersdir}/%{binname}.conf
 install -D -p -m644 el/%{binname}.tmpfiles %{buildroot}%{_tmpfilesdir}/%{binname}.conf
@@ -150,6 +166,9 @@ install -p -m644 LICENSE $KMOD_SRC/LICENSE
 %{_mandir}/man1/%{binname}-ng-client.1*
 
 %changelog
+* Fri Dec 25 2026 Packaging <packaging@localhost> - %{version}-4
+- Build with transcoding (osbc-ffmpeg, spandsp, bcg729, opus)
+
 * Tue Dec 08 2026 Packaging <packaging@localhost> - %{version}-2
 - Backport the upstream fixes for the double close of a TCP control connection
 

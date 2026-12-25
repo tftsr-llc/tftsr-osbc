@@ -8,7 +8,7 @@
 ARG PRODUCT_IMAGE
 # The packages come from the owner's RPM snapshot, pinned by digest and mounted at build time (docs/BUILD-INPUTS.md section 7): no repository, no network.
 # Build context: packaging/ (make appliance-image).
-ARG RPMS_IMAGE=harbor.tftsr.com/osbc-build/osbc-rpms@sha256:a4229e7eee3739cc3aaf9adab3550f5efe958bf033d4995042427ef604541d3c
+ARG RPMS_IMAGE=harbor.tftsr.com/osbc-build/osbc-rpms@sha256:0000000000000000000000000000000000000000000000000000000000000000
 
 FROM ${RPMS_IMAGE} AS rpms
 

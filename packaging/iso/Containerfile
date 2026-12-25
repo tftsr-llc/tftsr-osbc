@@ -4,7 +4,7 @@
 # The context is packaging/. x86_64 only, like the appliance.
 ARG APPLIANCE_IMAGE=osbc-appliance:dev
 ARG KAMAILIO_IMAGE=osbc-kamailio:dev
-ARG RPMS_IMAGE=harbor.tftsr.com/osbc-build/osbc-rpms@sha256:a4229e7eee3739cc3aaf9adab3550f5efe958bf033d4995042427ef604541d3c
+ARG RPMS_IMAGE=harbor.tftsr.com/osbc-build/osbc-rpms@sha256:0000000000000000000000000000000000000000000000000000000000000000
 
 FROM ${RPMS_IMAGE} AS rpms
 

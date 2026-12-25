@@ -18,6 +18,7 @@ by `make bom` from the image itself (re-run it when the image changes).
 | Every other Go dependency | | None. Add every future module here, with its version (a test compares the versions with `go.mod`). |
 | `packaging/rtpengine/rtpengine.spec` | **GPL-3.0-only** | Derived from the upstream `el/rtpengine.spec` (Sipwise, GPL-3.0). It stays GPL-3.0-only and carries that license header; it is not relicensed to the AGPL (the two licenses may be combined, AGPL-3.0 section 13). |
 | `packaging/rpm-keys/RPM-GPG-KEY-kamailio`, `RPM-GPG-KEY-Rocky-9`, `RPM-GPG-KEY-EPEL-9` | third-party data | The public signing keys of the Kamailio, Rocky Linux and EPEL RPM repositories, used to verify packages. Not our work; included unmodified, their fingerprints are pinned in `packaging/rpm-keys/FINGERPRINTS` and checked at build time. |
+| `packaging/ffmpeg-key/ffmpeg-devel.asc` | third-party data | The public release signing key of the FFmpeg project, used to verify the source tarball. Not our work; included unmodified, its fingerprint and sha256 are pinned by a test. |
 | `packaging/rpms/upstream/*.repo` | third-party configuration | Describe the upstream repositories the RPM snapshot is made from; short configuration text. |
 
 ## 2. Run-time components in the SBC image (separate programs, not linked with our code)
@@ -30,6 +31,10 @@ one image (an "aggregate"), each under its own license.
 |---|---|---|---|
 | Kamailio (SIP server) | 6.1.5 | GPL-2.0-or-later per the upstream file headers checked (see the notes below; the RPM field declares the narrower `GPL-2.0`, which we also meet); the project's own statement is in [COPYING](https://github.com/kamailio/kamailio/blob/6.1/COPYING) | Project: https://www.kamailio.org, source: https://github.com/kamailio/kamailio (tag 6.1), and the source RPMs |
 | RTPEngine (media relay) | mr26.3.1.5 | GPL-3.0-only | https://github.com/sipwise/rtpengine (we build an RPM from the pinned, hash-verified tag, **modified**: upstream master fixes are backported in `packaging/rtpengine/rtpengine-mr26.3.1.5-tcp-close-race.patch`; see docs/RTPENGINE-BUILD.md) |
+| FFmpeg libraries for the media relay (`osbc-ffmpeg-libs`: our audio-only build of the unmodified release) | 7.1.6 | LGPL-2.1-or-later | https://ffmpeg.org (release tarball, pinned by sha256 in `packaging/ffmpeg-src.lock`; configure line in `packaging/rtpengine/osbc-ffmpeg.spec`) |
+| spandsp (G.722 and telephony DSP, used by the media relay) | 0.0.6 | LGPL-2.1-only for the library | the EPEL source RPM |
+| bcg729 (G.729, used by the media relay) | 1.1.1 | GPL-3.0-or-later | https://github.com/BelledonneCommunications/bcg729 (and the EPEL source RPM) |
+| Opus (used by the media relay) | 1.3.1 | BSD-3-Clause | https://opus-codec.org (and the Rocky source RPM) |
 | RTPEngine kernel module `nft_rtpengine` (optional in-kernel forwarding; built per kernel by the appliance image, source in the `ngcp-rtpengine-kmod-src` package) | mr26.3.1.5 | GPL-3.0-only as part of RTPEngine; the module declares `MODULE_LICENSE("GPL")` | https://github.com/sipwise/rtpengine (`kernel-module/` from the same tag, copied unmodified) |
 | chrony (NTP client, installed in the image with a configuration of ours) | 4.8 | GPL-2.0-only | https://chrony-project.org (and the Rocky source RPM) |
 | Valkey (the session database of the media relay on a pair, from Rocky's AppStream, unmodified, with a configuration of ours) | 8.1.10 | BSD-3-Clause (the package declares BSD-3-Clause AND BSD-2-Clause AND MIT AND BSL-1.0) | https://valkey.io (and the Rocky source RPM); its license files are in `/usr/share/licenses/valkey/` |
@@ -78,7 +83,7 @@ Two notice duties, checked in the `osbc-sbc:dev` image on 2026-11-28:
 | Colima | 0.10.3 | MIT | local container VM |
 | tea (Gitea CLI) | 0.14.2 | MIT | pull requests and merges |
 | Gitea | server version of the hosting site | MIT | hosting |
-| rpmbuild, gcc, make, pkgconf and the RTPEngine build dependencies (glib2, libcurl, openssl, pcre2, zlib, hiredis, libpcap, libevent, json-glib, libnftnl, iptables, mosquitto, libjwt, libwebsockets, opus, mariadb-connector-c, systemd, gperf, pandoc and others) | Rocky 9 / EPEL | various | build RTPEngine in a build container (not shipped, except as linked into the RTPEngine RPM, covered by section 2) |
+| rpmbuild, gcc, make, pkgconf and the RTPEngine build dependencies (glib2, libcurl, openssl, pcre2, zlib, hiredis, libpcap, libevent, json-glib, libnftnl, iptables, mosquitto, libjwt, libwebsockets, opus, mariadb-connector-c, systemd, spandsp, bcg729, gperf, pandoc and others) | Rocky 9 / EPEL | various | build RTPEngine in a build container (not shipped, except as linked into the RTPEngine RPM, covered by section 2) |
 | `golang:1.27.5-bookworm` container image (from the owner's Harbor proxy cache, digest-pinned in `.gitea/workflows/*.yml`) | Debian and Go licenses (BSD-3-Clause for Go) | CI jobs, including the contributor check |
 | Callgen (`tftsr-callgen`) | internal | as published by its owner | call generator for end-to-end tests |
 

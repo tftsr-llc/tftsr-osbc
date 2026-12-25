@@ -35,7 +35,7 @@ Two ways:
 B: `--disable-everything --disable-autodetect --disable-programs --disable-network --disable-doc`, then only: PCM mu-law and A-law, G.722, libopus
 (encoders and decoders), comfort noise, 16-bit PCM, `libswresample`, the WAV demuxer and the file protocol for prompts; no filters are needed. The spike's
 configure line adds `--disable-avdevice --disable-postproc --disable-x86asm --enable-libopus`; the man page target is left out (`pandoc`). The source is a release tarball whose upstream signature the image script checks (`ffmpeg-7.1.6.tar.xz`, sha256
-`d1406dea139dba8b99409d78222272fe25fe30cc5dad7e11c70874f45e4ed17f`, signed by `FCF986EA15E6E293A5644F10B4322F04D67658D8`), pinned by digest and a tree hash. spandsp, opus and bcg729
+`d1406dea139dba8b99409d78222272fe25fe30cc5dad7e11c70874f45e4ed17f`, signed by `FCF986EA15E6E293A5644F10B4322F04D67658D8`), pinned by digest and the tarball's hash. spandsp, opus and bcg729
 come from the snapshot in both cases.
 
 Either way:
@@ -143,8 +143,8 @@ core: measure G.711 to Opus, G.722 and G.729 before stating a number in [SYSTEM-
 | # | Piece | Size | Needs |
 |---|---|---|---|
 | 1 | Spike: build rtpengine with transcoding against EPEL libraries in a throwaway container, list codecs | S | no other integration run |
-| 2 | Way B: FFmpeg source image, package, hygiene tests; or way A: snapshot lines | L (B), S (A) | question 1; owner's Harbor push |
-| 3 | Spec and image: transcoding on, spandsp, bcg729, codec list test; docs (RTPENGINE-BUILD, BUILD-INPUTS, ROADMAP) | M | 2 |
+| 2 | (done) Way B: FFmpeg source image, package, hygiene tests; or way A: snapshot lines | L (B), S (A) | question 1; owner's Harbor push |
+| 3 | (done, owner push pending) Spec and image: transcoding on, spandsp, bcg729, codec list test; docs (RTPENGINE-BUILD, BUILD-INPUTS, ROADMAP) | M | 2 |
 | 4 | Config `transcode_codecs`, render, script codec check, emergency exclusion | M | 3 |
 | 5 | License: feature gate | S | 4 |
 | 6 | License: number (`pkg/licensefile`, license server, counting, alarm) | M | question 2 |

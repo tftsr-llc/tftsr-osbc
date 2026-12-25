@@ -154,15 +154,24 @@ generated from the verified checkout.
   per kernel by the appliance image (`packaging/appliance`) and loaded at start
   when it works. Without it the daemon forwards media in userspace. The upstream
   `-kernel` and `-dkms` subpackages are not built.
-- **Transcoding**: built with `with_transcoding=no`. Transcoding needs
-  `ffmpeg-devel` (libavcodec, libavformat, libavutil, libswresample, libswscale,
-  libavfilter) and `spandsp-devel`, none of which are in Rocky 9 BaseOS,
-  AppStream, CRB or EPEL. Upstream sources them from RPM Fusion and a COPR
-  repository, which this task excludes. Because transcoding is to be a licensed
-  feature later, it is a follow-up (see below). Codec libraries such as bcg729
-  and the codec chain are likewise not built.
-- **Recording daemon** (`rtpengine-recording`) and `rtpengine-perftest`: these
-  require the transcoding libraries.
+- **Recording daemon** (`rtpengine-recording`) and `rtpengine-perftest`: not built (the spec builds `daemon/` only).
+
+## Transcoding
+
+The daemon is built with transcoding (`with_transcoding=yes`): G.711, G.722, Opus and G.729 (design:
+[transcoding.md](design/transcoding.md)). **The SBC does not ask for it yet**: there is no trunk setting, so no call is transcoded.
+
+| Library | From |
+|---|---|
+| libavcodec, libavformat, libavfilter, libavutil, libswresample, libswscale | OSBC's own audio-only FFmpeg: `packaging/rtpengine/osbc-ffmpeg.spec`, package `osbc-ffmpeg-libs`, in `/usr/lib64/osbc-ffmpeg/lib`, found through the daemon's run path |
+| spandsp, bcg729, opus | the RPM snapshot (EPEL and Rocky AppStream) |
+
+The FFmpeg source is the release tarball, a pinned input of its own ([BUILD-INPUTS.md](BUILD-INPUTS.md)). To upgrade it: change
+`FFMPEG_VERSION` and `FFMPEG_SHA256` in the Containerfile (and the public one) and `Version:` in the spec, run
+`scripts/build-input-images.sh ffmpeg-src` (it checks the upstream signature), push, and pin. Watch FFmpeg's releases for security fixes: no
+distribution updates these libraries for us.
+
+The build fails unless `rtpengine --codecs` lists exactly the expected codecs (`codecs-check.sh`): no AMR and no EVS.
 
 ## Kernel forwarding
 
@@ -389,10 +398,7 @@ forwarding): fresh boot with `rtpengine` enabled, then disabled again.
 ## Follow-ups
 
 1. Run the build on a native amd64 runner in CI and publish those RPMs.
-2. Decide how to provide transcoding: obtain `ffmpeg-devel` and `spandsp-devel`
-   (and matching runtime libraries) from an approved source, or build them
-   in-house. Then build with transcoding enabled and add the `recording` and
-   `perftest` packages back to the spec.
+2. Transcoding: the trunk settings that ask the daemon for it, and load figures ([transcoding.md](design/transcoding.md)).
 3. Sign the kernel module for the appliance. It is unsigned and taints the
    kernel. Check the appliance build's per-kernel output against the running
    kernel before a release.

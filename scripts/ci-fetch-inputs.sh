@@ -20,7 +20,8 @@ modules) file=$pk/modules.digest; key=go_sum ;;
 tools) file=$pk/tools.digest; key=tools_sum ;;
 rpms) file=$pk/rpms.digest; key=rpms_lock; lockfile=$pk/rpms.lock ;;
 rtpengine-src) file=$pk/rtpengine-src.digest; key=src_lock; lockfile=$pk/rtpengine-src.lock ;;
-*) die "usage: ci-fetch-inputs.sh modules|tools|rpms|rtpengine-src" ;;
+ffmpeg-src) file=$pk/ffmpeg-src.digest; key=src_lock; lockfile=$pk/ffmpeg-src.lock ;;
+*) die "usage: ci-fetch-inputs.sh modules|tools|rpms|rtpengine-src|ffmpeg-src" ;;
 esac
 [ -f "$file" ] || die "$file is missing ($doc)"
 digest=$(value digest "$file")
@@ -37,7 +38,7 @@ if [ "$what" = modules ]; then
 	have=$(sha256sum "$here/go.sum" | cut -c1-12)
 	[ "$have" = "$want" ] || die "go.sum is $have but $file is for $want: the module image is not the one of this go.sum. Build and push a new one and update $file ($doc)"
 fi
-case "$what" in rpms | rtpengine-src)
+case "$what" in rpms | rtpengine-src | ffmpeg-src)
 	[ -f "$lockfile" ] || die "$lockfile is missing ($doc)"
 	have=$(sha256sum "$lockfile" | cut -c1-12)
 	[ "$have" = "$want" ] || die "$(basename "$lockfile") is $have but $file is for $want: the image is not the one of this lock. Build and push a new one and update $file ($doc)" ;;
@@ -74,6 +75,12 @@ elif [ "$what" = rtpengine-src ]; then
 	tree=$(cd "$dest/src" && find . -type f | LC_ALL=C sort | while read -r f; do printf '%s %s %s\n' "$(sha256sum < "$f" | cut -d' ' -f1)" "$([ -x "$f" ] && echo x || echo -)" "$f"; done | sha256sum | cut -d' ' -f1)
 	[ "$tree" = "$(sed -n 's/^tree_sha256=//p' "$lockfile")" ] || die "the source image's tree is not the locked one"
 	echo "rtpengine-src: $image@$digest, commit and tree as locked"
+elif [ "$what" = ffmpeg-src ]; then
+	dest=${OSBC_FFMPEG_DIR:-${RUNNER_TEMP:-$tmp}/osbc-ffmpeg-src}
+	"$tmp/osbc-ocitool" fetch -registry "$registry" -repo "$repo" -digest "$digest" -dest "$dest"
+	ver=$(value version "$lockfile")
+	[ "$(sha256sum < "$dest/ffmpeg-$ver.tar.xz" | cut -d' ' -f1)" = "$(value sha256 "$lockfile")" ] || die "the source image's tarball is not the locked one"
+	echo "ffmpeg-src: $image@$digest, the locked tarball"
 else
 	dest=${OSBC_TOOLS_DIR:-${RUNNER_TEMP:-$tmp}/osbc-tools}
 	"$tmp/osbc-ocitool" fetch -registry "$registry" -repo "$repo" -digest "$digest" -dest "$dest"

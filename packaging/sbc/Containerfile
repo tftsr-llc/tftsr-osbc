@@ -10,7 +10,7 @@ ARG MODULES_IMAGE=harbor.tftsr.com/osbc-build/osbc-gomod@sha256:5270f3885b2b1f7f
 # module checked against go.sum, for the public GitHub build, which cannot reach Harbor (make BUILD_INPUTS=public).
 ARG MODULES_SOURCE=harbor
 # The packages of the image come from the owner's RPM snapshot, pinned by digest and mounted at build time (docs/BUILD-INPUTS.md section 7): no repository, no network.
-ARG RPMS_IMAGE=harbor.tftsr.com/osbc-build/osbc-rpms@sha256:a4229e7eee3739cc3aaf9adab3550f5efe958bf033d4995042427ef604541d3c
+ARG RPMS_IMAGE=harbor.tftsr.com/osbc-build/osbc-rpms@sha256:0000000000000000000000000000000000000000000000000000000000000000
 
 FROM ${RPMS_IMAGE} AS rpms
 
@@ -121,7 +121,7 @@ FROM ${KAMAILIO_IMAGE}
 ARG RTPENGINE_VERSION=26.3.1.5
 
 # The runtime libraries of RTPEngine (hiredis, libwebsockets, libjwt, mosquitto, ...) and the rest of the image's packages are the set "sbc" of
-# packaging/rpms.list, installed from the snapshot with the two RTPEngine RPMs and the package osbc in ONE transaction (no repository, no network; every RPM is checked
+# packaging/rpms.list, installed from the snapshot with the two RTPEngine RPMs, osbc-ffmpeg-libs (the codec libraries OSBC builds) and the package osbc in ONE transaction (no repository, no network; every RPM is checked
 # against the pinned keys). Only the daemon package is installed, not utils or debug.
 # The build fails unless exactly one RPM of the pinned version and this image's architecture is present, so a stale or foreign RPM in out/ cannot slip in.
 # The kernel module's source (ngcp-rtpengine-kmod-src) comes with the daemon: the appliance image builds the module from it for its kernel.
@@ -129,7 +129,7 @@ ARG RPMS_STRICT=1
 COPY packaging/rpms.list packaging/rpms.lock /tmp/osbc-rpms/
 COPY packaging/rpm-keys /tmp/osbc-rpms/rpm-keys
 COPY packaging/rpms/install.sh /tmp/osbc-rpms/install.sh
-COPY packaging/rtpengine/out/ngcp-rtpengine-2*.rpm packaging/rtpengine/out/ngcp-rtpengine-kmod-src-2*.rpm /tmp/rtpengine/
+COPY packaging/rtpengine/out/ngcp-rtpengine-2*.rpm packaging/rtpengine/out/ngcp-rtpengine-kmod-src-2*.rpm packaging/rtpengine/out/osbc-ffmpeg-libs-*.rpm /tmp/rtpengine/
 RUN --mount=type=bind,from=rpms,target=/snap --mount=type=bind,from=osbc-rpm,source=/rpms,target=/osbc-rpm set -eux; \
     arch="$(rpm --eval '%{_arch}')"; \
     set -- /tmp/rtpengine/ngcp-rtpengine-"${RTPENGINE_VERSION}"-*."${arch}".rpm; \
@@ -148,7 +148,7 @@ RUN --mount=type=bind,from=rpms,target=/snap --mount=type=bind,from=osbc-rpm,sou
     src="$1"; \
     got="$(rpm -qp --qf '%{VERSION}' "$daemon")"; \
     [ "${got}" = "${RTPENGINE_VERSION}" ] || { echo "RPM version ${got} != ${RTPENGINE_VERSION}" >&2; exit 1; }; \
-    RPMS_STRICT="${RPMS_STRICT}" sh /tmp/osbc-rpms/install.sh sbc "$daemon" "$src" /osbc-rpm/osbc-*.rpm; \
+    RPMS_STRICT="${RPMS_STRICT}" sh /tmp/osbc-rpms/install.sh sbc "$daemon" "$src" /tmp/rtpengine/osbc-ffmpeg-libs-*.rpm /osbc-rpm/osbc-*.rpm; \
     rm -rf /tmp/rtpengine /tmp/osbc-rpms; \
     rpm -qa | sort > /etc/osbc-sbc-packages.txt; \
     rtpengine --version
