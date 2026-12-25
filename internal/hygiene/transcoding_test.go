@@ -190,3 +190,22 @@ func TestTheFFmpegSourceStepRefusesATarballThatIsNotThePinnedOne(t *testing.T) {
 		t.Error("an image was made")
 	}
 }
+
+// A matching sha256 only says the image holds the locked tarball; that the tarball is the FFmpeg project's is its signature, which CI
+// checks itself on every pull request: the job `inputs` runs the image script's --verify on the pinned digest.
+func TestCIChecksTheSignatureOfTheFFmpegSource(t *testing.T) {
+	ci := read(t, ".gitea/workflows/ci.yml")
+	start, end := strings.Index(ci, "\n  inputs:\n"), strings.Index(ci, "\n  integration:\n")
+	if start < 0 || end < start {
+		t.Fatal(".gitea/workflows/ci.yml: no inputs job before the integration job")
+	}
+	job := ci[start:end]
+	for _, must := range []string{
+		"sh scripts/build-input-images.sh ffmpeg-src --verify \"$(sed -n 's/^digest=//p' packaging/ffmpeg-src.digest)\"",
+		"command -v gpgv",
+	} {
+		if !strings.Contains(job, must) {
+			t.Errorf("the inputs job lacks %q", must)
+		}
+	}
+}

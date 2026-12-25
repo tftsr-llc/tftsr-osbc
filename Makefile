@@ -8,9 +8,9 @@ GO_IMAGE := harbor.tftsr.com/osbc-build/golang:1.27.5@sha256:69a66737734b5ce5a8f
 ROCKY_IMAGE := harbor.tftsr.com/osbc-build/rockylinux:9@sha256:03303863808e9cd79f0c58c833db3e5f9cde9f2abe16804a267b05dc54af86e4
 # The RPM snapshot every image installs from (packaging/rpms.digest) and the RTPEngine source image (packaging/rtpengine-src.digest), docs/BUILD-INPUTS.md
 # section 7, and the FFmpeg source image (packaging/ffmpeg-src.digest). A digest of zeros is a snapshot the owner has not pushed yet (digest=PENDING in the .digest file): `make rpms-check` says so before anything is built.
-RPMS_IMAGE := harbor.tftsr.com/osbc-build/osbc-rpms@sha256:0000000000000000000000000000000000000000000000000000000000000000
+RPMS_IMAGE := harbor.tftsr.com/osbc-build/osbc-rpms@sha256:9736f00ae3007fb750cc8a58f78ec0151964e14100cfd9476daaaafa23fe7066
 RTPENGINE_SRC_IMAGE := harbor.tftsr.com/osbc-build/osbc-rtpengine-src@sha256:788126e53d7731cc50f9212c43d7d46edd93ea1a9cf0bf990c1e390c88d1560f
-FFMPEG_SRC_IMAGE := harbor.tftsr.com/osbc-build/osbc-ffmpeg-src@sha256:0000000000000000000000000000000000000000000000000000000000000000
+FFMPEG_SRC_IMAGE := harbor.tftsr.com/osbc-build/osbc-ffmpeg-src@sha256:12697f8e347e64f4029f8b07ddc55a37b641d7fdb57a00a02309d36ea367a004
 # x86_64 only (owner decision 2026-12-11): the snapshot holds x86_64 and noarch RPMs.
 PLATFORM_ARG := --platform linux/amd64
 ifeq ($(BUILD_INPUTS),public)
