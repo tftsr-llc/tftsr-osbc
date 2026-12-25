@@ -481,3 +481,27 @@ func TestTheCipherSuiteOfAnIPMIFenceIsCarriedAndChecked(t *testing.T) {
 		}
 	}
 }
+
+// A pair whose relay listens where every relay does keeps the file it had: a changed file restarts the HA service.
+func TestTheRuntimeNamesTheRelayOnlyWhenItIsAnotherOneOfThisHost(t *testing.T) {
+	for socket, want := range map[string]string{
+		"udp:127.0.0.1:22222": "", "udp:localhost:22222": "", "udp:127.0.0.1:2223": "127.0.0.1:2223", "udp:192.0.2.9:22222": "", "udp:192.0.2.9:2223": "",
+	} {
+		c := fullConfig(t)
+		c.RTPEngine.Socket = socket
+		rt, err := RuntimeFrom(c)
+		if err != nil {
+			t.Logf("%s: %v", socket, err)
+			continue
+		}
+		if rt.MediaRelay != want {
+			t.Errorf("%s: %q", socket, rt.MediaRelay)
+		}
+		if b, _ := json.Marshal(rt); (want == "") == strings.Contains(string(b), "media_relay") {
+			t.Errorf("%s: %s", socket, b)
+		}
+		if want == "" && rt.MediaRelayAddr() != MediaRelayAddr || want != "" && rt.MediaRelayAddr() != want {
+			t.Errorf("%s: %s", socket, rt.MediaRelayAddr())
+		}
+	}
+}

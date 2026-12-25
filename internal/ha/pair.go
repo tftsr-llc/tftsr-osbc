@@ -15,9 +15,11 @@ type PathReporter interface {
 // PairStatus is the pair as this node sees it.
 type PairStatus struct {
 	// Quiesced is whether this node is quiesced (it refuses new calls).
-	Quiesced   bool        `json:"quiesced"`
-	Peer       PairPeer    `json:"peer"`
-	Switchover PairSwitch  `json:"switchover"`
+	Quiesced   bool       `json:"quiesced"`
+	Peer       PairPeer   `json:"peer"`
+	Switchover PairSwitch `json:"switchover"`
+	// Media is whether the standby has the media of every call that is up (absent while the role is not settled).
+	Media      *PairMedia  `json:"media,omitempty"`
 	LastChange *PairChange `json:"last_change,omitempty"`
 	// Takeover is there while this node waits for a person to take over by hand, while that is done, and for a while after it was not (takeover.go).
 	Takeover *PairTakeover `json:"takeover,omitempty"`
@@ -121,6 +123,13 @@ func (n *Node) Pair() PairStatus {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	ps.Quiesced = n.pub.Quiesced
+	if n.pub.Role == Active || n.pub.Role == Standby {
+		m, _ := n.media(n.pub.Role)
+		if !seen {
+			m = PairMedia{State: MediaNotCompared} // a standby that is not there has nothing, whatever it said last
+		}
+		ps.Media = &m
+	}
 	ps.Switchover = PairSwitch{State: "idle"}
 	switch {
 	case !n.switchUntil.IsZero() && !now.After(n.switchUntil):

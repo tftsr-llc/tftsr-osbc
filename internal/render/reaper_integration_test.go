@@ -77,6 +77,11 @@ func TestTheReaperKeepsTheSessionOfADialogAndReleasesOneWithoutIt(t *testing.T) 
 	if err != nil || !strings.Contains(out, `"Orphans":1`) || !strings.Contains(out, `"Deleted":0`) || !strings.Contains(out, `"Active":1`) {
 		t.Fatalf("a recent session without a dialog: %v %s", err, out)
 	}
+	// a signalling service that was started after the call began would not hold its dialog: the session stays, however idle
+	out, err = s.exec("/work/reaptool", "-dialogs", "", "-shift", "2h", "-up", "0s")
+	if err != nil || !strings.Contains(out, `"Kept":1`) || !strings.Contains(out, `"Deleted":0`) {
+		t.Fatalf("a session older than the signalling service: %v %s", err, out)
+	}
 	// without a dialog and idle for two hours, it is released, and the relay no longer lists it
 	out, err = s.exec("/work/reaptool", "-dialogs", "", "-shift", "2h")
 	if err != nil || !strings.Contains(out, `"Deleted":1`) {

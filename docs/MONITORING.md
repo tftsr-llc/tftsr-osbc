@@ -57,6 +57,8 @@ scrape_configs:
 | `osbc_media_relay_ports_used_percent` | gauge | | the share of the media relay's ports that are bound (left out when it could not be read, and on a host whose relay is elsewhere) |
 | `osbc_ha_active` | gauge | | 1 while this node is the active node of its pair, 0 while it is the standby (only on a node of a pair whose role is known) |
 | `osbc_ha_term` | gauge | | the term this node has in its pair: it grows with each change of the active node (only with `osbc_ha_active`) |
+| `osbc_ha_media_compared` | gauge | | 1 while the media sessions of the two nodes are compared, 0 when it is not known whether the standby has the media of every call (only with `osbc_ha_active`) |
+| `osbc_ha_media_missing_calls` | gauge | | calls that are up whose media the standby does not have: no audio after a takeover (only while they are compared) |
 | `osbc_ha_peer_path_up` | gauge | `path` | 1 while heartbeats of the peer arrive on the path: `link` (the HA link) or `second` (the management network) (only with `osbc_ha_active`) |
 | `osbc_signalling_counters_available` | gauge | | 1 while the counters could be read |
 | `osbc_call_attempts_total` | counter | | new calls that reached this node; what counts is below ([Call attempts](#call-attempts)); from 0 with each start of the signalling service (left out when the counters could not be read, or while the service still runs the configuration of a release that did not count) |
@@ -120,6 +122,10 @@ The signalling service's own counters arrive in `osbc_signalling_events_total{ki
 | `lost_overflow_unavailable_emergency` | the same, for an emergency call (it is counted with the emergency refusals: alarm `emergency.refused`) |
 | `replay_too_large` | a call's first answer was larger than the trunk's `max_replay_body` and was refused |
 | `replay_too_large_emergency` | the same, for an emergency call (alarm `emergency.refused`) |
+| `sdp_too_large` | a message was refused because the media relay would have written more of its SDP than it can send ([SDP-LIMITS.md](SDP-LIMITS.md)). Ordinary equipment does not cause this: a count that rises is a faulty device or an attempt to harm the relay, and the log lines name the source |
+| `sdp_too_large_emergency` | the same, for an emergency call (alarm `emergency.refused`) |
+| `sdp_cut_emergency` | an emergency call had more media sections than the relay can be given and was carried with the first ones; the others were declined |
+| `reply_tag_too_long` | an answer whose To-tag is longer than 1,024 characters was dropped |
 | `lost_default_noanswer` | there was no answer from the sidecar, so the call went to `default_trunk` |
 | `lost_default_noworker` | every `lost` worker was waiting, so the call went to `default_trunk` |
 | `text_declined` | a call offered audio and MSRP text and was carried with the audio alone (alarm `msrp.text.declined`) |
@@ -376,7 +382,7 @@ groups:
         for: 10m
         labels: {severity: ticket}
       - alert: OsbcEmergencyCallRefused
-        expr: sum(increase(osbc_signalling_events_total{kind=~"cac_refused_emergency|license_refused_emergency|emergency_refused_cap|emergency_refused_source|emergency_guarantee_refused|tls_gate_refused_emergency|dns_refused_emergency|lost_overflow_unavailable_emergency|route_failover_unavailable_emergency|replay_too_large_emergency"}[10m])) > 0
+        expr: sum(increase(osbc_signalling_events_total{kind=~"cac_refused_emergency|license_refused_emergency|emergency_refused_cap|emergency_refused_source|emergency_guarantee_refused|tls_gate_refused_emergency|dns_refused_emergency|lost_overflow_unavailable_emergency|route_failover_unavailable_emergency|replay_too_large_emergency|sdp_too_large_emergency"}[10m])) > 0
         labels: {severity: page}
 ```
 

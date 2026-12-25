@@ -1659,6 +1659,11 @@ request_route {
 	if (isflagset(2) || isflagset(4) || isflagset(5) || ($hdrc(Priority) > 0 && $(hdr(Priority)[0]{s.tolower}{s.trim}) == "psap-callback")) {
 		$dlg_var(urgent) = "1";
 	}
+	# A dialled emergency number that only the guarantee admitted (no emergency section, or a source that may not mark calls) is not of the emergency class,
+	# but its description is cut and counted like an emergency call's: refusing it would refuse a 911 call (docs/SDP-LIMITS.md).
+	if (isflagset(5)) {
+		$dlg_var(g911) = "1";
+	}
 	# Remember both peers, and where the caller is, for the life of the dialog.
 	$dlg_var(to_trunk) = $du;
 	$dlg_var(to_caller) = $su;
@@ -1902,10 +1907,20 @@ route[MP_FLATTEN] {
 # same side's next description (docs/MSRP.md). Anything this is not sure of is left as it is, and refused by the checks as ever.
 route[MSG_CUT] {
 	$var(msgcut) = 0;
+	$var(msgonly) = 0;
+	$var(limcut) = 0;
 	$var(msgat) = "";
 	$var(msgdoc) = "";
 	$var(msgfp) = "";
 	$var(msgsec) = "";
+	# Is this the answer to what the relay was given before? It is then not cut but made smaller in place (limAnswer). It is decided by the transaction, not
+	# by the call: what an ACK holds answers, what a reply holds answers when its request had a description, and a PRACK's when the last INVITE had none.
+	$var(limans) = 0;
+	if ($dlg_var(sdplim) != $null) {
+		if (is_method("ACK") || ($rs != $null && $(T_req($rb){s.len}) > 0 && $T_req($rb) =~ "(^|\n)v=0") || ($rs == $null && is_method("PRACK") && $dlg_var(late) == "1")) {
+			$var(limans) = 1;
+		}
+	}
 	if ($(rb{s.len}) == 0 || $(rb{s.len}) >= 32000 || $(hdr(Content-Length)[1]) != $null || $(hdr(l)[1]) != $null || $(hdr(c)[1]) != $null || $(hdr(Content-Type)[1]) != $null) {
 		return;
 	}
@@ -1917,6 +1932,15 @@ route[MSG_CUT] {
 	if ($var(msgcut) == 1 && (!set_body("$(var(msgbody){s.decode.hexa})", "$var(msgct)") || !msg_apply_changes())) {
 		$var(msgcut) = 0;
 		$var(msgat) = "";
+	}
+	if ($var(msgcut) == 1 && $var(limcut) > 0) {
+		# an emergency call has more sections than the media relay can be given: it goes on with the first ones (docs/SDP-LIMITS.md)
+		$var(sk) = "sdp_cut_emergency";
+		route(STAT_INC);
+		route(LOG_OK_T);
+		if ($var(logok) == 1) {
+			xlog("L_WARN", "emergency call $ci from $si: $var(limcut) media sections left out or shortened, more than the media relay can be given\n");
+		}
 	}
 }
 
@@ -2176,6 +2200,7 @@ route[MSRP_MIX] {
 			route(MSRP_TRY);
 			if ($var(msgsec) != "") {
 				$var(msgat) = "" + $dlg_var(msg_c); # the trunk is offered the stream where the caller had it
+				$var(msgonly) = 1;
 			}
 		}
 		return;
@@ -2366,6 +2391,7 @@ route[HAS_SDP] {
 route[SDP_PRECHECK] {
 	$var(egress) = 1;
 	$var(egressfix) = 0;
+	$var(sdplim) = 0;
 	if ($(rb{s.len}) == 0) {
 		$var(egress) = 0;
 		return;
@@ -2398,6 +2424,27 @@ route[SDP_PRECHECK] {
 		set_body("$(var(egresshex){s.decode.hexa})", "$var(ect)");
 		if (!msg_apply_changes()) {
 			$var(egress) = 1;
+		}
+	}
+	# How large the relay's own description can get: a small body can make it write one that ends it, and the audio of every call with it (docs/SDP-LIMITS.md).
+	# This is the only way to the relay for a body (a test holds every rtpengine_manage to it). $var(sdplim) stays 1 when the script fails.
+	if ($var(egress) == 0 && $var(nonsdp) != 1) {
+		$var(limkeep) = "";
+		$var(sdplim) = 1;
+		jsdt_run("osbc_limit");
+		if ($var(sdplim) != 0) {
+			$var(egress) = 1;
+			$var(sk) = "sdp_too_large";
+			if ($dlg_var(emergency) == "1" || $dlg_var(g911) == "1") {
+				$var(sk) = "sdp_too_large_emergency";
+			}
+			route(STAT_INC);
+			route(LOG_OK_R);
+			if ($var(logok) == 1) {
+				xlog("L_WARN", "SDP from $si refused ($rm, call $ci): the media relay would write more of it than it can send\n");
+			}
+		} else {
+			$dlg_var(sdplim) = $var(limkeep);
 		}
 	}
 }
@@ -2783,6 +2830,14 @@ route[RELAY] {
 		exit;
 	}
 {{- end}}
+	# whether this INVITE offers, for its PRACK (route[MSG_CUT])
+	if (is_method("INVITE")) {
+		if ($var(sdp) == 1) {
+			$dlg_var(late) = $null;
+		} else {
+			$dlg_var(late) = "1";
+		}
+	}
 	# A message stream beside other streams is taken out, and the side it came from keeps its place for it.
 	if ($var(sdp) == 1 && is_method("INVITE|UPDATE|PRACK|ACK")) {
 		route(MSG_CUT);
@@ -2903,9 +2958,11 @@ route[RELAY] {
 {{- end}}
 			}
 			if ($var(egress) == 1) {
-				route(LOG_OK);
-				if ($var(logok) == 1) {
-					xlog("L_WARN", "SDP from $si refused: it still names a media address other than the relay's\n");
+				if ($var(sdplim) == 0) { # one that is too large has its own line
+					route(LOG_OK);
+					if ($var(logok) == 1) {
+						xlog("L_WARN", "SDP from $si refused: it still names a media address other than the relay's\n");
+					}
 				}
 				sl_send_reply("488", "Not Acceptable Here");
 			} else {
@@ -3068,6 +3125,17 @@ reply_route {
 		route(LOG_OK);
 		if ($var(logok) == 1) {
 			xlog("L_WARN", "unparseable reply from $si dropped\n");
+		}
+		drop;
+	}
+	# The To-tag of a reply goes into the commands to the media relay and comes back in its answers, which have to fit in a datagram: no longer than a tag of a
+	# request may be.
+	if ($(tt{s.len}) > 1024) {
+		$var(sk) = "reply_tag_too_long";
+		route(STAT_INC);
+		route(LOG_OK);
+		if ($var(logok) == 1) {
+			xlog("L_WARN", "reply from $si with a To-tag of $(tt{s.len}) characters dropped\n");
 		}
 		drop;
 	}
@@ -3509,7 +3577,7 @@ onreply_route[MEDIA_REPLY] {
 				# relayed, rather than one whose retransmission would arrive without its media and parts. A later answer (a re-INVITE's) is
 				# relayed and not kept: refusing it would leave a call that is up without media.
 				$var(sk) = "replay_too_large";
-				if ($dlg_var(emergency) == "1") {
+				if ($dlg_var(emergency) == "1" || $dlg_var(g911) == "1") {
 					$var(sk) = "replay_too_large_emergency";
 				}
 				route(STAT_INC);

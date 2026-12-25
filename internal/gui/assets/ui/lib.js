@@ -946,7 +946,7 @@ export function nodeLines(ha, calls) {
     mine: { title: 'This node', rows: [
       { label: 'Role', value: rw, level: roleLevel(rw) }, takes(mine.taking_calls, rw), quiet(mine.quiesced),
       { label: 'Calls up', value: rw === 'STANDBY' && callsText !== 'not known' && calls > 0 ? `${callsText} (copies of the active node's)` : callsText, level: 'none' },
-      { label: 'Holds the service address', value: holds || 'not known', level: holds === 'yes' ? 'ok' : holds === null ? 'unknown' : 'none' },
+      { label: 'Holds the service address', value: holds || 'not known', level: holds === 'yes' ? 'ok' : holds === null ? 'unknown' : 'none' }, mediaRow(h0),
     ] },
     peer: { title: 'Peer', rows: [
       { label: 'Role', value: pw, level: roleLevel(pw) }, { label: 'State', value: pstate, level: peerStateLevel(peer.state) },
@@ -985,6 +985,20 @@ export function switchoverPlan(ha) {
       button: 'Switch over: hand the active role to this node…', confirm: `Make ${me} the active node? ${other}, now active, becomes the standby. Calls that are up are not kept.` };
   }
   return { available: false, intro: `The role of ${me} is not known now (${role === 'UNKNOWN' ? 'the HA service has not said' : role.toLowerCase()}): a switchover is not offered until it is.` };
+}
+
+// The phrase that a refused switchover names (calls would lose their audio), or null: any other refusal has no way around it here.
+export function switchoverPhrase(body) {
+  const m = /confirm with "(CALLS MAY LOSE THEIR AUDIO|1 CALL LOSES ITS AUDIO|[0-9]{1,6} CALLS LOSE THEIR AUDIO)"/.exec(isObj(body) && isObj(body.error) && typeof body.error.message === 'string' ? body.error.message : '');
+  return m ? m[1] : null;
+}
+
+// Whether the standby has the media of every call that is up, as a row of the pair.
+export function mediaRow(ha) {
+  const m = isObj(ha) && isObj(ha.media) ? ha.media : {};
+  if (m.state === 'complete') return { label: 'Media of the calls', value: 'on both nodes', level: 'ok' };
+  if (m.state === 'incomplete' && Number.isInteger(m.missing) && m.missing > 0) return { label: 'Media of the calls', value: `${m.missing} missing on the standby: no audio after a takeover`, level: 'bad' };
+  return { label: 'Media of the calls', value: 'not compared', level: 'unknown' };
 }
 
 // How a switchover that was asked ends, read from the answers of /v1/overview. `plan` is switchoverPlan of the node when it was asked. Not done: still waiting.

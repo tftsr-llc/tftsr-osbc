@@ -55,14 +55,22 @@ port-max = 65535
 timeout = 315360000
 silent-timeout = 315360000
 
-# Seconds the relay keeps an ended call, with its ports. The default of 30 is
-# long enough to matter: calls under a minute at 140 a second leave over 4000
-# ended calls holding ports, and 6000 calls ran out of them under load.
-delete-delay = 5
+# An ended call is released at once. With a delay the relay only notes the end
+# and a timer does the work, and that timer leaves out every session that was
+# loaded from the session database of a pair: after a takeover such calls kept
+# their ports for half a day. The delay is of no other use here: a port that is
+# given back goes to the end of the queue, behind every free one.
+delete-delay = 0
 
 # Warnings and errors only. At the default level (info) the relay writes a line for every call event, thousands a second at 6,000
 # calls, and the journal discards most of them.
 log-level = 4
+
+# The answer to the end of a call names no RTP source (SSRC) and no quality
+# figures: up to 20 sources a direction could make it larger than a datagram, it
+# would never arrive, and Kamailio would take the relay for dead
+# (docs/SDP-LIMITS.md). Nothing in the SBC reads them.
+ssrc-reporting = none
 
 # DSCP EF for media.
 tos = 184

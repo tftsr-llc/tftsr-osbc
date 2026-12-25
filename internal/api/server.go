@@ -87,6 +87,7 @@ type Route struct {
 	Auth        AuthMode
 	Permission  auth.Permission // for AuthPermission
 	Request     any             // a zero value of the request body's type, nil for none
+	NoBody      bool            // the body may be left out: it is then the zero value
 	Response    any             // a zero value of the response body's type, nil for none (204)
 	Status      int             // the success status, 200 when zero
 	Audited     bool            // every call, success or failure, is an audit record
@@ -277,6 +278,8 @@ type Deps struct {
 	Maintenance *Maintenance
 	// Switchover, when set, asks the HA service of this node to hand the role to the standby (a *SwitchRefused is its refusal with the reason).
 	Switchover func(ctx context.Context) error
+	// SwitchoverConfirmed is Switchover with the phrase that a person typed, which the refusal named: calls lose their audio by it.
+	SwitchoverConfirmed func(ctx context.Context, phrase string) error
 	// Takeover, when set, tells the HA service of this node, a standby, that a person said that the other node is powered off (refusals as for Switchover).
 	Takeover func(ctx context.Context) error
 	// PeerMaintenance, when set, asks the standby of the pair, through the HA service's relay, to quiesce (with the answer code) or to resume: action is "quiesce" or
@@ -860,6 +863,9 @@ func decode(w http.ResponseWriter, r *http.Request, rt Route) (any, *Error) {
 			return nil, errf(http.StatusBadRequest, "invalid", "this route takes no body")
 		}
 		return nil, nil
+	}
+	if rt.NoBody && r.ContentLength == 0 && len(r.TransferEncoding) == 0 {
+		return newValue(rt.Request), nil
 	}
 	if !contentTypeIsJSON(r) {
 		return nil, errf(http.StatusUnsupportedMediaType, "unsupported_media_type", "the body must be application/json")
