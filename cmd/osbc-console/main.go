@@ -328,7 +328,26 @@ func (s *session) line(l string) int {
 		s.say("%v", err)
 		return 1
 	}
+	if call.Args["anyway"] != "" {
+		if q.Phrase, err = s.phrase(); err != nil {
+			s.say("%v", err)
+			return 1
+		}
+	}
 	return s.ask(q, nil)
+}
+
+// phrase asks for what allows a command to cut live audio. Nothing typed is a command without it, which is refused when it would cut any and says the phrase.
+func (s *session) phrase() (string, error) {
+	if s.echoOff == nil {
+		return "", errors.New("this command asks for something that is typed: use a terminal (ssh -t)")
+	}
+	s.say("If calls would lose their audio, type the phrase that the refusal named, between its quotation marks; otherwise press Enter.")
+	a, err := s.prompt("Phrase: ")
+	if err == nil && s.settle(s.calm) {
+		return "", errBehind
+	}
+	return a, err
 }
 
 func (s *session) warning(call console.Call) {

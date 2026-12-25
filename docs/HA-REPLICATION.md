@@ -401,8 +401,23 @@ The order after a loss of the standby is: its database, its relay, the full writ
 | --- | --- | --- |
 | The active node fails | the standby takes over as before | the same |
 | Planned switchover | refused; an administrator can confirm it with a phrase that names the number of calls ([MAINTENANCE.md](MAINTENANCE.md)) | refused and can be confirmed, if this standby has said anything about the media; a standby of an older release says nothing and holds nothing back |
-| New HA settings that need a switchover | wait for a minute at most, then go on | go on |
-| Stop, shutdown, upgrade of the active node | wait for 10 s at most, then go on; the journal says how many calls lose their audio | go on |
+| New HA settings that need a switchover | held, however long it takes, until the standby has the media or a person confirms (`ha switchover anyway`, or the web page Maintenance, Pair switchover) | held the same way while calls are up, unless the standby never said anything about the media (an older release) |
+| Stop of the HA service or shutdown that nobody can be asked about (`systemctl`, the power button, the hypervisor) | wait for 10 s at most, then go on; the journal says how many calls lose their audio | go on |
+
+### Actions that would cut audio
+
+No call drops unless a person ends it or a BYE arrives. Every way an operator has to cut live audio therefore refuses, until the person types a phrase that names the number of calls (`3 CALLS LOSE THEIR AUDIO`, or `CALLS MAY LOSE THEIR AUDIO` when the number is not known). The refusal says how many calls and how many of them are emergency (911) calls. The count of emergency calls is known only when the standby lacks media; when every call of the node would lose its audio it is said to be not known. The audit record has `audio_calls`, `audio_emergency_calls` and, when the phrase was typed, `confirmed`.
+
+Two costs are told apart (`internal/ha/audioloss.go`):
+
+- **A stop of the node** (console `restart`, `poweroff`, `ha leave`, `service restart ha`): nothing is lost on the standby, and on an active node whose standby is heard, is not quiesced and has the media of every call. With no such standby, and on a single SBC, every call that is up loses its audio.
+- **A restart of the media relay** (console `service restart media`, `config rollback`, `backup restore`, `upgrade recover`; a commit or a rollback over REST, the CLI or the web interface that adds or removes `ha` or changes `ha.link.peer`): every call that is up on the node, unless it is the standby.
+
+In the console the line ends in the word `anyway` and the phrase is asked for. Over REST the request carries `confirm_audio` (answer without it: 409 `audio_at_risk`). The CLI and the web page ask for the phrase when they get that answer. An upgrade from the web interface is refused on the active node; with `drop_calls` (a single SBC, or a standby) its refusal and record say how many calls are up, beside the words that it already needs.
+
+The number of calls is the one the signalling service published at most 90 seconds ago (it publishes every 30 seconds): a call that began after that is not counted.
+
+**What cannot ask.** `systemctl stop osbc-ha`, `reboot` or `poweroff` from a root shell, the power button, a hypervisor shutdown, a restart of a unit after a crash, and the automatic revert of a commit that was not confirmed have nobody to ask. They behave as before: the active node waits 10 seconds at most for the standby to have the media and then goes on. Nothing here delays or blocks a shutdown.
 
 **What it cannot do.** A session that was never written before the active node failed is gone, and with it the audio of that call. After a takeover the journal of the new active node says how many calls that are up have no session.
 

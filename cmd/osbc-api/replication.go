@@ -591,6 +591,21 @@ func overviewRoleOf(running func() (config.Config, bool), role func() (string, e
 	}
 }
 
+// audioAtRiskOf is what a restart of the media relay would cost now: every call that is up, unless this node is the standby of a pair.
+func audioAtRiskOf(running func() (config.Config, bool), read func() (ha.NodeStatus, error), sigFile string) func() ha.AudioLoss {
+	return func() ha.AudioLoss {
+		c, ok := running()
+		if !ok {
+			return ha.AudioLoss{} // nothing runs: there is no call
+		}
+		node, err := read()
+		if err != nil {
+			node = ha.NodeStatus{}
+		}
+		return ha.RelayRestartAudioLoss(c.HA != nil, node, ha.CallsUp(sigFile, time.Now()))
+	}
+}
+
 // haInfoOf is what the overview shows of the pair: the configuration's values (the addresses, the policy) and the status the HA service published. A host whose
 // running configuration has no pair is not in one, and the status is not read; a status that cannot be read or is old gives the role "unknown" and no pair, never a
 // calm one.

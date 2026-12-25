@@ -153,6 +153,9 @@ func (n *Node) settingsWaiting(sum, loaded string, ch settingsChange, runs Runti
 	} else if fresh {
 		n.setSince = now
 	}
+	if n.setSum != sum {
+		n.setHeld = false
+	}
 	n.setSum = sum
 	since := n.setSince
 	n.mu.Unlock() // the heartbeats need the lock: nothing is logged with it held
@@ -309,16 +312,13 @@ func (n *Node) ApplySettings(sum string) (done bool, err error) {
 			return false, errSettingsPeer
 		}
 	}
-	if m, _ := n.media(Active); m.Missing == 0 {
-		n.setMediaAt = time.Time{}
-	} else {
-		if n.setMediaAt.IsZero() {
-			n.setMediaAt = now
-		}
-		if now.Sub(n.setMediaAt) < settingsMediaWait {
-			n.setWhy = errSettingsMedia.Error()
-			return false, errSettingsMedia
-		}
+	n.setHeld = false
+	// The count of calls is as old as its last publication: it decides only where the standby cannot say, never against one that names calls it lacks.
+	m, _ := n.media(Active)
+	if err := n.mediaHolds(""); err != nil && (m.State == MediaIncomplete || !n.idle()) { // new settings are never a reason to cut audio: it waits until the standby has it all, or a person says so
+		why := fmt.Errorf("%w (console: ha switchover anyway; web page: Maintenance, Pair switchover)", err)
+		n.setHeld, n.setWhy = true, why.Error()
+		return false, why
 	}
 	if err := n.askSwitchoverLocked(now, p, settingsStand, n.setLink, n.setSecond); err != nil {
 		n.setWhy = err.Error()
@@ -326,6 +326,15 @@ func (n *Node) ApplySettings(sum string) (done bool, err error) {
 	}
 	n.setAsk, n.setWhy = sum, ""
 	return false, nil
+}
+
+// idle says that no call is up on this node: there is no audio that a hand-over could cost.
+func (n *Node) idle() bool {
+	if n.CallsUp == nil {
+		return false
+	}
+	calls, known := n.CallsUp()
+	return known && calls == 0
 }
 
 // RunsOn says whether the service runs on the settings with this sum and no others wait. Any goroutine may call it.

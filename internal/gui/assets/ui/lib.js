@@ -993,6 +993,11 @@ export function switchoverPhrase(body) {
   return m ? m[1] : null;
 }
 
+// The phrase that a commit or a rollback refused because it would cut live audio names, or null.
+export function audioPhrase(body) {
+  return isObj(body) && isObj(body.error) && body.error.code === 'audio_at_risk' ? switchoverPhrase(body) : null;
+}
+
 // Whether the standby has the media of every call that is up, as a row of the pair.
 export function mediaRow(ha) {
   const m = isObj(ha) && isObj(ha.media) ? ha.media : {};

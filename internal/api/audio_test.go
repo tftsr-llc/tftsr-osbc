@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package api
+
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
+	"github.com/tftsr-llc/tftsr-osbc/internal/upgradeweb"
+)
+
+// haCfg is testCfg as node 1 of a pair.
+func haCfg(port int) config.Config {
+	c := testCfg(port)
+	c.Listen.Address = "192.0.2.20"
+	c.RTPEngine.MediaAddresses = []string{"192.0.2.20"}
+	c.Interfaces = []config.Interface{
+		{Name: "eno1", Kind: "ethernet", Role: "management", Addresses: []string{"10.0.0.5/24"}, AllowedSources: []string{"10.0.0.0/24"}},
+		{Name: "eno2", Kind: "ethernet", Role: "service", Addresses: []string{"192.0.2.10/24", "192.0.2.11/24"}, Gateway: "192.0.2.1", DefaultRoute: true},
+		{Name: "eno3", Kind: "ethernet", Role: "ha", Addresses: []string{"172.16.0.1/30"}},
+	}
+	c.HA = &config.HA{
+		NodeID: 1, Link: config.HAPath{Local: "172.16.0.1", Peer: "172.16.0.2"}, Second: config.HAPath{Local: "10.0.0.5", Peer: "10.0.0.6"},
+		VIPs: []string{"192.0.2.20/24"}, Gateway: "192.0.2.1", OnFenceFailure: "hold",
+	}
+	return c
+}
+
+func TestAnHAChangeThatRestartsTheRelayTakesThePhrase(t *testing.T) {
+	const phrase = "3 CALLS LOSE THEIR AUDIO"
+	cs, err := cfgstore.Open(filepath.Join(t.TempDir(), "config"), &recordingApplier{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	loss := ha.AudioLoss{Calls: 3, Emergency: -1}
+	h := newHarnessWith(t, func(d *Deps) { d.AudioAtRisk = func() ha.AudioLoss { return loss } }, ConfigRoutes(cs)...)
+	cs.SetClock(h.clk.now)
+	admin, op := h.login("alice"), h.login("oscar")
+	// a change that leaves the pair's settings alone is not asked about
+	h.putCandidate(op, 0, 5060)
+	if r := h.do("POST", "/v1/config/commit", admin, CommitRequest{Revision: 1}); r.status != 200 {
+		t.Fatalf("%d %s", r.status, r.body)
+	}
+	if r := h.do("PUT", "/v1/config/candidate", op, CandidateRequest{Revision: 1, Config: haCfg(5060)}); r.status != 200 {
+		t.Fatalf("%d %s", r.status, r.body)
+	}
+	for _, said := range []string{"", "yes", "2 CALLS LOSE THEIR AUDIO", "CALLS MAY LOSE THEIR AUDIO"} {
+		r := h.do("POST", "/v1/config/commit", admin, CommitRequest{Revision: 2, ConfirmAudio: said})
+		if r.status != 409 || r.errCode(t) != "audio_at_risk" || !strings.Contains(string(r.body), phrase) || !strings.Contains(string(r.body), "911") {
+			t.Fatalf("%q: %d %s", said, r.status, r.body)
+		}
+		if e := h.records(1)[0]; e.Detail["audio_calls"] != "3" || e.Detail["audio_emergency_calls"] != "unknown" || e.Detail["confirmed"] != "" {
+			t.Fatalf("%q: %+v", said, e)
+		}
+	}
+	if len(cs.Versions()) != 1 {
+		t.Fatal("committed all the same")
+	}
+	if r := h.do("POST", "/v1/config/commit", admin, CommitRequest{Revision: 2, ConfirmAudio: phrase}); r.status != 200 {
+		t.Fatalf("%d %s", r.status, r.body)
+	}
+	if e := h.records(1)[0]; e.Detail["confirmed"] != phrase || e.Detail["audio_calls"] != "3" {
+		t.Fatalf("%+v", e)
+	}
+	// and the way back, which restarts the relay again
+	first := cs.Versions()[len(cs.Versions())-1].N
+	if r := h.do("POST", "/v1/config/rollback", admin, RollbackRequest{Version: first}); r.status != 409 || r.errCode(t) != "audio_at_risk" {
+		t.Fatalf("%d %s", r.status, r.body)
+	}
+	loss = ha.AudioLoss{}
+	if r := h.do("POST", "/v1/config/rollback", admin, RollbackRequest{Version: first}); r.status != 200 {
+		t.Fatalf("%d %s", r.status, r.body)
+	}
+}
+
+func TestAnUpgradeThatEndsCallsSaysHowManyAndRecordsIt(t *testing.T) {
+	dir := t.TempDir()
+	h := newHarnessWith(t, func(d *Deps) {
+		d.Upgrade = &upgradeweb.Stager{Dir: dir, MaxSize: 1 << 20}
+		d.AudioAtRisk = func() ha.AudioLoss { return ha.AudioLoss{Calls: 4, Emergency: -1} }
+	})
+	tok := h.login("alice")
+	sha := stageImage(t, h, tok, []byte("image"))
+	r := h.do("POST", "/v1/upgrade/apply", tok, map[string]any{"sha256": sha, "drop_calls": true})
+	if r.status != 400 || !strings.Contains(string(r.body), "4 calls lose their audio") || !strings.Contains(string(r.body), "911") {
+		t.Fatalf("%d %s", r.status, r.body)
+	}
+	r = h.do("POST", "/v1/upgrade/apply", tok, map[string]any{"sha256": sha, "drop_calls": true, "confirm": upgradeDropConfirmation})
+	if e := h.records(1)[0]; r.status != 200 || e.Detail["audio_calls"] != "4" || e.Detail["drop_calls"] != "true" {
+		t.Fatalf("%d %s %+v", r.status, r.body, e)
+	}
+}

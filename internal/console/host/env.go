@@ -62,6 +62,8 @@ type Proc struct {
 
 // Env is the machine; the tests put their own in place.
 type Env struct {
+	// CallsUp is how many calls are up (-1: not known); nil: what the status of the signalling service says.
+	CallsUp  func() int
 	Root     string // "/" on the SBC
 	Run      func(ctx context.Context, p Proc) error
 	Now      func() time.Time

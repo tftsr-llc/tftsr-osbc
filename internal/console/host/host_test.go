@@ -67,6 +67,7 @@ func newMachine(t *testing.T) *machine {
 		Chown:    func(*os.File, int, int) error { return nil },
 		SetClock: func(time.Time) error { return nil },
 		Users:    func() ([]auth.ConsoleUser, error) { return m.users, nil },
+		CallsUp:  func() int { return 0 },
 	}
 	m.state = confState{Version: 7, Addresses: []string{"10.0.0.5"}, Port: 8443, Allow: []string{"10.0.0.0/24"}}
 	m.Session, m.apiWait, m.pauseFor = "12", 20*time.Millisecond, new(time.Duration)

@@ -4,7 +4,6 @@ package ha
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -143,7 +142,12 @@ func (n *Node) RequestSwitchoverConfirmed(phrase string) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	until, since, failed := n.switchUntil, n.switchSince, n.switchFailed
-	if err := n.askSwitchoverLocked(now, p, switchoverWait, false, false); err != nil {
+	// new settings that wait only for the media of the calls: the person who confirms lets them go on, and the standby may have started on new addresses already
+	held, link, second := "", false, false
+	if n.setHeld && n.setSum != "" {
+		held, link, second = n.setSum, n.setLink, n.setSecond
+	}
+	if err := n.askSwitchoverLocked(now, p, switchoverWait, link, second); err != nil {
 		return err
 	}
 	if err := n.mediaHolds(phrase); err != nil { // the last question, so that nobody confirms a switchover that is refused for another reason
@@ -153,15 +157,13 @@ func (n *Node) RequestSwitchoverConfirmed(phrase string) error {
 	if m, _ := n.media(Active); m.State == MediaIncomplete && n.Logf != nil {
 		n.Logf("osbc-ha: the switchover goes on with %d calls whose media the standby does not have, as a person confirmed", m.Missing)
 	}
-	n.setAsk, n.setFailed = "", "" // an operator's request: what it is for is theirs to know, and settings that failed may be tried again
+	n.setAsk, n.setFailed = held, "" // an operator's request: settings that failed may be tried again
 	return nil
 }
 
-// How long a planned change of role waits for the standby to have the media of all calls: a stop of the service (also a shutdown and an upgrade), and new settings.
-const (
-	stopMediaWait     = 10 * time.Second
-	settingsMediaWait = time.Minute
-)
+// How long a stop of the service (also a shutdown of the machine) waits for the standby to have the media of all calls. It cannot ask anybody, so it then goes on:
+// the commands of an operator that stop the node ask for the phrase before they get here (audioloss.go).
+const stopMediaWait = 10 * time.Second
 
 // holdStop returns a context that ends when ctx does, but up to `most` later while calls that are up would lose their audio by it.
 func holdStop(ctx context.Context, missing func() int, most time.Duration, logf func(string, ...any)) (context.Context, context.CancelFunc) {
@@ -195,5 +197,3 @@ func (n *Node) missingAtStop() int {
 	m, _ := n.media(Active)
 	return m.Missing
 }
-
-var errSettingsMedia = errors.New("the standby does not have the media of all calls that are up yet")

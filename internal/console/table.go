@@ -90,7 +90,7 @@ var Table = []*Command{
 	{Name: "show media", Help: "the USB media and discs the SBC sees", Perm: adminOnly},
 	{Name: "show notices", Params: ps(o("of", "notice"), o("file", "notice")), Help: "the licenses and notices of the open source software in this product, and where its source is offered", Perm: anyone},
 
-	{Name: "service restart", Params: ps(p("service", "restarts")), Help: "restart a service, and say whether it runs afterwards", Perm: adminOnly, Warning: "The service restarts now."},
+	{Name: "service restart", Params: ps(p("service", "restarts"), flag("anyway")), Help: "restart a service, and say whether it runs afterwards; anyway, with the phrase that a refusal named, restarts ha or media although calls lose their audio", Perm: adminOnly, Warning: "The service restarts now."},
 
 	{Name: "maintenance status", Help: "whether the SBC takes calls", Perm: auth.PermMaintenanceRead},
 	{Name: "maintenance quiesce", Params: ps(o("answer", "code")), Help: "refuse new calls and let the ones that are up go on (drain)", Perm: auth.PermMaintenance, Warning: "THIS SBC WILL REFUSE EVERY NEW CALL, 911 CALLS TOO, until maintenance resume."},
@@ -101,7 +101,7 @@ var Table = []*Command{
 	{Name: "upgrade verify upload", Help: "check the release that was uploaded in the web interface; changes nothing", Perm: auth.PermUpgrade},
 	{Name: "upgrade apply usb", Help: "install the release from the USB medium or disc", Perm: auth.PermUpgrade, Warning: "The SBC is quiesced, waits up to 30 minutes for the calls to end, installs the release and restarts its services. New calls are refused meanwhile."},
 	{Name: "upgrade apply upload", Help: "install the release that was uploaded in the web interface", Perm: auth.PermUpgrade, Warning: "The SBC is quiesced, waits up to 30 minutes for the calls to end, installs the release and restarts its services. New calls are refused meanwhile."},
-	{Name: "upgrade recover", Help: "finish or take back an upgrade that was interrupted", Perm: auth.PermUpgrade, Warning: "The services of the SBC restart."},
+	{Name: "upgrade recover", Params: ps(flag("anyway")), Help: "finish or take back an upgrade that was interrupted; anyway goes on, with the phrase that a refusal named, although calls lose their audio", Perm: auth.PermUpgrade, Warning: "The services of the SBC restart."},
 
 	{Name: "license show", Help: "the license and what it allows", Perm: auth.PermStatusRead},
 	{Name: "license host-id", Help: "the id a license is made for", Perm: auth.PermStatusRead},
@@ -115,7 +115,7 @@ var Table = []*Command{
 	{Name: "ha key create", Help: "make a new key of the pair on this node", Perm: adminOnly, Warning: "The other node needs the same key: until it has it the nodes do not hear each other."},
 	{Name: "ha key show", Help: "show the key of the pair once, to enter it on the other node", Perm: adminOnly, Warning: "The key is shown on this screen. Whoever has it can act as a node of the pair."},
 	{Name: "ha key enter", Help: "enter the key that the other node shows", Perm: adminOnly, Asks: AskKey},
-	{Name: "ha leave", Help: "stop the pair service of this node, so that it stays off", Perm: adminOnly, Warning: "This node leaves the pair and stays out of it, also after a restart, until ha join. IF IT IS THE ACTIVE NODE AND NO HEALTHY STANDBY TAKES THEM, THE CALLS THAT ARE UP END and new ones are not taken."},
+	{Name: "ha leave", Params: ps(flag("anyway")), Help: "stop the pair service of this node, so that it stays off; anyway goes on, with the phrase that a refusal named, although calls lose their audio", Perm: adminOnly, Warning: "This node leaves the pair and stays out of it, also after a restart, until ha join. IF IT IS THE ACTIVE NODE AND NO HEALTHY STANDBY TAKES THEM, THE CALLS THAT ARE UP END and new ones are not taken."},
 	{Name: "ha join", Help: "start the pair service of this node again", Perm: adminOnly},
 
 	{Name: "certificate show", Help: "the certificate of the web interface, as text to import in a browser or in osbc-cli", Perm: anyone},
@@ -133,11 +133,11 @@ var Table = []*Command{
 	{Name: "config export usb", Help: "write the configuration to a USB medium", Perm: adminOnly},
 	{Name: "config import paste", Params: ps(flag("host-settings")), Help: "put a configuration into force; host-settings takes the addresses of the document too", Perm: auth.PermConfigCommit, Paste: true, Warning: "The configuration of the SBC is replaced now."},
 	{Name: "config import usb", Params: ps(p("file", "file"), flag("host-settings")), Help: "put a configuration into force from a USB medium", Perm: auth.PermConfigCommit, Warning: "The configuration of the SBC is replaced now."},
-	{Name: "config rollback", Params: ps(p("version", "version")), Help: "go back to an earlier configuration, its network too", Perm: auth.PermConfigCommit, Warning: "The configuration of the SBC is replaced now. If its network differs, this login may end."},
+	{Name: "config rollback", Params: ps(p("version", "version"), flag("anyway")), Help: "go back to an earlier configuration, its network too; anyway goes on, with the phrase that a refusal named, although calls lose their audio", Perm: auth.PermConfigCommit, Warning: "The configuration of the SBC is replaced now. If its network differs, this login may end."},
 	{Name: "config confirm", Help: "keep a change of the network that was made over SSH: log in again after the change, and confirm it from the new login; without it the change is taken back after nine minutes", Perm: auth.PermConfigCommit},
 
 	{Name: "backup create", Params: ps(flag("save")), Help: "write a backup to a USB medium: configuration, certificates, keys and passwords it uses, encrypted with a passphrase; save keeps it on the SBC for a day instead, to download it in the web interface (page Maintenance)", Perm: adminOnly, Asks: AskNewPhrase},
-	{Name: "backup restore", Params: ps(p("file", "file"), flag("host-settings"), flag("other-node")), Help: "put a backup back on the machine it was made on, after it was installed again; host-settings takes the addresses of the backup too; other-node takes the backup of another machine, without its license and its password for the power-off of the peer", Perm: adminOnly, Asks: AskPhrase, Warning: "The configuration, certificates and keys of this SBC are replaced by those of the backup, and its services restart."},
+	{Name: "backup restore", Params: ps(p("file", "file"), flag("host-settings"), flag("other-node"), flag("anyway")), Help: "put a backup back on the machine it was made on, after it was installed again; host-settings takes the addresses of the backup too; other-node takes the backup of another machine, without its license and its password for the power-off of the peer; anyway goes on, with the phrase that a refusal named, although calls lose their audio", Perm: adminOnly, Asks: AskPhrase, Warning: "The configuration, certificates and keys of this SBC are replaced by those of the backup, and its services restart."},
 
 	{Name: "network revert", Help: "take back at once a change that waits for its confirmation, or that did not come to its end", Perm: adminOnly, Warning: "The network goes back to what it was before the last change."},
 	{Name: "network set-address", Params: ps(p("link", "link"), p("address", "prefix"), o("gateway", "address")), Help: "change the address of the management link", Perm: adminOnly, Warning: "The web interface and SSH move to the new address now, and an SSH login ends.", Check: func(a map[string]string) error { return checkGateway(a) }},
@@ -192,8 +192,8 @@ var Table = []*Command{
 	{Name: "console key add", Help: "add an SSH key of osbcadmin: paste one public key", Perm: adminOnly, Paste: true, Warning: "Whoever has this key can log in as osbcadmin, an administrator. Compare the fingerprint above with the one of your key."},
 	{Name: "console key remove", Params: ps(p("number", "index")), Help: "remove an SSH key of osbcadmin", Perm: adminOnly, Warning: "Whoever has only this key can no longer log in."},
 
-	{Name: "restart", Help: "restart the SBC", Perm: adminOnly, Warning: "EVERY CALL OF THIS SBC ENDS, unless it is a standby or hands them to its standby."},
-	{Name: "poweroff", Help: "power the SBC off", Perm: adminOnly, Warning: "EVERY CALL OF THIS SBC ENDS, unless it is a standby or hands them to its standby. Somebody has to power it on again."},
+	{Name: "restart", Params: ps(flag("anyway")), Help: "restart the SBC; anyway goes on, with the phrase that a refusal named, although calls lose their audio", Perm: adminOnly, Warning: "EVERY CALL OF THIS SBC ENDS, unless it is a standby or hands them to its standby."},
+	{Name: "poweroff", Params: ps(flag("anyway")), Help: "power the SBC off; anyway goes on, with the phrase that a refusal named, although calls lose their audio", Perm: adminOnly, Warning: "EVERY CALL OF THIS SBC ENDS, unless it is a standby or hands them to its standby. Somebody has to power it on again."},
 }
 
 const maxNameWords = 3

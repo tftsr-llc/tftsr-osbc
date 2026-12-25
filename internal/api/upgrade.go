@@ -212,8 +212,15 @@ func (s *Server) upgradeApply(c *Call) (any, error) {
 	if req.DropCalls {
 		want = upgradeDropConfirmation
 	}
+	lost := "" // what ending the calls costs, said with the words that allow it
+	if req.DropCalls && s.deps.AudioAtRisk != nil {
+		if loss := s.deps.AudioAtRisk(); !loss.None() {
+			noteAudio(c, loss)
+			lost = "calls that do not end in time are ended (now: " + loss.String() + "): "
+		}
+	}
 	if req.Confirm != want {
-		return nil, errf(http.StatusBadRequest, "confirm", "to upgrade this node, confirm must be %q", want)
+		return nil, errf(http.StatusBadRequest, "confirm", "%sto upgrade this node, confirm must be %q", lost, want)
 	}
 	if req.DrainWaitSeconds < 0 || req.DrainWaitSeconds > upgradeweb.MaxDrainWait {
 		return nil, errf(http.StatusBadRequest, "invalid", "the wait for calls is 0 to %d seconds", upgradeweb.MaxDrainWait)

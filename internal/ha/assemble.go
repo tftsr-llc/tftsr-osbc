@@ -166,6 +166,13 @@ func Assemble(rt Runtime, w Wiring) (*Service, io.Closer, error) {
 	n := &Node{
 		ID: rt.NodeID, PeerID: 3 - rt.NodeID, Peers: tr, VIP: &Holder{VIPs: rt.HolderVIPs(), Net: w.Net}, Alarms: w.Alarms, Fence: fence, Policy: rt.Policy,
 		Gateway: w.Gateway, Now: w.Now, Dead: rt.Dead(), HoldDownFor: rt.Dead(), Quiesced: QuiesceRecord(DefaultQuiesceRecord, 0),
+		CallsUp: func() (int, bool) {
+			d, err := sigstatus.ReadDialogs(sigstatus.DialogsFile, time.Now())
+			if err != nil || d.Up == nil {
+				return 0, false
+			}
+			return *d.Up, true
+		},
 	}
 	if w.RecordPath != "" {
 		rec := OpenPairRecord(w.RecordPath, w.Key, rt)

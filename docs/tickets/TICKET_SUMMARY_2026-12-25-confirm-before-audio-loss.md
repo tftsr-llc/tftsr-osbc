@@ -1,0 +1,50 @@
+# Ticket summary: confirm before live audio is lost (2026-12-25)
+
+## Description
+
+Owner decision 2026-12-25: a stop, upgrade or HA settings change on the active node that would cut live audio must require a typed confirmation. Before, a stop or upgrade waited at most 10 s and an HA settings switchover about 60 s for the standby to have the media, then went on without asking, and live audio was lost, 911 calls included. No call drops unless a person ends it or a BYE arrives.
+
+The count of calls that would lose audio comes from `fix/relay-foreign-delete` (not yet merged to `main`), which this branch merges on top of `feat/no-call-drops`. Merge order: both of those before this one.
+
+## Acceptance Criteria
+
+- Every operator path (console, REST, web console, CLI) refuses an action that would cut live audio until the person types a phrase naming the number of calls.
+- The refusal shows how many calls, and how many 911 calls (or that this is not known).
+- The refusal and the confirmation are in the audit log.
+- New HA settings are never handed over by themselves while that would cut audio.
+- A shutdown that cannot ask anyone is not delayed or blocked any further than before.
+
+## Work Implemented
+
+- `internal/ha/audioloss.go`: one rule for what a stop of the node, or a restart of the media relay, costs. Anything not known counts as audio lost.
+- HA settings hand-over: the 60 s limit is gone. It is held until the standby has the media (or no call is up), or an administrator confirms a switchover with the phrase. The alarm `ha.settings.pending` names the phrase.
+- Console: `restart`, `poweroff`, `ha leave`, `service restart ha|media`, `config rollback`, `backup restore` and `upgrade recover` are refused while they would cut audio; the word `anyway` plus the typed phrase goes on.
+- REST: `confirm_audio` on `config.commit` and `config.rollback` when the change restarts the relay (409 `audio_at_risk`). `upgrade.apply` with `drop_calls` says and records how many calls are up.
+- CLI and web page ask for the phrase when they get `audio_at_risk`.
+- Audit: `audio_calls`, `audio_emergency_calls`, `confirmed`.
+- Docs: HA-REPLICATION ("Actions that would cut audio"), API, CLI, CONSOLE.
+
+Limits:
+
+- The number of 911 calls is known only when the standby lacks media. When every call of the node would lose audio it is said to be not known.
+- The call count is up to 90 s old (published every 30 s). A call that began since is not counted.
+- A change of configuration that restarts the relay for another reason than the HA settings (media addresses, port range, interfaces), `network` commands of the console, and `config import` / `setup` of the console are not gated.
+- The automatic revert of an unconfirmed commit can restart the relay and asks nobody.
+
+## Testing Needed
+
+Done: unit tests and the web page's node tests; no image build and no integration test.
+
+To run later:
+
+- `make integration` (in full), in particular `./internal/ha/...`, `./cmd/osbc-api/...`, `./cmd/osbc-console*`, `./internal/render/...`.
+- Lab pair: an HA settings commit with calls up while the standby lacks media (held, alarm, `ha switchover anyway` moves it); the same with an idle pair (goes on by itself), including a change of the HA link addresses.
+- Lab pair and single SBC, with calls up: console `poweroff`, `restart`, `ha leave`, `service restart media`; a commit that adds `ha` from the web page and from `osbc-cli`.
+- A healthy pair with calls up: `poweroff` of the active node asks nothing and no audio is lost.
+- `systemctl poweroff` of the active node with media missing: unchanged (waits 10 s at most).
+
+## Open Questions
+
+1. A shutdown that cannot ask (`systemctl stop`, `reboot` from a root shell, power button, hypervisor) still goes on after 10 s and can lose audio. Is that accepted, or should it be handled some other way? Nothing was invented that would hang a shutdown.
+2. Should configuration changes that restart the relay for reasons outside the HA section also take the phrase?
+3. Should the number of 911 calls be published with the call count, so that it is known in every case?

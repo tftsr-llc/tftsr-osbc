@@ -59,6 +59,8 @@ type Node struct {
 	Fence       func(ctx context.Context) error // nil: no way to fence is configured
 	// Quiesced says whether an operator has quiesced this node (nil: never). A quiesced standby does not take over.
 	Quiesced func() bool
+	// CallsUp is how many calls are up on this node (nil, or false: not known). With none, new settings are not held back for the audio of any.
+	CallsUp func() (int, bool)
 	// Memory remembers across restarts that the two nodes of this pair have heard each other: before that no peer is powered off (nil: it is known only while this
 	// process has heard the peer).
 	Memory PairMemory
@@ -159,7 +161,7 @@ type Node struct {
 	setSince                 time.Time   // since when they wait
 	setBadSince              time.Time   // since when the file cannot be read
 	setAsk                   string      // the settings the request for a switchover that stands was made for (empty: an operator's)
-	setMediaAt               time.Time   // since when the switchover for new settings waits for the media of the calls
+	setHeld                  bool        // the hand-over for them waits for a person, or for the standby to have the media of the calls
 	setLink                  bool        // the ones in the file have other addresses of the HA link ...
 	setSecond                bool        // ... or of the second path
 	setShared                bool        // the ones in the file differ in what both nodes have, so the peer starts again for them too

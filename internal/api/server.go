@@ -26,6 +26,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/cdr"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/crl"
+	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 	"github.com/tftsr-llc/tftsr-osbc/internal/i3log/service"
 	"github.com/tftsr-llc/tftsr-osbc/internal/metricshist"
 	"github.com/tftsr-llc/tftsr-osbc/internal/msrp"
@@ -278,6 +279,8 @@ type Deps struct {
 	Maintenance *Maintenance
 	// Switchover, when set, asks the HA service of this node to hand the role to the standby (a *SwitchRefused is its refusal with the reason).
 	Switchover func(ctx context.Context) error
+	// AudioAtRisk, when set, is what a restart of the media relay of this node would cost in live audio now.
+	AudioAtRisk func() ha.AudioLoss
 	// SwitchoverConfirmed is Switchover with the phrase that a person typed, which the refusal named: calls lose their audio by it.
 	SwitchoverConfirmed func(ctx context.Context, phrase string) error
 	// Takeover, when set, tells the HA service of this node, a standby, that a person said that the other node is powered off (refusals as for Switchover).
