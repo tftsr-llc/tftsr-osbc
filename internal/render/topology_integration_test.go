@@ -18,6 +18,18 @@ func topologyOn(c *config.Config) { c.TopologyHiding = &config.TopologyHiding{} 
 const topologyWant = "invite_internal=none invite_contact=true 180_internal=none 200_internal=none 200_vias_restored=true 200_own_record_route=true 200_contact=true " +
 	"ack_uri=true ack_internal=none reinvite_uri=true reinvite_internal=none reinvite_route=true reinvite_200_internal=none bye_uri=true bye_internal=none bye_route=true bye_200=true"
 
+// More proxies than one in front of the caller, in lines of their own and in one line, and one whose name holds a comma: each comes back to the caller once, and is on the route of what the SBC sends it.
+func TestTopologyHidingGivesEveryProxyOfTheCallerBack(t *testing.T) {
+	for scenario, n := range map[string]string{"topology-proxies": "3", "topology-quoted": "1"} {
+		s := startSBCConfig(t, topologyOn, nil)
+		want := strings.Replace(topologyWant, "200_own_record_route=true", "200_own_record_route=true 200_proxies="+n, 1)
+		want = strings.Replace(want, "bye_200=true", "bye_proxies="+n+" bye_200=true", 1)
+		if got := s.probe(scenario); got != want {
+			t.Errorf("%s: got  %q\nwant %q", scenario, got, want)
+		}
+	}
+}
+
 func TestTopologyHidingKeepsTheAddressesOfEachSideFromTheOtherAndTheDialogGoesOn(t *testing.T) {
 	s := startSBCConfig(t, topologyOn, nil)
 	if got := s.probe("topology"); got != topologyWant {

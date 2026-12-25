@@ -157,18 +157,22 @@ type Store struct {
 	revertFail      int // failed reverts of the pending commit (or of an interrupted change) so far
 	notify          func(Event)
 	lastFailAt      time.Time
-	suppressedFails int                                 // failures not told since
-	lastReplicaFail string                              // the last failure told of a version from the active node (replica.go)
-	frozen          func(paired bool) bool              // says whether changes are refused because of an upgrade (replica.go)
-	standby         func() bool                         // says whether this node is the standby of its pair (replica.go)
-	release         string                              // the release this node runs; an offer from a peer more than one release away is refused (replica.go)
-	callsAdopter    func(n int) error                   // takes the count of dialogs of the active node (replica.go)
-	adopter         func(doc []byte) error              // takes the alarm state of the active node (replica.go)
-	authAdopter     func(doc []byte) error              // takes the users, tokens and sessions of the active node, sealed (replica.go)
-	sshAdopter      func(doc []byte) error              // takes the SSH keys of those users, sealed (replica.go)
-	maintAdopter    func(action string, code int) error // carries out a quiesce or a resume the active node asks for (replica.go)
-	stagingRev      int                                 // the revision of the candidate that ApplyStaged commits (0: none)
-	cdrAdopter      func(recs []cdr.Record) error       // takes the records of calls of the active node, sealed (replica.go)
+	suppressedFails int                                    // failures not told since
+	lastReplicaFail string                                 // the last failure told of a version from the active node (replica.go)
+	frozen          func(paired bool) bool                 // says whether changes are refused because of an upgrade (replica.go)
+	standby         func() bool                            // says whether this node is the standby of its pair (replica.go)
+	release         string                                 // the release this node runs; an offer from a peer more than one release away is refused (replica.go)
+	callsAdopter    func(n int) error                      // takes the count of dialogs of the active node (replica.go)
+	adopter         func(doc []byte) error                 // takes the alarm state of the active node (replica.go)
+	authAdopter     func(doc []byte) error                 // takes the users, tokens and sessions of the active node, sealed (replica.go)
+	sshAdopter      func(doc []byte) error                 // takes the SSH keys of those users, sealed (replica.go)
+	maintAdopter    func(action string, code int) error    // carries out a quiesce or a resume the active node asks for (replica.go)
+	stagingRev      int                                    // the revision of the candidate that ApplyStaged commits (0: none)
+	cdrAdopter      func(recs []cdr.Record) error          // takes the records of calls of the active node, sealed (replica.go)
+	cdrLack         func(marks []cdr.Mark) ([]bool, error) // says which records of the active node this node lacks
+	cdrOldAdopter   func(recs []cdr.Record) error          // takes those
+	cdrOwn          func(start bool) ([]cdr.Mark, error)   // the marks of this node's own records, for the active node (SetCDRSource)
+	cdrGive         func([]cdr.Mark) ([]cdr.Record, error) // ... and the records
 
 	pathsUnchecked atomic.Bool // the commit that is made changes a heartbeat path with nobody to ask (commitMu)
 	journalFailed  atomic.Bool // the last apply could not make journald take a new log retention (see RetentionDetail)

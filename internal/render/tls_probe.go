@@ -265,7 +265,7 @@ func tlsProbeRoutes(c config.Config) string {
 	}
 	fmt.Fprintf(&b, "\tif (!(%s)) {\n\t\treturn;\n\t}\n", strings.Join(conds, " || "))
 	// The entry the call went through: the trunk's, or for a trunk with alternates the address's (kept in the dialog when the call was sent).
-	b.WriteString("\t$var(tn) = $dlg_var(trunk_id);\n\t$var(tk) = $var(tn);\n")
+	b.WriteString("\t$var(tn) = \"\" + $dlg_var(trunk_id);\n\t$var(tk) = $var(tn);\n")
 	if namedTLS(c) {
 		// a call that went on to the address before its trunk's name moved: the entry of the one the answer comes from
 		b.WriteString("\tif ($dlg_var(dnsat) != $null && ($dlg_var(dnsat) == $si || $dlg_var(dnsat) == \"[\" + $si + \"]\")) {\n\t\t$var(tk) = $var(tn) + \"|\" + $dlg_var(dnsat);\n\t}\n")

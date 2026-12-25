@@ -5,8 +5,10 @@ package cfgstore
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1166,6 +1168,61 @@ func TestCDRsAreTakenOnlyWhenSealedAndOnlyByTheStandby(t *testing.T) {
 	}
 }
 
+// The history of calls: the active node asks what this node lacks and sends it. Both are accepted as the live records are: only sealed, only by the standby.
+func TestTheHistoryOfCallsIsAskedForAndTakenOnlySealedAndByTheStandby(t *testing.T) {
+	s, _, _, on := standbyStore(t)
+	var asked []cdr.Mark
+	var took []cdr.Record
+	var fail error
+	s.SetCDRHistory(func(m []cdr.Mark) ([]bool, error) { asked = m; return []bool{true, false, true}, fail },
+		func(r []cdr.Record) error { took = r; return fail })
+	h := ReplicaHandler(s, "replica", nil, &fakeNews{release: "1.2.3"})
+	marks := []cdr.Mark{{ID: "000000000000000000000001", End: 1700000000}, {ID: "000000000000000000000002", End: 1700000001}, {ID: "000000000000000000000003", End: 1700000002}}
+	ask := map[string]any{"op": "cdrlack", "marks": cdr.MarkBytes(marks)}
+	r, err := sealedCall(t, h, ask)
+	if err != nil || r["status"] != "told" || len(asked) != 3 || asked[1] != marks[1] {
+		t.Fatalf("%v %v %v", r, err, asked)
+	}
+	b, _ := base64.StdEncoding.DecodeString(fmt.Sprint(r["lack"]))
+	if lack, err := cdr.ParseLack(b, 3); err != nil || !lack[0] || lack[1] || !lack[2] {
+		t.Errorf("the answer: %v %v", lack, err)
+	}
+	doc := json.RawMessage(`[{"id":"000000000000000000000001","call_id":"c","start_time":"2026-12-05T11:00:00Z","end_time":"2026-12-05T11:00:01Z","unknown":["ring_time"]}]`)
+	old := map[string]any{"op": "cdrold", "cdr": doc}
+	if r, err := sealedCall(t, h, old); err != nil || r["status"] != "adopted" || len(took) != 1 || len(took[0].Unknown) != 1 {
+		t.Fatalf("%v %v %v", r, err, took)
+	}
+	for _, m := range []map[string]any{ask, old} {
+		if _, err := replicaCall(t, h, m); err == nil || !strings.Contains(err.Error(), "encrypted") {
+			t.Errorf("%s in the clear: %v", m["op"], err)
+		}
+	}
+	for _, m := range []map[string]any{{"op": "cdrlack"}, {"op": "cdrlack", "marks": []byte("half a mark")}, {"op": "cdrold"}, {"op": "cdrold", "cdr": json.RawMessage(`{}`)}} {
+		if _, err := sealedCall(t, h, m); err == nil {
+			t.Errorf("taken: %v", m)
+		}
+	}
+	fail = errors.New("/var/lib/osbc/cdr-peer: disk full")
+	for _, m := range []map[string]any{ask, old} {
+		if _, err := sealedCall(t, h, m); err == nil || strings.Contains(err.Error(), "/var/lib") {
+			t.Errorf("%s: the host's words went to the active node: %v", m["op"], err)
+		}
+	}
+	fail, asked, took, *on = nil, nil, nil, false
+	for _, m := range []map[string]any{ask, old} {
+		if _, err := sealedCall(t, h, m); err == nil || !strings.Contains(err.Error(), "not the standby") || asked != nil || took != nil {
+			t.Errorf("%s on an active node: %v", m["op"], err)
+		}
+	}
+	none, _, _, _ := standbyStore(t)
+	h = ReplicaHandler(none, "replica", nil, nil)
+	for _, m := range []map[string]any{ask, old} {
+		if _, err := sealedCall(t, h, m); err == nil || err.Error() != "the request is of a kind this node does not know" {
+			t.Errorf("%s with nothing that takes it: %v", m["op"], err)
+		}
+	}
+}
+
 func TestWithNoAdopterTheCDROpIsUnknown(t *testing.T) {
 	s, _, _, _ := standbyStore(t)
 	h := ReplicaHandler(s, "replica", nil, nil)
@@ -1274,5 +1331,76 @@ func TestTheSSHKeysAreTakenOnlySealedAndOnlyByTheStandby(t *testing.T) {
 	*on = false
 	if _, err := sealedCall(t, h, req); err == nil || n != 1 {
 		t.Fatal("an active node took keys", err, n)
+	}
+}
+
+// The records that only the standby has: the active node asks for their marks and then for them. Sealed, and only of the standby.
+func TestTheStandbyGivesItsOwnRecordsOnlySealed(t *testing.T) {
+	s, _, _, on := standbyStore(t)
+	mark := cdr.Mark{ID: "000000000000000000000001", End: 1700000000}
+	var starts []bool
+	var asked []cdr.Mark
+	var fail error
+	s.SetCDRSource(func(start bool) ([]cdr.Mark, error) { starts = append(starts, start); return []cdr.Mark{mark}, fail },
+		func(m []cdr.Mark) ([]cdr.Record, error) {
+			asked = m
+			return []cdr.Record{{ID: mark.ID, CallID: "c"}}, fail
+		})
+	h := ReplicaHandler(s, "replica", nil, nil)
+	own, give := map[string]any{"op": "cdrown", "start": true}, map[string]any{"op": "cdrgive", "marks": cdr.MarkBytes([]cdr.Mark{mark})}
+	r, err := sealedCall(t, h, own)
+	if err != nil || r["status"] != "told" || len(starts) != 1 || !starts[0] {
+		t.Fatalf("%v %v", r, err)
+	}
+	b, _ := base64.StdEncoding.DecodeString(fmt.Sprint(r["marks"]))
+	if m, err := cdr.ParseMarks(b); err != nil || len(m) != 1 || m[0] != mark {
+		t.Errorf("%v %v", m, err)
+	}
+	raw, _ := json.Marshal(give)
+	out, err := h(context.Background(), append([]byte{ha.SealedClass}, raw...))
+	var a ReplicaAnswer
+	if err != nil || json.Unmarshal(out, &a) != nil || len(asked) != 1 || asked[0] != mark || len(a.CDR) != 1 || a.CDR[0].ID != mark.ID {
+		t.Fatalf("%s %v", out, err)
+	}
+	many := make([]cdr.Mark, cdr.MaxBatchRecords+1)
+	for i := range many {
+		many[i] = mark
+	}
+	for _, m := range []map[string]any{{"op": "cdrgive"}, {"op": "cdrgive", "marks": []byte("half a mark")}, {"op": "cdrgive", "marks": cdr.MarkBytes(many)}} {
+		if _, err := sealedCall(t, h, m); err == nil {
+			t.Errorf("taken: %v", m)
+		}
+	}
+	fail = errors.New("/var/lib/osbc-cdr: input/output error")
+	for _, m := range []map[string]any{own, give} {
+		if _, err := replicaCall(t, h, m); err == nil || !strings.Contains(err.Error(), "encrypted") {
+			t.Errorf("%s in the clear: %v", m["op"], err)
+		}
+		if _, err := sealedCall(t, h, m); err == nil || strings.Contains(err.Error(), "/var/lib") {
+			t.Errorf("%s: the host's words went to the active node: %v", m["op"], err)
+		}
+	}
+	fail, starts, asked, *on = nil, nil, nil, false
+	none, _, _, _ := standbyStore(t)
+	h2 := ReplicaHandler(none, "replica", nil, nil)
+	for _, m := range []map[string]any{own, give} {
+		if _, err := sealedCall(t, h, m); err == nil || !strings.Contains(err.Error(), "not the standby") || starts != nil || asked != nil {
+			t.Errorf("%s on an active node: %v", m["op"], err)
+		}
+		if _, err := sealedCall(t, h2, m); err == nil || err.Error() != "the request is of a kind this node does not know" {
+			t.Errorf("%s with nothing that gives it: %v", m["op"], err)
+		}
+	}
+}
+
+func TestABatchOfRecordsIsBounded(t *testing.T) {
+	recs := make([]cdr.Record, cdr.MaxBatchRecords+1)
+	doc, _ := json.Marshal(recs)
+	if _, err := cdrBatch(doc); err == nil {
+		t.Error("a batch over the limit was read")
+	}
+	doc, _ = json.Marshal(recs[1:])
+	if _, err := cdrBatch(doc); err != nil {
+		t.Error(err)
 	}
 }

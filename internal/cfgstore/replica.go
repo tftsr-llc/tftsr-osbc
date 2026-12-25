@@ -31,6 +31,9 @@ var (
 	ErrFrozen     = errors.New("cfgstore: the configuration is frozen while the SBC is upgraded")
 	ErrNotStandby = errors.New("cfgstore: this node is not the standby of its pair")
 
+	// errUnknownKind is the answer to a request that nothing on this node takes. A node of another release looks for this text.
+	errUnknownKind = errors.New("the request is of a kind this node does not know")
+
 	errNotStaged = errors.New("cfgstore: that version is not staged on this node")
 	errCandidate = errors.New("cfgstore: this node has a candidate of its own: commit or discard it first")
 )
@@ -146,7 +149,64 @@ func (s *Store) adoptCDR(recs []cdr.Record) error {
 	s.mu.Unlock()
 	switch {
 	case f == nil:
-		return errors.New("the request is of a kind this node does not know")
+		return errUnknownKind
+	case !standby:
+		return ErrNotStandby
+	}
+	return f(recs)
+}
+
+// SetCDRHistory sets what answers the questions of the active node about its history of calls ("cdrlack": which of these records does this node lack) and what takes the ones it
+// sends then ("cdrold"). Both are accepted as "cdr" requests are (SetCDRAdopter). With none set the requests are not known.
+func (s *Store) SetCDRHistory(lack func(marks []cdr.Mark) ([]bool, error), old func(recs []cdr.Record) error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cdrLack, s.cdrOldAdopter = lack, old
+}
+
+// SetCDRSource sets what the active node is told of the records that this node made itself, when this node is the standby: own gives the marks of the next part of them, the newest first ("cdrown";
+// from the start when it is true, none at the end), and give the records of the marks, as many as an answer holds ("cdrgive"). With none set the requests are not known.
+func (s *Store) SetCDRSource(own func(start bool) ([]cdr.Mark, error), give func(marks []cdr.Mark) ([]cdr.Record, error)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cdrOwn, s.cdrGive = own, give
+}
+
+// cdrSource is what SetCDRSource set, if this node is the standby.
+func (s *Store) cdrSource() (own func(bool) ([]cdr.Mark, error), give func([]cdr.Mark) ([]cdr.Record, error), err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case s.cdrOwn == nil || s.cdrGive == nil:
+		return nil, nil, errUnknownKind
+	case !s.isStandbyLocked():
+		return nil, nil, ErrNotStandby
+	}
+	return s.cdrOwn, s.cdrGive, nil
+}
+
+func (s *Store) lackCDR(marks []cdr.Mark) ([]bool, error) {
+	s.mu.Lock()
+	f := s.cdrLack
+	standby := s.isStandbyLocked()
+	s.mu.Unlock()
+	switch {
+	case f == nil:
+		return nil, errUnknownKind
+	case !standby:
+		return nil, ErrNotStandby
+	}
+	return f(marks)
+}
+
+func (s *Store) adoptOldCDR(recs []cdr.Record) error {
+	s.mu.Lock()
+	f := s.cdrOldAdopter
+	standby := s.isStandbyLocked()
+	s.mu.Unlock()
+	switch {
+	case f == nil:
+		return errUnknownKind
 	case !standby:
 		return ErrNotStandby
 	}
@@ -421,8 +481,12 @@ type replicaMsg struct {
 	Auth json.RawMessage `json:"auth,omitempty"`
 	// SSHKeys are the SSH keys of the users ("sshkeys"); they say who may log in, so they come only in the sealed class.
 	SSHKeys json.RawMessage `json:"ssh_keys,omitempty"`
-	// CDR is a batch of the records of calls ("cdr"); secret (numbers), it comes only in the sealed class.
+	// CDR is a batch of the records of calls ("cdr", and "cdrold" for the history this node said it lacks); secret (numbers), it comes only in the sealed class.
 	CDR json.RawMessage `json:"cdr,omitempty"`
+	// Marks name records of calls of the active node ("cdrlack", cdr.MarkBytes): it asks which of them this node lacks. In "cdrgive" they name records of this node.
+	Marks []byte `json:"marks,omitempty"`
+	// Start says that the marks of this node's own records are asked for from the newest on ("cdrown"), and not the next part of them.
+	Start bool `json:"start,omitempty"`
 	// Release is the release the active node runs ("offer"); empty from a node of before this field.
 	Release string `json:"release,omitempty"`
 	// Dialogs is the count of dialogs of the active node ("calls"); nil when the request has none.
@@ -437,6 +501,34 @@ type ReplicaAnswer struct {
 	Status    string `json:"status"`
 	Release   string `json:"release,omitempty"`
 	Upgrading bool   `json:"upgrading,omitempty"`
+	// Lack answers "cdrlack": a bit for each mark (cdr.LackBytes).
+	Lack []byte `json:"lack,omitempty"`
+	// Marks answers "cdrown" (cdr.MarkBytes), and CDR "cdrgive".
+	Marks []byte       `json:"marks,omitempty"`
+	CDR   []cdr.Record `json:"cdr,omitempty"`
+}
+
+// cdrBatch reads the records of a request, as if the sender were hostile.
+func cdrBatch(doc json.RawMessage) ([]cdr.Record, error) {
+	if len(doc) == 0 {
+		return nil, errors.New("a request with records of calls holds the records")
+	}
+	var recs []cdr.Record
+	rd := json.NewDecoder(bytes.NewReader(doc))
+	rd.DisallowUnknownFields()
+	if err := rd.Decode(&recs); err != nil || len(recs) > cdr.MaxBatchRecords {
+		return nil, errors.New("cdr: the records are not a list of records, or too many")
+	}
+	return recs, nil
+}
+
+// cdrReason is what the active node is told of a failure with the records of calls: the reasons that are the request's fault. What the host said stays in this node's log.
+func cdrReason(err error, logf func(string, ...any)) error {
+	if errors.Is(err, ErrNotStandby) || strings.HasPrefix(err.Error(), "cdr: ") || errors.Is(err, errUnknownKind) {
+		return err
+	}
+	logf("replication: the records of calls: %v", err)
+	return errors.New("the records of calls were not taken (see the standby's log)")
 }
 
 // ReplicaHandler is what answers the active node's requests as they come from the HA program: an offer (the shared part and its digest) is staged, an apply
@@ -470,7 +562,7 @@ func ReplicaHandler(s *Store, actor string, logf func(format string, args ...any
 		if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 			return nil, errors.New("the request has data after its document")
 		}
-		if sealedOp := m.Op == "auth" || m.Op == "sshkeys" || m.Op == "cdr"; sealed != sealedOp {
+		if sealedOp := m.Op == "auth" || m.Op == "sshkeys" || m.Op == "cdr" || m.Op == "cdrold" || m.Op == "cdrlack" || m.Op == "cdrown" || m.Op == "cdrgive"; sealed != sealedOp {
 			if sealedOp {
 				return nil, errors.New(m.Op + ": this data is accepted only in an encrypted frame")
 			}
@@ -504,23 +596,60 @@ func ReplicaHandler(s *Store, actor string, logf func(format string, args ...any
 			}
 			return answer("adopted")
 		case "cdr":
-			if len(m.CDR) == 0 {
-				return nil, errors.New("a cdr request holds the records")
-			}
-			var recs []cdr.Record
-			rd := json.NewDecoder(bytes.NewReader(m.CDR))
-			rd.DisallowUnknownFields()
-			if err := rd.Decode(&recs); err != nil || len(recs) > cdr.MaxBatchRecords {
-				return nil, errors.New("cdr: the records are not a list of records, or too many")
+			recs, err := cdrBatch(m.CDR)
+			if err != nil {
+				return nil, err
 			}
 			if err := s.adoptCDR(recs); err != nil {
-				if errors.Is(err, ErrNotStandby) || strings.HasPrefix(err.Error(), "cdr: ") || err.Error() == "the request is of a kind this node does not know" {
-					return nil, err
-				}
-				logf("replication: the records of calls: %v", err)
-				return nil, errors.New("the records of calls were not taken (see the standby's log)")
+				return nil, cdrReason(err, logf)
 			}
 			return answer("adopted")
+		case "cdrold":
+			recs, err := cdrBatch(m.CDR)
+			if err != nil {
+				return nil, err
+			}
+			if err := s.adoptOldCDR(recs); err != nil {
+				return nil, cdrReason(err, logf)
+			}
+			return answer("adopted")
+		case "cdrlack":
+			if len(m.Marks) == 0 {
+				return nil, errors.New("a cdrlack request holds the marks of records")
+			}
+			marks, err := cdr.ParseMarks(m.Marks)
+			if err != nil {
+				return nil, err
+			}
+			lack, err := s.lackCDR(marks)
+			if err != nil {
+				return nil, cdrReason(err, logf)
+			}
+			return json.Marshal(ReplicaAnswer{Status: "told", Lack: cdr.LackBytes(lack)})
+		case "cdrown", "cdrgive":
+			own, give, err := s.cdrSource()
+			if err != nil {
+				return nil, cdrReason(err, logf)
+			}
+			a := ReplicaAnswer{Status: "told"}
+			if m.Op == "cdrown" {
+				var marks []cdr.Mark
+				if marks, err = own(m.Start); err == nil {
+					a.Marks = cdr.MarkBytes(marks)
+				}
+			} else {
+				var marks []cdr.Mark
+				if marks, err = cdr.ParseMarks(m.Marks); err == nil && (len(marks) == 0 || len(marks) > cdr.MaxBatchRecords) {
+					err = errors.New("cdr: a cdrgive request holds the marks of the records of one batch")
+				}
+				if err == nil {
+					a.CDR, err = give(marks)
+				}
+			}
+			if err != nil {
+				return nil, cdrReason(err, logf)
+			}
+			return json.Marshal(a)
 		case "offer":
 			s.mu.Lock()
 			own := s.release

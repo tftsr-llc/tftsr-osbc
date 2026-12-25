@@ -26,6 +26,12 @@ func startPair(t *testing.T) (a, b *sbc) {
 // startPairWith is startPair with a change to the configuration of both nodes.
 func startPairWith(t *testing.T, mutate func(*config.Config)) (a, b *sbc) {
 	t.Helper()
+	return startPairEdited(t, mutate, nil)
+}
+
+// startPairEdited is startPairWith with a change to the generated files of the node id (1 or 2).
+func startPairEdited(t *testing.T, mutate func(*config.Config), edit func(id int, f Files)) (a, b *sbc) {
+	t.Helper()
 	a, b = newSBC(t), newSBC(t)
 	e := license.Free()
 	e.Features = append(e.Features, license.FeatureHA, license.FeatureNENA)
@@ -51,6 +57,9 @@ func startPairWith(t *testing.T, mutate func(*config.Config)) (a, b *sbc) {
 				mutate(c)
 			}
 		}, func(f Files) {
+			if edit != nil {
+				edit(id, f)
+			}
 			for name, text := range f {
 				text = strings.ReplaceAll(text, local, self.ip)
 				text = strings.ReplaceAll(text, peer, other.ip)
@@ -58,7 +67,12 @@ func startPairWith(t *testing.T, mutate func(*config.Config)) (a, b *sbc) {
 				// ... and as the pattern that finds this SBC's own Record-Route lines has it (topologyOurs)
 				f[name] = strings.ReplaceAll(text, "192[.]0[.]2[.]20", strings.ReplaceAll(self.ip, ".", "[.]"))
 			}
-		}, nil)
+		}, func(string, string) {
+			// the name of a trunk that both nodes know: the probe of the first node
+			if out, err := self.exec("sh", "-c", "echo '"+a.ip+" carrier.test' >> /etc/hosts"); err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+		})
 	}
 	// both addresses are known before either node is configured
 	node(a, b, 1)

@@ -90,8 +90,8 @@ type Timers struct {
 	// RingSeconds is how long a call may ring or queue before the SBC gives up on it
 	// (default 300). A PSAP may legitimately queue a call far longer than an enterprise.
 	RingSeconds int `json:"ring_seconds"`
-	// MaxCallSeconds caps the length of an answered call (default 12 h). After it Kamailio
-	// forgets the call, so long incidents need a larger value.
+	// MaxCallSeconds caps the length of an answered call (default 12 h). Both ends get a BYE just before it; an
+	// emergency call is dropped at it without one, so long incidents need a larger value.
 	MaxCallSeconds int `json:"max_call_seconds"`
 	// NoProgressSeconds is how long a destination may answer with nothing but 100 Trying before the SBC moves the call to the next destination (a
 	// trunk's alternate address, the default trunk of a location overflow, the next name of a routing rule). 0 (the default) means no limit but the ring

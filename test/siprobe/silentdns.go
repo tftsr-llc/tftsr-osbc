@@ -122,8 +122,8 @@ func (e *env) namedCall(port int) string {
 	return "at=none final=" + status(e.caller.recvMatching(2*time.Second, finalFor(id)))
 }
 
-// movedCall: the trunk answers at this container's address; then the name gets the loopback address, and the requests inside the call must not follow it.
-func (e *env) movedCall(port int) string {
+// movedName: the trunk answers at this container's address; then the name gets the loopback address, and the requests inside the call must not follow it.
+func (e *env) movedName(port int) string {
 	var at []*peer
 	for _, a := range []string{e.ip, "127.0.0.1"} {
 		p, err := listen(a, e.ip, port)
@@ -492,7 +492,7 @@ func (e *env) silentScenario(name string) (string, bool) {
 	case "old-address":
 		return e.oldAddress(rest), true
 	case "moved-call":
-		return e.movedCall(n), true
+		return e.movedName(n), true
 	case "start-calls":
 		return e.startCalls(time.Duration(n) * time.Second), true
 	case "named-911":
