@@ -66,3 +66,46 @@ func TestOnlyOldUnansweredDialogsWithoutATransactionAreRemoved(t *testing.T) {
 		t.Errorf("%q", asked)
 	}
 }
+
+// The header of a transaction's Call-ID is read whatever way its name is written; splitting is at the first colon.
+func TestTheCallIDsOfTransactionsAreReadInAnyForm(t *testing.T) {
+	rpc := func(string, ...any) ([]any, error) {
+		var out []any
+		for _, line := range []string{"Call-ID: a@h\r\n", "Call-Id:b:1@h\r\n", "call-id : c@h", "i: d@h\r\n", "I :e@h"} {
+			out = append(out, binrpc.Struct{{Name: "callid", Value: line}})
+		}
+		return out, nil
+	}
+	got, err := transactionCallIDs(rpc)
+	if err != nil || len(got) != 5 || !got["a@h"] || !got["b:1@h"] || !got["c@h"] || !got["d@h"] || !got["e@h"] {
+		t.Errorf("%v %v", got, err)
+	}
+}
+
+// Asked for by name (calls end), a dialog is removed only when it is as old as the sweep requires and has no transaction.
+func TestOneOrphanIsRemovedOnlyWhenOldAndWithoutATransaction(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	for name, c := range map[string]struct {
+		age  int64
+		tm   string
+		want bool
+	}{"old, no transaction": {120, "other@x", true}, "young": {5, "other@x", false}, "has a transaction": {120, "a@x", false}} {
+		asked := 0
+		rpc := func(method string, _ ...any) ([]any, error) {
+			switch method {
+			case "dlg.dlg_list":
+				return []any{binrpc.Struct{{Name: "h_entry", Value: int64(1)}, {Name: "h_id", Value: int64(2)}, {Name: "state", Value: int64(2)}, {Name: "init_ts", Value: now.Unix() - c.age}}}, nil
+			case "tm.list":
+				return []any{binrpc.Struct{{Name: "callid", Value: "Call-ID: " + c.tm}}}, nil
+			case "htable.sets":
+				asked++
+				return nil, nil
+			}
+			return nil, errors.New("no " + method)
+		}
+		err := RemoveOrphan(rpc, Dialog{Entry: 1, ID: 2, CallID: "a@x"}, now)
+		if (err == nil) != c.want || (asked == 1) != c.want || (!c.want && !errors.Is(err, ErrNotOrphan)) {
+			t.Errorf("%s: %v, asked %d", name, err, asked)
+		}
+	}
+}

@@ -53,7 +53,7 @@ func RemoveOrphans(rpc binrpc.RPC, now time.Time, olderThan time.Duration) ([]st
 		if live[d.CallID] {
 			continue
 		}
-		if err := RemoveOrphan(rpc, d); err != nil {
+		if err := removeOrphan(rpc, d); err != nil {
 			return removed, err
 		}
 		removed = append(removed, d.CallID)
@@ -70,46 +70,81 @@ func transactionCallIDs(rpc binrpc.RPC) (map[string]bool, error) {
 	out := map[string]bool{}
 	for _, v := range values {
 		s, ok := v.(binrpc.Struct)
-		line, found := strings.CutPrefix(strings.TrimSpace(s.String("callid")), "Call-ID:")
-		if !found {
-			line, found = strings.CutPrefix(strings.TrimSpace(s.String("callid")), "i:")
-		}
-		if !ok || !found {
+		// the header as it was written: a name in any case, or the short form, and the value after the first colon
+		name, value, found := strings.Cut(s.String("callid"), ":")
+		name = strings.TrimSpace(name)
+		if !ok || !found || (!strings.EqualFold(name, "Call-ID") && !strings.EqualFold(name, "i")) {
 			return nil, errors.New("sigstatus: the listing of the transactions is not understood")
 		}
-		out[strings.TrimSpace(line)] = true
+		out[strings.TrimSpace(value)] = true
 	}
 	return out, nil
 }
 
-// RemoveOrphan removes one dialog that this node holds without a transaction. The signalling service does it (event_route[htable:expired:orph]): it sends
-// itself the message the dialog module has for removing a copy, which ends nothing on the wire and tells the other node nothing, and frees the call's entry.
-// A dialog that is not there any more is not an error.
-func RemoveOrphan(rpc binrpc.RPC, d Dialog) error {
+// ErrNotOrphan says that a dialog is not (or not yet) taken for an orphan: it was made less than OrphanAge ago, or it has a transaction.
+var ErrNotOrphan = errors.New("sigstatus: the dialog is young or has a transaction")
+
+// RemoveOrphan removes one dialog that a person asks for, under the sweep's own rules: it is OrphanAge old and no transaction has its Call-ID. A dialog
+// that is not there any more, or has been answered, is not an error.
+func RemoveOrphan(rpc binrpc.RPC, d Dialog, now time.Time) error {
+	s, err := unanswered(rpc, d)
+	if err != nil || s == nil {
+		return err
+	}
+	if started := s.Int("init_ts"); started <= 0 || now.Sub(time.Unix(started, 0)) < OrphanAge {
+		return ErrNotOrphan
+	}
+	live, err := transactionCallIDs(rpc)
+	if err != nil {
+		return err
+	}
+	if live[d.CallID] {
+		return ErrNotOrphan
+	}
+	return askRemoval(rpc, d, s)
+}
+
+// removeOrphan asks for the removal of a dialog the caller has already found to be an orphan.
+func removeOrphan(rpc binrpc.RPC, d Dialog) error {
+	s, err := unanswered(rpc, d)
+	if err != nil || s == nil {
+		return err
+	}
+	return askRemoval(rpc, d, s)
+}
+
+// unanswered reads the dialog; nil when it is not there or not unanswered.
+func unanswered(rpc binrpc.RPC, d Dialog) (binrpc.Struct, error) {
 	args := []any{d.CallID}
 	if d.FromTag != "" {
 		args = append(args, d.FromTag)
 	}
 	values, err := rpc("dlg.dlg_list", args...)
 	if err != nil {
-		return fmt.Errorf("sigstatus: the dialog was not read: %w", err)
+		return nil, fmt.Errorf("sigstatus: the dialog was not read: %w", err)
 	}
 	for _, v := range values {
 		s, _ := v.(binrpc.Struct)
-		if s.Int("h_entry") != d.Entry || s.Int("h_id") != d.ID || (s.Int("state") != 1 && s.Int("state") != 2) {
-			continue
+		if s.Int("h_entry") == d.Entry && s.Int("h_id") == d.ID && (s.Int("state") == 1 || s.Int("state") == 2) {
+			return s, nil
 		}
-		ckey := ""
-		for _, m := range s.Struct("variables") {
-			one, _ := m.Value.(binrpc.Struct)
-			if c := one.String("ckey"); c != "" {
-				ckey = c
-			}
+	}
+	return nil, nil
+}
+
+// askRemoval has the signalling service remove it (event_route[htable:expired:orph]): it sends itself the messages the dialog and table modules have for
+// removing a copy, which end nothing on the wire and are not passed on to the other node. A live call of the other node keeps its entries there.
+func askRemoval(rpc binrpc.RPC, d Dialog, s binrpc.Struct) error {
+	ckey := ""
+	for _, m := range s.Struct("variables") {
+		one, _ := m.Value.(binrpc.Struct)
+		if c := one.String("ckey"); c != "" {
+			ckey = c
 		}
-		key := strconv.FormatInt(d.Entry, 10) + ":" + strconv.FormatInt(d.ID, 10)
-		if _, err := rpc("htable.sets", "orph", key, ckey+"|"+d.FromTag+"|"+d.CallID); err != nil {
-			return fmt.Errorf("sigstatus: the removal was not asked: %w", err)
-		}
+	}
+	key := strconv.FormatInt(d.Entry, 10) + ":" + strconv.FormatInt(d.ID, 10)
+	if _, err := rpc("htable.sets", "orph", key, ckey+"|"+d.FromTag+"|"+d.CallID); err != nil {
+		return fmt.Errorf("sigstatus: the removal was not asked: %w", err)
 	}
 	return nil
 }

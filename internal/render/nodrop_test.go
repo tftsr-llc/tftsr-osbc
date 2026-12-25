@@ -181,3 +181,26 @@ func TestExtraEarlyToTagsAreNotKeptForLong(t *testing.T) {
 		t.Error("every early To-tag is kept as long as a call")
 	}
 }
+
+// The removal of an orphan changes this node's tables only: a delete or a new expiry in a shared table would also take the other node's live entry after the
+// role is switched back. The node sends itself the table module's messages, which are applied and not passed on.
+func TestTheRemovalOfAnOrphanIsLocal(t *testing.T) {
+	c, e := haPairConfig()
+	c.TopologyHiding = &config.TopologyHiding{}
+	f, err := KamailioWith(c, e, Runtime{SessionPassword: testSessionPassword})
+	if err != nil {
+		t.Fatal(err)
+	}
+	route := block(t, f["kamailio.cfg"], "event_route[htable:expired:orph] {")
+	if strings.Contains(route, "$sht(") && strings.Contains(route, "= $null") {
+		t.Error("a shared table is deleted from directly")
+	}
+	if strings.Contains(route, "$shtex(") {
+		t.Error("a shared table's expiry is set directly")
+	}
+	for _, table := range []string{"calls", "src", "cdrl", "topo"} {
+		if !strings.Contains(route, `$var(orn) = "`+table+`";`) {
+			t.Errorf("%s is not removed", table)
+		}
+	}
+}

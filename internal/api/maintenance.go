@@ -42,10 +42,15 @@ type ForceRequest struct {
 
 const forceConfirmation = "END ALL CALLS"
 
+// sourceConfirmation is typed by the one who ends every ringing call from an address.
+const sourceConfirmation = "END RINGING CALLS"
+
 // EndCallRequest ends the calls with one Call-ID, or every ringing call from one source address: one of the two.
 type EndCallRequest struct {
 	CallID string `json:"call_id,omitempty"`
 	Source string `json:"source,omitempty"`
+	// Confirm is needed with Source: it must be "END RINGING CALLS".
+	Confirm string `json:"confirm,omitempty"`
 }
 
 // MaintenanceResponse is the state of the maintenance of the SBC (maint.Report).
@@ -66,7 +71,7 @@ func (s *Server) maintenanceRoutes() []Route {
 		{Method: http.MethodGet, Path: "/v1/calls", OperationID: "calls.list", Summary: "The calls that are up, the oldest first: Call-ID, trunk and age",
 			Auth: AuthPermission, Permission: auth.PermMaintenanceRead, Response: CallsResponse{}, Handler: s.callList},
 		{Method: http.MethodPost, Path: "/v1/calls/end", OperationID: "calls.end",
-			Summary: "End the calls with one Call-ID (a BYE to both sides, or a CANCEL while it rings), or every ringing call from one source address, EMERGENCY CALLS INCLUDED",
+			Summary: "End the calls with one Call-ID (a BYE to both sides, or a CANCEL while it rings), or every ringing call from one source address (confirm must be \"" + sourceConfirmation + "\"), EMERGENCY CALLS INCLUDED",
 			Auth:    AuthPermission, Permission: auth.PermMaintenance, Request: EndCallRequest{}, Response: MaintenanceResponse{}, Audited: true, LongRunning: true, Handler: s.callEnd},
 		{Method: http.MethodPost, Path: "/v1/maintenance/cancel", OperationID: "maintenance.cancel", Summary: "Take calls again",
 			Auth: AuthPermission, Permission: auth.PermMaintenance, Response: MaintenanceResponse{}, Audited: true, LongRunning: true, RestoresService: true, Handler: s.maintenanceCancel},
@@ -168,6 +173,9 @@ func (s *Server) callEnd(c *Call) (any, error) {
 		addr, err := netip.ParseAddr(req.Source)
 		if err != nil || addr.Zone() != "" || id != "" {
 			return nil, errf(http.StatusUnprocessableEntity, "invalid", "give a call_id, or a source that is an IP address, not both")
+		}
+		if req.Confirm != sourceConfirmation {
+			return nil, errf(http.StatusUnprocessableEntity, "invalid", "this ends every ringing call from that address, emergency calls included: confirm must be %q", sourceConfirmation)
 		}
 		c.Target(addr.String())
 		return s.maintain(c, m, func() error { return m.Helper.EndSource(addr.String()) })

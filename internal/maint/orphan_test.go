@@ -32,3 +32,16 @@ func TestEndCallRemovesNothingWhenTheCancelIsRefused(t *testing.T) {
 		t.Errorf("%q", c.noted)
 	}
 }
+
+// A dialog made just now is not taken for an orphan, whatever tm.cancel says: its transaction may not be there yet.
+func TestEndCallDoesNotRemoveADialogMadeJustNow(t *testing.T) {
+	r, c := forceRig(t, dialog{id: 1, call: "new@x", state: 2})
+	c.orphan = map[string]bool{"new@x": true}
+	c.young = map[int]bool{1: true}
+	if err := r.h.EndCall("new@x"); err == nil {
+		t.Fatal("the call is said to be gone")
+	}
+	if len(c.noted) != 0 {
+		t.Errorf("%q", c.noted)
+	}
+}

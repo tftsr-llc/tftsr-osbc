@@ -1622,7 +1622,7 @@ func TestOnlyThePeerOnTheHAListenerIsHeardAndNothingElseGetsIn(t *testing.T) {
 	if flood < 0 || handle < 0 || handle > flood {
 		t.Fatal("the replication messages are handled before anything else in the request route")
 	}
-	for _, want := range []string{`$Rp == 5090`, `(compare_ips("$si", "172.16.0.1") && $sp == 5090)`, /* its own, from the DMQ socket only */ `compare_ips("$si", "172.16.0.2")`, `compare_ips("$Ri", "172.16.0.1")`, `$rm == "KDMQ"`} {
+	for _, want := range []string{`$Rp == 5090`, `(compare_ips("$si", "172.16.0.1") && $sp == 5090)` /* its own, from the DMQ socket only */, `compare_ips("$si", "172.16.0.2")`, `compare_ips("$Ri", "172.16.0.1")`, `$rm == "KDMQ"`} {
 		if !strings.Contains(head[:flood], want) {
 			t.Errorf("the guard lacks %q", want)
 		}

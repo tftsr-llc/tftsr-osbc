@@ -20,13 +20,15 @@ import (
 func TestAnUnansweredCallCopiedFromALostNodeIsRemoved(t *testing.T) {
 	for name, remove := range map[string]func(t *testing.T, p render.OrphanPair, callID string){
 		"by the sweep": func(t *testing.T, p render.OrphanPair, callID string) {
+			// the role was switched over: the first node lives, with its transaction and its entries, which the removal on the second must leave
 			removed, err := sigstatus.RemoveOrphans(p.RPCB, time.Now(), 0)
 			if err != nil || !slices.Equal(removed, []string{callID}) {
 				t.Fatalf("removed %v %v", removed, err)
 			}
 		},
 		"by a person": func(t *testing.T, p render.OrphanPair, callID string) {
-			h := &maint.Helper{Root: t.TempDir(), StateDir: t.TempDir(), Now: time.Now, Sleep: time.Sleep, RPC: p.RPCB, ForceBudget: 45 * time.Second}
+			h := &maint.Helper{Root: t.TempDir(), StateDir: t.TempDir(), Now: time.Now, Sleep: time.Sleep, RPC: p.RPCB, ForceBudget: 100 * time.Second} // the copy must first be a minute old
+			p.LoseA()
 			if err := h.EndCall(callID); err != nil {
 				t.Fatal(err)
 			}
@@ -45,12 +47,19 @@ func TestAnUnansweredCallCopiedFromALostNodeIsRemoved(t *testing.T) {
 			if removed, err := sigstatus.RemoveOrphans(p.RPCA, time.Now(), 0); err != nil || len(removed) != 0 {
 				t.Fatalf("a ringing call was removed: %v %v", removed, err)
 			}
-			p.LoseA()
 			if removed, err := sigstatus.RemoveOrphans(p.RPCB, time.Now(), time.Hour); err != nil || len(removed) != 0 {
 				t.Fatalf("a young dialog was removed: %v %v", removed, err)
 			}
 			remove(t, p, listed[0].CallID)
 			p.WaitB("nothing is held", func(dialogs, slots, licensed int) bool { return dialogs == 0 && slots == 0 && licensed == 0 })
+			if name == "by the sweep" {
+				time.Sleep(3 * time.Second) // what would have been copied has arrived
+				for _, table := range []string{"calls", "src"} {
+					if !strings.Contains(p.KamcmdA("htable.dump", table), "name:") {
+						t.Errorf("the first node lost its entry of %s", table)
+					}
+				}
+			}
 		})
 	}
 }

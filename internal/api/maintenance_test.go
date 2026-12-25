@@ -364,7 +364,7 @@ func TestAnAdministratorEndsOneCall(t *testing.T) {
 	if res := r.do("POST", "/v1/calls/end", r.login("oscar"), body); res.status != 403 || len(r.sbc.ended) != 0 {
 		t.Fatalf("an operator: %d %v", res.status, r.sbc.ended)
 	}
-	for _, bad := range []map[string]any{{}, {"call_id": "a b"}, {"call_id": strings.Repeat("a", 1100)}, {"source": "host.example"}, {"call_id": "a@h", "source": "192.0.2.1"}} {
+	for _, bad := range []map[string]any{{}, {"call_id": "a b"}, {"call_id": strings.Repeat("a", 1100)}, {"source": "host.example", "confirm": "END RINGING CALLS"}, {"call_id": "a@h", "source": "192.0.2.1", "confirm": "END RINGING CALLS"}, {"source": "192.0.2.1"}, {"source": "192.0.2.1", "confirm": "END ALL CALLS"}} {
 		if res := r.do("POST", "/v1/calls/end", admin, bad); res.status != 422 || len(r.sbc.ended) != 0 {
 			t.Errorf("%v: %d %s", bad, res.status, res.body)
 		}
@@ -376,7 +376,7 @@ func TestAnAdministratorEndsOneCall(t *testing.T) {
 		t.Error("the audit log does not say which call was ended")
 	}
 	// every ringing call from one address
-	if res := r.do("POST", "/v1/calls/end", admin, map[string]any{"source": "192.0.2.1"}); res.status != 200 || len(r.sbc.ended) != 2 || r.sbc.ended[1] != "source 192.0.2.1" {
+	if res := r.do("POST", "/v1/calls/end", admin, map[string]any{"source": "192.0.2.1", "confirm": "END RINGING CALLS"}); res.status != 200 || len(r.sbc.ended) != 2 || r.sbc.ended[1] != "source 192.0.2.1" {
 		t.Fatalf("%d %s %v", res.status, res.body, r.sbc.ended)
 	}
 	if text := r.auditText(); !strings.Contains(text, "192.0.2.1") {

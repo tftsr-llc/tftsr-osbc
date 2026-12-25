@@ -4345,21 +4345,43 @@ event_route[htable:expired:orph] {
 	$var(orci) = $(var(orv){s.select,2,|});
 	$var(orb) = "{\"action\":3,\"h_entry\":" + $var(ore) + ",\"h_id\":" + $var(ori) + "}";
 	dmq_send_message("dialog", "sip:{{.DMQHost}}:{{.DMQPort}}", "$var(orb)", "application/json");
+	# The call's entries go from this node's tables only: a delete here would be copied to the other node, whose entry may be that of the live call.
 	if ($var(ork) != "") {
-		$sht(calls=>$var(ork)) = $null;
-		$sht(src=>$var(ork)) = $null;
+		$var(orn) = "calls";
+		$var(orc) = $var(ork);
+		route(ORPH_LOCAL);
+		$var(orn) = "src";
+		route(ORPH_LOCAL);
 {{- if .CDR}}
 		# its record is written, as unanswered, as soon as this entry runs out
-		if ($sht(cdrl=>p$var(ork)) != $null) {
-			$shtex(cdrl=>p$var(ork)) = 5;
-		}
+		$var(orn) = "cdrl";
+		$var(orc) = "p" + $var(ork);
+		$var(orsec) = 5;
+		route(ORPH_LOCAL_EXPIRE);
 {{- end}}
 	}
 {{- if .Topology}}
-	$var(tk) = $(var(orci){s.md5});
-	$shtex(topo=>c:$var(tk):$var(orft)) = 32;
+	# (a From-tag is the caller's to choose: only one that cannot change the message is put in it)
+	if ($var(orft) =~ "^[a-zA-Z0-9.!%*_+'~-]+$") {
+		$var(orn) = "topo";
+		$var(orc) = "c:" + $(var(orci){s.md5}) + ":" + $var(orft);
+		$var(orsec) = 32;
+		route(ORPH_LOCAL_EXPIRE);
+	}
 {{- end}}
 	xlog("L_WARN", "unanswered call without a transaction removed (a copy from the other node): $var(orci)\n");
+}
+
+# The table module's message for a delete (4) or a new expiry (3), sent to this node itself: it is applied and not passed on. $var(orn) is the table and
+# $var(orc) the entry, neither of them a text a caller can shape (names of this file, an md5, a checked tag).
+route[ORPH_LOCAL] {
+	$var(orm) = "{\"action\":4,\"htname\":\"" + $var(orn) + "\",\"cname\":\"" + $var(orc) + "\",\"type\":0,\"mode\":0}";
+	dmq_send_message("htable", "sip:{{.DMQHost}}:{{.DMQPort}}", "$var(orm)", "application/json");
+}
+
+route[ORPH_LOCAL_EXPIRE] {
+	$var(orm) = "{\"action\":3,\"htname\":\"" + $var(orn) + "\",\"cname\":\"" + $var(orc) + "\",\"type\":0,\"intval\":" + $var(orsec) + ",\"mode\":0}";
+	dmq_send_message("htable", "sip:{{.DMQHost}}:{{.DMQPort}}", "$var(orm)", "application/json");
 }
 {{- end}}
 
