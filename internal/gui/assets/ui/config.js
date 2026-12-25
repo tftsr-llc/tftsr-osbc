@@ -512,7 +512,7 @@ async function reviewTab(ctx, box, banner) {
 }
 
 // The refusal of a change that would cut live audio, with the box for the phrase it names. The service checks what is typed, and asks again when the count grew.
-function askAudio(ctx, box, path, body, refused, label, done) {
+export function askAudio(ctx, box, path, body, refused, label, done) {
   const need = audioPhrase(refused.body);
   const phrase = h('input', { type: 'text', id: 'audio-phrase', autocomplete: 'off' });
   const go = h('button', {

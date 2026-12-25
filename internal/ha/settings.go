@@ -123,6 +123,7 @@ func (n *Node) settingsUnknown(now time.Time) {
 	if n.setBadSince.IsZero() {
 		n.setBadSince = now
 	}
+	n.setHeld = false
 	n.dropSettingsAskLocked()
 }
 
@@ -247,11 +248,15 @@ func (n *Node) settingsAlarm(now time.Time, p Peer) string {
 	if late(n.setBadSince) {
 		return fmt.Sprintf("node %d does not know whether its HA settings changed: %s", n.ID, errSettingsBad)
 	}
-	if !late(n.setSince) {
-		return ""
-	}
 	pending := func(why string) string {
 		return fmt.Sprintf("node %d still runs on the HA settings of before the last change: %s", n.ID, why)
+	}
+	// held for the audio of calls while a path is down (the standby is on the new address): there is one path only until a person or the end of the calls lets it go on
+	if n.setHeld && (n.setLink || n.setSecond) && seen && (!p.OnLink || !p.OnSecond) {
+		return pending("the pair is on one heartbeat path until they are taken: " + n.setWhy)
+	}
+	if !late(n.setSince) {
+		return ""
 	}
 	why := n.setWhy
 	switch {

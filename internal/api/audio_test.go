@@ -67,6 +67,18 @@ func TestAnHAChangeThatRestartsTheRelayTakesThePhrase(t *testing.T) {
 	if e := h.records(1)[0]; e.Detail["confirmed"] != phrase || e.Detail["audio_calls"] != "3" {
 		t.Fatalf("%+v", e)
 	}
+	// any change of the relay's file asks, and so does a change of the addresses of a heartbeat path, which holds the pair on one path
+	for i, change := range []func(*config.Config){
+		func(c *config.Config) { c.RTPEngine.MediaAddresses = []string{"192.0.2.11"} },
+		func(c *config.Config) { c.HA.Link.Local = "172.16.0.5" },
+		func(c *config.Config) { c.HA.Second.Peer = "10.0.0.7" },
+	} {
+		to := haCfg(5060)
+		change(&to)
+		if got := (&configHandlers{cs: cs}).cutsAudio(haCfg(5060), to); !got {
+			t.Errorf("change %d is not asked about", i)
+		}
+	}
 	// and the way back, which restarts the relay again
 	first := cs.Versions()[len(cs.Versions())-1].N
 	if r := h.do("POST", "/v1/config/rollback", admin, RollbackRequest{Version: first}); r.status != 409 || r.errCode(t) != "audio_at_risk" {
@@ -91,7 +103,11 @@ func TestAnUpgradeThatEndsCallsSaysHowManyAndRecordsIt(t *testing.T) {
 		t.Fatalf("%d %s", r.status, r.body)
 	}
 	r = h.do("POST", "/v1/upgrade/apply", tok, map[string]any{"sha256": sha, "drop_calls": true, "confirm": upgradeDropConfirmation})
-	if e := h.records(1)[0]; r.status != 200 || e.Detail["audio_calls"] != "4" || e.Detail["drop_calls"] != "true" {
+	if r.status != 409 || r.errCode(t) != "audio_at_risk" || !strings.Contains(string(r.body), "4 CALLS LOSE THEIR AUDIO") {
+		t.Fatalf("%d %s", r.status, r.body)
+	}
+	r = h.do("POST", "/v1/upgrade/apply", tok, map[string]any{"sha256": sha, "drop_calls": true, "confirm": upgradeDropConfirmation, "confirm_audio": "4 CALLS LOSE THEIR AUDIO"})
+	if e := h.records(1)[0]; r.status != 200 || e.Detail["confirmed"] != "4 CALLS LOSE THEIR AUDIO" || e.Detail["audio_calls"] != "4" || e.Detail["drop_calls"] != "true" {
 		t.Fatalf("%d %s %+v", r.status, r.body, e)
 	}
 }

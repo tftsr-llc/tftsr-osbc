@@ -90,3 +90,15 @@ func TestThePhraseForAudioThatIsLost(t *testing.T) {
 		t.Errorf("%q", r)
 	}
 }
+
+// A phrase with a count far above the calls there are is not one that a refusal named: it would pass for ever.
+func TestAPhraseWithATooLargeCountIsNotTaken(t *testing.T) {
+	for _, c := range []struct {
+		calls, said int
+		ok          bool
+	}{{3, 3, true}, {3, 6, true}, {3, 7, false}, {3, 999999, false}, {200, 220, true}, {200, 221, false}} {
+		if got := (AudioLoss{Calls: c.calls}).Confirmed(SwitchoverPhrase(c.said)); got != c.ok {
+			t.Errorf("%d calls, said %d: %v", c.calls, c.said, got)
+		}
+	}
+}

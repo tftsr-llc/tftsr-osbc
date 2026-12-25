@@ -464,11 +464,11 @@ func (h *configHandlers) commit(c *Call) (any, error) {
 	return resp, nil
 }
 
-// audioAllowed refuses a change of the HA settings that restarts the media relay while that would cut live audio, until the person who makes it types the phrase
-// (docs/HA-REPLICATION.md, "Actions that would cut audio"). The hand-over that other changes of the settings need is held by the HA service itself.
+// audioAllowed refuses a change that would cut live audio, until the person who makes it types the phrase (docs/HA-REPLICATION.md, "Actions that would cut audio").
+// The hand-over that other changes of the HA settings need is held by the HA service itself.
 func (h *configHandlers) audioAllowed(c *Call, to config.Config, said string) error {
 	run, ok := h.cs.Running()
-	if !ok || relayPeer(run) == relayPeer(to) || c.srv.deps.AudioAtRisk == nil {
+	if !ok || !h.cutsAudio(run, to) || c.srv.deps.AudioAtRisk == nil {
 		return nil
 	}
 	loss := c.srv.deps.AudioAtRisk()
@@ -477,7 +477,7 @@ func (h *configHandlers) audioAllowed(c *Call, to config.Config, said string) er
 	}
 	noteAudio(c, loss)
 	if !loss.Confirmed(said) {
-		return errf(http.StatusConflict, "audio_at_risk", "this change of the HA settings restarts the media relay: %s", loss.Refusal())
+		return errf(http.StatusConflict, "audio_at_risk", "this change restarts the media relay, or changes the addresses of a heartbeat path (the pair is then on one path until the calls end): %s", loss.Refusal())
 	}
 	if ha.IsSwitchoverPhrase(said) {
 		c.Note("confirmed", said)
@@ -485,12 +485,10 @@ func (h *configHandlers) audioAllowed(c *Call, to config.Config, said string) er
 	return nil
 }
 
-// relayPeer is what of the HA settings is in the media relay's configuration (render): the peer it writes its sessions to, none without a pair.
-func relayPeer(c config.Config) string {
-	if c.HA == nil {
-		return ""
-	}
-	return c.HA.Link.Peer
+// cutsAudio says whether a change from one configuration to the other costs audio: it restarts the relay, or changes the addresses of a heartbeat path of a pair, for
+// which the role is handed over, and the standby cannot hold the media of the calls while it is on other addresses than this node.
+func (h *configHandlers) cutsAudio(from, to config.Config) bool {
+	return render.RelayRestarts(from, to) || from.HA != nil && to.HA != nil && (from.HA.Link != to.HA.Link || from.HA.Second != to.HA.Second)
 }
 
 // noteAudio puts what an action costs in audio into its record.

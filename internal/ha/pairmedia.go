@@ -108,14 +108,15 @@ var switchoverPhraseRe = regexp.MustCompile(`^(CALLS MAY LOSE THEIR AUDIO|1 CALL
 // IsSwitchoverPhrase says whether s has the form of SwitchoverPhrase: what a person typed goes into the audit log, and on to the node, only if it has.
 func IsSwitchoverPhrase(s string) bool { return switchoverPhraseRe.MatchString(s) }
 
-// confirmed says whether the phrase covers that many calls: it names as many or more (some may have ended since it was shown).
+// confirmed says whether the phrase covers that many calls: it names as many, or a few more (some may have ended since it was shown; a tenth, at least 3). A far larger
+// number was not read from a refusal and would pass for ever.
 func confirmed(phrase string, calls int) bool {
 	if phrase == SwitchoverPhrase(calls) {
 		return true
 	}
 	word, _, _ := strings.Cut(phrase, " ")
 	said, err := strconv.Atoi(word)
-	return err == nil && calls > 0 && said >= calls && phrase == SwitchoverPhrase(said)
+	return err == nil && calls > 0 && said >= calls && said-calls <= max(3, calls/10) && phrase == SwitchoverPhrase(said)
 }
 
 // mediaHolds is why a planned switchover is not made now (nil: nothing is against it, or the person said the phrase).

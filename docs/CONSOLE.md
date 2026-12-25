@@ -80,13 +80,13 @@ Keys are ed25519, ECDSA, RSA from 3072 bits, or one of these on a security key (
 | `config versions` | the configurations this SBC had | everybody |  |
 | `config export screen` | show the configuration as a document (no secrets are in it); ssh osbcadmin@SBC config export screen > FILE saves it | everybody |  |
 | `config export usb` | write the configuration to a USB medium | admin |  |
-| `config import paste [host-settings]` | put a configuration into force; host-settings takes the addresses of the document too | admin | yes |
-| `config import usb FILE [host-settings]` | put a configuration into force from a USB medium | admin | yes |
+| `config import paste [host-settings] [anyway]` | put a configuration into force; host-settings takes the addresses of the document too; anyway goes on, with the phrase that a refusal named, although calls lose their audio | admin | yes |
+| `config import usb FILE [host-settings] [anyway]` | put a configuration into force from a USB medium; anyway goes on, with the phrase that a refusal named, although calls lose their audio | admin | yes |
 | `config rollback VERSION [anyway]` | go back to an earlier configuration, its network too; anyway goes on, with the phrase that a refusal named, although calls lose their audio | admin | yes |
 | `config confirm` | keep a change of the network that was made over SSH: log in again after the change, and confirm it from the new login; without it the change is taken back after nine minutes | admin |  |
 | `backup create [save]` | write a backup to a USB medium: configuration, certificates, keys and passwords it uses, encrypted with a passphrase; save keeps it on the SBC for a day instead, to download it in the web interface (page Maintenance) | admin |  |
 | `backup restore FILE [host-settings] [other-node] [anyway]` | put a backup back on the machine it was made on, after it was installed again; host-settings takes the addresses of the backup too; other-node takes the backup of another machine, without its license and its password for the power-off of the peer; anyway goes on, with the phrase that a refusal named, although calls lose their audio | admin | yes |
-| `network revert` | take back at once a change that waits for its confirmation, or that did not come to its end | admin | yes |
+| `network revert [anyway]` | take back at once a change that waits for its confirmation, or that did not come to its end; anyway goes on, with the phrase that a refusal named, although calls lose their audio | admin | yes |
 | `network set-address LINK ADDRESS [gateway ADDRESS]` | change the address of the management link | admin | yes |
 | `network web-address ADDRESS [port PORT]` | the address (one of the management link) and the port the web interface listens on | admin | yes |
 | `network web-allow SOURCES [without-me]` | the networks that may open the web interface and SSH; without-me takes a list that leaves out the address you come from | admin | yes |

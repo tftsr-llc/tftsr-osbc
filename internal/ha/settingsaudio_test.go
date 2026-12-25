@@ -3,6 +3,7 @@
 package ha
 
 import (
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -91,5 +92,44 @@ func TestACountOfNoCallsDoesNotOverruleAStandbyThatLacksSome(t *testing.T) {
 	r.n.SetPeerMedia(true, 1, 1)
 	if _, err := r.n.ApplySettings(sum); err == nil {
 		t.Fatal("handed over")
+	}
+}
+
+// A hand-over that is held for a change of addresses leaves the pair on one heartbeat path: that is said at once, not after the usual wait.
+func TestAHeldChangeOfAddressesIsAlarmedAtOnce(t *testing.T) {
+	r, s, path := settingsRig(t)
+	r.makeActive(t)
+	rt := settingsRuntime()
+	rt.Link.Local = rt.Link.Local.Next().Next()
+	sum := writeSettings(t, path, rt)
+	r.peers.p.OnLink = false
+	r.n.CallsUp = func() (int, bool) { return 2, true }
+	r.n.SetPeerCompares()
+	r.look(s, time.Second)
+	if _, err := r.n.ApplySettings(sum); err == nil {
+		t.Fatal("handed over")
+	}
+	r.look(s, time.Second)
+	found := false
+	for _, c := range r.al.conds {
+		found = found || c.ID == "ha.settings.pending" && strings.Contains(c.Detail, "one heartbeat path") && strings.Contains(c.Detail, "LOSE")
+	}
+	if !found {
+		t.Errorf("%+v", r.al.conds)
+	}
+}
+
+func TestSettingsThatCannotBeReadAreHeldForNobody(t *testing.T) {
+	r, s, path, sum := activeWithNewSettings(t)
+	r.n.SetPeerMedia(true, 2, 0)
+	if _, err := r.n.ApplySettings(sum); err == nil {
+		t.Fatal("handed over")
+	}
+	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.look(s, time.Second)
+	if r.n.setHeld {
+		t.Error("still held")
 	}
 }

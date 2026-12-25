@@ -18,8 +18,10 @@ The count of calls that would lose audio comes from `fix/relay-foreign-delete` (
 
 - `internal/ha/audioloss.go`: one rule for what a stop of the node, or a restart of the media relay, costs. Anything not known counts as audio lost.
 - HA settings hand-over: the 60 s limit is gone. It is held until the standby has the media (or no call is up), or an administrator confirms a switchover with the phrase. The alarm `ha.settings.pending` names the phrase.
-- Console: `restart`, `poweroff`, `ha leave`, `service restart ha|media`, `config rollback`, `backup restore` and `upgrade recover` are refused while they would cut audio; the word `anyway` plus the typed phrase goes on.
-- REST: `confirm_audio` on `config.commit` and `config.rollback` when the change restarts the relay (409 `audio_at_risk`). `upgrade.apply` with `drop_calls` says and records how many calls are up.
+- Console: `restart`, `poweroff`, `ha leave`, `service restart ha|media`, `config rollback`, `config import`, `network revert`, `backup restore` and `upgrade recover` are refused while they would cut audio; the word `anyway` plus the typed phrase goes on.
+- REST: `confirm_audio` on `config.commit` and `config.rollback` when the change alters the relay's file or the addresses of a heartbeat path (409 `audio_at_risk`). `upgrade.apply` with `drop_calls` also needs `confirm_audio` when calls are up; the web page asks for it.
+- A phrase may name only a little more calls than there are (a tenth, at least 3).
+- A held change of heartbeat addresses is alarmed at once as one path; unreadable settings clear the hold.
 - CLI and web page ask for the phrase when they get `audio_at_risk`.
 - Audit: `audio_calls`, `audio_emergency_calls`, `confirmed`.
 - Docs: HA-REPLICATION ("Actions that would cut audio"), API, CLI, CONSOLE.
@@ -28,7 +30,8 @@ Limits:
 
 - The number of 911 calls is known only when the standby lacks media. When every call of the node would lose audio it is said to be not known.
 - The call count is up to 90 s old (published every 30 s). A call that began since is not counted.
-- A change of configuration that restarts the relay for another reason than the HA settings (media addresses, port range, interfaces), `network` commands of the console, and `config import` / `setup` of the console are not gated.
+- The console asks for `config import` and `network revert` whenever calls are up, also when the change would not touch the relay. Console `setup` and `network set-address|web-address|web-allow` are not gated.
+- An API token can send the phrase.
 - The automatic revert of an unconfirmed commit can restart the relay and asks nobody.
 
 ## Testing Needed
@@ -46,5 +49,4 @@ To run later:
 ## Open Questions
 
 1. A shutdown that cannot ask (`systemctl stop`, `reboot` from a root shell, power button, hypervisor) still goes on after 10 s and can lose audio. Is that accepted, or should it be handled some other way? Nothing was invented that would hang a shutdown.
-2. Should configuration changes that restart the relay for reasons outside the HA section also take the phrase?
-3. Should the number of 911 calls be published with the call count, so that it is known in every case?
+2. Should the number of 911 calls be published with the call count, so that it is known in every case?

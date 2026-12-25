@@ -26,7 +26,7 @@ func (l AudioLoss) Phrase() string {
 	return SwitchoverPhrase(l.Calls)
 }
 
-// Confirmed says whether what a person typed covers the loss: nothing is lost, or the phrase names as many calls or more.
+// Confirmed says whether what a person typed covers the loss: nothing is lost, or the phrase names as many calls, or a few more (confirmed).
 func (l AudioLoss) Confirmed(phrase string) bool { return l.None() || confirmed(phrase, l.Calls) }
 
 // String says the loss in words.

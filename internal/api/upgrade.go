@@ -9,6 +9,7 @@ import (
 	"strconv"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
+	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 	"github.com/tftsr-llc/tftsr-osbc/internal/upgradeweb"
 )
 
@@ -49,6 +50,8 @@ type UpgradeApplyRequest struct {
 	Confirm          string `json:"confirm"`
 	DrainWaitSeconds int    `json:"drain_wait_seconds,omitempty"`
 	DropCalls        bool   `json:"drop_calls,omitempty"`
+	// ConfirmAudio is the phrase that a refusal named: needed with DropCalls while calls are up.
+	ConfirmAudio string `json:"confirm_audio,omitempty"`
 }
 
 // UpgradeAsked says the helper has the request; the state of the page shows what it does.
@@ -212,15 +215,22 @@ func (s *Server) upgradeApply(c *Call) (any, error) {
 	if req.DropCalls {
 		want = upgradeDropConfirmation
 	}
+	var loss ha.AudioLoss
 	lost := "" // what ending the calls costs, said with the words that allow it
 	if req.DropCalls && s.deps.AudioAtRisk != nil {
-		if loss := s.deps.AudioAtRisk(); !loss.None() {
+		if loss = s.deps.AudioAtRisk(); !loss.None() {
 			noteAudio(c, loss)
 			lost = "calls that do not end in time are ended (now: " + loss.String() + "): "
 		}
 	}
 	if req.Confirm != want {
 		return nil, errf(http.StatusBadRequest, "confirm", "%sto upgrade this node, confirm must be %q", lost, want)
+	}
+	if !loss.Confirmed(req.ConfirmAudio) { // the fixed words say nothing of how many calls there are
+		return nil, errf(http.StatusConflict, "audio_at_risk", "calls that do not end in time are ended: %s", loss.Refusal())
+	}
+	if !loss.None() && ha.IsSwitchoverPhrase(req.ConfirmAudio) {
+		c.Note("confirmed", req.ConfirmAudio)
 	}
 	if req.DrainWaitSeconds < 0 || req.DrainWaitSeconds > upgradeweb.MaxDrainWait {
 		return nil, errf(http.StatusBadRequest, "invalid", "the wait for calls is 0 to %d seconds", upgradeweb.MaxDrainWait)

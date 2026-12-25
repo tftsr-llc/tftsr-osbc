@@ -20,7 +20,7 @@ func (e *Env) audioLoss(call console.Call) ha.AudioLoss {
 	switch call.Command.Name {
 	case "restart", "poweroff", "ha leave":
 		of = ha.HandoverAudioLoss
-	case "config rollback", "backup restore", "upgrade recover": // each can restart the media relay
+	case "config rollback", "config import paste", "config import usb", "network revert", "backup restore", "upgrade recover": // each can restart the media relay
 		of = ha.RelayRestartAudioLoss
 	case "service restart":
 		switch call.Args["service"] {

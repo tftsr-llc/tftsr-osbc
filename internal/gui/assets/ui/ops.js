@@ -5,7 +5,8 @@ import { h, table } from './dom.js';
 import { overviewBox } from './overview.js';
 import { consoleFilesPanel } from './files.js';
 import { refreshNow } from './pair.js';
-import { activeAlarms, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, upgradeReadiness, UPGRADE_STEPS, QUIESCE_CODES, FORCE_PHRASE, validCallId, maintenanceText, plain, listOf, errorText, formatTime, switchoverPlan, switchoverProgress, switchoverPhrase, takeoverPlan, takeoverProgress, takeoverFailedAt, TAKEOVER_PHRASE, quiesceHelp, peerQuiescePlan, recordingsPlace, recordingsWhy } from './lib.js';
+import { activeAlarms, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, upgradeReadiness, UPGRADE_STEPS, QUIESCE_CODES, FORCE_PHRASE, validCallId, maintenanceText, plain, listOf, errorText, formatTime, switchoverPlan, switchoverProgress, switchoverPhrase, takeoverPlan, takeoverProgress, takeoverFailedAt, TAKEOVER_PHRASE, quiesceHelp, peerQuiescePlan, recordingsPlace, recordingsWhy, audioPhrase } from './lib.js';
+import { askAudio } from './config.js';
 
 const notice = (kind, text) => h('p', { class: kind, role: kind === 'error' ? 'alert' : 'status' }, text);
 const has = (ctx, perm) => listOf(ctx.state.me.permissions).includes(perm);
@@ -458,16 +459,22 @@ function installSection(ctx, initial, rd) {
     drop.addEventListener('change', sync);
     const hint = h('code', null, want());
     drop.addEventListener('change', () => { hint.textContent = want(); });
-    go.addEventListener('click', async () => {
-      const minutes = Number(wait.value.trim());
-      if (!Number.isInteger(minutes) || minutes < 0 || minutes > 1440) { msg.replaceChildren(notice('error', 'The wait for calls is a whole number of minutes, 0 to 1440.')); return; }
-      go.disabled = true;
-      const r = await call('/v1/upgrade/apply', { sha256: cur.medium.sha256, confirm: phrase.value, drain_wait_seconds: minutes * 60, drop_calls: drop.checked });
-      if (r.status !== 200) { go.disabled = false; msg.replaceChildren(notice('error', errorText(r.status, r.body))); return; }
+    const started = () => {
       waiting = true;
       msg.replaceChildren(notice('notice', 'The upgrade was asked for. New calls are refused while the calls that are up end; then the software is installed and the services restart. This page waits.'));
       cur = { ...cur, status: { state: 'running', op: 'apply' } };
       draw(); poll();
+    };
+    go.addEventListener('click', async () => {
+      const minutes = Number(wait.value.trim());
+      if (!Number.isInteger(minutes) || minutes < 0 || minutes > 1440) { msg.replaceChildren(notice('error', 'The wait for calls is a whole number of minutes, 0 to 1440.')); return; }
+      go.disabled = true;
+      const body = { sha256: cur.medium.sha256, confirm: phrase.value, drain_wait_seconds: minutes * 60, drop_calls: drop.checked };
+      const r = await call('/v1/upgrade/apply', body);
+      if (r.status === 200) { started(); return; }
+      go.disabled = false;
+      if (audioPhrase(r.body)) askAudio({ api: (_m, path, _q, b) => call(path, b) }, msg, '/v1/upgrade/apply', body, r, 'End calls and upgrade', started);
+      else msg.replaceChildren(notice('error', errorText(r.status, r.body)));
     });
     return h('div', { class: 'notice warn' },
       h('p', null, h('strong', null, 'This upgrades this node now. '), 'New calls are refused (emergency calls too) while the calls that are up end; then the new release is installed and the services restart. In a pair, only the node that is standby is upgraded: hand the role over first.'),

@@ -25,11 +25,19 @@ func (m *machine) callsUp(t *testing.T, n int) {
 	m.put(t, sigstatus.DefaultFile, string(b))
 }
 
+// paste is the text of a command that reads one.
+func paste(line string) string {
+	if strings.HasPrefix(line, "config import paste") {
+		return "{}"
+	}
+	return ""
+}
+
 func TestWhatWouldCutLiveAudioTakesThePhraseInTheConsole(t *testing.T) {
 	const phrase = "3 CALLS LOSE THEIR AUDIO"
-	for _, command := range []string{"restart", "poweroff", "ha leave", "service restart ha", "service restart media", "config rollback 3", "upgrade recover"} {
+	for _, command := range []string{"restart", "poweroff", "ha leave", "service restart ha", "service restart media", "config rollback 3", "config import paste", "config import usb a.json", "network revert", "upgrade recover"} {
 		ask := func(m *machine, line, said string) (string, int) {
-			return m.ask(t, console.Request{Words: strings.Fields(line), Confirmed: true, Phrase: said, Source: "console tty1"})
+			return m.ask(t, console.Request{Words: strings.Fields(line), Confirmed: true, Phrase: said, Source: "console tty1", Paste: paste(line)})
 		}
 		for _, c := range []struct{ line, said string }{{command, ""}, {command + " anyway", ""}, {command + " anyway", "2 CALLS LOSE THEIR AUDIO"}, {command + " anyway", "hunter2"}, {command, phrase}} {
 			m := newMachine(t)
