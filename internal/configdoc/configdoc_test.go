@@ -49,7 +49,7 @@ func full() config.Config {
 		{Name: "carrier-msrp", CAFile: "/etc/osbc/tls/carrier-msrp-ca.pem"},
 		{Name: "recorders", CAFile: "/etc/osbc/tls/recorders-ca.pem", CertificateFile: "/etc/osbc/tls/recorder-client.crt", PrivateKeyFile: "/etc/osbc/tls/recorder-client.key"}}
 	c.Trunks = []config.Trunk{
-		{Name: "carrier-a", Host: "203.0.113.5", Port: 5060, Transport: "udp", LocalAddress: "192.0.2.20", MediaAddress: "192.0.2.20", MaxCalls: 50, EmergencyReserved: 5, Preemption: true, MaxReplayBody: 16000, MaxCPS: 20, CPSBurst: 40, Redirects: "block", Refer: "refuse", Sources: []string{"203.0.113.7"},
+		{Name: "carrier-a", Host: "203.0.113.5", Port: 5060, Transport: "udp", LocalAddress: "192.0.2.20", MediaAddress: "192.0.2.20", MaxCalls: 50, EmergencyReserved: 5, Preemption: true, MaxReplayBody: 16000, MaxCPS: 20, CPSBurst: 40, Redirects: "block", Refer: "pass", PSAP: true, ReferTo: "peer", TransferCodes: []string{"*9XXXXX"}, Sources: []string{"203.0.113.7"},
 			Distribution: "weighted", Weight: 3, Record: true, Alternates: []config.Alternate{{Host: "203.0.113.6", Port: 5060, Weight: 1}}},
 		{Name: "psap-1", Host: "198.51.100.20", Port: 5061, Transport: "tls", TLSContext: "main", TLSServerName: "psap1.example.net", MediaSecurity: "required", AllowedCodecs: []string{"PCMU", "PCMA"}},
 		{Name: "psap-2", Host: "198.51.100.21", Port: 5061, Transport: "tls", TLSContext: "main", TLSServerName: "psap1.example.net", MediaSecurity: "required", AllowedCodecs: []string{"PCMU", "PCMA"}},

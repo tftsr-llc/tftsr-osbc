@@ -10,13 +10,16 @@ import (
 
 // refer is a call the trunk (the callee, a PBX) answers and then transfers: it sends a REFER, the caller reports progress with a NOTIFY, and the call is
 // hung up. kind picks the headers of the REFER (and for "emergency" marks the call, for "notify-nul" spoils the NOTIFY's Event). The result says what each side got;
-// a leak is the address of the network behind the trunk (10.1.2.3) anywhere in the REFER the caller got.
+// "fips" is a 911 call (the caller is the ESInet, the trunk the PSAP) transferred with a code the ESInet looks up. "attended" holds a second call with the trunk and transfers the first onto it (Replaces); the caller then places the transfer call. A leak is the address of the network behind the trunk (10.1.2.3) anywhere in the REFER the caller got.
 func (e *env) refer(kind string) string {
 	mark := func(m string) string { return m }
 	if kind == "emergency" {
 		mark = func(m string) string {
 			return strings.Replace(m, "Max-Forwards: 70\r\n", "Max-Forwards: 70\r\nPriority: psap-callback\r\n", 1)
 		}
+	}
+	if kind == "fips" {
+		mark = dial911
 	}
 	c, rr, ok := e.establishWith("rf1", mark)
 	if !ok {
@@ -28,6 +31,8 @@ func (e *env) refer(kind string) string {
 		"number": plain + by, "emergency": plain + by, "notify-nul": plain + by,
 		"911": to("<sip:911@10.1.2.3>"), "name": to("<sip:alice@10.1.2.3>"),
 		"replaces": to("<sip:15559990000@10.1.2.3?Replaces=abc%3Bto-tag%3D1%3Bfrom-tag%3D2>"),
+		"fips":     to("<sip:*48201%23@10.1.2.3>"),
+		"attended": to("<sip:15559990000@10.1.2.3?Replaces=rf2%40probe%3Bto-tag%3Dfrf2%3Bfrom-tag%3Dttrf2>"),
 		// white space before the colon, in both forms of the names
 		"spaced":         "Refer-To : <sip:15559990000@10.1.2.3>\r\nReferred-By\t: <sip:pbxuser@10.1.2.3>\r\n",
 		"spaced-compact": "r : <sip:15559990000@10.1.2.3>\r\nb : <sip:pbxuser@10.1.2.3>\r\n",
@@ -38,6 +43,11 @@ func (e *env) refer(kind string) string {
 		"upper":          "Refer-To: <SIP:15559990000@10.1.2.3>\r\nReferred-By: <Sip:pbxuser@10.1.2.3>\r\n",
 	}[kind]
 	route := headers(e.lastTrunkInvite, "Record-Route")[0]
+	if kind == "attended" {
+		if _, _, ok := e.establishWith("rf2", func(m string) string { return m }); !ok {
+			return "FAIL establish-second"
+		}
+	}
 	request := func(method string, cseq int, extra, body string) string {
 		return fmt.Sprintf("%s sip:caller@%s:%d SIP/2.0\r\nVia: SIP/2.0/UDP %s:%d;rport;branch=z9hG4bKrf%d\r\nMax-Forwards: 70\r\nRoute: %s\r\n"+
 			"From: <sip:callee@%s>;tag=ttrf1\r\nTo: <sip:caller@%s>;tag=%s\r\nCall-ID: %s@probe\r\nCSeq: %d %s\r\nContact: <sip:trunk@%s:%d>\r\n%sContent-Length: %d\r\n\r\n%s",
@@ -54,6 +64,18 @@ func (e *env) refer(kind string) string {
 	}
 	status := e.trunk.recvMatching(3*time.Second, func(m string) bool { return strings.HasPrefix(m, "SIP/2.0 ") && strings.Contains(m, "CSeq: 10 REFER") })
 	res += " status=" + strings.ReplaceAll(firstLine(status), " ", "_")
+
+	if kind == "attended" && got != "" {
+		// the transfer call of the caller: it reaches the trunk that holds the replaced call, and can only replace
+		t := &call{id: "rf3", fromTag: "frf3", ip: e.ip}
+		e.caller.send(sbcPort, t.request("INVITE", fmt.Sprintf("sip:15559990000@%s:%d", e.ip, sbcPort), "", 1, nil, "Replaces: rf2@probe;to-tag=frf2;from-tag=ttrf2\r\n"))
+		inv := e.trunk.recvMatching(3*time.Second, func(m string) bool { return isRequest("INVITE")(m) && strings.Contains(m, "rf3@probe") })
+		res += fmt.Sprintf(" transfer_reached=%v", inv != "")
+		if inv != "" {
+			res += fmt.Sprintf(" require=%s replaces=%s", strings.Join(headers(inv, "Require"), "|"), strings.Join(headers(inv, "Replaces"), "|"))
+			e.trunk.send(sbcPort, fixLength(strings.ReplaceAll(reply(inv, "486 Busy Here", "ttrf3", false), "TRUNKIP", e.ip)))
+		}
+	}
 
 	// progress from the caller, with a header of the network behind it
 	frag := "SIP/2.0 200 OK\r\nContact: <sip:x@10.9.9.9>\r\n"

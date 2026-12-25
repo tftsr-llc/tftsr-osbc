@@ -120,7 +120,7 @@ func TestTheReferToIsRebuiltToPointAtTheSBC(t *testing.T) {
 	for _, want := range []string{
 		`remove_hf_re("^(refer-to|r|referred-by|b)$");`,
 		`$var(rhost) = "192.0.2.10";`,
-		`append_hf("Refer-To: <sip:$var(rnum)@$var(rhost):$var(rport)$var(rtp)>\r\n");`,
+		`append_hf("Refer-To: <sip:$var(rusr)@$var(rhost):$var(rport)$var(rtp)$var(rqs)>\r\n");`,
 		`set_body("$var(rfrag)", "message/sipfrag;version=2.0");`,
 		"msg_apply_changes();",
 	} {

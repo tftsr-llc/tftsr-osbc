@@ -47,7 +47,39 @@ An out-of-dialog `REFER` is still `405`.
 
 Nothing is stored for this: it is computed from the configuration and the dialog, so it holds after an HA takeover.
 
+### Where Refer-To points (`refer_to`)
+
+`trunks[].refer_to` on the trunk that sends the `REFER`:
+
+| Value | `Refer-To` as passed | Who performs the transfer |
+|---|---|---|
+| left out | `sbc`, except a `psap` trunk's transfer of an emergency call, which is `peer` | |
+| `sbc` | the number at the SBC's address | the SBC sees the new call and applies its rules |
+| `peer` | the user part exactly as sent, at the address of the side that receives the `REFER` | that side; the SBC never sees the new call |
+
+**911 transfer with a FIPS code (the normal case, nothing to set beyond `refer: "pass"` and `psap: true`).** The 911 call arrives on the ESInet trunk
+and is answered by the PSAP trunk. The PSAP sends
+
+    REFER sip:caller@...
+    Refer-To: <sip:48201@pbx.psap.internal>
+
+and the ESInet, the trunk the call came in on, receives
+
+    Refer-To: <sip:48201@ESINET-ADDRESS>
+
+The ESInet looks the code up and performs the transfer. The SBC neither routes nor resolves it, relays the `NOTIFY` progress, and the original call
+stays up until a `BYE`. A code may be any run of digits, letters, `*`, `#`, `+`, `.`, `_`, `-` (up to 64); `%23` and `%2A` stay as sent, and a `tel:`
+target stays `tel:`. The host is never the one the PSAP wrote, and URI parameters are dropped. A target naming a third host is therefore not
+preserved, and `urn:` targets are refused.
+
+With `refer_to: "sbc"` the same code becomes `sip:48201@SBC`, the ESInet would send a new `INVITE` to the SBC, and the SBC has to route it: the route
+table matches digits only, so a code with `*` or `#` needs a routing rule that does not test the number, else the new call gets `404` (the original
+call stays up). `transfer_codes` lists the codes that are emergency destinations in that case.
+
 ### Refer-To: toll fraud and topology
+
+This section is about `sbc`. With `peer`, none of the SBC's rules apply to the transfer: turn it on only for a peer that may perform what the trunk
+asks.
 
 **The transfer call runs under the permissions of the side that receives the `REFER`, not those of the trunk that asked. `pass` therefore lets that
 trunk choose numbers which the other side will then dial**, including numbers the asking trunk could not dial itself. Turn it on only for a trunk
@@ -63,14 +95,16 @@ routing and number rules, `max_calls`, `max_cps`, the license, emergency handlin
 `Refer-To` survives.
 
 Accepted: exactly one `Refer-To` (long or compact `r`), holding a `sip:`, `sips:` or `tel:` address whose user part is digits with at most one
-leading `+` (up to 32). Refused with `403`: a user name that is not a number, `method=` other than none, any address header or parameter list behind
-`?` (this includes `Replaces`), any `%` escape, more than one value or line, a NUL byte anywhere in the `REFER`. The scheme may be in any case.
+leading `+` (up to 32; with `Replaces`, any plain user name; on a PSAP's emergency transfer, a code of digits, `*`, `#`, `+`). The only headers behind `?` are `Replaces` and, on a PSAP's transfer of an emergency
+call, `Geolocation`, `Geolocation-Routing` and `Call-Info`; they are passed on as written, escapes included, except that an escaped control byte is
+refused. Also refused with `403`: `method=`, a `%` or `?` anywhere else, more than one value or line, a NUL byte anywhere in the `REFER`. The scheme
+may be in any case.
 
 The address named is the SBC's address on the side that receives the `REFER` (the mask address with `topology_hiding`).
 
 **Limit of this choice.** A far side that does not send the new call to the host of `Refer-To` (some carriers take only the number and complete the
-transfer in their own network) places a call the SBC never sees. That is that network's own permission and billing; turn `pass` on only for a trunk
-whose peer is allowed to have others transfer its calls. See "Open questions".
+transfer in their own network) places a call the SBC never sees. That is that network's own permission and billing. A peer known to work that way, or
+one that refuses a `Refer-To` elsewhere, is what `peer` is for.
 
 ### Referred-By
 
@@ -92,21 +126,49 @@ keeps it.
 
 ### Attended transfer (Replaces)
 
-Not built: a `Refer-To` with `?Replaces=` is refused (`403`) and the original call stays up. The design for the next slice:
+`Refer-To: <sip:USER@host?Replaces=CALL-ID%3Bto-tag%3DX%3Bfrom-tag%3DY>` is passed when `Replaces` names a call **the SBC holds, answered, of which
+the sender of the `REFER` is a party**, with the two tags in their places, and whose other side is a trunk. Anything else is `403`, so a trunk cannot
+take over another customer's call by guessing. The SBC is a proxy, so `Call-ID` and tags are the same on both sides and cross unchanged; only the
+host of the address is replaced by the SBC's. The sender's and the other side are told apart by the dialog's trunk and by the trunks' addresses: a
+caller-side party needs its address among a trunk's sources (a PSAP that places the consultation call itself needs a fixed address or `sources`), and
+a replaced call whose other side shares its address with a second trunk is refused.
 
-- the SBC is a proxy, so the consultation call has the same `Call-ID` and tags on both sides, and a `Replaces` value stays true across it;
-- the SBC must accept `Replaces` only when it names a call **it holds** whose one party is the sender of the `REFER` (otherwise a trunk could take
-  over another customer's call by guessing). That needs a small table, `Call-ID digest -> caller address and trunk`, replicated to the peer;
-- the rebuilt `Refer-To` keeps the number and `Replaces`, and the new `INVITE` that carries `Replaces` must be routed to the trunk that holds the
-  replaced call, not by number alone;
-- the replaced call is ended by the far end's own `BYE`, never by the SBC.
+The calls are noted in the table `xdlg` (`Call-ID` digest to the parties) from answer to end, replicated to the peer node.
+
+The transfer call, an `INVITE` with that `Replaces` from the side the `REFER` went to, goes to the trunk of the replaced call, whatever its number,
+and alone (no parallel ringing, no list of further destinations). The SBC adds `Require: replaces`, so a far end that does not find the call refuses
+it (RFC 3891) and it never becomes a new call to a number the sender chose. The other limits are those of a new call. The replaced call is ended by
+the far end's own `BYE`, never by the SBC.
+
+An emergency call may be named as the replaced call only by a PSAP.
 
 ### 911 and emergency calls
 
-- A `REFER` or `NOTIFY` on an emergency call (911, a marked call, a LoST-routed call, a PSAP call back: the same mark that keeps a call from being cut at the
-  length cap) is refused (`403`) even on a `pass` trunk. A blind transfer often ends the first leg before the new one is up, and the new call would
-  not carry the caller's location. NG9-1-1 transfer by bridge is a different design.
-- A `REFER` to a number of `emergency.numbers` or 911 is refused: a person dials 911 themselves, so that the call has their own location.
+A trunk marked `psap: true` (a 911 center; needs `refer: "pass"`; never the default) may transfer an emergency call **that it answered**: the trunk
+is the dialog's destination trunk. The side that placed the 911 call never gains this, nor does a PSAP on a call it placed itself (a call back).
+Everywhere else a `REFER` or `NOTIFY` on an emergency call (911, a marked call, a LoST-routed call, a PSAP call back) is `403`, and so is a `REFER` to
+a number of `emergency.numbers` or 911. The original call stays up until a `BYE` or a person ends it.
+
+On a PSAP's transfer of an emergency call, `Refer-To` may name 911 or another emergency number and carry `Geolocation`, `Geolocation-Routing` and
+`Call-Info`; the `REFER` may carry a PIDF-LO body (`application/pidf+xml`) and be up to 16384 bytes. A body of the `REFER` is for the party that
+receives it: only what that party puts in its own `INVITE` reaches the next one. Headers of the transfer call cross unchanged like any call's.
+
+**How the transfer call is known** (`refer_to: "sbc"`, and attended transfer). When the SBC passes such a `REFER` it notes, on its side, the address(es) the `REFER` goes to and the number (or
+the digest of the replaced `Call-ID`) it named, for 60 seconds and one `INVITE` for each `REFER` (table `xfer`, replicated). Nothing the `INVITE`
+says about itself counts, so it cannot be forged: it needs the source address of that trunk, a PSAP's `REFER` on a verified emergency, and the
+number. "Verified" means the original call dialled an emergency number, was routed by LoST, or carried a marker from a source allowed to mark; a
+marker anyone can write gives no priority.
+
+The recognised call:
+
+- is not counted against `max_cps`, the unknown/trusted rate limits or the emergency rate bound;
+- is handled as a call with a strong emergency marker (with an `emergency` section): it may use the trunk's emergency reserve and preempt where the
+  trunk allows that, and is routed as marked calls are (route table first, then the rules);
+- **does not go over a paid limit** (license, `max_calls` beyond the reserve) unless it dials an emergency number or one of the PSAP trunk's
+  `transfer_codes`, by the owner's rule "emergency marker and emergency destination". A transfer to a fire or EMS number that is neither is therefore
+  refused at a full license or trunk, as a marked call to an ordinary number is. An attended transfer's call counts as no emergency destination.
+
+If it is not recognised (later than 60 seconds, another source address, a far end that rewrote the number), it is an ordinary new call.
 
 ### HA takeover
 
@@ -124,7 +186,8 @@ the audit trail like every commit.
 ### Limits
 
 - at most 10 `REFER`s of one call are forwarded (then `403`);
-- a `REFER` with a body, or longer than 8192 bytes, is refused; a `NOTIFY` body over 4096 bytes is refused;
+- a `REFER` with a body, or longer than 8192 bytes, is refused (a PSAP's on an emergency call: see above); a `NOTIFY` body over 4096 bytes and an
+  `Event` over 128 bytes are refused;
 - the new call is bounded by the ordinary limits (CPS, CAC, license).
 
 ## Handle mode (design only)
@@ -146,7 +209,5 @@ This is a large slice and an owner decision about putting a back-to-back agent i
 
 ## Open questions
 
-1. Should `Refer-To` point at the receiving peer (carrier completes the transfer) instead of the SBC? It interoperates with more carriers but the
-   transfer call can bypass the SBC's rules. Built: the SBC.
-2. Should a PSAP trunk with `pass` be able to transfer an emergency call? Built: no.
-3. Is attended transfer needed before release?
+1. Attended transfer always points at the SBC, which holds the replaced call. Does any PSAP transfer by `Replaces` toward the ESInet?
+2. In `sbc` mode an attended transfer of an emergency call cannot go over a limit (the number in it is not a destination). Accept that?

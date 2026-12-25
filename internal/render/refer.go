@@ -18,9 +18,10 @@ import (
 const (
 	// maxRefers is how many REFERs of one call are passed on.
 	maxRefers = 10
-	// maxReferMessage and maxSipfrag bound what is read of a REFER and of a NOTIFY body.
-	maxReferMessage = 8192
-	maxSipfrag      = 4096
+	// maxReferMessage and maxSipfrag bound what is read of a REFER and of a NOTIFY body; a 911 center's REFER on an emergency call may carry a location.
+	maxReferMessage          = 8192
+	maxEmergencyReferMessage = 16384
+	maxSipfrag               = 4096
 )
 
 func referOn(c config.Config) bool {
@@ -30,6 +31,27 @@ func referOn(c config.Config) bool {
 		}
 	}
 	return false
+}
+
+// referPSAP says whether a trunk is marked as a 911 center (and passes transfers).
+func referPSAP(c config.Config) bool {
+	for _, t := range c.Trunks {
+		if t.PSAP && t.ReferPolicy() == config.ReferPass {
+			return true
+		}
+	}
+	return false
+}
+
+// referHead is the tables of the transfer: the calls that are up, for a Replaces to be checked against (xdlg), and the transfer calls that are expected (xfer).
+func referHead(maxCall int, pair bool) string {
+	copied := ""
+	if pair {
+		copied = "dmqreplicate=1;"
+	}
+	return fmt.Sprintf(`# Transfer by REFER (docs/design/refer.md): the calls that are up, and the transfer calls expected from the side a REFER went to.
+modparam("htable", "htable", "xdlg=>size=14;autoexpire=%d;%s")
+modparam("htable", "htable", "xfer=>size=8;autoexpire=60;%s")`, maxCall, copied, copied)
 }
 
 // referMay is route[REFER_MAY]: $var(rok) = 1 when the side that asks for the transfer ($var(rask): 1 the caller, 0 the callee) has refer "pass". The callee is
@@ -69,7 +91,7 @@ func referRoutes(c config.Config, emergency []string) string {
 	for i, n := range emergency {
 		quoted[i] = regexp.QuoteMeta(n)
 	}
-	return referMay(c) + referGate(strings.Join(quoted, "|")) + referRewrite(c) + `
+	return referMay(c) + referGate(c, strings.Join(quoted, "|")) + referRewrite(c) + referPeer(c) + referReplaced(c) + referTokens(c) + `
 # route[REFER_NO]: the request is refused with $var(rcode) and $var(rwhy). Only the request: the call goes on.
 route[REFER_NO] {
 	$var(sk) = "refer_refused";
@@ -84,7 +106,44 @@ route[REFER_NO] {
 `
 }
 
-func referGate(emergency string) string {
+// codeRegex is the transfer codes of a trunk as one expression.
+func codeRegex(codes []string) string {
+	parts := make([]string, 0, len(codes))
+	for _, code := range codes {
+		parts = append(parts, strings.NewReplacer("X", "[0-9]", "*", "[*]", "+", "[+]", ".", "[0-9]+").Replace(code))
+	}
+	return strings.Join(parts, "|")
+}
+
+func referGate(c config.Config, emergency string) string {
+	var peers, codes strings.Builder
+	for _, t := range sortedTrunks(c) {
+		if t.ReferPolicy() != config.ReferPass {
+			continue
+		}
+		name := regexp.QuoteMeta(t.Name)
+		set := func(test string) {
+			fmt.Fprintf(&peers, "\tif (%s) {\n\t\t$var(rpeer) = 1;\n\t}\n", test)
+		}
+		switch {
+		case t.ReferTo == config.ReferToPeer:
+			set(fmt.Sprintf("$var(rask) == 0 && $dlg_var(trunk_id) =~ \"^%s$\"", name))
+			for _, ip := range sourcesOf(t) {
+				set(fmt.Sprintf("$var(rask) == 1 && $dlg_var(caller_ip) == \"%s\"", ip))
+			}
+		case t.ReferTo == "" && t.PSAP:
+			set(fmt.Sprintf("$var(rpe) == 1 && $dlg_var(trunk_id) =~ \"^%s$\"", name))
+		}
+		if t.PSAP && len(t.TransferCodes) > 0 {
+			fmt.Fprintf(&codes, "\tif ($var(rpsap) == 1 && $dlg_var(trunk_id) =~ \"^%s$\" && $var(rnum) =~ \"^(%s)$\") {\n\t\t$var(rdest) = 1;\n\t}\n", name, codeRegex(t.TransferCodes))
+		}
+	}
+	var psap strings.Builder
+	for _, t := range sortedTrunks(c) {
+		if t.PSAP && t.ReferPolicy() == config.ReferPass {
+			fmt.Fprintf(&psap, "\tif ($var(rask) == 0 && $dlg_var(trunk_id) =~ \"^%s$\") {\n\t\t$var(rpsap) = 1;\n\t}\n", regexp.QuoteMeta(t.Name))
+		}
+	}
 	return fmt.Sprintf(`
 # route[REFER_GATE]: a REFER or NOTIFY of a known dialog whose sender is who it says ($var(peer) is set). $var(rc) = 1 when the caller sent it.
 route[REFER_GATE] {
@@ -108,10 +167,20 @@ route[REFER_GATE] {
 		$var(rwhy) = "the trunk does not pass transfers";
 		route(REFER_NO);
 	}
-	# an emergency call is not transferred: the new call would not carry the caller's location, and the first leg is often ended before it is up
+	# an emergency call is transferred only by the 911 center that answered it (the callee side), never by the caller's side
+	$var(rem) = 0;
 	if ($dlg_var(urgent) == "1" || $dlg_var(emergency) == "1" || $dlg_var(g911) == "1" || $dlg_var(lostc) == "1") {
-		$var(rwhy) = "an emergency call is not transferred";
+		$var(rem) = 1;
+	}
+	$var(rpsap) = 0;
+%[5]s	if ($var(rem) == 1 && $var(rpsap) != 1) {
+		$var(rwhy) = "an emergency call is transferred only by the 911 center that answered it";
 		route(REFER_NO);
+	}
+	# the 911 center's transfer of an emergency call may carry its location
+	$var(rpe) = 0;
+	if ($var(rem) == 1 && $var(rpsap) == 1) {
+		$var(rpe) = 1;
 	}
 	if (is_method("NOTIFY")) {
 		$var(rev) = "";
@@ -120,7 +189,7 @@ route[REFER_GATE] {
 		} else if ($hdr(o) != $null) {
 			$var(rev) = $hdr(o);
 		}
-		if ($(var(rev){s.encode.hexa}) =~ "^(..)*00" || $var(rev) =~ "[\r\n]" || !($var(rev) =~ "^[ \t]*refer([ \t]*;[ \t]*id[ \t]*=[ \t]*[0-9]+)?[ \t]*$")) {
+		if ($(var(rev){s.len}) > 128 || $(var(rev){s.encode.hexa}) =~ "^(..)*00" || $var(rev) =~ "[\r\n]" || !($var(rev) =~ "^[ \t]*refer([ \t]*;[ \t]*id[ \t]*=[ \t]*[0-9]+)?[ \t]*$")) {
 			$var(rcode) = 489;
 			$var(rreason) = "Bad Event";
 			$var(rwhy) = "not a transfer's progress";
@@ -136,8 +205,12 @@ route[REFER_GATE] {
 		}
 		return;
 	}
-	if (($rb != $null && $(rb{s.len}) > 0) || $ml > %[2]d) {
-		$var(rwhy) = "a body, or a message that is too long";
+	if ($rb != $null && $(rb{s.len}) > 0 && !($var(rpe) == 1 && $cT =~ "^[ \t]*application/pidf[+]xml([ \t]*;|[ \t]*$)" && $(rb{s.len}) <= %[2]d)) {
+		$var(rwhy) = "a body";
+		route(REFER_NO);
+	}
+	if (($var(rpe) == 0 && $ml > %[2]d) || $ml > %[6]d) {
+		$var(rwhy) = "a message that is too long";
 		route(REFER_NO);
 	}
 	# matching stops at a NUL byte and a header is written out by its length: one anywhere is refused before anything is matched
@@ -156,19 +229,99 @@ route[REFER_GATE] {
 	} else if ($hdr(r) != $null) {
 		$var(rv) = $hdr(r);
 	}
-	# only an address with a number: no headers behind "?" (Replaces included), no escapes, no other method, one value
-	if ($(var(rv){s.encode.hexa}) =~ "^(..)*00" || $var(rv) =~ "[\r\n%%?]" || $var(rv) =~ ";[ \t]*method[ \t]*=" || !($var(rv) =~ "^([^<>,]*<(sips?:[+]?[0-9]+@[^<>, ]+|tel:[+]?[0-9]+(;[^<>, ]*)?)>|[ \t]*(sips?:[+]?[0-9]+@[^<>,; ]+|tel:[+]?[0-9]+))[ \t]*$")) {
-		$var(rwhy) = "Refer-To is not a plain address of a number";
+	# the headers behind "?" are taken off the address and checked by name: Replaces (attended transfer), and for a 911 center's transfer of an emergency
+	# call the location headers
+	$var(rhdrs) = "";
+	if (!($var(rv) =~ "[\r\n]") && $var(rv) =~ "^[^<>]*<[^<>?]*[?][^<>]*>[ \t]*$") {
+		$var(rhdrs) = $(var(rv){re.subst,/^[^<>]*<[^<>?]*[?]([^<>]*)>.*$/\1/});
+		$var(rv) = $(var(rv){re.subst,/[?][^<>]*>/>/});
+	}
+	# the target as sent, for a REFER that goes to the peer; the only escapes a user part may have are of # and *
+	$var(rraw) = $(var(rv){re.subst,/^([^<]*<|[ 	]*)(sips?|tel):([^@;>,  	]+)([@;> 	].*)?$/\3/i});
+	$var(rtel) = 0;
+	if ($var(rv) =~ "^([^<]*<|[ \\t]*)tel:") {
+		$var(rtel) = 1;
+	}
+	if ($var(rv) =~ "%%([^2]|2[^3aA]|2?$)") {
+		$var(rwhy) = "Refer-To is not a plain address";
 		route(REFER_NO);
 	}
-	$var(rnum) = $(var(rv){re.subst,/^([^<]*<|[ 	]*)(sips?|tel):([+]?[0-9]+)([@;> 	].*)?$/\3/i});
-	if (!($var(rnum) =~ "^[+]?[0-9]+$") || $(var(rnum){s.len}) > 33) {
-		$var(rwhy) = "Refer-To is not a plain address of a number";
+	$var(rv) = $(var(rv){s.unescape.user});
+	# only an address: no headers left, no other method, one value
+	if ($(var(rv){s.encode.hexa}) =~ "^(..)*00" || $var(rv) =~ "[\r\n%%?]" || $var(rv) =~ ";[ \t]*method[ \t]*=" || !($var(rv) =~ "^([^<>,]*<(sips?:[+*#A-Za-z0-9._-]+@[^<>, ]+|tel:[+]?[0-9*#]+(;[^<>, ]*)?)>|[ \t]*(sips?:[+*#A-Za-z0-9._-]+@[^<>,; ]+|tel:[+]?[0-9*#]+))[ \t]*$")) {
+		$var(rwhy) = "Refer-To is not a plain address";
 		route(REFER_NO);
 	}
-	if ($var(rnum) =~ "^[+]?(%[3]s)$") {
+	$var(rnum) = $(var(rv){re.subst,/^([^<]*<|[ 	]*)(sips?|tel):([+*#A-Za-z0-9._-]+)([@;> 	].*)?$/\3/i});
+	$var(rrep) = "";
+	if ($var(rhdrs) != "") {
+		if (!($var(rhdrs) =~ "^(replaces|geolocation|geolocation-routing|call-info)=[A-Za-z0-9._~!*():@+%%/;=-]*(&(replaces|geolocation|geolocation-routing|call-info)=[A-Za-z0-9._~!*():@+%%/;=-]*)*$") || $var(rhdrs) =~ "%%([01][0-9a-fA-F]|7[fF])" || $var(rhdrs) =~ "(^|&)replaces=.*&replaces=") {
+			$var(rwhy) = "a header of Refer-To that is not passed on";
+			route(REFER_NO);
+		}
+		if ($var(rpe) != 1 && !($var(rhdrs) =~ "^replaces=[^&]*$")) {
+			$var(rwhy) = "only Replaces may follow the address";
+			route(REFER_NO);
+		}
+		if ($var(rhdrs) =~ "(^|&)replaces=") {
+			$var(rrep) = $(var(rhdrs){re.subst,/^(.*&)?replaces=([^&]*)(&.*)?$/\2/i});
+		}
+	}
+	# who performs the transfer: the SBC (the call comes back), or the side that receives the REFER, which also looks a transfer code up
+	$var(rpeer) = 0;
+%[7]s	if ($var(rrep) != "") {
+		$var(rpeer) = 0;
+	}
+	# without Replaces the target is a number; a 911 center's emergency transfer may also name a code (digits, * and #), and whatever the peer looks up
+	if ($var(rrep) == "" && !($var(rnum) =~ "^[+]?[0-9]+$" && $(var(rnum){s.len}) <= 33) && !($var(rpe) == 1 && $var(rnum) =~ "^[+*#0-9]+$") && !($var(rpe) == 1 && $var(rpeer) == 1)) {
+		$var(rwhy) = "Refer-To is not a number";
+		route(REFER_NO);
+	}
+	if (!($var(rnum) =~ "^[+*#A-Za-z0-9._-]+$") || $(var(rnum){s.len}) > 64) {
+		$var(rwhy) = "Refer-To is not a plain address";
+		route(REFER_NO);
+	}
+	if ($var(rnum) =~ "^[+]?(%[3]s)$" && $var(rpe) != 1) {
 		$var(rwhy) = "an emergency number is dialled, not transferred to";
 		route(REFER_NO);
+	}
+	# what goes to the peer as sent is the target that was checked
+	if ($var(rpeer) == 1 && $(var(rraw){s.unescape.user}) != $var(rnum)) {
+		$var(rwhy) = "Refer-To is not a plain address";
+		route(REFER_NO);
+	}
+	# an emergency destination: an emergency number, or a code listed for the 911 center
+	$var(rdest) = 0;
+	if ($var(rnum) =~ "^[+]?(%[3]s)$") {
+		$var(rdest) = 1;
+	}
+%[8]s	# verified: the emergency came from a source that may say so (urgent alone can come from a marker anyone writes); only then is the transfer call given priority
+	$var(rver) = 0;
+	if ($dlg_var(emergency) == "1" || $dlg_var(g911) == "1" || $dlg_var(lostc) == "1" || $dlg_var(xemg) == "1") {
+		$var(rver) = 1;
+	}
+	# attended transfer: the call named has to be one this SBC holds, with the sender of the REFER a party of it
+	if ($var(rrep) != "") {
+		$var(rdec) = $(var(rrep){s.unescape.user});
+		if ($(var(rdec){s.encode.hexa}) =~ "^(..)*00" || !($var(rdec) =~ "^[!-:<-~]+(;(to|from)-tag=[!-:<-~]+)(;(to|from)-tag=[!-:<-~]+)$") || !($var(rdec) =~ ";to-tag=") || !($var(rdec) =~ ";from-tag=")) {
+			$var(rwhy) = "Replaces is not a call with its two tags";
+			route(REFER_NO);
+		}
+		$var(rcid) = $(var(rdec){s.select,0,;});
+		$var(rtt) = $(var(rdec){re.subst,/^.*;to-tag=([^;]*).*$/\1/i});
+		$var(rft) = $(var(rdec){re.subst,/^.*;from-tag=([^;]*).*$/\1/i});
+		route(REFER_REPLACED);
+		if ($var(xto) == "" || $var(xto) == "-") {
+			$var(rwhy) = "Replaces does not name a call of the sender with a trunk on the other side";
+			route(REFER_NO);
+		}
+		if ($var(xurg) == 1 && $var(rpsap) != 1) {
+			$var(rwhy) = "an emergency call is replaced only for the 911 center";
+			route(REFER_NO);
+		}
+		if ($var(xver) == 1) {
+			$var(rver) = 1;
+		}
 	}
 	$var(rbv) = "";
 	if ($hdr(Referred-By) != $null) {
@@ -189,7 +342,7 @@ route[REFER_GATE] {
 		route(REFER_NO);
 	}
 }
-`, maxSipfrag, maxReferMessage, emergency, maxRefers)
+`, maxSipfrag, maxReferMessage, emergency, maxRefers, psap.String(), maxEmergencyReferMessage, peers.String(), codes.String())
 }
 
 func referRewrite(c config.Config) string {
@@ -260,10 +413,38 @@ route[REFER_REWRITE] {
 	if (!($var(rby) =~ "^[+A-Za-z0-9._-]+$")) {
 		$var(rby) = "";
 	}
+	$var(rqs) = "";
+	if ($var(rhdrs) != "") {
+		$var(rqs) = "?" + $var(rhdrs);
+	}
+	$var(rusr) = $(var(rnum){s.escape.user});
+	if ($var(rpeer) == 1) {
+		route(REFER_PEER);
+	}
 	remove_hf_re("^(refer-to|r|referred-by|b)$");
-	append_hf("Refer-To: <sip:$var(rnum)@$var(rhost):$var(rport)$var(rtp)>\r\n");
+	if ($var(rpeer) == 0) {
+		append_hf("Refer-To: <sip:$var(rusr)@$var(rhost):$var(rport)$var(rtp)$var(rqs)>\r\n");
+	} else if ($var(rtel) == 1) {
+		append_hf("Refer-To: <tel:$var(rraw)$var(rqs)>\r\n");
+	} else {
+		append_hf("Refer-To: <sip:$var(rraw)@$var(phost)$var(rqs)>\r\n");
+	}
 	if ($var(rby) != "" && $(var(rby){s.len}) <= 64) {
 		append_hf("Referred-By: <sip:$var(rby)@$var(rhost)>\r\n");
+	}
+	# the transfer call is expected from the side the REFER goes to: to route it to the replaced call's trunk, and to give an emergency its priority
+	$var(rtx) = 0;
+	if ($var(rver) == 1 && $var(rpsap) == 1) {
+		$var(rtx) = 1;
+	}
+	if ($var(rpeer) == 0 && ($var(rtx) == 1 || $var(rrep) != "")) {
+		$var(xkey) = "n:" + $var(rnum);
+		$var(xv) = "" + $var(rtx) + "|-|" + $var(rdest);
+		if ($var(rrep) != "") {
+			$var(xkey) = "r:" + $(var(rcid){s.md5});
+			$var(xv) = "" + $var(rtx) + "|" + $var(xto) + "|0";
+		}
+		route(XFER_KEEP);
 	}
 	msg_apply_changes();
 	$var(sk) = "refer_passed";
@@ -274,5 +455,196 @@ route[REFER_REWRITE] {
 	}
 }
 `)
+	return b.String()
+}
+
+// referReplaced is the routes of attended transfer. route[XDLG_KEEP] notes each answered call; route[REFER_REPLACED] finds the one a Replaces names, and
+// only if the sender of the REFER is a party of it (the tags in the places they belong), and says which trunk is its other side. The SBC is a proxy: the
+// Call-ID and tags are the same on both sides, so they are checked and passed on as they are.
+func referReplaced(c config.Config) string {
+	var b strings.Builder
+	b.WriteString(`
+# route[XDLG_KEEP]: a call is answered: the caller's address, the trunk, the two tags, and whether it is an emergency (marked at all, and verified).
+route[XDLG_KEEP] {
+	$var(xurg) = 0;
+	if ($dlg_var(urgent) == "1" || $dlg_var(emergency) == "1" || $dlg_var(g911) == "1" || $dlg_var(lostc) == "1") {
+		$var(xurg) = 1;
+	}
+	$var(xver) = 0;
+	if ($dlg_var(emergency) == "1" || $dlg_var(g911) == "1" || $dlg_var(lostc) == "1" || $dlg_var(xemg) == "1") {
+		$var(xver) = 1;
+	}
+	$var(xa) = "" + $dlg(from_tag);
+	$var(xb) = "" + $tt;
+	$sht(xdlg=>$dlg_var(ckey)) = "" + $dlg_var(caller_ip) + "|" + $dlg_var(trunk_id) + "|" + $(var(xa){s.encode.hexa}) + "|" + $(var(xb){s.encode.hexa}) + "|" + $var(xurg) + "|" + $var(xver);
+}
+
+# route[REFER_REPLACED]: $var(rcid), $var(rtt), $var(rft) of a Replaces, $var(rc) 1 when the caller of this call asks. $var(xto): the trunk on the other side of
+# the call named, "" when it is not the sender's, "-" when that side cannot be told apart; $var(xurg), $var(xver): that call's marks.
+route[REFER_REPLACED] {
+	$var(xto) = "";
+	$var(xurg) = 0;
+	$var(xver) = 0;
+	$var(rck) = $(var(rcid){s.md5});
+	if ($var(rck) == $dlg_var(ckey) || $sht(xdlg=>$var(rck)) == $null) {
+		return;
+	}
+	$var(xv) = "" + $sht(xdlg=>$var(rck));
+	$var(bip) = $(var(xv){s.select,0,|});
+	$var(btrunk) = $(var(xv){s.select,1,|});
+	$var(bft) = $(var(xv){s.select,2,|});
+	$var(btt) = $(var(xv){s.select,3,|});
+	$var(xurg) = $(var(xv){s.select,4,|}{s.int});
+	$var(xver) = $(var(xv){s.select,5,|}{s.int});
+	$var(rfh) = $(var(rft){s.encode.hexa});
+	$var(rth) = $(var(rtt){s.encode.hexa});
+`)
+	var sides strings.Builder
+	for _, t := range sortedTrunks(c) {
+		src := sourcesOf(t)
+		name := regexp.QuoteMeta(t.Name)
+		var ours, theirs []string
+		for _, ip := range src {
+			ours = append(ours, fmt.Sprintf("$dlg_var(caller_ip) == \"%s\"", ip))
+			theirs = append(theirs, fmt.Sprintf("$var(bip) == \"%s\"", ip))
+			fmt.Fprintf(&sides, "\tif ($var(bip) == \"%s\") {\n\t\tif ($var(xto) == \"\" || $var(xto) == \"%s\") {\n\t\t\t$var(xto) = \"%s\";\n\t\t} else {\n\t\t\t$var(xto) = \"-\";\n\t\t}\n\t}\n", ip, t.Name, t.Name)
+		}
+		// the sender of this REFER is trunk t: the callee of this call, or the caller at one of its addresses
+		sender := fmt.Sprintf("($var(rc) == 0 && $dlg_var(trunk_id) =~ \"^%s$\")", name)
+		if len(ours) > 0 {
+			sender += fmt.Sprintf(" || ($var(rc) == 1 && (%s))", strings.Join(ours, " || "))
+		}
+		fmt.Fprintf(&b, "\tif (%s) {\n", sender)
+		if len(theirs) > 0 {
+			fmt.Fprintf(&b, "\t\tif ((%s) && $var(rfh) == $var(bft) && $var(rth) == $var(btt)) {\n\t\t\t$var(xto) = $var(btrunk);\n\t\t}\n", strings.Join(theirs, " || "))
+		}
+		fmt.Fprintf(&b, "\t\tif ($var(btrunk) =~ \"^%s$\" && $var(rfh) == $var(btt) && $var(rth) == $var(bft)) {\n\t\t\troute(REFER_SIDE);\n\t\t}\n\t}\n", name)
+	}
+	b.WriteString("}\n\n# route[REFER_SIDE]: the trunk the replaced call's caller is at.\nroute[REFER_SIDE] {\n")
+	b.WriteString(sides.String())
+	b.WriteString("\treturn;\n}\n")
+	return b.String()
+}
+
+// referTokens is route[XFER_KEEP], which notes a transfer call that is expected, and route[XFER_TAKE], which knows it when its INVITE arrives: by the address
+// the REFER went to and the number (or the replaced Call-ID) it named, once for each REFER, within a minute.
+func referTokens(c config.Config) string {
+	var b strings.Builder
+	b.WriteString("\n# route[XFER_KEEP]: $var(xkey) and $var(xv) (\"<priority>|<trunk or ->\") for every address of the side the REFER goes to.\nroute[XFER_KEEP] {\n")
+	keep := func(indent, ip string) {
+		fmt.Fprintf(&b, "%[1]s$var(xk) = %[2]s + \"|\" + $var(xkey);\n%[1]sroute(XFER_ADD);\n", indent, ip)
+	}
+	b.WriteString("\tif ($var(rc) == 0) {\n")
+	keep("\t\t", "\"\" + $dlg_var(caller_ip)")
+	for _, t := range sortedTrunks(c) {
+		src := sourcesOf(t)
+		for _, from := range src {
+			for _, to := range src {
+				if from == to {
+					continue
+				}
+				fmt.Fprintf(&b, "\t\tif ($dlg_var(caller_ip) == \"%s\") {\n", from)
+				keep("\t\t\t", "\""+to+"\"")
+				b.WriteString("\t\t}\n")
+			}
+		}
+	}
+	b.WriteString("\t\treturn;\n\t}\n")
+	for _, t := range sortedTrunks(c) {
+		if len(sourcesOf(t)) == 0 {
+			continue
+		}
+		fmt.Fprintf(&b, "\tif ($dlg_var(trunk_id) =~ \"^%s$\") {\n", regexp.QuoteMeta(t.Name))
+		for _, ip := range sourcesOf(t) {
+			keep("\t\t", "\""+ip+"\"")
+		}
+		b.WriteString("\t}\n")
+	}
+	b.WriteString("\tif ($dlg_var(trunk_dyn) == 1 && $dlg_var(trunk_ip) != $null) {\n")
+	keep("\t\t", "\"\" + $dlg_var(trunk_ip)")
+	b.WriteString("\t}\n}\n")
+	b.WriteString(`
+# route[XFER_ADD]: one more call is expected under $var(xk) (two transfers to one number may be under way).
+route[XFER_ADD] {
+	sht_lock("xfer=>$var(xk)");
+	$var(xn) = 0;
+	if ($sht(xfer=>c|$var(xk)) != $null) {
+		$var(xn) = $sht(xfer=>c|$var(xk));
+	}
+	$sht(xfer=>c|$var(xk)) = $var(xn) + 1;
+	$sht(xfer=>$var(xk)) = $var(xv);
+	sht_unlock("xfer=>$var(xk)");
+}
+
+# route[XFER_TAKE]: a new INVITE of a trusted source: is it a transfer call that is expected? A retransmission gets the answer its first copy got (by branch).
+route[XFER_TAKE] {
+	$var(xk) = "";
+	if ($hdr(Replaces) != $null) {
+		$var(xk) = $si + "|r:" + $(hdr(Replaces){s.select,0,;}{s.trim}{s.md5});
+	} else if ($rU != $null) {
+		$var(xk) = $si + "|n:" + $(rU{s.unescape.user});
+	}
+	if ($var(xk) == "" || $via0(branch) == $null) {
+		return;
+	}
+	$var(xm) = "b|" + $via0(branch) + "|" + $var(xk);
+	$var(xv) = "";
+	sht_lock("xfer=>$var(xk)");
+	if ($sht(xfer=>$var(xm)) != $null) {
+		$var(xv) = "" + $sht(xfer=>$var(xm));
+	} else if ($sht(xfer=>c|$var(xk)) != $null && $sht(xfer=>c|$var(xk)) > 0) {
+		$sht(xfer=>c|$var(xk)) = $sht(xfer=>c|$var(xk)) - 1;
+		$var(xv) = "" + $sht(xfer=>$var(xk));
+		$sht(xfer=>$var(xm)) = $var(xv);
+	}
+	sht_unlock("xfer=>$var(xk)");
+	if ($var(xv) == "") {
+		return;
+	}
+	$var(xto) = $(var(xv){s.select,1,|});
+	if ($var(xto) != "-") {
+		$avp(xrt) = $var(xto);
+	}
+	# a call that replaces one replaces it or fails (RFC 3891): it never becomes a new call to the number the REFER's sender chose
+	if ($hdr(Replaces) != $null) {
+		append_hf("Require: replaces\r\n");
+	}
+	if ($(var(xv){s.select,0,|}) == "1") {
+		setflag(8);
+		# a marker the SBC verified and an emergency destination: never refused by a limit, as a dialled emergency number
+		if ($(var(xv){s.select,2,|}) == "1") {
+			setflag(5);
+		}
+`)
+	if c.Emergency != nil {
+		// what a call with a strong emergency marker gets: the class (reserve, rate limits, routing), may preempt, never ended to make room
+		b.WriteString("\t\tsetflag(2);\n\t\tsetflag(3);\n\t\tsetflag(4);\n")
+	}
+	b.WriteString(`		$var(sk) = "transfer_emergency";
+		route(STAT_INC);
+	}
+}
+`)
+	return b.String()
+}
+
+// referPeer is route[REFER_PEER]: $var(phost), the host of a Refer-To that the side receiving the REFER is to perform: that side's own address, so nothing
+// of this network is in it. $var(rc) is 1 when the caller of the call asked (the trunk receives), 0 when the callee did (the caller receives).
+func referPeer(c config.Config) string {
+	var b strings.Builder
+	b.WriteString("\n# route[REFER_PEER]: the address of the side that receives the REFER.\nroute[REFER_PEER] {\n\tif ($var(rc) == 0) {\n\t\t$var(phost) = $dlg_var(caller_ip);\n\t\tif ($var(phost) =~ \":\") {\n\t\t\t$var(phost) = \"[\" + $var(phost) + \"]\";\n\t\t}\n\t\treturn;\n\t}\n")
+	b.WriteString("\t$var(phost) = $dlg_var(trunk_ip);\n")
+	for _, t := range sortedTrunks(c) {
+		host := t.Host
+		if strings.Contains(host, ":") {
+			host = "[" + host + "]"
+		}
+		tp := ""
+		if t.Transport != "" && t.Transport != "udp" {
+			tp = ";transport=" + t.Transport
+		}
+		fmt.Fprintf(&b, "\tif ($dlg_var(trunk_id) =~ \"^%s$\") {\n\t\t$var(phost) = \"%s:%d%s\";\n\t}\n", regexp.QuoteMeta(t.Name), host, t.Port, tp)
+	}
+	b.WriteString("}\n")
 	return b.String()
 }

@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package render
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+)
+
+// psapBase is base() with "carrier-a" a 911 centre that passes transfers and "pbx" a trunk that passes them and is not one.
+func psapBase() config.Config {
+	c := referPass(referPass(base(), "carrier-a"), "pbx")
+	c.Trunks[0].PSAP = true
+	c.Emergency = &config.Emergency{Numbers: []string{"911"}}
+	return c
+}
+
+func TestOnlyA911CentreOnTheCalleeSideTransfersAnEmergencyCall(t *testing.T) {
+	g := scriptPart(t, mustRender(t, psapBase())["kamailio.cfg"], "route[REFER_GATE]")
+	wantIn(t, "script", g,
+		"$var(rpsap) = 0;",
+		`if ($var(rask) == 0 && $dlg_var(trunk_id) =~ "^carrier-a$") {`,
+		"if ($var(rem) == 1 && $var(rpsap) != 1) {",
+	)
+	if strings.Contains(g, `"^pbx$"`) {
+		t.Errorf("a trunk that is not a 911 centre may transfer an emergency call:\n%s", g)
+	}
+	g = scriptPart(t, mustRender(t, referPass(base(), "carrier-a"))["kamailio.cfg"], "route[REFER_GATE]")
+	if strings.Contains(g, "$var(rpsap) = 1;") {
+		t.Errorf("without a psap trunk nothing may:\n%s", g)
+	}
+}
+
+// Priority for the new call follows a verified emergency only: a marker anyone may write (which "urgent" alone can come from) earns none.
+func TestThePriorityFollowsAVerifiedEmergencyOnly(t *testing.T) {
+	m := mustRender(t, psapBase())["kamailio.cfg"]
+	wantIn(t, "script", scriptPart(t, m, "route[REFER_GATE]"),
+		`if ($dlg_var(emergency) == "1" || $dlg_var(g911) == "1" || $dlg_var(lostc) == "1" || $dlg_var(xemg) == "1") {`)
+	wantIn(t, "script", scriptPart(t, m, "route[REFER_REWRITE]"), `if ($var(rver) == 1 && $var(rpsap) == 1) {`)
+}
+
+// The transfer call is recognised once, by the address the REFER went to and the number (or the replaced Call-ID) it named. It gets what an emergency
+// call gets from the rate limits and the reserve, and never the marks that go over a paid limit (flags 5 and 7).
+func TestTheTransferCallIsRecognisedOnceAndGoesOverNoPaidLimit(t *testing.T) {
+	f := mustRender(t, psapBase())
+	m := f["kamailio.cfg"]
+	r := scriptPart(t, m, "route[XFER_TAKE]")
+	wantIn(t, "script", r, `$var(xk) = $si + "|n:" + $(rU{s.unescape.user});`, `$var(xk) = $si + "|r:" +`, `sht_lock("xfer=>$var(xk)");`,
+		`$var(xm) = "b|" + $via0(branch)`, "setflag(8);", "setflag(2);", "setflag(3);", "setflag(4);", "$avp(xrt) = $var(xto);", `append_hf("Require: replaces\r\n");`)
+	for _, bad := range []string{"setflag(7)"} {
+		if strings.Contains(r, bad) {
+			t.Errorf("XFER_TAKE holds %s", bad)
+		}
+	}
+	flood := scriptPart(t, m, "route[FLOOD]")
+	take, retx := strings.Index(flood, "route(XFER_TAKE);"), strings.Index(flood, "t_lookup_request()")
+	skip, class := strings.Index(flood, "if (isflagset(8)) {"), strings.Index(flood, "route(EMERGENCY);")
+	if take < 0 || take > retx || skip < retx || skip > class {
+		t.Errorf("XFER_TAKE must come before the retransmission check, and the marked call return before the limits (%d %d %d %d):\n%s", take, retx, skip, class, flood)
+	}
+	wantIn(t, "script", m, `isflagset(8)`, `$dlg_var(xemg) = "1";`, `htable", "xfer=>size=8;autoexpire=60;`)
+}
+
+// Without the emergency class there is no flag 2: the recognised call is still spared the rate limits.
+func TestTheTransferCallWithoutTheEmergencyClass(t *testing.T) {
+	c := psapBase()
+	c.Emergency = nil
+	c.Trunks[0].MaxCPS = 5
+	f := mustRender(t, c)
+	r := scriptPart(t, f["kamailio.cfg"], "route[XFER_TAKE]")
+	if strings.Contains(r, "setflag(2)") {
+		t.Errorf("no class, no class flag:\n%s", r)
+	}
+	wantIn(t, "script", f["routes.cfg"], "if (!isflagset(5) && !isflagset(8)) {")
+}
+
+func TestAttendedTransferIsCheckedAgainstTheCallsTheSBCHolds(t *testing.T) {
+	f := mustRender(t, psapBase())
+	m := f["kamailio.cfg"]
+	wantIn(t, "script", m, `htable", "xdlg=>size=14;autoexpire=`)
+	start := m[strings.Index(m, "event_route[dialog:start] {"):]
+	wantIn(t, "script", start[:strings.Index(start, "\n}\n")], "route(XDLG_KEEP);")
+	end := m[strings.Index(m, "event_route[dialog:end] {"):]
+	wantIn(t, "script", end[:strings.Index(end, "\n}\n")], "$sht(xdlg=>$dlg_var(ckey)) = $null;")
+	wantIn(t, "script", scriptPart(t, m, "route[REFER_REPLACED]"), `$var(xto) = "";`, "$sht(xdlg=>$var(rck))", `$var(rfh) == $var(bft) && $var(rth) == $var(btt)`,
+		`$var(rfh) == $var(btt) && $var(rth) == $var(bft)`)
+	wantIn(t, "script", scriptPart(t, m, "route[REFER_GATE]"), "route(REFER_REPLACED);", `(replaces|geolocation|geolocation-routing|call-info)=`)
+	wantIn(t, "script", m, `$var(rhdrs) =~ "%([01][0-9a-fA-F]|7[fF])"`)
+	// every trunk can be the one a replaced call is on, whether or not a route names it
+	c := psapBase()
+	c.Trunks = append(c.Trunks, config.Trunk{Name: "spare", Host: "203.0.113.77", Port: 5060, Transport: "udp"})
+	d := mustRender(t, c)["routes.cfg"]
+	wantIn(t, "script", d, "if ($avp(xrt) != $null) {", `$var(rt) =~ "^spare$"`)
+}
+
+func TestALongEventIsRefused(t *testing.T) {
+	g := scriptPart(t, mustRender(t, referPass(base(), "carrier-a"))["kamailio.cfg"], "route[REFER_GATE]")
+	wantIn(t, "script", g, "$(var(rev){s.len}) > 128")
+}
+
+// A 911 center's transfer target is often a code, not a number: digits, * and #. A listed one is an emergency destination.
+func TestATransferCodeOfA911CentreSurvives(t *testing.T) {
+	c := psapBase()
+	c.Trunks[0].TransferCodes = []string{"*9XXXXX", "#51", "48."}
+	f := mustRender(t, c)
+	g := scriptPart(t, f["kamailio.cfg"], "route[REFER_GATE]")
+	wantIn(t, "gate", g,
+		`$var(rv) = $(var(rv){s.unescape.user});`,
+		`$var(rnum) =~ "^([*]9[0-9][0-9][0-9][0-9][0-9]|#51|48[0-9]+)$"`,
+		`$var(rpe) == 1 && $var(rnum) =~ "^[+*#0-9]+$"`,
+	)
+	wantIn(t, "rewrite", scriptPart(t, f["kamailio.cfg"], "route[REFER_REWRITE]"), "$var(rusr) = $(var(rnum){s.escape.user});", "<sip:$var(rusr)@")
+	take := scriptPart(t, f["kamailio.cfg"], "route[XFER_TAKE]")
+	wantIn(t, "take", take, `$(rU{s.unescape.user})`, "if ($(var(xv){s.select,2,|}) == \"1\") {\n\t\t\tsetflag(5);")
+	if strings.Contains(take, "setflag(7)") {
+		t.Errorf("flag 7:\n%s", take)
+	}
+}
+
+// The ESInet looks a transfer code up itself: on a 911 center's emergency transfer the REFER points at the side that receives it (the default for a
+// psap trunk), with the target as sent and no host of this network, and no transfer call is expected.
+func TestA911CentreTransferGoesToThePeerAsSent(t *testing.T) {
+	c := psapBase()
+	m := mustRender(t, c)["kamailio.cfg"]
+	g := scriptPart(t, m, "route[REFER_GATE]")
+	wantIn(t, "gate", g, "$var(rpeer) = 0;", "if ($var(rpe) == 1 && $dlg_var(trunk_id) =~ \"^carrier-a$\") {\n\t\t$var(rpeer) = 1;",
+		`$var(rraw) = `, "if ($var(rpeer) == 1 && $(var(rraw){s.unescape.user}) != $var(rnum)) {", `if ($var(rrep) != "") {`)
+	w := scriptPart(t, m, "route[REFER_REWRITE]")
+	wantIn(t, "peer", scriptPart(t, m, "route[REFER_PEER]"), "$var(phost) = $dlg_var(caller_ip);")
+	wantIn(t, "rewrite", w, `append_hf("Refer-To: <sip:$var(rraw)@$var(phost)$var(rqs)>\r\n");`,
+		`append_hf("Refer-To: <tel:$var(rraw)$var(rqs)>\r\n");`, "if ($var(rpeer) == 0 && ")
+	// "sbc" keeps even that transfer at the SBC
+	c.Trunks[0].ReferTo = config.ReferToSBC
+	if s := scriptPart(t, mustRender(t, c)["kamailio.cfg"], "route[REFER_GATE]"); strings.Contains(s, "$var(rpeer) = 1;") {
+		t.Errorf("sbc:\n%s", s)
+	}
+	// "peer" on another trunk: all its transfers, to the trunk's own address when the caller asks
+	c = psapBase()
+	c.Trunks[1].ReferTo = config.ReferToPeer
+	m = mustRender(t, c)["kamailio.cfg"]
+	wantIn(t, "gate", scriptPart(t, m, "route[REFER_GATE]"), "if ($var(rask) == 0 && $dlg_var(trunk_id) =~ \"^pbx$\") {\n\t\t$var(rpeer) = 1;")
+	wantIn(t, "peer", scriptPart(t, m, "route[REFER_PEER]"), `$var(phost) = "pbx.example.com:5070;transport=tcp";`)
+}

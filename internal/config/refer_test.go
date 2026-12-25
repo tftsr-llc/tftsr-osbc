@@ -63,3 +63,52 @@ func TestAHostnameTrunkWithoutSourcesBesideATransferringTrunkIsWarnedAbout(t *te
 		t.Error("warned although nothing passes transfers")
 	}
 }
+
+// A 911 centre is marked by the operator, is never the default, and means nothing without refer "pass".
+func TestAPSAPTrunkNeedsPass(t *testing.T) {
+	c := valid()
+	c.Trunks[0].PSAP = true
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "psap") {
+		t.Errorf("psap without refer pass: %v", err)
+	}
+	c.Trunks[0].Refer = ReferPass
+	if err := c.Validate(); err != nil {
+		t.Errorf("psap with pass: %v", err)
+	}
+}
+
+// Where a REFER sent to a trunk points, and the codes a 911 center transfers to.
+func TestReferToAndTransferCodes(t *testing.T) {
+	c := valid()
+	c.Trunks[0].Refer, c.Trunks[0].PSAP = ReferPass, true
+	for _, v := range []string{"", ReferToSBC, ReferToPeer} {
+		c.Trunks[0].ReferTo = v
+		if err := c.Validate(); err != nil {
+			t.Errorf("refer_to %q: %v", v, err)
+		}
+	}
+	c.Trunks[0].ReferTo = "carrier"
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "refer_to") {
+		t.Errorf("refer_to carrier: %v", err)
+	}
+	c.Trunks[0].ReferTo = ""
+	c.Trunks[0].TransferCodes = []string{"*9XXXXX", "#51", "XXXXX", "+1555.", "*.", "48201"}
+	if err := c.Validate(); err != nil {
+		t.Errorf("codes: %v", err)
+	}
+	for _, bad := range []string{"", ".", "X.", "XX.", "a1", "1 2", "1..", "5.1", strings.Repeat("1", 33)} {
+		c.Trunks[0].TransferCodes = []string{bad}
+		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "transfer_codes") {
+			t.Errorf("code %q: %v", bad, err)
+		}
+	}
+	c.Trunks[0].Refer, c.Trunks[0].PSAP, c.Trunks[0].ReferTo = ReferRefuse, false, ReferToPeer
+	c.Trunks[0].TransferCodes = nil
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "refer_to") {
+		t.Errorf("refer_to without pass: %v", err)
+	}
+	c.Trunks[0].Refer, c.Trunks[0].ReferTo, c.Trunks[0].TransferCodes = ReferPass, "", []string{"48201"}
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "psap") {
+		t.Errorf("codes without psap: %v", err)
+	}
+}

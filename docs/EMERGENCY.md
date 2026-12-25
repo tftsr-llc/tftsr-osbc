@@ -193,8 +193,10 @@ anchor the media on the relay. The script has no statement that edits any header
   re-INVITE is relayed and not kept, so that its retransmission carries no media. Lowering it saves shared memory and refuses calls whose
   answer is larger, emergency calls included, so lower it only for a trunk whose answers are known to be small.
 - `SUBSCRIBE` and `MESSAGE` are refused (405): location rebid by SUBSCRIBE and the i3 event packages are not carried yet (separate roadmap items). `REFER` and its
-  `NOTIFY` are refused (405) unless a trunk has `refer: "pass"`, and even then an emergency call is not transferred and no transfer may name an emergency number
+  `NOTIFY` are refused (405) unless a trunk has `refer: "pass"`, and even then an emergency call is transferred, or an emergency number named, only by a `psap: true` trunk that answered the call
   ([REFER](design/refer.md)).
+- A PSAP trunk (`refer: "pass"`, `psap: true`) transfers a 911 call with a FIPS code to the ESInet it arrived from: the code crosses as sent, the SBC does
+  not route it, and the call stays up until a `BYE` ([example](design/refer.md#where-refer-to-points-refer_to)).
 - The SBC does not parse or validate the PIDF-LO or the EmergencyCallData documents, and does not check that a `cid:` in `Geolocation` or `Call-Info` names a part that exists.
 - Live scenarios run over UDP; TCP and TLS use the same script and the same body checks, with the framing of the transport. Failover of a call to a second trunk
   address resends the same request (not covered by a live header comparison yet).

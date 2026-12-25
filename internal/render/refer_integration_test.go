@@ -13,6 +13,52 @@ import (
 
 func referPassTrunk(c *config.Config) { c.Trunks[0].Refer = config.ReferPass }
 
+func referPSAPTrunk(c *config.Config) {
+	referPassTrunk(c)
+	c.Trunks[0].PSAP = true
+}
+
+// A 911 center's transfer of an emergency call is passed; the same call on a trunk that is not one stays refused (below).
+func TestA911CentreTransfersAnEmergencyCall(t *testing.T) {
+	got := startSBCConfig(t, referPSAPTrunk, nil).probe("refer:emergency")
+	for _, w := range []string{"refer_reached=true", "status=SIP/2.0_202", "notify_reached=true", "call_up=true"} {
+		if !strings.Contains(got, w) {
+			t.Errorf("%q does not hold: %q", w, got)
+		}
+	}
+}
+
+// The ESInet case: the 911 call arrives on the ESInet's side, the PSAP transfers it with a code, and the REFER reaches the side the call came in on with
+// the code as sent and no host of the PSAP's network. The original call stays up.
+func TestA911CentreTransfersWithACodeToTheESInet(t *testing.T) {
+	s := startSBCConfig(t, func(c *config.Config) {
+		referPSAPTrunk(c)
+		c.Routes = append(c.Routes, config.Route{Name: "psap", Prefix: "911", Trunk: "carrier-a"})
+	}, nil)
+	got := s.probe("refer:fips")
+	for _, w := range []string{
+		"refer_reached=true", "refer_to=<sip:*48201%23@" + s.ip + ">", "refer_leak=false", "status=SIP/2.0_202", "notify_reached=true", "call_up=true",
+	} {
+		if !strings.Contains(got, w) {
+			t.Errorf("%q does not hold: %q", w, got)
+		}
+	}
+}
+
+// Attended transfer: a Replaces that names a call the SBC holds is passed, and the transfer call reaches that call's trunk, able only to replace.
+func TestAnAttendedTransferReachesTheReplacedCall(t *testing.T) {
+	s := startSBCConfig(t, referPassTrunk, nil)
+	got := s.probe("refer:attended")
+	for _, w := range []string{
+		"refer_reached=true", "Replaces=rf2%40probe", "refer_leak=false", "status=SIP/2.0_202", "transfer_reached=true", "require=replaces",
+		"replaces=rf2@probe;to-tag=frf2;from-tag=ttrf2", "notify_reached=true", "call_up=true",
+	} {
+		if !strings.Contains(got, w) {
+			t.Errorf("%q does not hold: %q", w, got)
+		}
+	}
+}
+
 // The default refuses with 405 and the call goes on.
 func TestReferIsRefusedByDefaultAndTheCallGoesOn(t *testing.T) {
 	got := startSBC(t, nil).probe("refer:number")
