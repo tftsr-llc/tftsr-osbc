@@ -97,9 +97,15 @@ func TestTheLimitsLetRealDescriptionsThroughAndStopLargeOnes(t *testing.T) {
 		{"formats of payload types that no section names", limitHead + "m=image 1 udptl t38\r\n" + strings.Repeat("a=fmtp:97 "+strings.Repeat("x", 990)+"\r\n", 48), "", false},
 		{"a long media type", limitHead + "m=" + strings.Repeat("a", 17) + " 1 RTP/AVP 0\r\n", "", false},
 		{"a long protocol", limitHead + "m=audio 1 " + strings.Repeat("P", 33) + " 0\r\n", "", false},
-		{"small, after a description with many sections", limitHead + audio, "11 2000 200", false},
-		{"small, after a large one", many(9, "m=audio 1 RTP/AVP 0\r\n"), "1 6000 200", false},
-		{"small, after a small one", limitHead + audio, "3 3000 200", true},
+		// each section counts for what it is: the largest is not charged for every one
+		{"audio, two videos, data channel, text", limitHead + audio + browserVideo() + browserVideo() + "m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n" + "m=text 40004 RTP/SAVP 98\r\na=rtpmap:98 t140/1000\r\n", "", true},
+		{"a screen share added to audio and video", limitHead + audio + browserVideo() + browserVideo(), "200 2000 11000", true},
+		// kept: what is written once, then the most there has been at each place
+		{"small, after a description with many sections", limitHead + audio, "200" + strings.Repeat(" 2000", 11), false},
+		{"small, after large ones at every place", many(9, "m=audio 1 RTP/AVP 0\r\n"), "200" + strings.Repeat(" 5500", 9), false},
+		{"small, after one large one", many(9, "m=audio 1 RTP/AVP 0\r\n"), "200 6000", true},
+		{"a large one, at another place than an earlier large one", limitHead + audio + "m=video 1 RTP/AVP 97\r\na=x" + strings.Repeat("x", 20000) + "\r\n", "200 30000", false},
+		{"small, after a small one", limitHead + audio, "200 3000 3000 3000", true},
 	}
 	var got []limitVerdict
 	egressNode(t, limitDriver, cases, &got)
@@ -107,14 +113,14 @@ func TestTheLimitsLetRealDescriptionsThroughAndStopLargeOnes(t *testing.T) {
 		if (got[i].Why == "") != c.ok {
 			t.Errorf("%s: refused for %q, want carried=%v", c.Name, got[i].Why, c.ok)
 		}
-		if c.ok && !regexp.MustCompile(`^\d+ \d+ \d+$`).MatchString(got[i].Keep) {
+		if c.ok && !regexp.MustCompile(`^\d+( \d+)*$`).MatchString(got[i].Keep) {
 			t.Errorf("%s: keeps %q", c.Name, got[i].Keep)
 		}
 	}
 }
 
 const limitCutDriver = `console.log(JSON.stringify(input.map(function (c) {
-  var r = msgCutBody(c.Body, c.CT, c.Emergency ? c.Kept : null);
+  var r = msgCutBody(c.Body, c.CT, c.Emergency ? c.Kept : null, c.IsAnswer);
   if (r === null) { return { Cut: -1 }; }
   return { Cut: r.cut, At: r.at, Body: r.body, FP: r.fp, Why: limCheck(r.body, c.Kept).why, Back: msgSpliceBody(limDeclinedAll(c), "application/sdp", r.at), Texts: msgPlaces(r.at) };
 })));
@@ -126,6 +132,7 @@ func TestAnEmergencyCallKeepsItsFirstSectionsAndTheOthersAreDeclined(t *testing.
 	msrp := "m=message 40004 TCP/MSRP *\r\na=path:msrp://192.0.2.7:40004/a;tcp\r\n"
 	big := "m=video 40002 RTP/AVP" + strings.Repeat(" 97", 100) + "\r\na=rtpmap:97 H264/90000\r\na=fmtp:97 " + strings.Repeat("x", 900) + "\r\n"
 	nine := strings.Repeat(audio, 9)
+	declined := func(kind, proto string) string { return "m=" + kind + " 0 " + proto + " 0\r\nc=IN IP4 0.0.0.0\r\n" }
 	type cutCase struct {
 		Name, Body, CT, Kept, Answer string
 		Emergency                    bool
@@ -136,20 +143,28 @@ func TestAnEmergencyCallKeepsItsFirstSectionsAndTheOthersAreDeclined(t *testing.
 		{Name: "an ordinary call", Body: limitHead + strings.Repeat(audio, 12), cut: -1},
 		{Name: "ten sections", Emergency: true, Body: limitHead + strings.Repeat(audio, 10), cut: -1},
 		{Name: "twelve", Emergency: true, Body: limitHead + nine + audio + video + audio, Answer: limitHead + nine + audio, cut: 2, at: "10:v3,11:a0",
-			back: limitHead + nine + audio + "m=video 0 RTP/SAVPF 0\r\nm=audio 0 RTP/AVP 0\r\n"},
+			back: limitHead + nine + audio + declined("video", "RTP/SAVPF") + declined("audio", "RTP/AVP")},
 		{Name: "a large second one", Emergency: true, Body: limitHead + audio + big + video, Answer: limitHead + audio + video, cut: 1, at: "1:v0",
-			back: limitHead + audio + "m=video 0 RTP/AVP 0\r\n" + video},
+			back: limitHead + audio + declined("video", "RTP/AVP") + video},
 		{Name: "a text stream among them", Emergency: true, Body: limitHead + strings.Repeat(audio, 11) + msrp, Answer: limitHead + nine + audio, cut: 1, at: "10:a0,11:p", texts: "11:p",
-			back: limitHead + nine + audio + "m=audio 0 RTP/AVP 0\r\nm=message 0 TCP/MSRP *\r\nc=IN IP4 0.0.0.0\r\n"},
+			back: limitHead + nine + audio + declined("audio", "RTP/AVP") + "m=message 0 TCP/MSRP *\r\nc=IN IP4 0.0.0.0\r\n"},
 		{Name: "the first audio is behind declined ones", Emergency: true, Body: limitHead + strings.Repeat("m=audio 0 RTP/AVP 0\r\n", 11) + audio, Answer: limitHead + strings.Repeat("m=audio 0 RTP/AVP 0\r\n", 9) + audio, cut: 2, at: "9:a0,10:a0",
-			back: limitHead + strings.Repeat("m=audio 0 RTP/AVP 0\r\n", 11) + audio},
+			back: limitHead + strings.Repeat("m=audio 0 RTP/AVP 0\r\n", 9) + strings.Repeat(declined("audio", "RTP/AVP"), 2) + audio},
 		{Name: "more than can be named again", Emergency: true, Body: limitHead + strings.Repeat(audio, 65), cut: -1},
 		{Name: "one audio section that is too large by itself", Emergency: true, Body: limitHead + strings.Replace(big, "m=video", "m=audio", 1), cut: -1},
 		{Name: "a kind that cannot be named again stays, and the one before it goes", Emergency: true, Body: limitHead + nine + audio + "m=control 1 H323 mc\r\n", Answer: limitHead + nine, cut: 1, at: "9:a0",
-			back: limitHead + nine + "m=audio 0 RTP/AVP 0\r\n"},
+			back: limitHead + nine + declined("audio", "RTP/AVP")},
 	}
+	// the shape of an NG911 call: the description beside a location document
+	mp := func(sdp string) string {
+		return "--b\r\nContent-Type: application/sdp\r\n\r\n" + sdp + "\r\n--b\r\nContent-Type: application/pidf+xml\r\n\r\n<presence/>\r\n--b--\r\n"
+	}
+	cases = append(cases, cutCase{Name: "twelve beside a location document", Emergency: true, CT: "multipart/mixed;boundary=b", Body: mp(limitHead + strings.Repeat(audio, 12)),
+		Answer: limitHead + strings.Repeat(audio, 10), cut: 2, at: "10:a0,11:a0", back: limitHead + strings.Repeat(audio, 10) + strings.Repeat(declined("audio", "RTP/AVP"), 2)})
 	for i := range cases {
-		cases[i].CT = "application/sdp"
+		if cases[i].CT == "" {
+			cases[i].CT = "application/sdp"
+		}
 	}
 	var got []struct {
 		Cut                            int
@@ -181,5 +196,104 @@ func TestNoBodyReachesTheRelayWithoutTheSizeCheck(t *testing.T) {
 		if check < 0 || strings.Contains(before[check:], "\nroute[") || !strings.Contains(before[check:], "if ($var(egress) == 0) {") {
 			t.Errorf("%s does not follow route(SDP_PRECHECK)", text)
 		}
+	}
+}
+
+// filled is a video section that the script works out at about n times 420 bytes.
+func filled(n int) string {
+	return "m=video 40002 RTP/AVP" + strings.Repeat(" 97", n) + "\r\na=rtpmap:97 H264/90000\r\na=fmtp:97 " + strings.Repeat("x", 300) + "\r\n"
+}
+
+// An emergency offer is cut to less than the whole limit, so that its answer still has room. An answer that is too large all the same is not refused: its other
+// sections are declined where they stand, and an audio section that is too large keeps only what the call needs. Refusing it would end the call.
+func TestAnEmergencyOfferLeavesRoomAndItsAnswerIsMadeToFit(t *testing.T) {
+	audio := "m=audio 40000 RTP/AVP 0\r\n"
+	fat := "m=audio 40000 RTP/AVP" + strings.Repeat(" 96", 60) + " 101\r\na=rtpmap:96 foo/8000\r\na=fmtp:96 " + strings.Repeat("x", 2000) + "\r\na=rtpmap:101 telephone-event/8000\r\na=sendrecv\r\n"
+	slim := "m=audio 40000 RTP/AVP 96 101\r\na=rtpmap:96 foo/8000\r\na=rtpmap:101 telephone-event/8000\r\na=sendrecv\r\n"
+	noVideo := "m=video 0 RTP/AVP 97\r\nc=IN IP4 0.0.0.0\r\n"
+	type c struct {
+		Name, Body, CT, Kept, Answer string
+		Emergency, IsAnswer          bool
+		cut                          int
+		body                         string
+	}
+	cases := []c{
+		{Name: "an offer that just fits", Emergency: true, Body: limitHead + audio + filled(95), cut: 1, body: limitHead + audio},
+		{Name: "the same from an ordinary call", Body: limitHead + audio + filled(95), cut: -1},
+		{Name: "an offer whose audio alone is over the lower target", Emergency: true, Body: limitHead + strings.Replace(filled(95), "m=video", "m=audio", 1), cut: -1},
+		{Name: "an answer within the whole limit", Emergency: true, IsAnswer: true, Kept: "200 1800 1800", Body: limitHead + audio + filled(95), cut: -1},
+		{Name: "an answer with a video that is too large", Emergency: true, IsAnswer: true, Kept: "200 1800 1800", Body: limitHead + audio + filled(130), cut: 1, body: limitHead + audio + noVideo},
+		{Name: "an answer with an audio that is too large by itself", Emergency: true, IsAnswer: true, Kept: "200 1800", Body: limitHead + fat, cut: 1, body: limitHead + slim},
+		{Name: "an answer far larger than its offer near the limit", Emergency: true, IsAnswer: true, Kept: "200 1800 34000", Body: limitHead + fat + filled(400), cut: 2, body: limitHead + slim + noVideo},
+		{Name: "an answer with more sections than the offer", Emergency: true, IsAnswer: true, Kept: "200 1800", Body: limitHead + strings.Repeat(audio, 40), cut: 39, body: limitHead + audio},
+	}
+	for i := range cases {
+		cases[i].CT = "application/sdp"
+	}
+	var got []struct {
+		Cut           int
+		At, Body, Why string
+	}
+	egressNode(t, `console.log(JSON.stringify(input.map(function (c) {
+  var r = msgCutBody(c.Body, c.CT, c.Emergency ? c.Kept : null, c.IsAnswer);
+  if (r === null) { return { Cut: -1 }; }
+  return { Cut: r.cut, At: r.at, Body: r.body, Why: limCheck(r.body, c.Kept).why };
+})));`, cases, &got)
+	for i, c := range cases {
+		if g := got[i]; g.Cut != c.cut || (c.cut >= 0 && (g.Body != c.body || g.Why != "")) {
+			t.Errorf("%s: got %d (then refused for %q), want %d\nbody %.600q\nwant %.600q", c.Name, g.Cut, g.Why, c.cut, g.Body, c.body)
+		}
+	}
+}
+
+// Whatever makes an answer to an emergency call too large, it is made to fit: nothing in it that the relay would write out is left as large as it came.
+func TestEveryAnswerToAnEmergencyCallIsMadeToFit(t *testing.T) {
+	audio := "m=audio 40000 RTP/AVP 0\r\n"
+	video := func(n int) string {
+		return "m=video 40002 RTP/AVP" + strings.Repeat(" 97", n) + "\r\na=rtpmap:97 H264/90000\r\na=fmtp:97 " + strings.Repeat("x", 500) + "\r\n"
+	}
+	message := "m=message 40004 TCP/MSRP *\r\na=path:msrp://192.0.2.7:40004/a;tcp\r\n"
+	nine := strings.Repeat(audio, 9)
+	type c struct {
+		Name, Offer, Answer string
+		lines               []string // each of them is in what the relay is given, once
+	}
+	cases := []c{
+		{"a large declined section", limitHead + audio + video(1), limitHead + audio + strings.Replace(video(600), "m=video 40002", "m=video 0", 1), []string{"m=video 0 RTP/AVP 97\r\n"}},
+		{"a repeated direction", limitHead + audio, limitHead + audio + strings.Repeat("a=sendrecv\r\n", 1200), []string{"a=sendrecv\r\n"}},
+		{"a repeated codec line", limitHead + audio, limitHead + "m=audio 40000 RTP/AVP 0 0 0\r\n" + strings.Repeat("a=rtpmap:0 PCMU/8000\r\n", 900), []string{"a=rtpmap:0 PCMU/8000\r\n"}},
+		{"a repeated line of the session", limitHead + audio, limitHead + strings.Repeat("t=0 0\r\n", 1500) + audio, []string{"t=0 0\r\n"}},
+		{"no audio, and a long line of the session", limitHead + video(1), strings.Replace(limitHead, "t=0 0\r\n", "t=0 0\r\na=extmap:1 "+strings.Repeat("u", 25000)+"\r\n", 1) + video(600), []string{"m=video 40002 RTP/AVP 97\r\n", "a=rtpmap:97 H264/90000\r\n"}},
+		{"two spaces in a media line", limitHead + audio + video(1), limitHead + audio + strings.Replace(video(600), "m=video 40002", "m=video  40002", 1), []string{"m=video 0 RTP/AVP 97\r\n"}},
+		{"ten sections for the relay and a message stream", limitHead + nine + video(1), limitHead + nine + video(600) + message, []string{"m=video 0 RTP/AVP 97\r\n"}},
+	}
+	var got []struct{ Why, Body string }
+	egressNode(t, `console.log(JSON.stringify(input.map(function (c) {
+  var kept = limCheck(c.Offer, "").keep, r = msgCut(c.Answer, kept, true), body = r === null ? c.Answer : r.rest;
+  return { Why: limCheck(body, kept).why, Body: body };
+})));`, cases, &got)
+	for i, c := range cases {
+		if got[i].Why != "" {
+			t.Errorf("%s: still refused: %s", c.Name, got[i].Why)
+			continue
+		}
+		for _, l := range c.lines {
+			if n := strings.Count(got[i].Body, l); n != 1 {
+				t.Errorf("%s: %q %d times in %.600q", c.Name, l, n, got[i].Body)
+			}
+		}
+	}
+}
+
+// Without the emergency section a 911 call is counted as one wherever its description is refused, and is never given the label of the paid class.
+func TestAGuaranteed911CallIsCountedAsAnEmergencyCall(t *testing.T) {
+	cfg := mustRender(t, base())["kamailio.cfg"]
+	for _, counter := range []string{"sdp_too_large_emergency", "replay_too_large_emergency"} {
+		if !regexp.MustCompile(`\$dlg_var\(g911\) == "1"\) \{\s*\$var\(sk\) = "` + counter + `";`).MatchString(cfg) {
+			t.Errorf("%s does not count a guaranteed 911 call", counter)
+		}
+	}
+	if regexp.MustCompile(`g911\)[^\n]*\{\s*[^\n]*label=osbc-emergency`).MatchString(cfg) {
+		t.Error("a guaranteed 911 call is labelled as one of the paid class")
 	}
 }

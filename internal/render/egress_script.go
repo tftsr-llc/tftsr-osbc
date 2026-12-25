@@ -714,9 +714,10 @@ function msgSections(sdp) {
   return out;
 }
 
-// "emerg" is null, or for an emergency call what is kept of its limits ("" at first): sections the relay could not carry are then taken out as well (limCut).
-function msgCut(sdp, emerg) {
-  var parts = msgSections(sdp), lenient = sdp.split(SEP_FINE), seen = [], rest = parts[0], msgs = [], cut, n = 0, i, m;
+// "emerg" is null, or for an emergency call what is kept of its limits ("" at first): sections the relay could not carry are then taken out as well (limCut),
+// or, when this is an answer, made smaller where they stand (limAnswer): an answer's sections keep their places.
+function msgCut(sdp, emerg, answer) {
+  var parts = msgSections(sdp), lenient = sdp.split(SEP_FINE), seen = [], rest, msgs = [], cut = [], changed = 0, made, n = 0, i, m;
   for (i = 0; i < lenient.length; i++) {
     m = LINE.exec(lenient[i]);
     if (m !== null && (m[1] === "m" || m[1] === "M")) { seen.push(lenient[i]); }
@@ -725,15 +726,21 @@ function msgCut(sdp, emerg) {
   for (i = 1; i < parts.length; i++) {
     if (parts[i].split(SEP_FINE)[0] !== seen[i - 1]) { return null; }
   }
-  cut = typeof emerg === "string" ? limCut(parts, emerg) : [];
+  if (typeof emerg === "string" && answer) {
+    made = limAnswer(parts, emerg);
+    if (made !== null) { parts = made.parts; changed = made.changed; }
+  } else if (typeof emerg === "string") {
+    cut = limCut(parts, emerg);
+  }
+  rest = parts[0];
   // a group names sections that are not there any more: the call goes on without it
-  if (cut.length > 0) { rest = rest.replace(/^a=group:[^\n]*(\n|$)/gm, ""); }
+  if (cut.length > 0 || changed > 0) { rest = rest.replace(/^a=group:[^\n]*(\n|$)/gm, ""); }
   for (i = 1; i < parts.length; i++) {
     if (parts[i].substring(0, 10) === "m=message ") { msgs.push({ at: i - 1, s: parts[i] }); n++; }
     else if (cut.indexOf(i - 1) >= 0) { msgs.push({ at: i - 1, kind: limKind(parts[i]) }); }
     else { rest += parts[i]; }
   }
-  return msgs.length === 0 || n === parts.length - 1 ? null : { rest: rest, msgs: msgs };
+  return (msgs.length === 0 && changed === 0) || n === parts.length - 1 ? null : { rest: rest, msgs: msgs, changed: changed };
 }
 
 function msgSplice(rest, msgs) {
@@ -790,14 +797,14 @@ function msgRelayed(reply) {
 
 // msgCutBody takes the message streams out of a body that has other streams too: {body, at, doc, fp}, at being "place:s" (MSRPS) or "place:p" for each; null when
 // there is nothing to take out. msgSpliceBody puts at each of those places a declined stream (port 0), or at the first the section it is given: the relay's.
-function msgCutBody(body, ct, emerg) {
+function msgCutBody(body, ct, emerg, answer) {
   var b = msgBody(body, ct);
   if (b === null) { return null; }
-  var r = msgCut(b.sdp, emerg);
+  var r = msgCut(b.sdp, emerg, answer);
   if (r === null) { return null; }
   var at = r.msgs.map(function (m) { return m.at + ":" + (m.kind || (/^m=message [^ \r\n]+ TCP\/TLS\/MSRP[ \r\n]/.test(m.s) ? "s" : "p")); });
   var texts = r.msgs.filter(function (m) { return !m.kind; });
-  return { body: b.pre + r.rest + b.post, at: at.join(","), doc: msgOfferDoc(r.rest, texts), fp: texts.length > 0 ? msgFingerprint(texts[0].s) : "", cut: r.msgs.length - texts.length };
+  return { body: b.pre + r.rest + b.post, at: at.join(","), doc: msgOfferDoc(r.rest, texts), fp: texts.length > 0 ? msgFingerprint(texts[0].s) : "", cut: r.msgs.length - texts.length + r.changed };
 }
 
 // the places of the message streams alone: another trunk is not offered the sections that were left out
@@ -842,8 +849,8 @@ function osbc_msg_cut() {
   var done = 0;
   try {
     var body = bodyBytes(); // never $rb as a string: it is decoded, and its characters are not the bytes that are sent
-    var emerg = KSR.pv.get("$dlg_var(emergency)") === "1" ? KSR.pv.get("$dlg_var(sdplim)") || "" : null;
-    var r = body === null ? null : msgCutBody(body, KSR.pv.get("$cT") || "", emerg);
+    var emerg = KSR.pv.get("$dlg_var(emergency)") === "1" || KSR.pv.get("$dlg_var(g911)") === "1" ? KSR.pv.get("$dlg_var(sdplim)") || "" : null;
+    var r = body === null ? null : msgCutBody(body, KSR.pv.get("$cT") || "", emerg, KSR.pv.get("$var(limans)") === 1);
     if (r !== null) {
       KSR.pv.seti("$var(limcut)", r.cut);
       KSR.pv.sets("$var(msgbody)", toHex(r.body));

@@ -44,7 +44,7 @@ console.log(JSON.stringify(input.map(function (c) {
   if (r.why !== "") { return { Est: 0, N: 0 }; }
   kept[c.Call] = r.keep;
   var k = limKept(r.keep);
-  return { Est: k.n * k.max + k.ses, N: k.n };
+  return { Est: limSize(k), N: k.costs.length };
 })));`
 
 // fuzzSDP is a description that looks valid, of the size and the repetitions that the limits just let through, or do not.
