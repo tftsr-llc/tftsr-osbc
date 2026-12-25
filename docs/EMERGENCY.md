@@ -91,7 +91,7 @@ It stays an emergency call on the whole way: its own INVITE limits, the reserve,
 
 **Number rules.** A marked call that a rule or a route takes with the number as dialled keeps that number to the end: neither the inbound nor the outbound rules edit it. A call that only the last try got through goes out as an ordinary call does: the outbound rules of its trunk apply, also when it moves on to another trunk. The number rules never make an emergency number: the configuration check refuses a rule that could, and the script leaves such a number as it was dialled, so the call ends as an ordinary one to that number does.
 
-**What the marker lets through.** A trunk that may mark emergency calls can mark any call. A marked call skips the per-source and the global INVITE limit (`security.limits`) and the `max_cps` of the trunk it goes to, may use the places kept by `emergency_reserved`, and with a strong marker (an `esnet` value in `Resource-Priority`, say) it goes over a trunk's `max_calls`. As marked calls follow the general rules, this now holds at every trunk those rules lead to, not only at the trunks of `routes[]`. What bounds it is `emergency.max_invite_per_source_per_sec`: by default **250 calls a second from one source**, and 500 a second in all. Set both to what the site can really have. Watch the counter `emergency_admitted` (`osbc_signalling_events_total{kind="emergency_admitted"}` in [MONITORING.md](MONITORING.md), or `kamcmd htable.get stats emergency_admitted`), and put an alert on a rate that is not normal for the site: the SBC raises no alarm of its own for calls it let through.
+**What the marker lets through.** A trunk that may mark emergency calls can mark any call. A marked call skips the per-source and the global INVITE limit (`security.limits`) and the `max_cps` of the trunk it goes to, may use the places kept by `emergency_reserved`, and with a strong marker **and an emergency destination** it goes over a trunk's `max_calls` (a marker alone, on a call to any other number, does not: [A full trunk](#a-full-trunk)). As marked calls follow the general rules, this now holds at every trunk those rules lead to, not only at the trunks of `routes[]`. What bounds it is `emergency.max_invite_per_source_per_sec`: by default **250 calls a second from one source**, and 500 a second in all. Set both to what the site can really have. Watch the counter `emergency_admitted` (`osbc_signalling_events_total{kind="emergency_admitted"}` in [MONITORING.md](MONITORING.md), or `kamcmd htable.get stats emergency_admitted`), and put an alert on a rate that is not normal for the site: the SBC raises no alarm of its own for calls it let through.
 
 ## Markers (initial INVITE only; any one is enough; case-insensitive)
 
@@ -102,7 +102,7 @@ It stays an emergency call on the whole way: its own INVITE limits, the reserve,
 
 A marker in a display name, a `Subject` header, a header parameter or the body is not a marker.
 
-**Strong or weak (for a full trunk, see below):** markers 1 (service URN), 4 (a configured number) and marker 2 with the namespace `esnet` are strong; marker 3 (`Priority: emergency`) and marker 2 with the namespace `emergency` are weak.
+**Strong or weak:** markers 1 (service URN), 4 (a configured number) and marker 2 with the namespace `esnet` are strong; marker 3 (`Priority: emergency`) and marker 2 with the namespace `emergency` are weak. **Emergency destination:** the Request-URI is `urn:service:sos` (with any sub-service), a number of `emergency.numbers`, or a built-in emergency number dialled from a trusted source. Going over a limit needs both a strong marker and an emergency destination ([A full trunk](#a-full-trunk)).
 
 ## Who may mark
 
@@ -212,7 +212,9 @@ DSCP marking, SIPREC, the alarms and CDR fields (separate items, see [ROADMAP.md
 
 ## An unanswered 911 call
 
-A 911 call (a dialled emergency number from a trusted source, or a strong marker) **rings until the caller or the answering side ends it** (owner decision, 2026-12-24): `ring_seconds` does not end it, a queue can hold it for hours. Any other call, a weakly marked one included, is answered 408 at `ring_seconds`. Technically the transaction is given 23 days, the longest it can count. A person can end a stuck one (`calls list` shows it without an age, `calls end` sends the CANCEL); it counts against the license like any call.
+A 911 call (a dialled emergency number from a trusted source, or a strong marker) **rings until the caller or the answering side ends it** (owner decision, 2026-12-24): `ring_seconds` does not end it, a queue can hold it for hours. Any other call, a weakly marked one included, is answered 408 at `ring_seconds`. Technically the transaction is given about 74 hours, the longest the SIP server's timers can count (owner decision, 2026-12-25: accepted). A person can end a stuck one (`calls list` shows it with its source and how long it has rung; `calls end` with its Call-ID, or with a source address, sends the CANCEL); it counts against the license like any call. The alarm `calls.ringing.long` counts, by source, the calls that have rung for more than 10 minutes.
+
+**After a takeover.** The other node of a pair holds a copy of each ringing call, with no transaction: it can never be answered or cancelled there. The active node removes such copies once they are a minute old (`osbc-sigstatus`, every 30 s; never on the standby), and `calls end` removes one at once. Removal sends nothing on the wire and frees the license place and the call entry; a media session of the call is released by `osbc-reaper`.
 
 A cancelled call is always released: where the far end answers neither the CANCEL nor the call, the SBC gives the caller the 487 itself, 10 to 30 s later.
 
@@ -229,19 +231,19 @@ Two exceptions. A trunk's second or later address that sends only `100`, with a 
 
 ## A full trunk
 
-**No call is ever ended to make room for another.** An emergency call with a strong marker (the service URN, `Resource-Priority` with the namespace `esnet`), or to a dialled emergency number from a trusted source, that finds its trunk at `max_calls` goes to the next trunk where the call has one, and on the last one is **let in above the limit**. It is counted in `cac_exceeded_emergency`, logged, and raises the alarm `calls.emergency.overlimit`. A carrier that enforces its own limit may still refuse it: keep `max_calls` below the carrier's number of channels.
+**No call is ever ended to make room for another.** An emergency call that has a strong marker **and goes to an emergency destination** (the service URN or an emergency number; a number dialled from a trusted source is both), that finds its trunk at `max_calls` goes to the next trunk where the call has one, and on the last one is **let in above the limit**. It is counted in `cac_exceeded_emergency`, logged, and raises the alarm `calls.emergency.overlimit`. A carrier that enforces its own limit may still refuse it: keep `max_calls` below the carrier's number of channels.
 
-A call with only a **weak** marker (`Priority: emergency`, the namespace `emergency`) keeps the emergency routing, exemptions and reserve but does not go over the limit (plain 503): anyone who may mark could otherwise pass any limit. The license's number of calls is another limit: under a paid license it never refuses a strongly marked or dialled emergency call (a weakly marked one is refused); in the free tier, a trial and a lab license it does ([LICENSING.md](LICENSING.md)).
+A call with only a **weak** marker (`Priority: emergency`, the namespace `emergency`), or with a marker of any strength **to a number that is no emergency destination** (`Resource-Priority: esnet.1` on a call to a premium or international number, say), keeps the emergency routing, exemptions and reserve but does not go over the limit (plain 503): anyone who may mark could otherwise pass any limit with a header (owner decision, 2026-12-25). The license's number of calls is another limit: under a paid license it never refuses a strongly marked call to an emergency destination or a dialled emergency number (any other is refused); in the free tier, a trial and a lab license it does ([LICENSING.md](LICENSING.md)).
 
 The former `preemption` setting of a trunk still loads and has no effect.
 
 ## What can still refuse a 911 call
 
-"A 911 call" is a dialled emergency number from a trusted source, or a call of the emergency class with a strong marker. Not refused for: the number of calls of a paid license, a trunk's rate (`max_cps`), the INVITE limits of regular calls, a ban (a trusted address is never banned), a trunk's `max_calls` (but see the first line below).
+"A 911 call" here is a dialled emergency number from a trusted source, or a call of the emergency class with a strong marker to an emergency destination. Not refused for: the number of calls of a paid license, a trunk's rate (`max_cps`), the INVITE limits of regular calls, a ban (a trusted address is never banned), a trunk's `max_calls` (but see the first line below).
 
 | Refusal | Why it stays |
 |---|---|
-| a full trunk, or the number of calls of a paid license, for a call with only a **weak** marker (`Priority: emergency`, namespace `emergency`) | anyone who may mark could pass any limit |
+| a full trunk, or the number of calls of a paid license, for a call with only a **weak** marker (`Priority: emergency`, namespace `emergency`) or with a marker to a number that is no emergency destination | anyone who may mark could pass any limit |
 | more than the per-second bounds of emergency calls: one source (250 by default) and the node (500), for marked calls and for the dialled number | protection against floods |
 | a source that is not a trunk or an allowed source (403), or a banned unknown address | the access list |
 | the media relay has no free port or does not answer (503 `Media Unavailable`) | there is nothing to carry the audio with: watch `media.ports.high` |

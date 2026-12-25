@@ -21,12 +21,12 @@ func TestACappedTrunkKeepsItsReserveForEmergencyCalls(t *testing.T) {
 		c.Routes = append(c.Routes, config.Route{Name: "emergency", Prefix: "9", Trunk: "carrier-a"})
 	}, nil)
 	got := s.probe("cac")
-	for _, want := range []string{"cacA=200,trunk=true", "cacB=200,trunk=true", "cacC=503,trunk=false", "cacD=200,trunk=true", "cacE=200,trunk=true", "cacF=200,trunk=true"} {
+	for _, want := range []string{"cacA=200,trunk=true", "cacB=200,trunk=true", "cacC=503,trunk=false", "cacD=200,trunk=true", "cacE=503,trunk=false", "cacF=200,trunk=true"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("want %q in\n%s", want, got)
 		}
 	}
-	for name, want := range map[string]string{"cac_refused": "value: 1", "cac_exceeded_emergency": "value: 2"} {
+	for name, want := range map[string]string{"cac_refused": "value: 1", "cac_refused_emergency": "value: 1", "cac_exceeded_emergency": "value: 1"} {
 		if out := s.kamcmd("htable.get", "stats", name); !strings.Contains(out, want) {
 			t.Errorf("%s = %q, want %q", name, out, want)
 		}

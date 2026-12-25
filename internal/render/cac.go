@@ -17,7 +17,7 @@ import (
 // INVITEs handled at the same instant can exceed the cap by at most the number of Kamailio workers inside the short gap between the read and the set. A retransmission of an INVITE whose call slot is held is not judged again.
 
 // emergencyOverCap says in the script that a call is let in over a trunk's cap.
-const emergencyOverCap = "isflagset(3) || isflagset(5)"
+const emergencyOverCap = "isflagset(7) || isflagset(5)"
 
 // cappedTrunks returns the trunks with max_calls, in name order.
 func cappedTrunks(c config.Config) []config.Trunk {
@@ -84,7 +84,7 @@ func capCheck(c config.Config, t config.Trunk) string {
 	fmt.Fprintf(&b, "\t\tif (get_profile_size(\"%s\", \"$var(capn)\")) {\n", capProfile(c, t))
 	// An emergency call that has nowhere else to go exceeds the cap (where it has somewhere, overflowSnippet moved it on and left the route): a regular call may have to
 	// wait, a call to 911 never does, and no other call is ended for it. That is a call to an emergency number from a trusted source (flag 5) or one with a strong
-	// marker (flag 3); a weak marker is not enough, or any caller could pass the cap.
+	// marker to an emergency destination (flag 7): a marker alone, on a call to any number, would let a carrier or PBX pass the cap with a header.
 	waive := emergencyOverCap
 	if listFailover(c) {
 		waive = "(" + waive + ") && " + lastDestination

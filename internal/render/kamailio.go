@@ -327,6 +327,11 @@ modparam("htable", "htable", "recq=>size=14;autoexpire={{.SlotAfter}};{{if .DMQ}
 # Flood counters: one entry per source and second, gone after 3 s. Bans: one entry per unknown source that
 # exceeded its limit, gone after {{.Ban}} s. Neither table can hold a trusted source's ban.
 modparam("htable", "htable", "cxl=>size=8;autoexpire=10;")
+modparam("htable", "htable", "cxld=>size=6;autoexpire=60;")
+{{- if .DMQ}}
+# dialogs this node holds without a transaction, to be removed (event_route[htable:expired:orph])
+modparam("htable", "htable", "orph=>size=6;autoexpire=1;")
+{{- end}}
 modparam("htable", "htable", "rate=>size=16;autoexpire=3;")
 modparam("htable", "htable", "ban=>size=16;autoexpire={{.Ban}};")
 modparam("htable", "db_url", "text://{{.RoutesDir}}")
@@ -444,6 +449,8 @@ modparam("rtpengine", "rtpengine_retr", 2)
 event_route[htable:expired:cxl] {
 	$var(cxlci) = $shtrecord(key);
 	$var(cxlcs) = $shtrecord(value);
+	# if that reply ends the call, what it holds is released by the dialog's failure event below: no failure route runs for a reply made here
+	$sht(cxld=>$var(cxlci)) = 1;
 	jsdt_run("osbc_cancelled");
 }
 
@@ -631,9 +638,13 @@ route[FLOOD] {
 			}
 		}
 		setflag(2);
-		# Only a strong marker (the service URN, Resource-Priority esnet.*, a dialled emergency number) lets the call end another call at the cap.
+		# A strong marker (the service URN, Resource-Priority esnet.*, a dialled emergency number) gives the call its emergency handling.
 		if ($var(strong) == 1) {
 			setflag(3);
+		}
+		# Over a license or a trunk's cap: the marker and an emergency destination, both.
+		if ($var(strong) == 1 && $var(edest) == 1) {
+			setflag(7);
 		}
 		if ($var(g911) == 1) {
 			setflag(5);
@@ -980,10 +991,12 @@ route[EMERGENCY] {
 	$var(emerg) = 0;
 	$var(mark) = 0;
 	$var(strong) = 0;
+	$var(edest) = 0; # the call goes to an emergency destination: the service URN or a configured emergency number
 	$var(ruri) = $(ru{s.tolower});
 	if ($var(ruri) =~ "^urn:service:sos([.][a-z0-9_.-]+)?(;.*)?$") {
 		$var(mark) = 1;
 		$var(strong) = 1;
+		$var(edest) = 1;
 {{- if .CDR}}
 		$var(cdr_emk) = "uri";
 {{- end}}
@@ -995,6 +1008,7 @@ route[EMERGENCY] {
 	if ($var(mark) == 0 && ($var(ruri) =~ "^sips?:{{.}}([;][^@]*)?@" || $var(ruri) =~ "^tel:{{.}}(;[^@]*)?$")) {
 		$var(mark) = 1;
 		$var(strong) = 1;
+		$var(edest) = 1;
 {{- if $.CDR}}
 		$var(cdr_emk) = "number";
 {{- end}}
@@ -1316,7 +1330,7 @@ request_route {
 	# The replication of the calls: only the peer's own messages, on the HA listener, and nothing else is let in on that listener.
 	if ($Rp == {{.DMQPort}} || $rm == "KDMQ") {
 		# compared as addresses, not as text: an IPv6 address is printed in more than one form
-		if ($rm == "KDMQ" && $Rp == {{.DMQPort}} && compare_ips("$si", "{{.DMQPeerAddr}}") && compare_ips("$Ri", "{{.DMQLocalAddr}}")) {
+		if ($rm == "KDMQ" && $Rp == {{.DMQPort}} && (compare_ips("$si", "{{.DMQPeerAddr}}") || (compare_ips("$si", "{{.DMQLocalAddr}}") && $sp == {{.DMQPort}})) && compare_ips("$Ri", "{{.DMQLocalAddr}}")) {
 			dmq_handle_message();
 		}
 		exit;
@@ -1564,8 +1578,9 @@ request_route {
 		sl_send_reply("503", "Service Unavailable");
 		exit;
 	}
-	# The license's number of calls (see licensecap.go): no call over it, except that under a paid license a 911 call, with a strong marker (flag 3) or dialled
-	# from a trusted source (flag 5), is never refused for it: it goes over, and is counted. A weak marker does not: whoever may mark could pass any number.
+	# The license's number of calls (see licensecap.go): no call over it, except that under a paid license a 911 call, a strong marker to an emergency destination
+	# (flag 7) or a number dialled from a trusted source (flag 5), is never refused for it: it goes over, and is counted. A marker alone does not: whoever may
+	# mark could pass any number.
 	# Under a small number the count and the admission are one step (the lock admit, held until the call is in the profile), so calls that arrive together
 	# cannot pass it.
 	$var(licap) = {{.LicenseCap}};
@@ -1586,7 +1601,7 @@ request_route {
 		get_profile_size("licensed", "$var(licn)");
 	}
 	if ($var(licap) > 0 && $var(licn) >= $var(licap)) {
-		if ($var(licover) == 1 && (isflagset(3) || isflagset(5))) {
+		if ($var(licover) == 1 && (isflagset(7) || isflagset(5))) {
 			$var(sk) = "license_exceeded_emergency";
 			route(STAT_INC);
 			route(LOG_OK_G);
@@ -1648,6 +1663,8 @@ request_route {
 	$dlg_var(to_trunk) = $du;
 	$dlg_var(to_caller) = $su;
 	$dlg_var(caller_ip) = $si;
+	# for the list of calls: when it began and where it came from, ringing or answered
+	$sht(src=>$var(ckey)) = "" + $TS + "|" + $si + "|" + $ci;
 	# Which trunk this call goes to, and whether its sender address may be learned from its
 	# first reply: only a hostname trunk with no configured sources is (see TRUNK_SOURCE).
 	$dlg_var(trunk_id) = $var(trunkid);
@@ -3533,7 +3550,8 @@ onreply_route[MEDIA_REPLY] {
 			$dlg_var(t_early) = $(dlg_var(t_early){s.int}) + 1;
 			$sht(topo=>c:$var(tk):$tt) = $var(tcu);
 			$shtex(topo=>c:$var(tk):$tt) = {{.PreSlot}};
-			if (isflagset(3) || isflagset(5)) {
+			# (only the first: the further tags are the far side's to choose)
+			if ((isflagset(3) || isflagset(5)) && $(dlg_var(t_early){s.int}) == 1) {
 				$shtex(topo=>c:$var(tk):$tt) = {{.SlotAfter}};
 			}
 		}
@@ -4250,6 +4268,7 @@ event_route[tm:local-request] {
 		$sht(age=>$var(ckey)) = $null;
 		$sht(longc=>$var(ckey)) = $null;
 		$sht(live=>$var(ckey)) = $null;
+		$sht(src=>$var(ckey)) = $null;
 {{- if .CDR}}
 		route(CDR_LOCAL);
 {{- end}}
@@ -4301,6 +4320,7 @@ event_route[dialog:end] {
 	$sht(age=>$dlg_var(ckey)) = $null;
 	$sht(longc=>$dlg_var(ckey)) = $null;
 	$sht(live=>$dlg_var(ckey)) = $null;
+	$sht(src=>$dlg_var(ckey)) = $null;
 {{- if .Topology}}
 	$var(tk) = $(dlg(callid){s.md5});
 	# The end of a dialog by a BYE is seen inside loose_route() before the BYE is relayed, and the BYE still needs the contact it goes to: the entries are left to
@@ -4309,10 +4329,58 @@ event_route[dialog:end] {
 	$shtex(topo=>c:$var(tk):$dlg(to_tag)) = 32;
 {{- end}}
 }
-{{- if or .CDR .I3ElementID .Topology}}
+{{- if .DMQ}}
+
+# A dialog of an unanswered call that this node has no transaction for (asked for by osbc-sigstatus or by a person, internal/sigstatus/orphan.go): a copy of
+# the other node's ringing call, after that node was lost. Nothing can end it, and no timer removes it. The node sends itself the dialog module's message for
+# the removal of a copy, which puts nothing on the wire and tells the peer nothing, and frees what the call held. The relay's session, if this node has one,
+# is left to osbc-reaper. The value is "<call entry>|<From-tag>|<Call-ID>", the key "<h_entry>:<h_id>".
+event_route[htable:expired:orph] {
+	$var(orid) = $shtrecord(key);
+	$var(orv) = $shtrecord(value);
+	$var(ore) = $(var(orid){s.select,0,:});
+	$var(ori) = $(var(orid){s.select,1,:});
+	$var(ork) = $(var(orv){s.select,0,|});
+	$var(orft) = $(var(orv){s.select,1,|});
+	$var(orci) = $(var(orv){s.select,2,|});
+	$var(orb) = "{\"action\":3,\"h_entry\":" + $var(ore) + ",\"h_id\":" + $var(ori) + "}";
+	dmq_send_message("dialog", "sip:{{.DMQHost}}:{{.DMQPort}}", "$var(orb)", "application/json");
+	if ($var(ork) != "") {
+		$sht(calls=>$var(ork)) = $null;
+		$sht(src=>$var(ork)) = $null;
+{{- if .CDR}}
+		# its record is written, as unanswered, as soon as this entry runs out
+		if ($sht(cdrl=>p$var(ork)) != $null) {
+			$shtex(cdrl=>p$var(ork)) = 5;
+		}
+{{- end}}
+	}
+{{- if .Topology}}
+	$var(tk) = $(var(orci){s.md5});
+	$shtex(topo=>c:$var(tk):$var(orft)) = 32;
+{{- end}}
+	xlog("L_WARN", "unanswered call without a transaction removed (a copy from the other node): $var(orci)\n");
+}
+{{- end}}
 
 # A call that failed before it was answered is not filed much longer.
 event_route[dialog:failed] {
+	$sht(src=>$dlg_var(ckey)) = $null;
+	# a cancelled call whose destination was silent (event_route[htable:expired:cxl]): release its call entry and its media here
+	if ($sht(cxld=>$dlg(callid)) != $null) {
+		$sht(cxld=>$dlg(callid)) = $null;
+		$sht(calls=>$dlg_var(ckey)) = $null;
+		if ($dlg_var(media) == "1") {
+			rtpengine_delete("call-id=$dlg(callid) from-tag=$dlg(from_tag)");
+		}
+		if ($dlg_var(media) == "2" && $dlg_var(m_tag) != $null) {
+			rtpengine_delete("call-id=$dlg(callid) from-tag=$dlg_var(m_tag)");
+		}
+{{- if .MSRP}}
+		$var(msid) = $dlg_var(msrp_sid);
+		route(MSRP_END);
+{{- end}}
+	}
 {{- if .CDR}}
 	route(CDR_FAIL);
 {{- end}}
@@ -4325,7 +4393,6 @@ event_route[dialog:failed] {
 	route(I3_END);
 {{- end}}
 }
-{{- end}}
 {{.CallRoutes}}
 {{.MessageHooks}}
 {{.TraceRoutes}}

@@ -142,7 +142,7 @@ time limit, an emergency call that needed the place. (A transfer by REFER is ref
 
 - after two takeovers (there and back) there is one record: the entry goes back with the call;
 - when the old node still knows the call and its timer ends it there too, both nodes write a record under one identifier. One is shown (next section);
-- a call that rang at the takeover and is answered later belongs to no node: a takeover does not carry a call that is not answered yet. When its entry runs out (the time a call may ring, and 30 seconds; a 911 call, which may ring without limit, keeps its entry), its record is written with status 408,
+- a call that rang at the takeover and is answered later belongs to no node: a takeover does not carry a call that is not answered yet. When its entry runs out (the time a call may ring, and 30 seconds; a 911 call, which may ring without limit, keeps its entry until the copy of the call is removed, about a minute after the takeover), its record is written with status 408,
   end cause `error` and `end_time` and `status` in `unknown`.
 
 #### Two records of one call

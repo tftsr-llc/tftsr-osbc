@@ -80,6 +80,8 @@ type Status struct {
 	Lost *LostInfo `json:"lost,omitempty"`
 	// LongCalls are the Call-IDs of the calls that have been up longer than max_call_seconds (they go on; a person or a BYE ends a call); nil when not known.
 	LongCalls *[]string `json:"long_calls,omitempty"`
+	// RingingLong counts the calls that have rung for longer than RingingLongAge, by source; nil when not known.
+	RingingLong *[]Ringing `json:"ringing_long,omitempty"`
 	// What follows is only there on a host with the SNMPv3 agent (CollectTrunks).
 	// KamailioSince is when the signalling service was started, which is when its counters began.
 	KamailioSince time.Time `json:"kamailio_since,omitzero"`

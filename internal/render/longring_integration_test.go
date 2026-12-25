@@ -6,6 +6,7 @@ package render
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -98,13 +99,48 @@ func TestACallTheSBCRefusesLeavesNoDialog(t *testing.T) {
 // With no ring limit, a caller who hangs up on a trunk that has gone silent must still be told so, and the call must be gone: no timer of the ring would do it.
 func TestACallerWhoHangsUpOnADeadTrunkIsReleased(t *testing.T) {
 	s := startSBCConfig(t, func(c *config.Config) { c.Emergency = &config.Emergency{Numbers: []string{"911"}} }, nil)
-	if got := s.probe("long-ring-cancel"); got != "487" {
+	if got := s.probe("long-ring-cancel"); got != "487 media=gone" {
 		t.Errorf("caller: %q", got)
 	}
 	time.Sleep(2 * time.Second)
+	if n := s.callSlots(); n != 0 {
+		t.Errorf("%d call entries stay", n)
+	}
 	// (state 5 is a dialog that has ended and is not yet freed)
 	l, p := s.kamcmd("dlg.list"), strings.TrimSpace(s.kamcmd("dlg.profile_get_size", "licensed"))
 	if p != "0" || strings.Contains(l, "call-id") && !strings.Contains(l, "state: 5") {
 		t.Errorf("licensed %s, the dialog stays:\n%s", p, l)
+	}
+}
+
+// The transaction of an unanswered 911 call is given the whole of what it was told (tm.list says in seconds when it ends): 74 hours, not what is left after a wrap.
+func TestThe911RingTimeIsNotCutByAWrap(t *testing.T) {
+	s := startSBCConfig(t, func(c *config.Config) {
+		c.Emergency = &config.Emergency{Numbers: []string{"911"}}
+		c.Timers.RingSeconds = 30
+	}, nil)
+	end := func(scenario string) (int64, time.Time) {
+		done := s.probeAsync(scenario)
+		var ends int64
+		var at time.Time
+		wait(t, 8*time.Second, "the call rings", func() bool {
+			// (the latest end of all: a transaction of the call before may still be there)
+			for _, m := range regexp.MustCompile(`(?s)method: INVITE.*?lifetime: (\d+)`).FindAllStringSubmatch(s.kamcmd("tm.list"), -1) {
+				n, _ := strconv.ParseInt(m[1], 10, 64)
+				ends = max(ends, n)
+			}
+			at = time.Now()
+			return ends > 0
+		})
+		done()
+		return ends, at
+	}
+	regular, at1 := end("long-ring-regular")
+	wait(t, 60*time.Second, "the first call's transaction is gone", func() bool { return !strings.Contains(s.kamcmd("tm.list"), "method: INVITE") })
+	long, at2 := end("long-ring-number")
+	// the difference of the two ends, less the time between the calls: 74 hours less the 30 s of the other call
+	hours := float64(long-regular)/3600 - at2.Sub(at1).Hours()
+	if hours < 74 || hours > 75 {
+		t.Errorf("a 911 call may ring %.1f hours", hours)
 	}
 }

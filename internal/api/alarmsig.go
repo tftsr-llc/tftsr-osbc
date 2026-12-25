@@ -42,7 +42,7 @@ const (
 
 // signallingIDs are the alarms decided from the published status. They are managed only while that status is current: when it is not, what
 // they say is not known, and an alarm that was raised stays until a current status says it is over.
-var signallingIDs = []string{"signalling.down", "signalling.restarting", "media.relay.down", "emergency.refused", "invite.refused", "invite.ratelimited", "signalling.counters.unknown", "signalling.status.unknown", "signalling.memory.high", "signalling.memory.critical", "media.ports.high", "media.ports.critical", "media.reaper.stalled", "tls.cert.expiring", "tls.cert.expired", "tls.cert.notyet", "tls.cert.unreadable", "tls.cert.pair", "lost.unreachable", "lost.default_routing", "lost.unmapped_uri", "capture.feed_unreachable", "capture.feed_dropping", "msrp.text.declined", "calls.long", "calls.emergency.overlimit"}
+var signallingIDs = []string{"signalling.down", "signalling.restarting", "media.relay.down", "emergency.refused", "invite.refused", "invite.ratelimited", "signalling.counters.unknown", "signalling.status.unknown", "signalling.memory.high", "signalling.memory.critical", "media.ports.high", "media.ports.critical", "media.reaper.stalled", "tls.cert.expiring", "tls.cert.expired", "tls.cert.notyet", "tls.cert.unreadable", "tls.cert.pair", "lost.unreachable", "lost.default_routing", "lost.unmapped_uri", "capture.feed_unreachable", "capture.feed_dropping", "msrp.text.declined", "calls.long", "calls.ringing.long", "calls.emergency.overlimit"}
 
 // The use of the relay's ports from which the alarms are raised.
 const (
@@ -93,6 +93,17 @@ func longDetail(ids []string) string {
 		d += " " + id
 	}
 	return d
+}
+
+// ringingDetail says how many calls have rung for long, and from where (the addresses `calls end` takes).
+func ringingDetail(r []sigstatus.Ringing) string {
+	total, parts := 0, []string{}
+	for _, s := range r {
+		total += s.Calls
+		parts = append(parts, fmt.Sprintf("%d from %s", s.Calls, s.Source))
+	}
+	d := fmt.Sprintf("%d calls have rung for more than %d minutes (see calls list): %s", total, int(sigstatus.RingingLongAge.Minutes()), strings.Join(parts, ", "))
+	return d[:min(len(d), 500)]
 }
 
 // textCounters are the calls carried with their audio and without the text they offered.
@@ -435,6 +446,12 @@ func (t *sigTracker) conditions(now time.Time, st sigstatus.Status, err error, t
 		managed = append(managed, "calls.long")
 		if ids := *st.LongCalls; len(ids) > 0 {
 			conds = append(conds, alarm.Condition{ID: "calls.long", Detail: longDetail(ids)})
+		}
+	}
+	if st.RingingLong != nil {
+		managed = append(managed, "calls.ringing.long")
+		if r := *st.RingingLong; len(r) > 0 {
+			conds = append(conds, alarm.Condition{ID: "calls.ringing.long", Detail: ringingDetail(r)})
 		}
 	}
 	lc, lm := t.lost(now, st)

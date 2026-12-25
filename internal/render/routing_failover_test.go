@@ -108,8 +108,8 @@ func TestAnEmergencyCallAtAFullDestination(t *testing.T) {
 		}
 	}
 	f := mustRender(t, c)
-	inOrder(t, dispatchBlock(t, f["routes.cfg"], "psap"), "route(NEXT_TRUNK);", `if ((isflagset(3) || isflagset(5)) && !($var(rn1) =~ ".")) {`, "cac_exceeded_emergency")
-	inOrder(t, block(t, f["routes.cfg"], "route[DISPATCH_ALT] {"), `if ((isflagset(3) || isflagset(5)) && $dlg_var(rn1) == $null) {`, "cac_exceeded_emergency")
+	inOrder(t, dispatchBlock(t, f["routes.cfg"], "psap"), "route(NEXT_TRUNK);", `if ((isflagset(7) || isflagset(5)) && !($var(rn1) =~ ".")) {`, "cac_exceeded_emergency")
+	inOrder(t, block(t, f["routes.cfg"], "route[DISPATCH_ALT] {"), `if ((isflagset(7) || isflagset(5)) && $dlg_var(rn1) == $null) {`, "cac_exceeded_emergency")
 }
 
 // With one trunk (the 911 safety net has nowhere to move a call on to) and with none, nothing of this is rendered.

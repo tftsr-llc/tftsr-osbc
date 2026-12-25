@@ -22,6 +22,11 @@ type maintaining struct {
 func (m *maintaining) Quiesce(code int) error { m.got = append(m.got, code); return m.err }
 func (m *maintaining) Resume() error          { m.got = append(m.got, 0); return m.err }
 func (m *maintaining) Force() error           { m.got = append(m.got, -1); return m.err }
+func (m *maintaining) EndSource(a string) error {
+	m.ids = append(m.ids, "source "+a)
+	return m.err
+}
+
 func (m *maintaining) EndCall(id string) error {
 	m.ids = append(m.ids, id)
 	return m.err
@@ -102,7 +107,10 @@ func TestOneCallIsEndedThroughTheSpool(t *testing.T) {
 	if err := c.EndCall("a@198.51.100.1"); err != nil {
 		t.Fatal(err)
 	}
-	if len(ap.ids) != 1 || ap.ids[0] != "a@198.51.100.1" || ap.n() != 0 {
+	if err := c.EndSource("2001:db8::1"); err != nil {
+		t.Fatal(err)
+	}
+	if len(ap.ids) != 2 || ap.ids[0] != "a@198.51.100.1" || ap.ids[1] != "source 2001:db8::1" || ap.n() != 0 {
 		t.Errorf("%q, %d applies", ap.ids, ap.n())
 	}
 }

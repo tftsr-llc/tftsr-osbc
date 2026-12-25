@@ -1576,7 +1576,7 @@ func TestAPairReplicatesItsDialogsAndCallSlotsOverTheHALink(t *testing.T) {
 			t.Errorf("lacks %q", want)
 		}
 	}
-	if n := strings.Count(k, "dmqreplicate=1"); n != 6 || !strings.Contains(grepLine(k, `"live=>`), "dmqreplicate=1") || !strings.Contains(grepLine(k, `"age=>`), "dmqreplicate=1") || !strings.Contains(grepLine(k, `"cdrl=>`), "dmqreplicate=1") || !strings.Contains(grepLine(k, `"up=>`), "dmqreplicate=1") || !strings.Contains(grepLine(k, `"dnspeer=>`), "dmqreplicate=1") {
+	if n := strings.Count(k, "dmqreplicate=1"); n != 7 || !strings.Contains(grepLine(k, `"src=>`), "dmqreplicate=1") || !strings.Contains(grepLine(k, `"live=>`), "dmqreplicate=1") || !strings.Contains(grepLine(k, `"age=>`), "dmqreplicate=1") || !strings.Contains(grepLine(k, `"cdrl=>`), "dmqreplicate=1") || !strings.Contains(grepLine(k, `"up=>`), "dmqreplicate=1") || !strings.Contains(grepLine(k, `"dnspeer=>`), "dmqreplicate=1") {
 		t.Errorf("%d tables are replicated, want only the call slots, the data of the records, what is known of the answered calls, their ages, the list of calls and the names of the peers", n)
 	}
 	if strings.Index(k, `loadmodule "dmq.so"`) > strings.Index(k, `loadmodule "dialog.so"`) || strings.Index(k, `loadmodule "dmq.so"`) > strings.Index(k, `loadmodule "htable.so"`) {
@@ -1622,7 +1622,7 @@ func TestOnlyThePeerOnTheHAListenerIsHeardAndNothingElseGetsIn(t *testing.T) {
 	if flood < 0 || handle < 0 || handle > flood {
 		t.Fatal("the replication messages are handled before anything else in the request route")
 	}
-	for _, want := range []string{`$Rp == 5090`, `compare_ips("$si", "172.16.0.2")`, `compare_ips("$Ri", "172.16.0.1")`, `$rm == "KDMQ"`} {
+	for _, want := range []string{`$Rp == 5090`, `(compare_ips("$si", "172.16.0.1") && $sp == 5090)`, /* its own, from the DMQ socket only */ `compare_ips("$si", "172.16.0.2")`, `compare_ips("$Ri", "172.16.0.1")`, `$rm == "KDMQ"`} {
 		if !strings.Contains(head[:flood], want) {
 			t.Errorf("the guard lacks %q", want)
 		}

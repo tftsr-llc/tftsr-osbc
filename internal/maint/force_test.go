@@ -33,6 +33,8 @@ type calls struct {
 	answers bool            // a ringing call is answered while it is being cancelled
 	broken  bool            // the listing cannot be read
 	unfound map[string]bool // calls the listing has and the lookup does not find
+	from    map[int]string  // the address each dialog came from
+	orphan  map[string]bool // unanswered dialogs with no transaction (copies of the other node's calls)
 	lost    map[string]int  // BYEs of a call that the service says it sent and did not (it was short of memory)
 }
 
@@ -44,6 +46,12 @@ func (c *calls) rpc(method string, args ...any) ([]any, error) {
 	switch method {
 	case "htable.sets":
 		c.noted = append(c.noted, fmt.Sprint(args...))
+		if args[0] == "orph" {
+			i := find(func(d dialog) bool { return args[1] == fmt.Sprintf("7:%d", d.id) })
+			if i >= 0 {
+				c.dialogs[i].state = 5
+			}
+		}
 		return nil, nil
 	case "htable.get":
 		if c.running == "" {
@@ -80,7 +88,7 @@ func (c *calls) rpc(method string, args ...any) ([]any, error) {
 			out = append(out, binrpc.Struct{
 				{Name: "h_entry", Value: int64(7)}, {Name: "h_id", Value: int64(d.id)}, {Name: "state", Value: int64(d.state)},
 				{Name: "caller", Value: binrpc.Struct{{Name: "cseq", Value: fmt.Sprint(100 + d.id)}}},
-				{Name: "variables", Value: binrpc.Struct{variable("sdp", "v=0\r\nstate: 5\r\ninit_cseq: 999\r\n"), variable("init_cseq", fmt.Sprint(d.id))}},
+				{Name: "variables", Value: binrpc.Struct{variable("sdp", "v=0\r\nstate: 5\r\ninit_cseq: 999\r\n"), variable("init_cseq", fmt.Sprint(d.id)), variable("caller_ip", c.from[d.id])}},
 			})
 		}
 		return out, nil
@@ -103,7 +111,10 @@ func (c *calls) rpc(method string, args ...any) ([]any, error) {
 		return nil, nil
 	case "tm.cancel":
 		i := find(func(d dialog) bool { return d.call == args[0] })
-		if i < 0 || args[1] != fmt.Sprint(c.dialogs[i].id) || c.refuse[c.dialogs[i].call] {
+		if i >= 0 && c.refuse[c.dialogs[i].call] {
+			return nil, &binrpc.Fault{Code: 500, Reason: "no"}
+		}
+		if i < 0 || args[1] != fmt.Sprint(c.dialogs[i].id) || c.orphan[c.dialogs[i].call] {
 			return nil, &binrpc.Fault{Code: 400, Reason: "Transaction not found"}
 		}
 		c.ended = append(c.ended, "CANCEL "+c.dialogs[i].call)

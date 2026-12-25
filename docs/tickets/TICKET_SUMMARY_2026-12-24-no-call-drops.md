@@ -44,6 +44,15 @@ Left as they are (no answered call with audio is ended):
 - A person's actions (quiesce and force, `dlg.end_dlg`, a commit that restarts a service, upgrade, restart) may end calls.
 - A restart or crash of the signalling service on a single node loses its dialogs.
 
+Later changes (security review, owner decisions of 2026-12-25):
+
+- Unanswered dialogs with no transaction (copies of the other node's ringing calls) are removed: by `osbc-sigstatus` on the active node only, and by `calls end`.
+- `calls list` shows the source address and ringing age; alarm `calls.ringing.long` (over 10 minutes); `calls end` takes a source address and ends its ringing calls.
+- The 911 ring time is 268,000,000 ms (about 74 hours); the former value wrapped to about 33 hours.
+- Going over a license or trunk limit needs both a strong emergency marker and an emergency destination.
+- A cancel to a silent destination releases the call entry and the media session.
+- Topology entries of further early To-tags keep the ring-time lifetime.
+
 ## Dependencies
 
 `osbc-reaper` is not changed here. Without the change on branch `fix/relay-foreign-delete` it still releases a session without a dialog that is idle for 1 h (5 min when ports are critical), which after a restart can be a call that is up. Both must ship together. With no relay timeout, a session that the reaper keeps stays until the relay restarts; `calls end` reaches only calls with a dialog.

@@ -81,15 +81,20 @@ The audit log has who asked, the number of calls last counted and whether it fai
 api calls list
 ```
 
-(`GET /v1/calls`, `maintenance.read`.) Every call that is up on this node, the oldest first: its Call-ID, the trunk it was sent to, when it was answered and how old it is (a call that is being set up has only its Call-ID). The list is made every 30 s; a call that has just ended may show once more. The alarm `license.calls.full` says that a hard number of calls is reached: look here for a dead one.
+(`GET /v1/calls`, `maintenance.read`.) Every call that is up or being set up on this node: the answered ones first, the oldest first, then the ringing ones. Each has its Call-ID and the source address it came from; an answered one the trunk it was sent to, when it was answered and how old it is; a ringing one `"ringing": true` and how long it has rung. The list is made every 30 s; a call that has just ended may show once more. The alarm `license.calls.full` says that a hard number of calls is reached: look here for a dead one.
 
 ## Ending one call
 
 ```
 api calls end {"call_id":"the Call-ID"}
+api calls end {"source":"192.0.2.10"}
 ```
 
 (`POST /v1/calls/end`, administrator, audited.) Nothing ends a call but a BYE from a side of it and a person, so this is how a call that no side will end is ended (a dead peer, a lost ACK). It sends a BYE to both sides of an answered call and a CANCEL of one that rings, **an emergency call included**, and needs no quiesce. Every call with that Call-ID is ended (a Call-ID is chosen by the caller). The standby of a pair refuses: ask the active node. It answers when the call is gone; 409 when there is no such call. The alarm `calls.long` names the Call-IDs of long calls. A media session that has no dialog any more (after a restart of the signalling service) is not reached by this.
+
+With `source` (an IP address, instead of `call_id`), every call that is **ringing** from that address is ended, emergency calls included; answered calls from it are left. New calls from the address are not refused. It works for 60 s; with more calls than that allows, ask again.
+
+A ringing call that has no transaction (a copy of the other node's ringing call, after a takeover or a restart) cannot be cancelled: its dialog is removed instead, which takes up to about 20 s. The active node of a pair also removes these by itself once they are a minute old.
 
 **A leftover on a standby.** A call whose end the standby never heard of (a lost replication message, a cut HA link) stays in it: nothing ends it by time, and once that node is active it counts against the license. `calls list` there shows it and `calls end` removes it (the standby itself refuses, so after the takeover). Bounding it without a person needs the two nodes to compare their calls, which is not built.
 

@@ -141,6 +141,7 @@ var Catalogue = []Def{
 	{"capture.feed_unreachable", Major, "A capture feed over tcp or tls cannot be reached or is too slow, or its password file is missing on this host, so its copy is dropped; calls are not affected"},
 	{"capture.feed_dropping", Minor, "A capture feed drops copies because its queue is full, it is over its rate cap, a message is too large, or sends fail; calls are not affected"},
 	{"calls.emergency.overlimit", Major, "An emergency call was let in over a trunk's limit of calls or the licensed number of calls"},
+	{"calls.ringing.long", Minor, "Calls have rung for more than 10 minutes without an answer: they go on; if they are not real calls, end them by their source (calls end)"},
 	{"calls.long", Minor, "A call has been up longer than max_call_seconds: it goes on; end it by its Call-ID (calls end) if it is dead"},
 	{"emergency.refused", Critical, "An emergency call was refused (capacity, source, or a TLS trunk without a verified certificate)"},
 	{"ha.peer.lost", Major, "The peer node cannot be heard on either heartbeat path: an active node is running with no standby; a standby will fence the peer or take over, or wait, as the site chose (see ha.fence.hold and ha.pair.unformed); after a start node 2 first leaves node 1 the time of a whole fence, counted while the gateway answers (the alarm then says how long)"},

@@ -25,6 +25,8 @@ func (h *helper) Quiesce(code int) error {
 }
 func (h *helper) Resume() error { h.rec = maint.Record{}; return nil }
 func (h *helper) Force() error  { h.forced++; return nil }
+func (h *helper) EndSource(string) error { return nil }
+
 func (h *helper) EndCall(id string) error {
 	h.ended = append(h.ended, id)
 	return nil

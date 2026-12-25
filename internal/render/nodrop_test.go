@@ -75,7 +75,7 @@ func TestAnEmergencyCallGoesOverAFullTrunk(t *testing.T) {
 	if got := render(); got != plain {
 		t.Error("preemption still changes the script")
 	}
-	if !strings.Contains(plain, "(isflagset(3) || isflagset(5))") || !strings.Contains(plain, "cac_exceeded_emergency") {
+	if !strings.Contains(plain, "(isflagset(7) || isflagset(5))") || !strings.Contains(plain, "cac_exceeded_emergency") {
 		t.Error("a strongly marked emergency call is not let in over the cap")
 	}
 }
@@ -99,7 +99,7 @@ func TestOnlyAPaidLicenseLetsAnEmergencyCallOverItsNumberOfCalls(t *testing.T) {
 		}
 		k := f["kamailio.cfg"]
 		for _, want := range []string{"$var(licover) = " + tc.over + ";", "$var(licover) = $sht(lic=>over);",
-			"if ($var(licover) == 1 && (isflagset(3) || isflagset(5))) {", "license_exceeded_emergency",
+			"if ($var(licover) == 1 && (isflagset(7) || isflagset(5))) {", "license_exceeded_emergency",
 			// the count and the admission under a small number are one step, so that calls that arrive together cannot pass it
 			`modparam("htable", "htable", "admit=>size=1;")`, "if ($var(licap) > 0 && $var(licap) <= 5) {", `sht_lock("admit=>calls");`} {
 			if !strings.Contains(k, want) {
@@ -136,7 +136,7 @@ func TestAnUnanswered911CallHasNoRingLimit(t *testing.T) {
 	}
 	k := f["kamailio.cfg"]
 	wait := block(t, k, "route[NINE_WAIT] {")
-	inOrder(t, wait, "if (!(isflagset(3) || isflagset(5))) {", "t_set_max_lifetime(2000000000, 0);", "t_set_fr(2000000000, 32000);")
+	inOrder(t, wait, "if (!(isflagset(3) || isflagset(5))) {", "t_set_max_lifetime(268000000, 0);", "t_set_fr(268000000, 32000);")
 	if n := strings.Count(k, "route(NINE_WAIT);"); n < 3 {
 		t.Errorf("set after %d relays", n)
 	}
@@ -144,5 +144,40 @@ func TestAnUnanswered911CallHasNoRingLimit(t *testing.T) {
 		if !strings.Contains(k, want) {
 			t.Errorf("lacks %q", want)
 		}
+	}
+}
+
+// Going over a limit needs both an emergency marker and an emergency destination (owner decision, 2026-12-25): a header alone, on a call to any number,
+// passes no limit.
+func TestAMarkerAloneDoesNotPassALimit(t *testing.T) {
+	c := base()
+	c.Emergency = &config.Emergency{Numbers: []string{"911"}}
+	k := mustRender(t, c)["kamailio.cfg"]
+	em := block(t, k, "route[EMERGENCY] {")
+	if n := strings.Count(em, "$var(edest) = 1;"); n != 2 {
+		t.Errorf("an emergency destination is the service URN or a configured number: set in %d places", n)
+	}
+	if !strings.Contains(k, "if ($var(strong) == 1 && $var(edest) == 1) {\n\t\t\tsetflag(7);") {
+		t.Error("the flag of the waiver needs the marker and the destination")
+	}
+}
+
+// Kamailio turns milliseconds into ticks of 1/16 s in 32 bits (MS_TO_TICKS): a longer time wraps round, and 2,000,000,000 ms was 33 hours.
+func TestTheLongestRingTimeDoesNotWrapInTicks(t *testing.T) {
+	if ticks := uint64(neverRingMS)*16 + 999; ticks >= 1<<32 {
+		t.Errorf("%d ms wraps", neverRingMS)
+	}
+	if neverRingMS < 74*3600*1000 {
+		t.Errorf("%d ms is under 74 hours", neverRingMS)
+	}
+}
+
+// The topology entry of the first early To-tag of an unanswered 911 call lasts as long as it rings; those of further tags, which the far side chooses, do not.
+func TestExtraEarlyToTagsAreNotKeptForLong(t *testing.T) {
+	c := base()
+	c.TopologyHiding = &config.TopologyHiding{}
+	k := mustRender(t, c)["kamailio.cfg"]
+	if !strings.Contains(k, "if ((isflagset(3) || isflagset(5)) && $(dlg_var(t_early){s.int}) == 1) {") {
+		t.Error("every early To-tag is kept as long as a call")
 	}
 }

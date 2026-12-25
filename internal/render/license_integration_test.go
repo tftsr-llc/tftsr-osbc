@@ -26,8 +26,8 @@ func TestNoMoreCallsAreHeldThanTheLicenseHasButAPaid911Call(t *testing.T) {
 		stats        map[string]string
 	}{
 		// a weak marker is not "a 911 call": it is refused at a paid license's number too
-		"a paid license": {paid, []string{"weak=503", "emergency=up", "number=up"}, nil,
-			map[string]string{"license_refused": "value: 3", "license_refused_emergency": "value: 1", "license_exceeded_emergency": "value: 2"}},
+		"a paid license": {paid, []string{"weak=503", "emergency=503", "number=up"}, nil, // ("emergency": the marker on a call to an ordinary number)
+			map[string]string{"license_refused": "value: 3", "license_refused_emergency": "value: 2", "license_exceeded_emergency": "value: 1"}},
 		"a trial": {trial, []string{"emergency=503", "number=503"}, []string{"license_exceeded_emergency"},
 			map[string]string{"license_refused": "value: 3", "license_refused_emergency": "value: 3"}},
 		"the free tier": {license.Free(), []string{"emergency=503", "number=503"}, []string{"license_exceeded_emergency"},

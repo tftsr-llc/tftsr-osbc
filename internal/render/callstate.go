@@ -16,8 +16,9 @@ import (
 // the age at which a call is reported as long: the table age holds each answered call for that long, and when its entry runs out the call is put into the table longc,
 // which the status of the signalling service publishes and the management service raises the alarm calls.long from. Nothing is done to the call.
 
-// neverRingMS is the longest the transaction layer is given for an unanswered 911 call: 23 days, in milliseconds (it counts in 32 bits).
-const neverRingMS = 2_000_000_000
+// neverRingMS is the longest the transaction layer is given for an unanswered 911 call: about 74 hours, in milliseconds (owner decision, 2026-12-25).
+// Kamailio turns milliseconds into ticks of 1/16 s in 32 bits (MS_TO_TICKS), so anything from 268,435,394 ms wraps round to a shorter time.
+const neverRingMS = 268_000_000
 
 // neverSeconds is the lifetime of what must last as long as a call (ten years): the dialog, its entries in the tables, the sessions of the media relay.
 const neverSeconds = 315360000
@@ -48,7 +49,8 @@ modparam("htable", "htable", "up=>size=14;%[2]s")
 modparam("htable", "htable", "age=>size=14;autoexpire=%[1]d;%[2]s")
 modparam("htable", "htable", "longc=>size=10;")
 # For the list of calls a person reads to end a dead one: when each was answered, its trunk and its Call-ID.
-modparam("htable", "htable", "live=>size=12;%[2]s")`, maxCall, copied)
+modparam("htable", "htable", "live=>size=12;%[2]s")
+modparam("htable", "htable", "src=>size=12;%[2]s")`, maxCall, copied)
 }
 
 // callRoutes is the routes of the table. unused: the variables that this configuration does not have (their places stay empty).

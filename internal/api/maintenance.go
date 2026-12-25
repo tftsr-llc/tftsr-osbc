@@ -5,6 +5,7 @@ package api
 import (
 	"errors"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -41,9 +42,10 @@ type ForceRequest struct {
 
 const forceConfirmation = "END ALL CALLS"
 
-// EndCallRequest ends the calls with one Call-ID.
+// EndCallRequest ends the calls with one Call-ID, or every ringing call from one source address: one of the two.
 type EndCallRequest struct {
-	CallID string `json:"call_id"`
+	CallID string `json:"call_id,omitempty"`
+	Source string `json:"source,omitempty"`
 }
 
 // MaintenanceResponse is the state of the maintenance of the SBC (maint.Report).
@@ -64,7 +66,7 @@ func (s *Server) maintenanceRoutes() []Route {
 		{Method: http.MethodGet, Path: "/v1/calls", OperationID: "calls.list", Summary: "The calls that are up, the oldest first: Call-ID, trunk and age",
 			Auth: AuthPermission, Permission: auth.PermMaintenanceRead, Response: CallsResponse{}, Handler: s.callList},
 		{Method: http.MethodPost, Path: "/v1/calls/end", OperationID: "calls.end",
-			Summary: "End the calls with one Call-ID, AN EMERGENCY CALL INCLUDED: a BYE to both sides, or a CANCEL while it rings",
+			Summary: "End the calls with one Call-ID (a BYE to both sides, or a CANCEL while it rings), or every ringing call from one source address, EMERGENCY CALLS INCLUDED",
 			Auth:    AuthPermission, Permission: auth.PermMaintenance, Request: EndCallRequest{}, Response: MaintenanceResponse{}, Audited: true, LongRunning: true, Handler: s.callEnd},
 		{Method: http.MethodPost, Path: "/v1/maintenance/cancel", OperationID: "maintenance.cancel", Summary: "Take calls again",
 			Auth: AuthPermission, Permission: auth.PermMaintenance, Response: MaintenanceResponse{}, Audited: true, LongRunning: true, RestoresService: true, Handler: s.maintenanceCancel},
@@ -160,7 +162,16 @@ func (s *Server) callEnd(c *Call) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	id := c.Body.(*EndCallRequest).CallID
+	req := c.Body.(*EndCallRequest)
+	id := req.CallID
+	if req.Source != "" {
+		addr, err := netip.ParseAddr(req.Source)
+		if err != nil || addr.Zone() != "" || id != "" {
+			return nil, errf(http.StatusUnprocessableEntity, "invalid", "give a call_id, or a source that is an IP address, not both")
+		}
+		c.Target(addr.String())
+		return s.maintain(c, m, func() error { return m.Helper.EndSource(addr.String()) })
+	}
 	if id == "" || len(id) > 1024 || strings.ContainsFunc(id, func(r rune) bool { return r < 0x21 || r > 0x7e }) {
 		return nil, errf(http.StatusUnprocessableEntity, "invalid", "call_id must be a Call-ID: 1 to 1024 printable characters with no space")
 	}

@@ -3,6 +3,7 @@
 package api
 
 import (
+	"cmp"
 	"fmt"
 	"net/http"
 	"slices"
@@ -12,12 +13,15 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
 
-// CallInfo is a call that is up. ToTrunk, AnsweredAt and AgeSeconds are absent for one that is being set up, or of which nothing is known.
+// CallInfo is a call that is up or being set up. Source is the address it came from. For an answered one, AnsweredAt and the age since then, and ToTrunk; one that
+// is Ringing has the age since it began. Only the Call-ID is there for one of which nothing is known.
 type CallInfo struct {
 	CallID     string     `json:"call_id"`
 	ToTrunk    string     `json:"to_trunk,omitempty"`
 	AnsweredAt *time.Time `json:"answered_at,omitempty"`
 	AgeSeconds *int64     `json:"age_seconds,omitempty"`
+	Source     string     `json:"source,omitempty"`
+	Ringing    bool       `json:"ringing,omitempty"`
 }
 
 // CallsResponse is the list of the calls, the oldest first, as of ListedAt (it is made every 30 s).
@@ -35,29 +39,38 @@ func (s *Server) callList(*Call) (any, error) {
 		return nil, errf(http.StatusServiceUnavailable, "unavailable", "no current list of the calls is published")
 	}
 	calls := slices.Clone(d.Calls)
-	slices.SortStableFunc(calls, func(a, b sigstatus.Call) int {
-		if a.Answered.IsZero() || b.Answered.IsZero() { // what has no age goes last
-			return boolToInt(a.Answered.IsZero()) - boolToInt(b.Answered.IsZero())
+	// the answered ones, then the ringing ones, each the oldest first; what has no age goes last
+	rank := func(c sigstatus.Call) (int, time.Time) {
+		switch {
+		case !c.Answered.IsZero():
+			return 0, c.Answered
+		case !c.Started.IsZero():
+			return 1, c.Started
 		}
-		return a.Answered.Compare(b.Answered)
+		return 2, time.Time{}
+	}
+	slices.SortStableFunc(calls, func(a, b sigstatus.Call) int {
+		ra, ta := rank(a)
+		rb, tb := rank(b)
+		return cmp.Or(ra-rb, ta.Compare(tb))
 	})
 	out := CallsResponse{ListedAt: d.Time.UTC(), Calls: make([]CallInfo, 0, len(calls))}
+	age := func(since time.Time) *int64 {
+		n := int64(max(s.deps.Now().Sub(since), 0) / time.Second)
+		return &n
+	}
 	for _, c := range calls {
-		i := CallInfo{CallID: c.CallID, ToTrunk: c.Trunk}
-		if !c.Answered.IsZero() {
-			at, age := c.Answered.UTC(), int64(max(s.deps.Now().Sub(c.Answered), 0)/time.Second)
-			i.AnsweredAt, i.AgeSeconds = &at, &age
+		i := CallInfo{CallID: c.CallID, ToTrunk: c.Trunk, Source: c.Source}
+		switch {
+		case !c.Answered.IsZero():
+			at := c.Answered.UTC()
+			i.AnsweredAt, i.AgeSeconds = &at, age(at)
+		case !c.Started.IsZero():
+			i.Ringing, i.AgeSeconds = true, age(c.Started)
 		}
 		out.Calls = append(out.Calls, i)
 	}
 	return out, nil
-}
-
-func boolToInt(b bool) int {
-	if b {
-		return 1
-	}
-	return 0
 }
 
 const callsFullAlarm = "license.calls.full"

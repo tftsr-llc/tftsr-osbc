@@ -149,7 +149,7 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `20`,
 	},
 	"trunks[].preemption": {
-		Help:    "No longer has any effect (no call is ever ended for another); the key is still read, so that an older configuration loads. An emergency call with a strong marker, or to an emergency number from a trusted source, that finds the trunk at max_calls is let in above the limit, and the alarm calls.emergency.overlimit says so.",
+		Help:    "No longer has any effect (no call is ever ended for another); the key is still read, so that an older configuration loads. An emergency call with a strong marker to an emergency destination, or to an emergency number from a trusted source, that finds the trunk at max_calls is let in above the limit, and the alarm calls.emergency.overlimit says so.",
 		Example: `true`,
 	},
 	"trunks[].max_cps": {

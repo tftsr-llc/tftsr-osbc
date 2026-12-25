@@ -72,6 +72,10 @@ func (j journal) Resume() error { return j.done("resume", j.Helper.Resume()) }
 func (j journal) Force() error {
 	return j.done("force (ending the calls that are left)", j.Helper.Force())
 }
+func (j journal) EndSource(addr string) error {
+	return j.done("end the ringing calls from "+strconv.Quote(addr), j.Helper.EndSource(addr))
+}
+
 func (j journal) EndCall(callID string) error {
 	return j.done("end call "+strconv.Quote(callID), j.Helper.EndCall(callID))
 }

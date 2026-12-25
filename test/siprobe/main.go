@@ -3061,6 +3061,8 @@ func main() {
 		res = e.movedFar(strings.TrimPrefix(os.Args[2], "moved-far-"))
 	case "moved-late-caller", "moved-late-trunk", "moved-late-sbc":
 		res = e.movedLate(strings.TrimPrefix(os.Args[2], "moved-late-"))
+	case "ring-held":
+		res = e.ringHeld()
 	case "moved-preempt":
 		res = e.movedPreempt()
 	case "moved-regular-sbc":

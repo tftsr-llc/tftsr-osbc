@@ -65,5 +65,34 @@ func (e *env) longRingCancel() string {
 	if got == "" {
 		return "no final reply"
 	}
+	// the relay's session goes with the call (a moment after the reply)
+	media := ngKnows(id+"@probe", "")
+	for i := 0; i < 20 && media == "alive"; i++ {
+		time.Sleep(200 * time.Millisecond)
+		media = ngKnows(id+"@probe", "")
+	}
+	return strings.Fields(firstLine(got))[1] + " media=" + media
+}
+
+// ringHeld: a 911 call rings until something other than this probe ends it; the trunk answers the CANCEL. "<final reply to the caller>".
+func (e *env) ringHeld() string {
+	id := "lr-held"
+	_, invite := e.invite(id)
+	e.caller.send(sbcPort, dial911(invite))
+	inv := e.trunk.recvMatching(8*time.Second, isRequest("INVITE"))
+	if inv == "" {
+		return "FAIL the trunk got no INVITE"
+	}
+	e.trunkReply(inv, "180 Ringing", "tt"+id, true)
+	cancel := e.trunk.recvMatching(45*time.Second, isRequest("CANCEL"))
+	if cancel == "" {
+		return "FAIL the trunk got no CANCEL"
+	}
+	e.trunkReply(cancel, "200 OK", "tt"+id, false)
+	e.trunkReply(inv, "487 Request Terminated", "tt"+id, false)
+	got := e.caller.recvMatching(8*time.Second, func(m string) bool { return strings.HasPrefix(m, "SIP/2.0 ") && !strings.HasPrefix(m, "SIP/2.0 1") })
+	if got == "" {
+		return "no final reply"
+	}
 	return strings.Fields(firstLine(got))[1]
 }

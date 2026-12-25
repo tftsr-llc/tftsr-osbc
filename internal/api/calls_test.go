@@ -22,7 +22,7 @@ func TestTheCallsThatAreUpAreListed(t *testing.T) {
 		d.Calls = func() (sigstatus.Dialogs, error) {
 			at = now()
 			return sigstatus.Dialogs{Time: at, Calls: []sigstatus.Call{
-				{CallID: "ringing@h"},
+				{CallID: "ringing@h", Source: "192.0.2.7", Started: at.Add(-2 * time.Minute)},
 				{CallID: "new@h", Trunk: "carrier-b", Answered: at.Add(-time.Minute)},
 				{CallID: "old@h", Trunk: "carrier-a", Answered: at.Add(-13 * time.Hour)},
 			}}, fail
@@ -35,7 +35,7 @@ func TestTheCallsThatAreUpAreListed(t *testing.T) {
 		}
 		s := string(res.body)
 		o, n, r := strings.Index(s, "old@h"), strings.Index(s, "new@h"), strings.Index(s, "ringing@h")
-		if o < 0 || o >= n || n >= r || !strings.Contains(s, `"to_trunk":"carrier-a"`) || !strings.Contains(s, `"age_seconds":46800`) || strings.Count(s, "age_seconds") != 2 {
+		if o < 0 || o >= n || n >= r || !strings.Contains(s, `"to_trunk":"carrier-a"`) || !strings.Contains(s, `"age_seconds":46800`) || strings.Count(s, "age_seconds") != 3 || !strings.Contains(s, `"source":"192.0.2.7"`) || !strings.Contains(s, `"ringing":true`) || !strings.Contains(s, `"age_seconds":120`) || strings.Count(s, `"ringing"`) != 1 {
 			t.Errorf("%s: %s", who, s)
 		}
 	}
@@ -98,5 +98,39 @@ func TestAFullHardCallLimitIsAnAlarm(t *testing.T) {
 	stale, up = errors.New("stale"), 0
 	if !full() {
 		t.Error("the alarm ended without knowing")
+	}
+}
+
+// Calls that ring for long are an alarm that says how many, and from where.
+func TestCallsRingingLongAreAnAlarm(t *testing.T) {
+	long := []sigstatus.Ringing{{Source: "192.0.2.2", Calls: 2}, {Source: "192.0.2.1", Calls: 1}}
+	e, err := alarm.New(filepath.Join(t.TempDir(), "alarms.json"), time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHarnessWith(t, func(d *Deps) {
+		now := d.Now
+		d.Alarms = e
+		d.Signalling = func() (sigstatus.Status, error) {
+			return sigstatus.Status{Time: now(), Kamailio: sigstatus.Service{Present: true, Active: true}, RingingLong: &long}, nil
+		}
+	})
+	detail := func() string {
+		if err := h.srv.SyncAlarms(); err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range e.Active() {
+			if a.ID == "calls.ringing.long" {
+				return a.Detail
+			}
+		}
+		return ""
+	}
+	if got := detail(); !strings.Contains(got, "3 calls") || !strings.Contains(got, "2 from 192.0.2.2") || !strings.Contains(got, "1 from 192.0.2.1") {
+		t.Errorf("%q", got)
+	}
+	long = []sigstatus.Ringing{}
+	if got := detail(); got != "" {
+		t.Errorf("the alarm stays: %q", got)
 	}
 }
