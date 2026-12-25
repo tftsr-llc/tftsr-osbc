@@ -221,3 +221,8 @@ smoke suite passes against the virtual address with either node active. The targ
 hand-over and, narrowly, by the power-off; the first power-off was over it by 0.4 s. Not tested: the fence (there is no BMC: the site's choice is
 `promote`), a failure of the link between the nodes with both alive, a standby that cannot reach the gateway, a call younger than one second at the
 failover, calls through the pair with transcoding, SRTP or TLS.
+
+On a host whose processor differs from the image's (an ARM Mac running the
+x86_64 image), the systemd test sets `ProcSubset=all` inside its
+container, because the emulator reads parts of `/proc` that the unit hides. Run it on an x86_64 host to
+test the units as shipped.
