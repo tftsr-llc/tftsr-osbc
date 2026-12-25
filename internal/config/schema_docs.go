@@ -165,6 +165,11 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `"block"`,
 		Choices: []string{"block", "pass"},
 	},
+	"trunks[].refer": {
+		Help:    "What the SBC does with a REFER (call transfer) this trunk sends inside a call: refuse (the default) answers 405; pass forwards it, and its progress, to the other side, with Refer-To rewritten to the SBC so that the transfer call is a new call under the routing and permission rules. Emergency calls and emergency targets are never transferred.",
+		Example: `"refuse"`,
+		Choices: []string{"refuse", "pass"},
+	},
 	"trunks[].lost_uris": {
 		Help:    "The service URIs (sip: or sips:) a LoST answer may name this trunk by. Up to 16; no two trunks share one. Needs the lost section.",
 		Example: `["sip:psap1@198.51.100.20"]`,

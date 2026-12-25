@@ -2963,6 +2963,10 @@ func main() {
 		fmt.Println("RESULT " + res)
 		return
 	}
+	if kind, ok := strings.CutPrefix(os.Args[2], "refer:"); ok {
+		fmt.Println("RESULT " + e.refer(kind))
+		return
+	}
 	if res, ok := e.numberScenario(os.Args[2]); ok {
 		fmt.Println("RESULT " + res)
 		return

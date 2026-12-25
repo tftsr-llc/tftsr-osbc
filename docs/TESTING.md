@@ -28,7 +28,7 @@ image. The tests then run the **real** Kamailio and RTPEngine inside a container
 - Abuse is blocked:
   - session descriptions that the media relay could not answer are refused, the relay's process goes on and a call beside it keeps its audio (`TestAnSDPTooLarge…`, and a
     test with calls at random: [SDP-LIMITS.md](SDP-LIMITS.md#tests));
-  - in-dialog requests for unknown dialogs get 404, and only the call's methods are relayed (MESSAGE, REFER, NOTIFY...
+  - in-dialog requests for unknown dialogs get 404, and only the call's methods are relayed (REFER and NOTIFY only for a trunk with `refer: "pass"`; MESSAGE...
     get 405);
   - a confirmed dialog and an early dialog (invented To-tag) cannot be steered to a third party: the next hop is pinned
     to the peers stored when the dialog was created;

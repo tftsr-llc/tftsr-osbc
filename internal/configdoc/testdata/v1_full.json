@@ -463,6 +463,7 @@
         "max_cps": 20,
         "cps_burst": 40,
         "redirects": "block",
+        "refer": "refuse",
         "lost_uris": [
           "sip:psap@esrp.example.com"
         ],

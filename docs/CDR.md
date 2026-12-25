@@ -138,7 +138,7 @@ Kamailio, below), and the finished records (by the management service, after tha
 The node that sends the INVITE writes what it knows (identifier, start, numbers, direction, trunks, source, destination, emergency mark, recording mark) into the table `cdrl`, and writes it again at the
 answer with the ring and answer times and the trunk and address that took the call. Kamailio copies each entry to the other node, within milliseconds. The node on which the call ends writes the
 record and removes the entry on both nodes. So a call that was answered on one node and ended on the other has **one complete record**, whoever ended it: a BYE of either side, an administrator, the
-time limit, an emergency call that needed the place. (A transfer by REFER is refused by the SBC, so a transferred call ends by a BYE like any other.) The identifier is made from the INVITE, so it is the same wherever the record is written:
+time limit, an emergency call that needed the place. (A transfer by REFER is refused or passed on, never done by the SBC, so a transferred call ends by a BYE like any other; the transfer call has a record of its own, see [REFER](design/refer.md).) The identifier is made from the INVITE, so it is the same wherever the record is written:
 
 - after two takeovers (there and back) there is one record: the entry goes back with the call;
 - when the old node still knows the call and its timer ends it there too, both nodes write a record under one identifier. One is shown (next section);

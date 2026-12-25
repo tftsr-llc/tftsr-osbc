@@ -1307,7 +1307,7 @@ request_route {
 		if ($hdr(Route) != $null) {
 			# Only the methods a call needs are relayed. REFER, NOTIFY, MESSAGE,
 			# SUBSCRIBE and the like are refused until they are handled on purpose.
-			if (!is_method("INVITE|ACK|BYE|CANCEL|UPDATE|PRACK|INFO|OPTIONS")) {
+			if (!is_method("INVITE|ACK|BYE|CANCEL|UPDATE|PRACK|INFO|OPTIONS{{if .Refer}}|REFER|NOTIFY{{end}}")) {
 				route(STRANGER);
 				sl_send_reply("405", "Method Not Allowed");
 				exit;
@@ -1331,6 +1331,11 @@ request_route {
 			route(UP_LOAD);
 {{- end}}
 			route(INDIALOG_PEER);
+{{- if .Refer}}
+			if (is_method("REFER|NOTIFY")) {
+				route(REFER_GATE);
+			}
+{{- end}}
 			if (!loose_route()) {
 				sl_send_reply("404", "Not Here");
 				exit;
@@ -1348,6 +1353,11 @@ request_route {
 			}
 			# Whatever Route headers remain were written by the sender.
 			remove_hf("Route");
+{{- if .Refer}}
+			if (is_method("REFER|NOTIFY")) {
+				route(REFER_REWRITE);
+			}
+{{- end}}
 {{- if .Topology}}
 			$var(topoin) = 1;
 {{- end}}
@@ -4335,6 +4345,10 @@ event_route[dialog:failed] {
 {{.CDRRoutes}}
 {{- end}}
 
+{{- if .Refer}}
+{{.ReferRoutes}}
+{{- end}}
+
 include_file "routes.cfg"
 `))
 
@@ -4344,6 +4358,8 @@ type mainData struct {
 	DMQHost, DMQPeerHost      string // as written in a URI: an IPv6 address in brackets
 	DMQPeerAddr, DMQLocalAddr string // plain addresses, for the comparison with the source and the receiving address
 	DMQPort                   int
+	Refer                     bool   // a trunk passes transfers on (docs/design/refer.md)
+	ReferRoutes               string // its routes
 	// Emergency turns on the emergency class (config.Emergency is set and licensed).
 	Emergency                                                             bool
 	EmergencyMax                                                          int
@@ -4593,6 +4609,9 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	d.ReplaySet, d.ReplayMax = replayLimit(c)
 	d.LicenseCap, d.CapProfiles = ent.SessionCap(), strings.TrimSuffix(licenseProfile+";"+d.CapProfiles, ";")
 	d.BlockRedirects = blockRedirects(c)
+	if d.Refer = referOn(c); d.Refer {
+		d.ReferRoutes = referRoutes(c, d.GuaranteeNumbers)
+	}
 	d.DispatcherList = DispatcherListPath
 	d.Routes, d.RoutesDir, d.RoutesTable = len(c.Routes) > 0, RoutesDBDir, RoutesDBTable
 	d.MaintTable, d.DrainAnswers = MaintenanceDBTable, drainAnswers()

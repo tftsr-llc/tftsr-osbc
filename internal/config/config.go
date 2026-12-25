@@ -347,6 +347,9 @@ type Trunk struct {
 	// Redirects is what the SBC does with a 3xx answer to a call from this trunk: "block" (the default) refuses it (the caller gets
 	// 502 and never sees the trunk's Contact, which would send the caller to an address the trunk chose), "pass" relays it as it is.
 	Redirects string `json:"redirects,omitempty"`
+	// Refer is what the SBC does with a REFER (a transfer request) this trunk sends inside a call: "refuse" (the default, 405) or "pass", which forwards it to the other
+	// side with its NOTIFY progress, the Refer-To rewritten to the SBC so that the transfer call is a new call under every rule (docs/design/refer.md).
+	Refer string `json:"refer,omitempty"`
 	// LoSTURIs are the service URIs a LoST answer may name this trunk by (the lost section must be present). No two trunks share one.
 	LoSTURIs []string `json:"lost_uris,omitempty"`
 	// MSRP lets MSRP sessions go to this trunk through the relay (the msrp section must be present).
@@ -374,6 +377,21 @@ func (t Trunk) RedirectPolicy() string {
 		return RedirectsPass
 	}
 	return RedirectsBlock
+}
+
+// Transfer (REFER) policies. ReferHandle, where the SBC places the transfer call itself, is designed and not built.
+const (
+	ReferRefuse = "refuse"
+	ReferPass   = "pass"
+	ReferHandle = "handle"
+)
+
+// ReferPolicy is Refer with its default.
+func (t Trunk) ReferPolicy() string {
+	if t.Refer == ReferPass {
+		return ReferPass
+	}
+	return ReferRefuse
 }
 
 // MaxCallsLimit bounds Trunk.MaxCalls.
@@ -814,6 +832,13 @@ func (t Trunk) validate() error {
 	}
 	if t.Redirects != "" && t.Redirects != RedirectsBlock && t.Redirects != RedirectsPass {
 		return bad("trunk %q redirects must be %q or %q", t.Name, RedirectsBlock, RedirectsPass)
+	}
+	switch t.Refer {
+	case "", ReferRefuse, ReferPass:
+	case ReferHandle:
+		return bad("trunk %q refer %q is not available in this release (use %q or %q)", t.Name, ReferHandle, ReferRefuse, ReferPass)
+	default:
+		return bad("trunk %q refer must be %q or %q", t.Name, ReferRefuse, ReferPass)
 	}
 	switch {
 	case t.MaxReplayBody != 0 && (t.MaxReplayBody < MinReplayBody || t.MaxReplayBody > MaxReplayBody):

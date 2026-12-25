@@ -159,6 +159,8 @@ func (c Config) validateMode(r RoutingRule, trunks map[string]Trunk) error {
 			return bad("routing rule %q: trunks %q and %q differ in max_replay_body", r.Name, first.Name, n)
 		case t.Redirects != first.Redirects:
 			return bad("routing rule %q: trunks %q and %q differ in redirects", r.Name, first.Name, n)
+		case t.ReferPolicy() != first.ReferPolicy():
+			return bad("routing rule %q: trunks %q and %q differ in refer", r.Name, first.Name, n)
 		}
 	}
 	return nil
