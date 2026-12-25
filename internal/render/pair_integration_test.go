@@ -116,6 +116,33 @@ func TestACallThroughOneNodeIsHeldByTheOtherToo(t *testing.T) {
 	})
 }
 
+// The node that takes over has the addresses of the trunks' names before it does: its own resolver runs while it is the standby. A call that already runs has its
+// trunk's address in the dialog, not the name.
+func TestTheOtherNodeKnowsTheAddressesOfTheNames(t *testing.T) {
+	const name = "trunk.example.com"
+	a, b := startPairWith(t, func(c *config.Config) { c.Trunks[0].Host = name })
+	at := a.ip // where the probe plays the trunk
+	for _, n := range []*sbc{a, b} {
+		n.hosts(at + " " + name)
+		wait(t, 80*time.Second, "the name has its address", func() bool { return strings.Contains(n.kamcmd("htable.dump", "dnsname"), at) })
+	}
+	wait(t, 30*time.Second, "the nodes see each other", func() bool {
+		return strings.Count(a.kamcmd("dmq.list_nodes"), "status: active") >= 2 && strings.Count(b.kamcmd("dmq.list_nodes"), "status: active") >= 2
+	})
+	result := a.probeAsync("hold-call")
+	a.waitFor("established", 20*time.Second)
+	wait(t, 10*time.Second, "the other node has the address of the running call", func() bool {
+		return strings.Contains(b.kamcmd("dlg.list"), "to_trunk: sip:"+at+":")
+	})
+	if e := b.dnsState().Names[name]; e == nil || e.Use.String() != at {
+		t.Errorf("the file of the other node: %+v", e)
+	}
+	a.signal("continue")
+	if got := result(); got != "OK" {
+		t.Fatalf("the call did not end: %s", got)
+	}
+}
+
 // Every update of a dialog reaches the other node in an order it can use: a state that is applied before the dialog it belongs to is
 // lost ("dialog not found"), and the node that takes over would not have the call as it is.
 func TestTheOtherNodeAppliesEveryUpdateOfManyCalls(t *testing.T) {

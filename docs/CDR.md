@@ -33,7 +33,7 @@ and are discarded, retransmissions that are absorbed, and everything a firewall 
 | `called_number` | The user part of the Request-URI after the number rules and routing have changed it (what was sent to the trunk). `called_number_original`: as it was dialled. |
 | `direction` | `inbound`, `outbound`, `internal` or `unknown` (below). |
 | `ingress_trunk` | The trunk whose address the call came from (empty for a source that is not a configured trunk address). `egress_trunk`: the trunk the call was sent to (empty for a call refused before routing). |
-| `src`, `src_transport` | Source address `ip:port` and `udp`, `tcp`, `tls`, `ws` or `wss`. `dst`, `dst_transport`: the address the INVITE was sent to (cut to 96 characters). |
+| `src`, `src_transport` | Source address `ip:port` and `udp`, `tcp`, `tls`, `ws` or `wss`. `dst`, `dst_transport`: the address the INVITE was sent to (cut to 96 characters); for a trunk with a host name it is the address the call was sent to, the one before a move of the name included ([CONFIG.md](CONFIG.md), Host names). |
 | `status`, `reason` | The final SIP status (200 for an answered call) and its reason phrase, cut to 64 characters. |
 | `answered` | Whether the call was answered. |
 | `end_cause` | One of the closed set below. |

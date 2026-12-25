@@ -364,7 +364,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "sum(increase(osbc_signalling_events_total{instance=~\"$instance\",kind=~\"cac_refused|cps_refused|license_refused|rate_refused_source|rate_refused_global|tls_gate_refused\"}[1h]))",
+          "expr": "sum(increase(osbc_signalling_events_total{instance=~\"$instance\",kind=~\"cac_refused|cps_refused|license_refused|rate_refused_source|rate_refused_global|tls_gate_refused|dns_refused\"}[1h]))",
           "legendFormat": "",
           "instant": true
         }
@@ -558,7 +558,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "sum by (kind) (rate(osbc_signalling_events_total{instance=~\"$instance\",kind=~\"cac_refused|cps_refused|license_refused|rate_refused_source|rate_refused_global|tls_gate_refused\"}[5m]))",
+          "expr": "sum by (kind) (rate(osbc_signalling_events_total{instance=~\"$instance\",kind=~\"cac_refused|cps_refused|license_refused|rate_refused_source|rate_refused_global|tls_gate_refused|dns_refused\"}[5m]))",
           "legendFormat": "{{kind}}",
           "instant": false,
           "range": true
@@ -604,7 +604,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "sum by (kind) (rate(osbc_signalling_events_total{instance=~\"$instance\",kind=~\"cac_refused_emergency|license_refused_emergency|emergency_refused_cap|emergency_refused_source|emergency_guarantee_refused|tls_gate_refused_emergency\"}[5m]))",
+          "expr": "sum by (kind) (rate(osbc_signalling_events_total{instance=~\"$instance\",kind=~\"cac_refused_emergency|license_refused_emergency|emergency_refused_cap|emergency_refused_source|emergency_guarantee_refused|tls_gate_refused_emergency|dns_refused_emergency\"}[5m]))",
           "legendFormat": "{{kind}}",
           "instant": false,
           "range": true

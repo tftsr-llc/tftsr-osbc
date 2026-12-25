@@ -3,19 +3,17 @@
 package render
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/hostdns"
 	"github.com/tftsr-llc/tftsr-osbc/internal/license"
 	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 )
@@ -56,7 +54,7 @@ func mustRender(t *testing.T, c config.Config) Files {
 
 func TestProducesAllFiles(t *testing.T) {
 	f := mustRender(t, base())
-	for _, name := range []string{"kamailio.cfg", "routes.cfg", "osbc-egress.js", "kamailio.sysconfig", "osbc-dns.sh", "routes.dbtext", "maint.dbtext", "rtpengine.conf"} {
+	for _, name := range []string{"kamailio.cfg", "routes.cfg", "osbc-egress.js", "kamailio.sysconfig", "osbc-dns.json", "routes.dbtext", "maint.dbtext", "rtpengine.conf"} {
 		if strings.TrimSpace(f[name]) == "" {
 			t.Errorf("%s is empty", name)
 		}
@@ -115,7 +113,7 @@ func TestDestinations(t *testing.T) {
 	r := mustRender(t, base())["routes.cfg"]
 	for _, want := range []string{
 		`$du = "sip:203.0.113.5:5060;transport=udp";`,
-		`$du = "sip:pbx.example.com:5070;transport=tcp";`,
+		`$du = "sip:" + $var(dnsa) + ":5070;transport=tcp";`,
 		// the trunk must see its own address in the Request-URI, not the SBC's
 		`$ru = "sip:" + $rU + "@203.0.113.5:5060";`,
 		`$ru = "sip:" + $rU + "@pbx.example.com:5070";`,
@@ -134,7 +132,7 @@ func TestDestinations(t *testing.T) {
 // cannot quietly interpolate free text.
 func TestNoUnexpectedQuotedContent(t *testing.T) {
 	r := mustRender(t, base())["routes.cfg"]
-	allowed := regexp.MustCompile(`^([0-9a-fA-F:.]*|[a-z][a-z0-9_-]*|\^\[\+\]\.|\^[a-z][a-z0-9_-]*\$|\^\([a-z][a-z0-9_-]*\)\$|trunk [a-z][a-z0-9_-]* cannot take the call from \$si, it goes to the next destination\\n|\^\[0-9\]\+\$|\^\(?[0-9|]+\)?\$|\^[0-9]+;|sip:|transport-protocol=RTP/AVP|@[A-Za-z0-9.:\[\]-]+|sip:[A-Za-z0-9.:\[\]-]+;transport=(udp|tcp)|404|No route|[a-z0-9.-]+\.[a-z0-9-]+|sh /etc/kamailio/osbc-dns\.sh|\$avp\(dnsn\)|L_WARN|no trusted host name resolved to an address\\n)$`)
+	allowed := regexp.MustCompile(`^([0-9a-fA-F:.]*|[a-z][a-z0-9_-]*|\^\[\+\]\.|\^[a-z][a-z0-9_-]*\$|\^\([a-z][a-z0-9_-]*\)\$|trunk [a-z][a-z0-9_-]* cannot take the call from \$si, it goes to the next destination\\n|\^\[0-9\]\+\$|\^\(?[0-9|]+\)?\$|\^[0-9]+;|sip:|transport-protocol=RTP/AVP|@[A-Za-z0-9.:\[\]-]+|sip:[A-Za-z0-9.:\[\]-]+;transport=(udp|tcp)|404|No route|[a-z0-9.-]+\.[a-z0-9-]+|timeout -k [0-9]+ [0-9]+ /usr/sbin/osbc-dns (run|known) /etc/kamailio/osbc-dns\.json|\$avp\(dnsn\)|\^ok\$|\^-\$|\^udp\$|\||\^[sot]\[\|\]|:[0-9]+;transport=(udp|tcp)|;transport=|call \$ci: trunk \$dlg_var\(trunk_id\) does not answer at the address its name moved to shortly before DNS fell silent, trying the one before, \$du\\n|jsonrpc|2\.0|id|method|dns\.add_\$\(var\(dkl\)\{s\.select,4,\|\}\)|params|\$var\(dkn\)|\$\(var\(dkl\)\{s\.select,3,\|\}\)|Retry-After: 1\\r\\n|L_WARN|503|Service Unavailable|trunk \$var\(trunkid\): no address is known for its host name, call refused\\n)$`)
 	for _, m := range regexp.MustCompile(`"([^"]*)"`).FindAllStringSubmatch(r, -1) {
 		if !allowed.MatchString(m[1]) {
 			t.Errorf("unexpected quoted content %q", m[1])
@@ -967,7 +965,7 @@ func TestTrustedSourcesComeFromTrunksAndTheAllowList(t *testing.T) {
 		}
 	}
 	// the hostname trunk (pbx) is trusted by the addresses its name resolves to (resolved by a timer)
-	if !strings.Contains(f["osbc-dns.sh"], "pbx.example.com") || !strings.Contains(blk, "$sht(dnstrusted=>$si)") {
+	if !strings.Contains(f["osbc-dns.json"], "pbx.example.com") || !strings.Contains(blk, "$sht(dnstrusted=>$si)") {
 		t.Error("a hostname trunk must be trusted by what its name resolves to")
 	}
 }
@@ -1145,33 +1143,27 @@ func TestHostNamesAreResolvedByATimerNotByThePacketPath(t *testing.T) {
 	c := base() // the pbx trunk has a host name and no sources
 	c.Security.AllowedSources = []string{"PSAP-1.example.com", "10.0.0.0/8", "0.0.0.0/0"}
 	f := mustRender(t, c)
-	m, routes, script := f["kamailio.cfg"], f["routes.cfg"], f["osbc-dns.sh"]
+	m, routes, script := f["kamailio.cfg"], f["routes.cfg"], f["osbc-dns.json"]
 	for name, text := range f {
 		if strings.Contains(text, "dns_int_match_ip") || strings.Contains(text, "dns_sys_match_ip") {
 			t.Errorf("%s: a resolver call on the packet path blocks every worker while DNS is slow", name)
 		}
 	}
-	for _, want := range []string{`loadmodule "exec.so"`, `loadmodule "rtimer.so"`, `route=DNS_REFRESH`, `route=DNS_FIRST`, `modparam("htable", "htable", "dnstrusted=>size=10;autoexpire=3600;")`} {
+	for _, want := range []string{`loadmodule "exec.so"`, `loadmodule "rtimer.so"`, `route=DNS_TICK`, `modparam("htable", "htable", "dnstrusted=>size=10;autoexpire=3600;")`, "\ndns_servers_no=0\n"} {
 		if !strings.Contains(m, want) {
 			t.Errorf("kamailio.cfg lacks %s", want)
 		}
 	}
 	if strings.Contains(m, "time_to_kill") {
-		t.Error("the exec module's time_to_kill is not enforced for commands run this way; the script bounds each lookup itself")
+		t.Error("the exec module's time_to_kill is not enforced for commands run this way; the program ends in time by itself")
 	}
-	// one fixed command, however many names: a block per name made large configurations unloadable
-	if !strings.Contains(routes, `exec_avp("sh `+DNSScriptPath+`", "$avp(dnsn)");`) || strings.Count(routes, "exec_avp") != 1 {
-		t.Errorf("route[DNS_REFRESH] must run the one generated script:\n%s", routes)
+	// two fixed commands, however many names: a block per name made large configurations unloadable
+	if !strings.Contains(routes, `exec_avp("timeout -k 5 170 /usr/sbin/osbc-dns run /etc/kamailio/osbc-dns.json", "$avp(dnsn)");`) || !strings.Contains(routes, `exec_avp("timeout -k 1 10 /usr/sbin/osbc-dns known /etc/kamailio/osbc-dns.json");`) || strings.Count(routes, "exec_avp") != 2 {
+		t.Errorf("the resolver must be run twice, with a time limit:\n%s", routes)
 	}
-	for _, want := range []string{"pbx.example.com", "psap-1.example.com", "timeout -k 1 5 getent ahosts", "kamcmd htable.sets dnstrusted", "xargs -n 1 -P 16", "did not resolve"} {
-		if !strings.Contains(script, want) {
-			t.Errorf("osbc-dns.sh lacks %s:\n%s", want, script)
-		}
-	}
-	// (the pbx trunk is also a destination of the 911 safety net's list: that run only keeps whether the name resolves, and is the second place it is written)
-	names := script[strings.Index(script, "names=\""):]
-	if names = names[:strings.Index(names, "\n")]; strings.Count(names, "pbx.example.com") != 1 {
-		t.Errorf("a host name is resolved once, however many places list it: %s", names)
+	var names hostdns.Config
+	if err := json.Unmarshal([]byte(script), &names); err != nil || strings.Join(names.Trust, " ") != "pbx.example.com psap-1.example.com" || strings.Join(names.Send, " ") != "pbx.example.com" || fmt.Sprint(names.Families, names.Own) != "[4] [192.0.2.10]" {
+		t.Errorf("osbc-dns.json: %v\n%s", err, script)
 	}
 	fast := routes[strings.Index(routes, "route[SRC_TRUSTED] {"):]
 	fast = fast[:strings.Index(fast, "\n}\n")]
@@ -1180,106 +1172,10 @@ func TestHostNamesAreResolvedByATimerNotByThePacketPath(t *testing.T) {
 			t.Errorf("route[SRC_TRUSTED] lacks %s:\n%s", want, fast)
 		}
 	}
-	// the first-run marker is set only once something resolved, so an unresolved start is retried every 2 s
-	first := routes[strings.Index(routes, "route[DNS_FIRST] {"):]
-	first = first[:strings.Index(first, "\n}\n")]
-	if !strings.Contains(first, "$sht(dnsctl=>tries) >= 30") || !strings.Contains(first, "$sht(dnsctl=>tries) = $var(tries);") {
-		t.Error("route[DNS_FIRST] must stop retrying every 2 s after a while (the 30 s refresh carries on)")
-	}
-	if strings.Index(first, "$sht(dnsctl=>done) = 1;") < strings.Index(first, "route(DNS_REFRESH);") || !strings.Contains(first, "$var(dnsok) == 1") {
-		t.Errorf("route[DNS_FIRST] must mark itself done only after a successful resolution:\n%s", first)
-	}
-}
-
-// The resolver script is run by Kamailio in its timer process; here it runs offline against stub getent,
-// timeout and kamcmd, so that every address of every name must reach the table.
-func TestTheResolverScriptTrustsEveryAddressOfEveryName(t *testing.T) {
-	c := base()
-	c.Security.AllowedSources = []string{"carrier.example.com", "big.example.com", "dead.example.com", "twin-a.example.com", "twin-b.example.com"}
-	script := mustRender(t, c)["osbc-dns.sh"]
-	dir := t.TempDir()
-	run := func(script string) (stored, stderr, limits string) {
-		calls := filepath.Join(dir, "calls")
-		_ = os.Remove(calls)
-		write := func(name, body string) {
-			if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil { //nolint:gosec // test stubs must be executable
-				t.Fatal(err)
-			}
-		}
-		// timeout records the limit it was given; getent answers per name; kamcmd records each store (and fails
-		// one the way the real one does: a message on stdout, exit status 0); logger swallows its line
-		write("timeout", "#!/bin/sh\n# -k 1 5 command...\necho \"$3\" >> "+filepath.Join(dir, "limits")+"\nshift 3\nexec \"$@\"\n")
-		write("getent", `#!/bin/sh
-case "$2" in
-carrier.example.com) printf '10.9.9.1 STREAM carrier.example.com\n10.9.9.1 DGRAM\n10.9.9.2 STREAM\n2001:db8::7 STREAM\n0.0.0.0 STREAM\n::  STREAM\n';;
-pbx.example.com) printf '198.51.100.9 STREAM pbx.example.com\n';;
-big.example.com) i=1; while [ $i -le 100 ]; do echo "172.16.1.$i STREAM big.example.com"; i=$((i+1)); done;;
-twin-a.example.com|twin-b.example.com) printf '192.0.2.50 STREAM twin\n';;
-esac
-`)
-		write("kamcmd", "#!/bin/sh\necho \"$@\" >> "+calls+"\ncase \"$3\" in 198.51.100.9) echo \"error: 500 - No such htable\";; esac\n")
-		write("logger", "#!/bin/sh\nexit 0\n")
-		write("osbc-dns.sh", script)
-		cmd := exec.CommandContext(context.Background(), "sh", filepath.Join(dir, "osbc-dns.sh")) //nolint:gosec // runs the generated script on stubs
-		cmd.Env = append(os.Environ(), "PATH="+dir+":/usr/bin:/bin")
-		var se strings.Builder
-		cmd.Stderr = &se
-		out, err := cmd.Output()
-		if err != nil {
-			t.Fatalf("%v\n%s\n%s", err, out, se.String())
-		}
-		cs, _ := os.ReadFile(calls)                        //nolint:gosec // a file the test just wrote
-		ls, _ := os.ReadFile(filepath.Join(dir, "limits")) //nolint:gosec // a file the test just wrote
-		_ = os.Remove(filepath.Join(dir, "limits"))
-		return string(cs) + "\x00" + strings.TrimSpace(string(out)), se.String(), string(ls)
-	}
-
-	got, stderr, limits := run(script)
-	calls, count, _ := strings.Cut(got, "\x00")
-	for _, want := range []string{"htable.sets dnstrusted 10.9.9.1 1", "htable.sets dnstrusted 10.9.9.2 1", "htable.sets dnstrusted 2001:db8::7 1"} {
-		if !strings.Contains(calls, want) {
-			t.Errorf("missing %q in\n%s", want, calls)
-		}
-	}
-	if strings.Contains(calls, "0.0.0.0") || strings.Contains(calls, " :: ") {
-		t.Errorf("an unspecified address must never be trusted:\n%s", calls)
-	}
-	if n := strings.Count(calls, "172.16.1."); n != 64 { // 100 answers for one name: 64 are taken
-		t.Errorf("at most 64 addresses per name, got %d", n)
-	}
-	if n := strings.Count(calls, "192.0.2.50"); n != 1 { // two names, one address
-		t.Errorf("an address two names share is stored once, got %d", n)
-	}
-	if l := strings.Fields(limits); len(l) < 5 || strings.Count(limits, "5\n") != len(l) { // every lookup is bounded
-		t.Errorf("each lookup must run under timeout -k 1 5, saw %q", limits)
-	}
-	if !strings.Contains(stderr, "dead.example.com did not resolve") {
-		t.Errorf("a name without an address must be reported on stderr, got %q", stderr)
-	}
-	// 3 (carrier) + 64 (big) + 1 (twins); pbx's one store was refused ("error: 500") and must not count
-	if count != "68" {
-		t.Errorf("the script must report the addresses really stored (68), got %q", count)
-	}
-
-	// The run cap is fair: when there are more addresses than the cap, every name keeps its first addresses
-	// and the ones cut are each name's last (not whatever sorts last as text), and the cut is reported.
-	small := strings.Replace(script, "cap=4096", "cap=6", 1)
-	if small == script {
-		t.Fatal("the script has no cap variable")
-	}
-	got, stderr, _ = run(small)
-	calls, count, _ = strings.Cut(got, "\x00")
-	if count != "5" { // 6 attempts, one of them (pbx) refused by the stub
-		t.Errorf("a cap of 6 must attempt 6 stores and report the 5 that worked, got %q", count)
-	}
-	for _, want := range []string{"10.9.9.1", "172.16.1.1 ", "192.0.2.50"} { // the first address of every name that has one
-		if !strings.Contains(calls, want) {
-			t.Errorf("the cap must keep each name's first address; %q is missing from\n%s", want, calls)
-		}
-	}
-	if strings.Contains(calls, "172.16.1.60") || !strings.Contains(stderr, "not trusted") {
-		t.Errorf("the cut must fall on each name's last addresses and be reported:\n%s\n%s", calls, stderr)
-	}
+	// a start with DNS not ready is retried every 2 s, but not for ever
+	tick := routes[strings.Index(routes, "route[DNS_TICK] {"):]
+	tick = tick[:strings.Index(tick, "\n}\n")]
+	inOrder(t, tick, "$sht(dnsctl=>wait) > 0", "return;", " run ", `$avp(dnsn) =~ "^ok$" || $var(tries) >= 30`, "$sht(dnsctl=>wait) = 149;", "$sht(dnsctl=>wait) = 9;")
 }
 
 func TestWithOnlyAddressesNoResolverIsLoaded(t *testing.T) {
@@ -1287,10 +1183,10 @@ func TestWithOnlyAddressesNoResolverIsLoaded(t *testing.T) {
 	c.Trunks = []config.Trunk{{Name: "carrier-a", Host: "203.0.113.5", Port: 5060, Transport: "udp"}}
 	c.Routes = []config.Route{{Name: "us", Prefix: "1", Trunk: "carrier-a"}}
 	f := mustRender(t, c)
-	if _, ok := f["osbc-dns.sh"]; ok {
-		t.Error("no host names, so no resolver script")
+	if _, ok := f["osbc-dns.json"]; ok {
+		t.Error("no host names, so nothing to resolve")
 	}
-	for _, bad := range []string{`exec.so`, `rtimer.so`, `getent`, `DNS_REFRESH`} {
+	for _, bad := range []string{`exec.so`, `rtimer.so`, `getent`, `DNS_TICK`, `dnsname`} {
 		if strings.Contains(f["kamailio.cfg"], bad) || strings.Contains(f["routes.cfg"], bad) {
 			t.Errorf("a configuration without host names must not load the command runner or a timer: %s", bad)
 		}
@@ -1304,7 +1200,7 @@ func TestNoEmptyEventRoute(t *testing.T) {
 	c.Trunks = []config.Trunk{{Name: "pbx", Host: "pbx.example.com", Port: 5070, Transport: "tcp"}}
 	c.Routes = []config.Route{{Name: "us", Prefix: "1", Trunk: "pbx"}}
 	c.Security.AllowedSources = []string{"0.0.0.0/0"}
-	if routes := mustRender(t, c)["routes.cfg"]; !strings.Contains(routes, only) {
+	if routes := mustRender(t, c)["routes.cfg"]; !strings.Contains(routes, strings.TrimSuffix(only, "}\n")+"\t$sht(dnsown=>pbx.example.com) = 1;\n\troute(DNS_KNOWN);\n}\n") {
 		t.Errorf("no single addresses, so the start value alone:\n%s", routes)
 	}
 	c.Trunks, c.Routes, c.Security.AllowedSources = nil, nil, nil
@@ -1362,178 +1258,6 @@ func TestAnAddressThatBecomesTrustedIsNoLongerBanned(t *testing.T) {
 	st = st[:strings.Index(st, "\n}\n")]
 	if strings.Index(st, "route(SRC_TRUSTED);") > strings.Index(st, "$sht(ban=>$si) != $null") {
 		t.Error("route[STRANGER] must test trust before the ban")
-	}
-}
-
-// shellWords are shell syntax and builtins, not programs the image must provide.
-var shellWords = map[string]bool{
-	"if": true, "then": true, "else": true, "elif": true, "fi": true, "for": true, "do": true, "done": true,
-	"while": true, "until": true, "case": true, "esac": true, "in": true, "break": true, "continue": true,
-	"exit": true, "printf": true, "echo": true,
-}
-
-var (
-	arithmetic  = regexp.MustCompile(`\$\(\([^)]*\)\)`)
-	cmdSep      = regexp.MustCompile(`\$\(|&&|\|\||;;|[;|&)]`)
-	assignment  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
-	wordStart   = regexp.MustCompile(`^[A-Za-z]`)
-	xargsInner  = regexp.MustCompile(`\bxargs((?:\s+-[A-Za-z]+(?:\s+[0-9]+)?)*)\s+([A-Za-z][A-Za-z0-9_.-]*)`)
-	timeoutArgs = regexp.MustCompile(`\btimeout((?:\s+-[A-Za-z]+(?:\s+[0-9]+)?)*)\s+[0-9]+\s+([A-Za-z][A-Za-z0-9_.-]*)`)
-	// Wrappers that run another program. xargs and timeout are followed; the rest are refused, so adding one
-	// to the script means extending the scanner on purpose.
-	otherWrappers = map[string]bool{"env": true, "exec": true, "nice": true, "nohup": true, "command": true, "sudo": true, "time": true, "stdbuf": true, "setsid": true}
-)
-
-// scriptCommands lists the programs a generated shell script runs: the first word of every command (after
-// `;`, `;;`, `|`, `&`, `&&`, `||`, `)` and `$(`, past leading keywords, `!` and NAME=value words), and the
-// program xargs or timeout runs. It is a heuristic for the fixed shape of our own script, not a shell parser,
-// so it FAILS CLOSED: a construct it cannot analyse (backticks, another wrapper such as env or exec, an
-// xargs or timeout whose inner program it cannot read) is an error rather than a silent miss.
-func scriptCommands(script string) (map[string]bool, error) {
-	found := map[string]bool{}
-	for _, line := range strings.Split(script, "\n") {
-		line = arithmetic.ReplaceAllString(strings.TrimSpace(line), "")
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		if strings.Contains(line, "`") {
-			return nil, fmt.Errorf("backticks are not understood by the scanner: %q", line)
-		}
-		for _, seg := range cmdSep.Split(line, -1) {
-			f := strings.Fields(strings.TrimLeft(seg, " \t!{("))
-			for len(f) > 0 {
-				switch {
-				case f[0] == "!" || f[0] == "{" || f[0] == "(" || assignment.MatchString(f[0]):
-				case f[0] == "if" || f[0] == "elif" || f[0] == "while" || f[0] == "until" || f[0] == "then" || f[0] == "else" || f[0] == "do":
-				default:
-					goto stripped
-				}
-				f = f[1:]
-			}
-		stripped:
-			if len(f) == 0 || f[0] == "for" || f[0] == "case" || !wordStart.MatchString(f[0]) {
-				continue // for and case lines hold a variable and a word list, not a command
-			}
-			if otherWrappers[f[0]] {
-				return nil, fmt.Errorf("the scanner does not follow %q: %q", f[0], line)
-			}
-			if !shellWords[f[0]] {
-				found[f[0]] = true
-			}
-			if f[0] == "xargs" || f[0] == "timeout" {
-				re := xargsInner
-				if f[0] == "timeout" {
-					re = timeoutArgs
-				}
-				m := re.FindStringSubmatch(strings.Join(f, " "))
-				if m == nil {
-					return nil, fmt.Errorf("cannot find the program %q runs: %q", f[0], line)
-				}
-				found[m[2]] = true
-			}
-		}
-	}
-	return found, nil
-}
-
-// The resolver script may run exactly the programs DNSScriptTools names, and the image build must check
-// exactly those: a new tool in the script that the image lacks would otherwise fail only on a live SBC.
-func TestTheResolverScriptUsesExactlyTheToolsTheImageIsCheckedFor(t *testing.T) {
-	found, err := scriptCommands(dnsScript([]string{"pbx.example.com"}, []string{"psap.example.com"}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := map[string]bool{}
-	for _, tool := range DNSScriptTools {
-		want[tool] = true
-		if !found[tool] {
-			t.Errorf("DNSScriptTools lists %q but the script does not run it", tool)
-		}
-	}
-	for tool := range found {
-		if !want[tool] {
-			t.Errorf("the script runs %q, which is not in DNSScriptTools (and so not checked by the image build)", tool)
-		}
-	}
-}
-
-func TestTheToolScannerSeesProgramsBehindWrappersAndKeywords(t *testing.T) {
-	for name, c := range map[string]struct{ script, tool string }{
-		"timeout wrapper":      {"x=$(timeout -k 1 5 dig +short \"$1\")", "dig"},
-		"pipe":                 {"echo a | sed p", "sed"},
-		"xargs wrapper":        {"printf a | xargs -n 1 -P 16 nslookup", "nslookup"},
-		"while":                {"while true; do wc -l; done", "wc"},
-		"if":                   {"if grep -q a b; then tr a b; fi", "tr"},
-		"assignment prefix":    {"LC_ALL=C sort -k1,1n", "sort"},
-		"bang after if":        {"if ! nc -z a 1; then echo; fi", "nc"},
-		"bang after while":     {"while ! dig a; do :; done", "dig"},
-		"case arm":             {"case \"$r\" in *rror*) mailx x ;; esac", "mailx"},
-		"later case arm":       {"case \"$r\" in a) ;; *) mailx x ;; esac", "mailx"},
-		"background":           {"foo1 & bar2", "bar2"},
-		"brace group":          {"{ dig a; }", "dig"},
-		"and-list":             {"a && ! dig b", "dig"},
-		"assignment then call": {"x=1 y=2 dig a", "dig"},
-	} {
-		got, err := scriptCommands(c.script)
-		if err != nil || !got[c.tool] {
-			t.Errorf("%s: missed %q in %q: %v %v", name, c.tool, c.script, got, err)
-		}
-	}
-	for name, script := range map[string]string{
-		"backticks":             "x=`dig a`",
-		"env":                   "env dig a",
-		"exec":                  "exec dig a",
-		"xargs long option":     "printf a | xargs --max-args=1 dig",
-		"xargs -I replacement":  "printf a | xargs -I{} dig {}",
-		"timeout with a suffix": "timeout 5s dig a",
-		"timeout long option":   "timeout --kill-after=1 5 dig a",
-		"timeout signal option": "timeout -s KILL 5 dig a",
-	} {
-		if _, err := scriptCommands(script); err == nil {
-			t.Errorf("%s: the scanner accepted a construct it cannot follow: %q", name, script)
-		}
-	}
-}
-
-func TestTheImageBuildChecksEveryResolverTool(t *testing.T) {
-	b, err := os.ReadFile("../../packaging/sbc/Containerfile")
-	if err != nil {
-		t.Fatal(err)
-	}
-	text := string(b)
-	i := strings.Index(text, "for tool in ")
-	if i < 0 {
-		t.Fatal("the Containerfile has no check for the tools osbc-dns.sh needs")
-	}
-	block := text[i:]
-	if j := strings.Index(block, "\n\n"); j > 0 {
-		block = block[:j]
-	}
-	end := strings.Index(block, "; do")
-	if end < len("for tool in ") {
-		t.Fatal("the Containerfile loop is not `for tool in ...; do`")
-	}
-	list := strings.Fields(block[len("for tool in "):end])
-	have := map[string]bool{}
-	for _, tool := range list {
-		have[tool] = true
-	}
-	for _, tool := range DNSScriptTools {
-		if !have[tool] {
-			t.Errorf("the image build does not check for %q", tool)
-		}
-		delete(have, tool)
-	}
-	for tool := range have {
-		t.Errorf("the image build checks for %q, which the script does not use", tool)
-	}
-	for _, smoke := range []string{"timeout -k 1 5 true", "xargs -n 1 -P 2 true", "getent ahosts localhost | grep -q STREAM", "cat -n", "sort -k1,1n"} {
-		if !strings.Contains(block, smoke) {
-			t.Errorf("the image build no longer smoke-tests %q", smoke)
-		}
-	}
-	if !strings.Contains(block, "exit 1") {
-		t.Error("the check does not fail the build")
 	}
 }
 

@@ -95,7 +95,9 @@ const v6none = "no answer"
 
 // v6options sends one OPTIONS from an IPv6 socket to [::1]:5060 inside the container (one datagram: a shell's redirection writes a message a line at a time) and
 // returns the start of the answer, or "no answer".
-func v6options(t *testing.T, s *sbc) string {
+func v6options(t *testing.T, s *sbc) string { return v6optionsAt(t, s, "::1") }
+
+func v6optionsAt(t *testing.T, s *sbc, address string) string {
 	t.Helper()
 	script := `import socket
 req = ("OPTIONS sip:sbc@[::1]:5060 SIP/2.0\r\nVia: SIP/2.0/UDP [::1]:5999;branch=z9hG4bKv6probe;rport\r\nMax-Forwards: 70\r\n" +
@@ -109,7 +111,7 @@ try:
 except socket.timeout:
     print("no answer")
 `
-	out, err := s.exec("python3", "-c", script)
+	out, err := s.exec("python3", "-c", strings.ReplaceAll(script, "::1", address))
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}

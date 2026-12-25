@@ -230,7 +230,8 @@ osbcTrunkState OBJECT-TYPE
     MAX-ACCESS  read-only
     STATUS      current
     DESCRIPTION "What the checks of the addresses of the trunk say: all answer, some do (partly: calls go to those), none
-                 does. notChecked is a trunk that the SBC does not check: one with a single address and without TLS."
+                 does. A trunk whose host name has no known address is down too. notChecked is a trunk that the SBC does
+                 not check: one with a single address and without TLS."
     ::= { osbcTrunkEntry 3 }
 
 osbcTrunkCalls OBJECT-TYPE

@@ -59,8 +59,8 @@ func by(metric, label string, values ...string) Line {
 }
 
 var (
-	refusedKinds   = []string{"cac_refused", "cps_refused", "license_refused", "rate_refused_source", "rate_refused_global", "tls_gate_refused"}
-	emergRefused   = []string{"cac_refused_emergency", "license_refused_emergency", "emergency_refused_cap", "emergency_refused_source", "emergency_guarantee_refused", "tls_gate_refused_emergency"}
+	refusedKinds   = []string{"cac_refused", "cps_refused", "license_refused", "rate_refused_source", "rate_refused_global", "tls_gate_refused", "dns_refused"}
+	emergRefused   = []string{"cac_refused_emergency", "license_refused_emergency", "emergency_refused_cap", "emergency_refused_source", "emergency_guarantee_refused", "tls_gate_refused_emergency", "dns_refused_emergency"}
 	emergAdmitted  = []string{"emergency_admitted", "cac_exceeded_emergency"}
 	preemptKinds   = []string{"preempt_early", "preempt_established", "preempt_failed"}
 	failoverKinds  = []string{"route_skipped", "route_failover", "route_failover_unavailable", "route_failover_unavailable_emergency"}

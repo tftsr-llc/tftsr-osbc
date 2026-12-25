@@ -163,7 +163,7 @@ RUN set -eux; \
 RUN set -eux; \
     case "${OSBC_TEST_ACCESS}" in \
         0) ;; \
-        1) echo "root can log in: this system must never carry real calls" > /etc/osbc/TEST-IMAGE; printf '\n*** OSBC TEST IMAGE: root can log in. It must never carry real calls. ***\n\n' >> /etc/issue ;; \
+        1) echo "root can log in: this system must never carry real calls" > /etc/osbc/TEST-IMAGE ;; \
         *) echo "OSBC_TEST_ACCESS is 0 or 1" >&2; exit 1 ;; \
     esac; \
     /usr/libexec/osbc-console-helper lockdown image; \

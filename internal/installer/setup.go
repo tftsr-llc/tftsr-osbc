@@ -46,9 +46,13 @@ func AskSetup(c *Console, nics []NIC) (Answers, error) {
 	}
 }
 
-// Issue is what the screen of the SBC shows above the login; the login program puts the host name in the place of \n. when says how sure the address is.
+// Product is what the SBC calls itself at every login.
+const Product = "OSBC Session Border Controller"
+
+// Issue is what the screen of the SBC shows above the login; the login program puts the host name in the place of \n. when says how sure the address is. The version follows it, from
+// a file of the package osbc.
 func Issue(listen, when string) string {
-	return "\nOSBC Session Border Controller\nHost name       \\n\nWeb interface   https://" + listen + " (" + when + ")\n\n"
+	return "\n" + Product + "\nHost name       \\n\nWeb interface   https://" + listen + " (" + when + ")\n"
 }
 
 // Check judges answers that come from another program as if they had been typed here, and gives the configuration they make.

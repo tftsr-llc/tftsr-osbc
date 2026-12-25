@@ -7,6 +7,7 @@
 0755 bin/osbc-api /usr/sbin/osbc-api
 0755 bin/osbc-apply /usr/sbin/osbc-apply
 0755 bin/osbc-license /usr/sbin/osbc-license
+0755 bin/osbc-dns /usr/sbin/osbc-dns
 0755 bin/osbc-cli /usr/sbin/osbc-cli
 0755 bin/osbc-sigstatus /usr/sbin/osbc-sigstatus
 0755 bin/osbc-reaper /usr/sbin/osbc-reaper
