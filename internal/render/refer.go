@@ -120,7 +120,7 @@ route[REFER_GATE] {
 		} else if ($hdr(o) != $null) {
 			$var(rev) = $hdr(o);
 		}
-		if ($var(rev) =~ "[\r\n]" || !($var(rev) =~ "^[ \t]*refer([ \t]*;[ \t]*id[ \t]*=[ \t]*[0-9]+)?[ \t]*$")) {
+		if ($(var(rev){s.encode.hexa}) =~ "^(..)*00" || $var(rev) =~ "[\r\n]" || !($var(rev) =~ "^[ \t]*refer([ \t]*;[ \t]*id[ \t]*=[ \t]*[0-9]+)?[ \t]*$")) {
 			$var(rcode) = 489;
 			$var(rreason) = "Bad Event";
 			$var(rwhy) = "not a transfer's progress";
@@ -140,6 +140,11 @@ route[REFER_GATE] {
 		$var(rwhy) = "a body, or a message that is too long";
 		route(REFER_NO);
 	}
+	# matching stops at a NUL byte and a header is written out by its length: one anywhere is refused before anything is matched
+	if ($(mb{s.encode.hexa}) =~ "^(..)*00") {
+		$var(rwhy) = "a NUL byte";
+		route(REFER_NO);
+	}
 	# one Refer-To, in either form (the message has no body, so these are header lines)
 	if ($mb =~ "\n(refer-to|r)[ \t]*:(.|\n)*\n(refer-to|r)[ \t]*:") {
 		$var(rwhy) = "more than one Refer-To";
@@ -152,17 +157,27 @@ route[REFER_GATE] {
 		$var(rv) = $hdr(r);
 	}
 	# only an address with a number: no headers behind "?" (Replaces included), no escapes, no other method, one value
-	if ($var(rv) =~ "[\r\n%%?]" || $var(rv) =~ ";[ \t]*method[ \t]*=" || !($var(rv) =~ "^([^<>,]*<(sips?:[+]?[0-9]+@[^<>, ]+|tel:[+]?[0-9]+(;[^<>, ]*)?)>|[ \t]*(sips?:[+]?[0-9]+@[^<>,; ]+|tel:[+]?[0-9]+))[ \t]*$")) {
+	if ($(var(rv){s.encode.hexa}) =~ "^(..)*00" || $var(rv) =~ "[\r\n%%?]" || $var(rv) =~ ";[ \t]*method[ \t]*=" || !($var(rv) =~ "^([^<>,]*<(sips?:[+]?[0-9]+@[^<>, ]+|tel:[+]?[0-9]+(;[^<>, ]*)?)>|[ \t]*(sips?:[+]?[0-9]+@[^<>,; ]+|tel:[+]?[0-9]+))[ \t]*$")) {
 		$var(rwhy) = "Refer-To is not a plain address of a number";
 		route(REFER_NO);
 	}
-	$var(rnum) = $(var(rv){re.subst,/^([^<]*<|[ 	]*)(sips?|tel):([+]?[0-9]+)([@;> 	].*)?$/\3/});
+	$var(rnum) = $(var(rv){re.subst,/^([^<]*<|[ 	]*)(sips?|tel):([+]?[0-9]+)([@;> 	].*)?$/\3/i});
 	if (!($var(rnum) =~ "^[+]?[0-9]+$") || $(var(rnum){s.len}) > 33) {
 		$var(rwhy) = "Refer-To is not a plain address of a number";
 		route(REFER_NO);
 	}
 	if ($var(rnum) =~ "^[+]?(%[3]s)$") {
 		$var(rwhy) = "an emergency number is dialled, not transferred to";
+		route(REFER_NO);
+	}
+	$var(rbv) = "";
+	if ($hdr(Referred-By) != $null) {
+		$var(rbv) = $hdr(Referred-By);
+	} else if ($hdr(b) != $null) {
+		$var(rbv) = $hdr(b);
+	}
+	if ($(var(rbv){s.encode.hexa}) =~ "^(..)*00") {
+		$var(rwhy) = "a NUL byte in Referred-By";
 		route(REFER_NO);
 	}
 	$var(refn) = 0;
@@ -240,7 +255,10 @@ route[REFER_REWRITE] {
 		$var(rv) = $hdr(b);
 	}
 	if (!($var(rv) =~ "[\r\n]") && $var(rv) =~ "^[^<>]*<sips?:[+A-Za-z0-9._-]+@[^<>]*>") {
-		$var(rby) = $(var(rv){re.subst,/^[^<]*<sips?:([+A-Za-z0-9._-]+)@.*$/\1/});
+		$var(rby) = $(var(rv){re.subst,/^[^<]*<sips?:([+A-Za-z0-9._-]+)@.*$/\1/i});
+	}
+	if (!($var(rby) =~ "^[+A-Za-z0-9._-]+$")) {
+		$var(rby) = "";
 	}
 	remove_hf_re("^(refer-to|r|referred-by|b)$");
 	append_hf("Refer-To: <sip:$var(rnum)@$var(rhost):$var(rport)$var(rtp)>\r\n");

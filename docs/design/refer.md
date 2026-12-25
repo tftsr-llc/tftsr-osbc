@@ -41,11 +41,17 @@ An out-of-dialog `REFER` is still `405`.
   such a rule must agree on `refer`.
 - A request from the caller side: the caller's address is a source of a trunk (on that trunk's own listen address), and **every** trunk that has the
   address as a source has `pass`. A caller that is not a trunk (an `allowed_sources` or classification source) may not transfer. A hostname trunk
-  with no `sources` cannot be recognised as a caller: list its `sources`.
+  with no `sources` cannot be recognised as a caller: list its `sources`. The same gap works the other way round: such a trunk that
+  does **not** pass, sending from the address of a trunk that does, is taken for that trunk. The configuration warns (`refer_unknown_source`) when a
+  trunk that refuses has no known address while another passes.
 
 Nothing is stored for this: it is computed from the configuration and the dialog, so it holds after an HA takeover.
 
 ### Refer-To: toll fraud and topology
+
+**The transfer call runs under the permissions of the side that receives the `REFER`, not those of the trunk that asked. `pass` therefore lets that
+trunk choose numbers which the other side will then dial**, including numbers the asking trunk could not dial itself. Turn it on only for a trunk
+trusted to that extent.
 
 A transfer makes somebody else place a call. **A transfer target must pass the same routing and permission rules as a new call**, and the SBC does
 not copy those rules into a second place. Instead it rebuilds `Refer-To` as
@@ -58,7 +64,7 @@ routing and number rules, `max_calls`, `max_cps`, the license, emergency handlin
 
 Accepted: exactly one `Refer-To` (long or compact `r`), holding a `sip:`, `sips:` or `tel:` address whose user part is digits with at most one
 leading `+` (up to 32). Refused with `403`: a user name that is not a number, `method=` other than none, any address header or parameter list behind
-`?` (this includes `Replaces`), any `%` escape, more than one value or line.
+`?` (this includes `Replaces`), any `%` escape, more than one value or line, a NUL byte anywhere in the `REFER`. The scheme may be in any case.
 
 The address named is the SBC's address on the side that receives the `REFER` (the mask address with `topology_hiding`).
 

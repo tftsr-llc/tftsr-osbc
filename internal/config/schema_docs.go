@@ -166,7 +166,7 @@ var fieldDocs = map[string]fieldDoc{
 		Choices: []string{"block", "pass"},
 	},
 	"trunks[].refer": {
-		Help:    "What the SBC does with a REFER (call transfer) this trunk sends inside a call: refuse (the default) answers 405; pass forwards it, and its progress, to the other side, with Refer-To rewritten to the SBC so that the transfer call is a new call under the routing and permission rules. Emergency calls and emergency targets are never transferred.",
+		Help:    "What the SBC does with a REFER (call transfer) this trunk sends inside a call: refuse (the default) answers 405; pass forwards it, and its progress, to the other side, with Refer-To rewritten to the SBC so that the transfer call is a new call under the routing and permission rules. The transfer call runs under the permissions of the side that receives the REFER, not of this trunk: pass lets this trunk choose numbers that the other side will then dial. Emergency calls and emergency targets are never transferred.",
 		Example: `"refuse"`,
 		Choices: []string{"refuse", "pass"},
 	},

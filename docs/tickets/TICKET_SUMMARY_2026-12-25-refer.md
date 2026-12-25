@@ -26,7 +26,10 @@ Design: [REFER](../design/refer.md).
 
 ### Security review
 
-Own review only: the independent `security-engineer` review is still to be done. Covered: toll fraud (target rebuilt, never relayed as written;
+An independent security review of the first commit asked for changes, made since: the user is extracted whatever the case of the scheme (a
+capital scheme leaked the host in `Referred-By`); a NUL byte is refused before any value is matched; the help, CONFIG and design say that the
+transfer call runs under the receiving side's permissions; a warning (`refer_unknown_source`) for hostname trunks without sources.
+The fixes have not been reviewed again. Covered: toll fraud (target rebuilt, never relayed as written;
 permission from the sender's trunk; shared source addresses fail closed), header smuggling (headers removed and rebuilt from checked values),
 topology leaks, emergency calls, no path that ends a call. Left, documented in the design: a peer that completes a transfer in its own network
 is outside the SBC's rules; an unsolicited `NOTIFY` of event `refer` is relayed; the `REFER` count restarts on the peer node after a takeover.
@@ -39,10 +42,11 @@ and `Event` expressions evaluated in Kamailio against accepted and refused value
 Not run (to run later):
 
 - `internal/render/refer_integration_test.go`: `TestReferIsRefusedByDefaultAndTheCallGoesOn`,
-  `TestReferIsPassedWithItsProgressAndNothingOfTheNetworkBehind`, `TestRefusedTransfersLeaveTheCallUp` (probe `test/siprobe/refer.go`).
+  `TestReferIsPassedWithItsProgressAndNothingOfTheNetworkBehind`, `TestRefusedTransfersLeaveTheCallUp`,
+  `TestSpacedHeaderNamesAndCapitalSchemesAreRebuilt`, `TestDuplicateAndNulHeadersReachNobody`, `TestANotifyWithANulInItsEventIsNotRelayed`,
+  `TestReferIsPassedWithSeveralListenersAndWithTheTopologyHidden` (probe `test/siprobe/refer.go`).
 - The full `make integration`.
-- Not covered by any test yet: a `REFER` from the caller's side, the new call that follows a passed `REFER`, a pair takeover, several listeners,
-  topology hiding, a real phone or PBX and a real carrier.
+- Not covered by any test yet: a `REFER` from the caller's side, the new call that follows a passed `REFER`, a pair takeover, a real phone or PBX and a real carrier.
 
 ## Open Questions
 

@@ -179,3 +179,35 @@ func TestAParallelRuleNeedsOneReferPolicy(t *testing.T) {
 		t.Errorf("got %v", err)
 	}
 }
+
+// The match is not case sensitive, so the extraction of the user must not be either: <SIP:user@host> would be left whole, host included.
+func TestTheUserIsExtractedWhateverTheCaseOfTheScheme(t *testing.T) {
+	m := mustRender(t, referPass(base(), "carrier-a"))["kamailio.cfg"]
+	g, r := scriptPart(t, m, "route[REFER_GATE]"), scriptPart(t, m, "route[REFER_REWRITE]")
+	for _, want := range []struct{ in, what string }{
+		{g, `([@;> 	].*)?$/\3/i})`},
+		{r, `@.*$/\1/i})`},
+		{r, `if (!($var(rby) =~ "^[+A-Za-z0-9._-]+$")) {`},
+	} {
+		if !strings.Contains(want.in, want.what) {
+			t.Errorf("missing %q in:\n%s", want.what, want.in)
+		}
+	}
+}
+
+// Matching stops at a NUL byte and append_hf copies by length: a value with one is refused before it is matched.
+func TestANulByteIsRefusedBeforeAnyValueIsMatched(t *testing.T) {
+	g := scriptPart(t, mustRender(t, referPass(base(), "carrier-a"))["kamailio.cfg"], "route[REFER_GATE]")
+	order := [][2]string{
+		{`$(var(rev){s.encode.hexa}) =~ "^(..)*00"`, `!($var(rev) =~ "^`},
+		{`$(mb{s.encode.hexa}) =~ "^(..)*00"`, `$mb =~ "\n(refer-to|r)`},
+		{`$(var(rv){s.encode.hexa}) =~ "^(..)*00"`, `$var(rv) =~ "[\r\n%?]"`},
+		{`$(var(rbv){s.encode.hexa}) =~ "^(..)*00"`, `$var(refn) = 0;`},
+	}
+	for _, o := range order {
+		nul, match := strings.Index(g, o[0]), strings.Index(g, o[1])
+		if nul < 0 || match < 0 || nul > match {
+			t.Errorf("%q must be tested before %q (%d, %d) in:\n%s", o[0], o[1], nul, match, g)
+		}
+	}
+}

@@ -3,6 +3,7 @@
 package config
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -40,5 +41,25 @@ func TestReferHandleIsNotYetAvailable(t *testing.T) {
 	c.Trunks[0].Refer = "handle"
 	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "not available") {
 		t.Errorf("handle: %v", err)
+	}
+}
+
+// A trunk named by a host name with no sources cannot be told from a caller at its address: where one refuses transfers and another passes them, a person is told.
+func TestAHostnameTrunkWithoutSourcesBesideATransferringTrunkIsWarnedAbout(t *testing.T) {
+	has := func(c Config) bool {
+		return slices.ContainsFunc(c.Warnings(), func(w Warning) bool { return w.Code == WarnReferUnknownSource })
+	}
+	c := valid()
+	c.Trunks = []Trunk{{Name: "a", Host: "203.0.113.5", Port: 5060, Transport: "udp", Refer: ReferPass}, {Name: "named", Host: "pbx.example.com", Port: 5060, Transport: "udp"}}
+	if !has(c) {
+		t.Error("no warning")
+	}
+	c.Trunks[1].Sources = []string{"203.0.113.9"}
+	if has(c) {
+		t.Error("warned although the sources are listed")
+	}
+	c.Trunks[1].Sources, c.Trunks[0].Refer = nil, ""
+	if has(c) {
+		t.Error("warned although nothing passes transfers")
 	}
 }
