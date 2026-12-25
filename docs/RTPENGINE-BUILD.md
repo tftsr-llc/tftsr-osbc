@@ -46,10 +46,14 @@ spec, release `-2`) backports seven commits that are only on upstream master; th
 - A third patch, `rtpengine-mr26.3.1.5-reply-size.patch` (release `-4`), is our own too: a rewritten SDP longer than the 99,999 bytes that a string of the
   control protocol may have ended the daemon (an assertion), and the media of every call with it. It is now an error of that one command, and so is a reply
   that does not fit in a datagram. The SBC does not let a message get there by itself ([SDP-LIMITS.md](SDP-LIMITS.md)); the patch is the second line of defence.
-- Two more of our own (release `-6`), both for the build with transcoding. `rtpengine-mr26.3.1.5-encoder-failure.patch`: an encoder that cannot be set up (Opus at a rate or channel count it
-  refuses, redundancy in mismatched sections) or a packet time of minutes no longer ends the process. `rtpengine-mr26.3.1.5-asked-transcoding.patch`: the daemon transcodes only when the
-  SBC sends a `codec-transcode` flag (or `codec-accept`, `codec-consume`, or a force flag). Upstream starts to transcode whenever an offer and its answer disagree,
-  which lets either end of a call choose what the relay decodes; OSBC passes such media through, as the build without transcoding did.
+- Two more of our own (release `-7`), both for the build with transcoding. `rtpengine-mr26.3.1.5-encoder-failure.patch`: an encoder that cannot be set up (Opus at a rate or channel count it
+  refuses, redundancy in mismatched sections) no longer ends the process, and a packet time above 200 ms is dropped where the description is read.
+  `rtpengine-mr26.3.1.5-asked-transcoding.patch`: codecs are transcoded only when the control protocol sends a `codec-transcode` flag (or `codec-accept`,
+  `codec-consume`, a force flag, DTMF blocking, injection or triggers). Upstream also starts whenever an offer and its answer disagree, which lets either end
+  of a call choose what the relay decodes; such media now passes through. It also removes the T.38 gateway, which a description alone could set up (T.38 between
+  two ends passes through), and forwards telephone-event that the other end does not list instead of losing it. Other control commands still create coders when
+  the SBC (or anyone who reaches the control port) sends them: play media, `transform`, subscriptions that inject audio, the audio-player flag. The SBC sends none
+  of these today. A packet-time, DTMF-detection or T.38 flag does not start transcoding here, unlike upstream.
 - Left out: upstream `9aa4cd06e` ("missing lock in notify_tcp_client"). It locks `tcp_connections_lock` then the stream,
   while closing a stream locks them the other way round, a deadlock when DTMF notification over TCP (`--dtmf-log-ng-tcp`,
   not set by the SBC) is on. The lock adds nothing: closing takes `tcp_connections_lock` to remove the stream before it closes
@@ -166,7 +170,7 @@ generated from the verified checkout.
 ## Transcoding
 
 The daemon is built with transcoding (`with_transcoding=yes`): G.711, G.722, Opus and G.729 (design:
-[transcoding.md](design/transcoding.md)). **The SBC does not ask for it yet**: there is no trunk setting, so no call is transcoded.
+[transcoding.md](design/transcoding.md)). **The SBC does not ask for it yet**: there is no trunk setting, so the SBC starts no transcoding.
 
 | Library | From |
 |---|---|

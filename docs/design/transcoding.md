@@ -76,7 +76,7 @@ One new trunk field, in the style of `allowed_codecs`:
   has one. Anything else is refused by validation: the name goes into relay flags.
 - Rendering: `codec-transcode-<name>` after the trunk's `codec-strip-all codec-except-*` flags (`internal/render/tls.go`, `codecFlags`). The relay takes
   care of the answer and of re-INVITEs; that is to be proven, not assumed.
-- The flag is the only thing that starts a transcoder. The relay is patched so that two descriptions that merely disagree pass through
+- Of what the SBC sends, only this flag can start a transcoder (other control commands, such as play media, can too; the SBC does not send them yet). The relay is patched so that two descriptions that merely disagree pass through
   (`rtpengine-mr26.3.1.5-asked-transcoding.patch`); before this work goes live, its media path for asked calls needs fuzzing with hostile RTP.
 - The script's own check, which refuses 488 an offer with no allowed codec (`osbc_codecs`), must let it through when the destination trunk can transcode
   one in, and must still check the answer.

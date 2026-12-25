@@ -9,6 +9,8 @@ that the encoder refuses, or redundancy (red) in sections that do not match. The
 - with G.729, such a packet time left no buffer for the encoded packet, and the first media packet was a segmentation fault.
 An encoder that was never set up now takes no input, a closed one forgets its codec and input function, a frame that cannot be allocated refuses the
 encoder, and a packet time above 200 ms is taken as 20 ms.
+A packet time above 200 ms (or below zero) in a description is also dropped where the description is read, so that nothing later is sized from it.
+
 
 diff --git a/lib/codeclib.h b/lib/codeclib.h
 --- a/lib/codeclib.h
@@ -63,3 +65,16 @@ diff --git a/lib/codeclib.c b/lib/codeclib.c
  	enc->fifo = NULL;
  	enc->fifo_pts = 0;
  }
+diff --git a/daemon/sdp.c b/daemon/sdp.c
+--- a/daemon/sdp.c
++++ b/daemon/sdp.c
+@@ -2083,6 +2083,9 @@ bool sdp_streams(const sdp_sessions_q *sessions, sdp_s
+ 			attr = attr_get_by_id(&media->attributes, ATTR_PTIME);
+ 			if (attr && attr->strs.value.s)
+ 				sp->ptime = str_to_i(&attr->strs.value, 0);
++			// the far end writes this, and buffers and timers are sized from it: one that no audio packet has is not taken
++			if (sp->ptime < 0 || sp->ptime > 200)
++				sp->ptime = 0;
+ 
+ 			// a=maxptime
+ 			attr = attr_get_by_id(&media->attributes, ATTR_MAXPTIME);

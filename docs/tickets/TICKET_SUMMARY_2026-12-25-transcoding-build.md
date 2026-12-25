@@ -24,6 +24,8 @@ Design: [transcoding.md](../design/transcoding.md).
   (release 4), the SBC image installs `osbc-ffmpeg-libs`.
 - The full run found that a description could end the transcoding relay, and every call with it. Two patches (relay release 6): encoder failures and
   huge packet times no longer end the process; the relay transcodes only when a flag asks. Tests: `internal/render/relay_transcoder_integration_test.go`.
+- Security review of those patches, fixed (relay release 7): no T.38 gateway from two descriptions; telephone-event that the other end does not list is
+  forwarded; a packet time above 200 ms is dropped where the description is read. Probe tool: `test/mediaprobe`.
 - Tests (`internal/hygiene/transcoding_test.go` and the input tests), written first; documents and third-party list updated.
 
 ## Testing Needed
