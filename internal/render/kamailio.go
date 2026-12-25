@@ -326,6 +326,7 @@ modparam("htable", "htable", "recq=>size=14;autoexpire={{.SlotAfter}};{{if .DMQ}
 {{- end}}
 # Flood counters: one entry per source and second, gone after 3 s. Bans: one entry per unknown source that
 # exceeded its limit, gone after {{.Ban}} s. Neither table can hold a trusted source's ban.
+modparam("htable", "htable", "cxl=>size=8;autoexpire=10;")
 modparam("htable", "htable", "rate=>size=16;autoexpire=3;")
 modparam("htable", "htable", "ban=>size=16;autoexpire={{.Ban}};")
 modparam("htable", "db_url", "text://{{.RoutesDir}}")
@@ -436,6 +437,15 @@ modparam("app_jsdt", "load", "{{.EgressJS}}")
 # are capped at 2 (2 s) and there are 16 workers.
 modparam("rtpengine", "ping_interval", 3)
 modparam("rtpengine", "rtpengine_retr", 2)
+
+# A caller (or a person, maint.EndCall) has cancelled a call. A destination that has gone silent answers neither the CANCEL nor the INVITE, and an unanswered
+# 911 call has no time of its own that would end the wait: if the call still has no final answer a little later, the caller is given the 487 here. For a call
+# that is already over this finds no transaction and does nothing.
+event_route[htable:expired:cxl] {
+	$var(cxlci) = $shtrecord(key);
+	$var(cxlcs) = $shtrecord(value);
+	jsdt_run("osbc_cancelled");
+}
 
 # route[NINE_WAIT]: an unanswered 911 call (a strong marker, flag 3, or dialled from a trusted source, flag 5) rings until the caller or the answering side ends it, never
 # ended by a timer of this SBC (owner decision, 2026-12-24). It is called after the waits of each relay are set. What stays are the waits that hand the call on while a
@@ -1420,6 +1430,7 @@ request_route {
 
 	if (is_method("CANCEL")) {
 		if (t_check_trans()) {
+			$sht(cxl=>$ci) = $cs; # see event_route[htable:expired:cxl]
 			route(RELAY);
 		} else {
 			sl_send_reply("481", "Call/Transaction Does Not Exist");

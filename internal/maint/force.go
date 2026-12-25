@@ -220,6 +220,13 @@ func (h *Helper) endCall(what string, d sigstatus.Dialog, guard func() error, by
 		for _, cseq := range cseqs {
 			if _, err := h.RPC("tm.cancel", d.CallID, cseq); err == nil {
 				h.logf("%s: call %q: CANCEL asked", what, d.CallID)
+				// Noted once, as the script notes a caller's CANCEL (event_route[htable:expired:cxl]): a far end that is silent would keep a 911 call for good. Each
+				// note starts its wait again, so it is not repeated.
+				if key := [2]int64{-1 - d.Entry, d.ID}; byed[key].IsZero() { // apart from the BYEs: a call answered meanwhile is sent one at once
+					if _, err := h.RPC("htable.sets", "cxl", d.CallID, cseq); err == nil {
+						byed[key] = time.Now()
+					}
+				}
 				break
 			}
 		}

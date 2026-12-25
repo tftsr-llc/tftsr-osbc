@@ -26,6 +26,7 @@ type calls struct {
 	*service
 	dialogs []dialog
 	ended   []string
+	noted   []string        // the calls noted as cancelled (table cxl)
 	deafTo  map[string]bool // calls that stay, whatever is sent to them
 	refuse  map[string]bool // calls whose command fails
 	hidden  int             // dialogs the count has and the listing does not
@@ -41,6 +42,9 @@ func (c *calls) rpc(method string, args ...any) ([]any, error) {
 	}
 	find := func(ok func(dialog) bool) int { return slices.IndexFunc(c.dialogs, ok) }
 	switch method {
+	case "htable.sets":
+		c.noted = append(c.noted, fmt.Sprint(args...))
+		return nil, nil
 	case "htable.get":
 		if c.running == "" {
 			return nil, &binrpc.Fault{Code: 500, Reason: "Key name doesn't exist in htable."}

@@ -94,3 +94,17 @@ func TestACallTheSBCRefusesLeavesNoDialog(t *testing.T) {
 		})
 	}
 }
+
+// With no ring limit, a caller who hangs up on a trunk that has gone silent must still be told so, and the call must be gone: no timer of the ring would do it.
+func TestACallerWhoHangsUpOnADeadTrunkIsReleased(t *testing.T) {
+	s := startSBCConfig(t, func(c *config.Config) { c.Emergency = &config.Emergency{Numbers: []string{"911"}} }, nil)
+	if got := s.probe("long-ring-cancel"); got != "487" {
+		t.Errorf("caller: %q", got)
+	}
+	time.Sleep(2 * time.Second)
+	// (state 5 is a dialog that has ended and is not yet freed)
+	l, p := s.kamcmd("dlg.list"), strings.TrimSpace(s.kamcmd("dlg.profile_get_size", "licensed"))
+	if p != "0" || strings.Contains(l, "call-id") && !strings.Contains(l, "state: 5") {
+		t.Errorf("licensed %s, the dialog stays:\n%s", p, l)
+	}
+}

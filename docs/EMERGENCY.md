@@ -214,6 +214,8 @@ DSCP marking, SIPREC, the alarms and CDR fields (separate items, see [ROADMAP.md
 
 A 911 call (a dialled emergency number from a trusted source, or a strong marker) **rings until the caller or the answering side ends it** (owner decision, 2026-12-24): `ring_seconds` does not end it, a queue can hold it for hours. Any other call, a weakly marked one included, is answered 408 at `ring_seconds`. Technically the transaction is given 23 days, the longest it can count. A person can end a stuck one (`calls list` shows it without an age, `calls end` sends the CANCEL); it counts against the license like any call.
 
+A cancelled call is always released: where the far end answers neither the CANCEL nor the call, the SBC gives the caller the 487 itself, 10 to 30 s later.
+
 With several destinations (the names of a routing rule, the default trunk of a location overflow, a trunk's alternate addresses, the address a trunk's name had before):
 
 | This destination | A further one is listed | It is the last one |

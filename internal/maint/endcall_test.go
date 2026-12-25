@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/applyspool"
 )
@@ -60,5 +61,16 @@ func TestACallIsNotEndedFromTheStandby(t *testing.T) {
 	r.haStatus(t, "standby", 1e9)
 	if err := r.h.EndCall("a@x"); !errors.Is(err, applyspool.ErrRefused) || len(c.ended) != 0 {
 		t.Errorf("%v %v", err, c.ended)
+	}
+}
+
+// A ringing call that is cancelled is noted for the script, which answers the caller itself if the far end is silent. Once: each note starts its wait again.
+func TestACancelledCallIsNotedOnce(t *testing.T) {
+	h, c := forceRig(t, dialog{3, "c@x", 2})
+	c.deafTo = map[string]bool{"c@x": true}
+	h.h.ForceBudget = time.Second
+	_ = h.h.EndCall("c@x")
+	if len(c.ended) < 2 || !slices.Equal(c.noted, []string{"cxlc@x3"}) {
+		t.Errorf("%d commands, noted %v", len(c.ended), c.noted)
 	}
 }

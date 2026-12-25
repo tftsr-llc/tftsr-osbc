@@ -3,6 +3,7 @@
 package main
 
 import (
+	"fmt"
 	"strings"
 	"time"
 )
@@ -41,4 +42,28 @@ func (e *env) longRing(kind, first string, far bool) string {
 		return "FAIL the answer did not reach the caller"
 	}
 	return "answered"
+}
+
+// longRingCancel: a 911 call rings, the trunk then says nothing at all (it died), and the caller hangs up. The caller gets the 487: "<reply>".
+func (e *env) longRingCancel() string {
+	id := "lr-dead"
+	c, invite := e.invite(id)
+	e.caller.send(sbcPort, dial911(invite))
+	inv := e.trunk.recvMatching(8*time.Second, isRequest("INVITE"))
+	if inv == "" {
+		return "FAIL the trunk got no INVITE"
+	}
+	e.trunkReply(inv, "180 Ringing", "tt"+id, true)
+	if e.caller.recvMatching(3*time.Second, isStatus("180")) == "" {
+		return "FAIL the caller got no 180"
+	}
+	c.branch = 0 // CANCEL reuses the INVITE's Via branch
+	e.caller.send(sbcPort, c.request("CANCEL", fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), "", 1, nil, ""))
+	got := e.caller.recvMatching(45*time.Second, func(m string) bool {
+		return strings.HasPrefix(m, "SIP/2.0 ") && strings.HasSuffix(strings.Join(headers(m, "CSeq"), ","), "INVITE") && !strings.HasPrefix(m, "SIP/2.0 1")
+	})
+	if got == "" {
+		return "no final reply"
+	}
+	return strings.Fields(firstLine(got))[1]
 }
