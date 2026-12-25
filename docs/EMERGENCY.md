@@ -182,6 +182,8 @@ anchor the media on the relay. The script has no statement that edits any header
   two-group short form (`x=10.1`), and a host name outside a candidate, are not refused.
 - A body of 32000 bytes or more, or an SDP in a method that is not an offer or an answer (INFO, BYE, OPTIONS: 415), or SDP the checks cannot read with
   certainty (an encoded part, two SDP parts, more than three levels of multipart, more than 16 parts): refused, the call or the request is not relayed.
+- A call with more than 10 media sections, or whose description would become too large in the media relay, is refused; an **emergency** call is carried with its first
+  sections, the first active audio always among them, and the others are declined ([SDP-LIMITS.md](SDP-LIMITS.md)).
 
 **Limits of the guarantee (stated, not hidden).**
 - A trunk's 200 that is sent again (the first copy was lost) is replayed from a copy the SBC keeps in shared memory for the life of the call. The trunk's

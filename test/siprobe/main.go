@@ -895,7 +895,7 @@ func (e *env) trunkHangsUp(c *call, rr string) string {
 	return "OK"
 }
 
-func signal(name string) { _ = os.WriteFile(workDir+"/"+name, []byte("1"), 0o600) }
+func signal(name string) { _ = os.WriteFile(workDir+"/"+name, []byte("1"), 0o600) } //nolint:gosec // every name is a constant of this program
 
 func waitFor(name string, d time.Duration) bool {
 	for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
@@ -2935,6 +2935,10 @@ func main() {
 		os.Exit(1)
 	}
 	var res string
+	if res, ok := e.limitScenario(os.Args[2]); ok {
+		fmt.Println("RESULT " + res)
+		return
+	}
 	if res, ok := e.silentScenario(os.Args[2]); ok {
 		fmt.Println("RESULT " + res)
 		return

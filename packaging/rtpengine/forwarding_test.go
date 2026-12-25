@@ -1011,7 +1011,7 @@ func TestThePackagePatchesTheRedisEndpointMessage(t *testing.T) {
 		}
 	}
 	spec, _ := os.ReadFile("rtpengine.spec")
-	if !strings.Contains(string(spec), "Release:        3%{?dist}") {
+	if !strings.Contains(string(spec), "Release:        4%{?dist}") {
 		t.Error("the release was not raised: a package with the patch must not have the version of one without it")
 	}
 }

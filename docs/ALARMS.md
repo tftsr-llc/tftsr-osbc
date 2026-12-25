@@ -67,7 +67,8 @@ unknown or damaged file stops the service from starting instead of being ignored
 - **Sources today.** The service decides the license, clock, time-source and audit alarms itself, every 30 s, from what its status shows. The
   alarms of the signalling service and the media relay come from `osbc-sigstatus` (a helper run every 30 s by `osbc-sigstatus.timer` as a user of its own in the group of the signalling service, not as root; it
   asks systemd and the signalling service's control socket (mode 0660) and publishes `/run/osbc-sigstatus/status.json`): the service down (`signalling.down`),
-  three restarts in ten minutes (`signalling.restarting`), the media relay down when it runs on this host (`media.relay.down`), a TLS trunk
+  three restarts in ten minutes (`signalling.restarting`), the media relay down when it runs on this host (`media.relay.down`), a media relay that ended by itself, though systemd had it running again within seconds
+  (`media.relay.crashed`, from the first restart that systemd made, for an hour after the last; save the journal of `rtpengine` for support), a TLS trunk
   with no address that showed a certificate naming it for a minute (`trunk.tls`, one per trunk), a trunk whose host name does not resolve (`trunk.dns`, one per trunk: after a minute when no address is known, after five when its last known address is in use), an allowed source by name that does not resolve (`source.dns`, one per name, after five minutes), calls from such a trunk or source that will be refused within six hours or are refused (`dns.trust_ending`, `dns.trust_ended`: the text says since or from when and what to enter), a resolver that has not finished a run for five minutes (`dns.stalled`), and an emergency call refused (`emergency.refused`,
   while an emergency refusal counter has risen in the last ten minutes). A control socket that gives no counters is `signalling.counters.unknown`. A status older than two minutes is `signalling.status.unknown` (the helper
   is itself watched), and the alarms of the signalling service stay as they were until a current status says otherwise.
@@ -104,6 +105,7 @@ unknown or damaged file stops the service from starting instead of being ignored
 | `maintenance.quiesced` | critical | The SBC is quiesced and refuses new calls |
 | `signalling.restarting` | critical | The signalling service keeps restarting |
 | `media.relay.down` | critical | The media relay is not running |
+| `media.relay.crashed` | critical | The media relay ended unexpectedly and was started again: every call that was up at that moment lost its audio |
 | `tls.cert.expiring` | major | A TLS certificate or CA file ends within 30 days |
 | `tls.cert.expired` | critical | A TLS certificate or CA file has ended |
 | `tls.cert.notyet` | major | A TLS certificate of the SBC (or every certificate of a CA file) is not valid yet by this host's clock: peers refuse it, or this host refuses theirs |

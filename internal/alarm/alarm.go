@@ -80,6 +80,7 @@ var Catalogue = []Def{
 	{"maintenance.quiesced", Critical, "The SBC is quiesced and refuses new calls"},
 	{"signalling.restarting", Critical, "The signalling service keeps restarting"},
 	{"media.relay.down", Critical, "The media relay is not running"},
+	{"media.relay.crashed", Critical, "The media relay ended unexpectedly and was started again: every call that was up at that moment lost its audio"},
 	{"tls.cert.expiring", Major, "A TLS certificate or CA file ends within 30 days"},
 	{"tls.cert.expired", Critical, "A TLS certificate or CA file has ended"},
 	{"tls.cert.notyet", Major, "A TLS certificate of the SBC (or every certificate of a CA file) is not valid yet by this host's clock: peers refuse it, or this host refuses theirs"},
