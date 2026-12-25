@@ -47,7 +47,7 @@ func TestTheTransferCallIsRecognisedOnceAndGoesOverNoPaidLimit(t *testing.T) {
 	f := mustRender(t, psapBase())
 	m := f["kamailio.cfg"]
 	r := scriptPart(t, m, "route[XFER_TAKE]")
-	wantIn(t, "script", r, `$var(xkey) = "n:" + $(rU{s.unescape.user});`, `$var(xkey) = "r:" +`, `sht_lock("xfer=>$var(xs)");`,
+	wantIn(t, "script", r, `$var(xkey) = "n:" + $(rU{s.unescape.user});`, `$var(xkey) = "r:" +`, `sht_lock("xferlk=>$var(xs)");`,
 		"setflag(8);", "setflag(2);", "setflag(4);", "$avp(xrt) = $var(xto);", `append_hf("Require: replaces\r\n");`)
 	for _, bad := range []string{"setflag(3)", "setflag(7)"} {
 		if strings.Contains(r, bad) {
@@ -166,7 +166,7 @@ func TestOneTransferOneToken(t *testing.T) {
 		t.Errorf("%d tokens a REFER:\n%s", n, keep)
 	}
 	wantIn(t, "keep", keep, `$var(xside) = "g:carrier-a";`, `$sht(xfer=>p|203.0.113.5|$var(xkey)) = $var(xside);`, `$sht(xfer=>p|203.0.113.6|$var(xkey)) = $var(xside);`)
-	wantIn(t, "add", scriptPart(t, m, "route[XFER_ADD]"), `$var(xk) = $var(xside) + "|" + $var(xkey);`)
+	wantIn(t, "add", scriptPart(t, m, "route[XFER_ADD]"), `$var(xs) = $var(xside) + "|" + $var(xkey);`)
 	wantIn(t, "take", scriptPart(t, m, "route[XFER_TAKE]"), `$sht(xfer=>p|$var(xk))`)
 }
 
@@ -205,4 +205,22 @@ func TestTheEarlyReturnSetsTheEmergencyVariables(t *testing.T) {
 	}
 	block, _, _ := strings.Cut(flood[i:], "return;")
 	wantIn(t, "early return", block, "$var(emerg) = 1;", "$var(strong) = 0;", "$var(eid) = $si;")
+}
+
+// An htable lock is the lock of one slot, and every read and write of a key takes its key's slot: two workers that each hold a slot of a table and touch
+// another key of it can wait for each other for ever. The locks of the transfer are therefore taken in a table of their own, whose keys are never read
+// or written.
+func TestTheTransferLocksCannotDeadlock(t *testing.T) {
+	m := mustRender(t, psapBase())["kamailio.cfg"]
+	wantIn(t, "script", m, `modparam("htable", "htable", "xferlk=>size=8;")`)
+	if strings.Contains(m, "$sht(xferlk=>") {
+		t.Error("the lock table holds no entries")
+	}
+	for _, name := range []string{"route[XFER_ADD]", "route[XFER_TAKE]"} {
+		r := scriptPart(t, m, name)
+		wantIn(t, name, r, `sht_lock("xferlk=>$var(xs)");`, `sht_unlock("xferlk=>$var(xs)");`)
+		if strings.Contains(r, `sht_lock("xfer=>`) {
+			t.Errorf("%s locks a slot of the table it reads and writes:\n%s", name, r)
+		}
+	}
 }

@@ -53,7 +53,10 @@ func referHead(maxCall int, pair bool) string {
 	}
 	return fmt.Sprintf(`# Transfer by REFER (docs/design/refer.md): the calls that are up, and the transfer calls expected from the side a REFER went to.
 modparam("htable", "htable", "xdlg=>size=14;autoexpire=%d;%s")
-modparam("htable", "htable", "xfer=>size=8;autoexpire=60;%s")`, maxCall, copied, copied)
+modparam("htable", "htable", "xfer=>size=8;autoexpire=60;%s")
+# Holds no entry: its slot locks serialise the two routes of a token. A lock on a slot of xfer itself, held while other keys of xfer are read or written
+# (each takes its own slot), could deadlock two workers.
+modparam("htable", "htable", "xferlk=>size=8;")`, maxCall, copied, copied)
 }
 
 // referMay is route[REFER_MAY]: $var(rok) = 1 when the side that asks for the transfer ($var(rask): 1 the caller, 0 the callee) has refer "pass". The callee is
@@ -629,15 +632,15 @@ func referTokens(c config.Config) string {
 	b.WriteString(`
 # route[XFER_ADD]: one more call is expected under the side and $var(xkey) (two transfers to one number may be under way).
 route[XFER_ADD] {
-	$var(xk) = $var(xside) + "|" + $var(xkey);
-	sht_lock("xfer=>$var(xk)");
+	$var(xs) = $var(xside) + "|" + $var(xkey);
+	sht_lock("xferlk=>$var(xs)");
 	$var(xn) = 0;
-	if ($sht(xfer=>c|$var(xk)) != $null) {
-		$var(xn) = $sht(xfer=>c|$var(xk));
+	if ($sht(xfer=>c|$var(xs)) != $null) {
+		$var(xn) = $sht(xfer=>c|$var(xs));
 	}
-	$sht(xfer=>c|$var(xk)) = $var(xn) + 1;
-	$sht(xfer=>v|$var(xk)) = $var(xv);
-	sht_unlock("xfer=>$var(xk)");
+	$sht(xfer=>c|$var(xs)) = $var(xn) + 1;
+	$sht(xfer=>v|$var(xs)) = $var(xv);
+	sht_unlock("xferlk=>$var(xs)");
 }
 
 # route[XFER_TAKE]: a new INVITE of a trusted source: is it a transfer call that is expected? A retransmission of the same request (Call-ID, From tag, CSeq,
@@ -661,7 +664,7 @@ route[XFER_TAKE] {
 	$var(xb) = $via0(branch) + " " + $via0(host) + " " + $via0(port);
 	$var(xm) = "b|" + $(ci{s.md5}) + $(ft{s.md5}) + $cs + "|" + $(var(xb){s.md5}) + "|" + $var(xk);
 	$var(xv) = "";
-	sht_lock("xfer=>$var(xs)");
+	sht_lock("xferlk=>$var(xs)");
 	if ($sht(xfer=>$var(xm)) != $null) {
 		$var(xv) = "" + $sht(xfer=>$var(xm));
 	} else if ($sht(xfer=>c|$var(xs)) != $null && $sht(xfer=>c|$var(xs)) > 0) {
@@ -669,7 +672,7 @@ route[XFER_TAKE] {
 		$var(xv) = "" + $sht(xfer=>v|$var(xs));
 		$sht(xfer=>$var(xm)) = $var(xv);
 	}
-	sht_unlock("xfer=>$var(xs)");
+	sht_unlock("xferlk=>$var(xs)");
 	if ($var(xv) == "") {
 		return;
 	}
