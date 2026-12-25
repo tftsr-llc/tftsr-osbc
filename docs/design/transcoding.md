@@ -15,20 +15,27 @@ proven by a build or a test says so.
 x86_64 repository metadata of 2026-12-24 lists `ffmpeg-free` 7.1.5-3.el9 (all `libav*-free` and `-devel` packages), `spandsp` 0.0.6-13.el9 (and `-devel`)
 and `bcg729` 1.1.1-6.el9 (and `-devel`). Opus is in Rocky AppStream (`opus` 1.3.1, `opus-devel` in CRB). rtpengine `mr26.3.1.5` wants libavcodec,
 libavfilter, libavformat, libavutil, libswresample, libswscale, spandsp, opus, a MariaDB client, and takes bcg729 when it finds it
-(`utils/gen-common-flags`, `utils/gen-bcg729-flags`). That it compiles and runs against these versions is **not yet proven**.
+(`utils/gen-common-flags`, `utils/gen-bcg729-flags`).
+
+**Spike of 2026-12-25** (throwaway container, **aarch64**, live repositories; not the pinned snapshot, not an RPM, not x86_64): FFmpeg 7.1.6 built
+audio-only is 2.2 MiB of libraries, and rtpengine `mr26.3.1.5` with its two patches builds and runs against it with spandsp and bcg729. `--codecs` gives
+PCMU, PCMA, G722, opus, G729, G729a, telephone-event, CN, red and X-L16 as supported. A PCMU caller against a callee that takes only PCMA, G722, opus or
+G729 heard its own tone back (encode and decode), and `play media` of a WAV file was heard. Not tried: DTMF, T.38, SRTP, `codec-strip-all` together with
+`codec-transcode`, kernel mode, load.
 
 Two ways:
 
 | | A. EPEL `ffmpeg-free` | B. own audio-only FFmpeg (**chosen**) |
 |---|---|---|
 | Work | list the packages in `packaging/rpms.list`, refresh the snapshot | a pinned FFmpeg source image (like `osbc-rtpengine-src`), a build stage, a package `osbc-ffmpeg-libs` |
-| Image | about 150 more packages, about 400 MiB installed (Mesa, LLVM, video, OCR and Samba libraries come along). Estimated from the metadata with a simple resolver, not measured by a build. `osbc-sbc:dev` is 761 MB today | expected a few MiB plus spandsp and bcg729 (not measured) |
+| Image | about 150 more packages, about 400 MiB installed (Mesa, LLVM, video, OCR and Samba libraries come along). Estimated from the metadata with a simple resolver, not measured by a build. `osbc-sbc:dev` is 761 MB today | 2.2 MiB; with spandsp, bcg729 and the image libraries spandsp needs (libtiff, libjpeg, libwebp, jbigkit) about 5 MiB |
 | Attack surface | every decoder of a general FFmpeg is loaded into the process that reads hostile RTP, including AMR (`opencore-amr`) | only the decoders we name |
 | Security updates | Fedora/EPEL, through the normal snapshot refresh | ours: watch FFmpeg releases, bump the pin, rebuild |
 
 B: `--disable-everything --disable-autodetect --disable-programs --disable-network --disable-doc`, then only: PCM mu-law and A-law, G.722, libopus
-(encoders and decoders), 16-bit PCM and the WAV demuxer for prompts, and the audio filters the relay uses. The exact list is found by the build and the
-codec tests. The source is a release tarball whose upstream signature the image script checks, pinned by digest and a tree hash. spandsp, opus and bcg729
+(encoders and decoders), comfort noise, 16-bit PCM, `libswresample`, the WAV demuxer and the file protocol for prompts; no filters are needed. The spike's
+configure line adds `--disable-avdevice --disable-postproc --disable-x86asm --enable-libopus`; the man page target is left out (`pandoc`). The source is a release tarball whose upstream signature the image script checks (`ffmpeg-7.1.6.tar.xz`, sha256
+`d1406dea139dba8b99409d78222272fe25fe30cc5dad7e11c70874f45e4ed17f`, signed by `FCF986EA15E6E293A5644F10B4322F04D67658D8`), pinned by digest and a tree hash. spandsp, opus and bcg729
 come from the snapshot in both cases.
 
 Either way:
