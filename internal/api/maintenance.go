@@ -61,6 +61,8 @@ func (s *Server) maintenanceRoutes() []Route {
 		{Method: http.MethodPost, Path: "/v1/maintenance/force", OperationID: "maintenance.force",
 			Summary: "End the calls that are left of a quiesce, EMERGENCY CALLS INCLUDED; confirm must be \"" + forceConfirmation + "\"",
 			Auth:    AuthPermission, Permission: auth.PermMaintenance, Request: ForceRequest{}, Response: MaintenanceResponse{}, Audited: true, LongRunning: true, Handler: s.maintenanceForce},
+		{Method: http.MethodGet, Path: "/v1/calls", OperationID: "calls.list", Summary: "The calls that are up, the oldest first: Call-ID, trunk and age",
+			Auth: AuthPermission, Permission: auth.PermMaintenanceRead, Response: CallsResponse{}, Handler: s.callList},
 		{Method: http.MethodPost, Path: "/v1/calls/end", OperationID: "calls.end",
 			Summary: "End the calls with one Call-ID, AN EMERGENCY CALL INCLUDED: a BYE to both sides, or a CANCEL while it rings",
 			Auth:    AuthPermission, Permission: auth.PermMaintenance, Request: EndCallRequest{}, Response: MaintenanceResponse{}, Audited: true, LongRunning: true, Handler: s.callEnd},

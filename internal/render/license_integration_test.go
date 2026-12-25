@@ -25,12 +25,13 @@ func TestNoMoreCallsAreHeldThanTheLicenseHasButAPaid911Call(t *testing.T) {
 		want, absent []string // of the probe
 		stats        map[string]string
 	}{
-		"a paid license": {paid, []string{"emergency=up", "number=up"}, nil,
-			map[string]string{"license_refused": "value: 3", "license_exceeded_emergency": "value: 2"}},
+		// a weak marker is not "a 911 call": it is refused at a paid license's number too
+		"a paid license": {paid, []string{"weak=503", "emergency=up", "number=up"}, nil,
+			map[string]string{"license_refused": "value: 3", "license_refused_emergency": "value: 1", "license_exceeded_emergency": "value: 2"}},
 		"a trial": {trial, []string{"emergency=503", "number=503"}, []string{"license_exceeded_emergency"},
-			map[string]string{"license_refused": "value: 3", "license_refused_emergency": "value: 2"}},
+			map[string]string{"license_refused": "value: 3", "license_refused_emergency": "value: 3"}},
 		"the free tier": {license.Free(), []string{"emergency=503", "number=503"}, []string{"license_exceeded_emergency"},
-			map[string]string{"license_refused": "value: 5"}},
+			map[string]string{"license_refused": "value: 6"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newSBC(t)
@@ -54,6 +55,15 @@ func TestNoMoreCallsAreHeldThanTheLicenseHasButAPaid911Call(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Calls that arrive together do not pass a small number: counting them and taking one more is one step.
+func TestABurstOfCallsDoesNotPassTheFreeTiersNumber(t *testing.T) {
+	s := newSBC(t)
+	e := license.Free()
+	s.ent, s.capped = &e, true
+	s.boot(nil, nil, nil)
+	mustContain(t, s.probe("license-burst"), "admitted=5")
 }
 
 // The shipped program says the published number to a running signalling service, over its real control socket.

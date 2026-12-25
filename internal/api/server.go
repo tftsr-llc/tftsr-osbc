@@ -185,6 +185,8 @@ type Deps struct {
 	AuditForward func() ForwardStatus
 	// License, when set, says where the host's license stands (shown by the status route).
 	License func() LicenseStatus
+	// Calls, when set, gives the published list of the calls that are up (osbc-sigstatus); an error says there is no current one.
+	Calls func() (sigstatus.Dialogs, error)
 	// Signalling, when set, gives the published state of the signalling service and the media relay (osbc-sigstatus); an error says there is
 	// no current one. TLSTrunks, when set, names the TLS trunks of the running configuration.
 	Signalling func() (sigstatus.Status, error)

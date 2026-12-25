@@ -650,7 +650,7 @@ SDES puts the keys in the SDP, so `required` and `optional` are valid only on a 
 ### The relay session reaper (`osbc-reaper`)
 
 A restart of the signalling service loses its dialogs, and the BYE of a call that was up then finds none, so the relay is never told to release the call's session: it holds
-its ports until its own timeout (half a day). `osbc-reaper` (a unit of its own, every minute, a user of its own with no group, only the loopback reachable) asks the relay,
+its ports for good: the relay releases no session by time (above). `osbc-reaper` (a unit of its own, every minute, a user of its own with no group, only the loopback reachable) asks the relay,
 over **its TCP control port** (`listen-tcp-ng`, the same address and port as `listen-ng`: over UDP the list of a busy relay is larger than a datagram and the relay does not answer), for its
 sessions (`list` and `query`) and releases a session that
 
@@ -659,8 +659,8 @@ sessions (`list` and `query`) and releases a session that
 - **and has had no signalling and no media packet for an hour**. A session without a dialog may be a call that was in progress at the restart, with its audio still running: it is left alone for
   as long as packets flow. **At 90% of the relay's ports the idle time is five minutes**: a refusal of a new call, an emergency call too, is worse than the loss of a call nobody has spoken on for five minutes.
 
-**The session of an emergency call is never released**: the signalling service gives it the relay label `osbc-emergency`, and the reaper skips a session that has it (the relay's own timeouts end it): an
-emergency call is not released by the network for being quiet. A session that gives no creation time is left alone (a relay that names its fields differently must not make every session look idle),
+**The session of an emergency call is never released**: the signalling service gives it the relay label `osbc-emergency`, and the reaper skips a session that has it. **Nothing releases such a session when its dialog is lost** (the relay's
+timeouts are ten years): it holds its ports until the relay is restarted, and shows as `media.ports.high` when enough of them gather. A session that gives no creation time is left alone (a relay that names its fields differently must not make every session look idle),
 the session is asked about again just before it is released, and at most 500 are released in one run. The listing of the dialogs of a busy SBC is large, so the control socket's reply size is raised (`binrpc_max_body_size`, `binrpc_struct_max_body_size`); a Call-ID is at most 1024 bytes, which the listing reads. **`media.reaper.stalled` alarms when the dialogs have not been listed for five minutes** (then nothing is released and the ports fill).
 
 The use of the ports is the share of the relay's range bound on the address that has the most (the relay keeps a pool for each address), counted from the kernel's tables of bound UDP ports; it is not

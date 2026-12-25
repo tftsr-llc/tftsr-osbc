@@ -53,6 +53,7 @@ type Def struct {
 
 // Catalogue is the closed set of alarms this build can raise. docs/ALARMS.md lists it, and a test keeps the two together.
 var Catalogue = []Def{
+	{"license.calls.full", Critical, "A hard limit of calls is reached (free tier, trial or lab license): the next call is refused, a 911 call included"},
 	{"license.grace", Critical, "The license has expired: the system is in its grace period and is not operating under a valid license"},
 	{"license.expired", Critical, "The license and its grace period have ended: 911 features and Enterprise capacity are off"},
 	{"license.support_ended", Major, "Updates are no longer covered by the license"},

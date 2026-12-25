@@ -67,6 +67,7 @@ func run(args []string, stdout, stderr io.Writer, runner sigstatus.Run, rpc binr
 				n = *d.Up
 			}
 			st.KeepLongCalls(d.CallIDs)
+			d.Calls = sigstatus.Calls(runner, d.CallIDs)
 			st.Dialogs = &sigstatus.DialogsInfo{Time: d.Time, Count: n, Listed: len(d.CallIDs), Early: &d.Early}
 		}
 	}

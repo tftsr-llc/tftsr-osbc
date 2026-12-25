@@ -144,6 +144,8 @@ type Dialogs struct {
 	Up *int `json:"up,omitempty"`
 	// Early are those of Up that are being set up. It is for the status, and not in this file.
 	Early int `json:"-"`
+	// Calls are the same dialogs for a person to read (see Calls).
+	Calls []Call `json:"calls,omitempty"`
 }
 
 // Run runs a command and returns its standard output.

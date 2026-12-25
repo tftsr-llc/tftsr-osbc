@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -533,5 +534,26 @@ func TestTheLongCallsAreReadFromTheirTable(t *testing.T) {
 	st.KeepLongCalls([]string{"a@198.51.100.1", "other"})
 	if len(*st.LongCalls) != 1 || (*st.LongCalls)[0] != "a@198.51.100.1" {
 		t.Errorf("%q", *st.LongCalls)
+	}
+}
+
+// The calls for a person to read: every listed dialog, with what the table live holds of the answered ones. What is in the table and no dialog is left out, and a
+// value that does not parse gives no more than the Call-ID.
+func TestTheCallsAreListedWithTheirAgeAndTrunk(t *testing.T) {
+	entry := func(v string) string { return "\t\t{\n\t\t\tname: k\n\t\t\tvalue: " + v + "\n\t\t\ttype: str\n\t\t}\n" }
+	dump := "{\n\tslot: {\n" + entry("1700000000|carrier-a|a@198.51.100.1") + entry("1700000100|<null>|b@h|with|bars") + entry("1700000000|carrier-a|gone@h") + entry("nonsense") + "\t}\n}\n"
+	run := fakeRun(map[string]string{"kamcmd -s unix:/run/kamailio/kamailio_ctl htable.dump live": dump}, nil)
+	got := Calls(run, []string{"a@198.51.100.1", "b@h|with|bars", "ringing@h", "a@198.51.100.1"})
+	want := []Call{
+		{CallID: "a@198.51.100.1", Trunk: "carrier-a", Answered: time.Unix(1700000000, 0).UTC()},
+		{CallID: "b@h|with|bars", Answered: time.Unix(1700000100, 0).UTC()},
+		{CallID: "ringing@h"},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("%+v", got)
+	}
+	// a table that cannot be read still lists the calls
+	if got := Calls(fakeRun(nil, nil), []string{"x@h"}); len(got) != 1 || got[0].CallID != "x@h" {
+		t.Errorf("%+v", got)
 	}
 }

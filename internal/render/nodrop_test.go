@@ -99,7 +99,9 @@ func TestOnlyAPaidLicenseLetsAnEmergencyCallOverItsNumberOfCalls(t *testing.T) {
 		}
 		k := f["kamailio.cfg"]
 		for _, want := range []string{"$var(licover) = " + tc.over + ";", "$var(licover) = $sht(lic=>over);",
-			"if ($var(licover) == 1 && (isflagset(2) || isflagset(5))) {", "license_exceeded_emergency"} {
+			"if ($var(licover) == 1 && (isflagset(3) || isflagset(5))) {", "license_exceeded_emergency",
+			// the count and the admission under a small number are one step, so that calls that arrive together cannot pass it
+			`modparam("htable", "htable", "admit=>size=1;")`, "if ($var(licap) > 0 && $var(licap) <= 5) {", `sht_lock("admit=>calls");`} {
 			if !strings.Contains(k, want) {
 				t.Errorf("%s: lacks %q", name, want)
 			}
@@ -107,6 +109,21 @@ func TestOnlyAPaidLicenseLetsAnEmergencyCallOverItsNumberOfCalls(t *testing.T) {
 		// the refusal is the one there was: a marked emergency call has its own counter
 		if got := strings.Contains(k, "license_refused_emergency"); got != (c.Emergency != nil) {
 			t.Errorf("%s: license_refused_emergency %v", name, got)
+		}
+	}
+}
+
+// The calls that are up are listed for a person to end a dead one: the table live holds, for as long as a call, when it was answered and its trunk.
+func TestWhatIsKnownOfAnAnsweredCallIsKeptForTheListOfCalls(t *testing.T) {
+	f, err := Kamailio(base())
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := f["kamailio.cfg"]
+	for _, want := range []string{`modparam("htable", "htable", "live=>size=12;")`, `$sht(live=>$dlg_var(ckey)) = "" + $TS + "|" + $dlg_var(trunk_id) + "|" + $dlg(callid);`,
+		"$sht(live=>$var(ckey)) = $null;", "$sht(live=>$dlg_var(ckey)) = $null;"} {
+		if !strings.Contains(k, want) {
+			t.Errorf("lacks %q", want)
 		}
 	}
 }

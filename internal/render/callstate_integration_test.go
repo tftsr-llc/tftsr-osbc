@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
 
 // What a node must know of a call that it took over (docs/HA-REPLICATION.md, "What a call is on the other node"): Kamailio copies the variables of a dialog when its INVITE goes
@@ -195,4 +196,49 @@ func TestAnEmergencyCallAtAFullTrunkEndsNothingAfterATakeover(t *testing.T) {
 	if got := result(); !strings.HasPrefix(got, "byes=0 trunk=false,") || !strings.Contains(got, "caller=false,") || !strings.HasSuffix(got, "emergency=true") {
 		t.Errorf("%s", got)
 	}
+}
+
+// The end of a call that the other node never hears of leaves that node with the call: nothing ends it there by time, it counts against the license when that node is
+// active, and a person finds it in the list of calls and ends it. Bounding this without a person needs the nodes to compare their calls (not built).
+func TestACallWhoseEndWasNotCopiedStaysOnTheStandbyUntilAPersonEndsIt(t *testing.T) {
+	a, b := movedPairWith(t, func(*config.Config, string) {}, func(id int, f Files) {
+		if id == 2 {
+			const hear = "dmq_handle_message();"
+			if !strings.Contains(f["kamailio.cfg"], hear) {
+				t.Fatal("the line that takes the peer's messages is not there")
+			}
+			f["kamailio.cfg"] = strings.Replace(f["kamailio.cfg"], hear, `if ($sht(admit=>deaf) == 1) {
+				sl_send_reply("200", "OK");
+				exit;
+			}
+			`+hear, 1)
+		}
+	})
+	result := a.probeAsync("moved-regular-sbc")
+	a.waitFor("established", 20*time.Second)
+	heldBy(t, b)
+	listed := func() []sigstatus.Call {
+		var ids []string
+		for _, m := range regexp.MustCompile(`call-id:\s*(\S+)`).FindAllStringSubmatch(b.kamcmd("dlg.briefing", "cF"), -1) {
+			ids = append(ids, m[1])
+		}
+		return sigstatus.Calls(func(string, ...string) ([]byte, error) { return []byte(b.kamcmd("htable.dump", "live")), nil }, ids)
+	}
+	wait(t, 15*time.Second, "the other node knows the age and the trunk of the call", func() bool {
+		l := listed()
+		return len(l) == 1 && l[0].Trunk != "" && !l[0].Answered.IsZero()
+	})
+	b.kamcmd("htable.seti", "admit", "deaf", "1")
+	a.endAllDialogs()
+	wait(t, 15*time.Second, "the call is gone from the node it was on", func() bool { return a.callSlots() == 0 })
+	time.Sleep(3 * time.Second)
+	if st, l := b.dialogStates(), listed(); len(st) != 1 || st[0] != "4" || len(l) != 1 || l[0].Trunk == "" {
+		t.Fatalf("the other node: %v %+v", st, l)
+	}
+	b.endAllDialogs()
+	wait(t, 30*time.Second, "a person ended the leftover", func() bool {
+		return len(listed()) == 0 && !strings.Contains(b.kamcmd("htable.dump", "live"), "name:")
+	})
+	a.moveCallsTo(b)
+	_ = result()
 }

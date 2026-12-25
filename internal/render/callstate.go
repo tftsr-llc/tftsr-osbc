@@ -43,7 +43,9 @@ func callHead(maxCall int, pair bool) string {
 	return fmt.Sprintf(`# What is known of a call when it is answered (route[UP_KEEP]), for as long as it lasts; the age of each, and those older than max_call_seconds (reported, never ended).
 modparam("htable", "htable", "up=>size=14;%[2]s")
 modparam("htable", "htable", "age=>size=14;autoexpire=%[1]d;%[2]s")
-modparam("htable", "htable", "longc=>size=10;")`, maxCall, copied)
+modparam("htable", "htable", "longc=>size=10;")
+# For the list of calls a person reads to end a dead one: when each was answered, its trunk and its Call-ID.
+modparam("htable", "htable", "live=>size=12;%[2]s")`, maxCall, copied)
 }
 
 // callRoutes is the routes of the table. unused: the variables that this configuration does not have (their places stay empty).

@@ -328,6 +328,8 @@ modparam("htable", "db_url", "text://{{.RoutesDir}}")
 modparam("htable", "htable", "maint=>size=2;dbmode=0;dbtable={{.MaintTable}};")
 # The number of calls the license in force allows, as the license publisher last said it. This node's own: a license is bound to a host.
 modparam("htable", "htable", "lic=>size=2;")
+# The lock under which a small number of calls is counted and one more admitted.
+modparam("htable", "htable", "admit=>size=1;")
 {{- if .Routes}}
 # The routes: number prefix -> the name of the trunk. The table is read from a file when Kamailio
 # starts (the module's text database), not written as script statements: the script parser keeps every statement in private memory
@@ -1200,6 +1202,9 @@ route[LOST_CLAIM] {
 	if ($sht(lostq=>$var(lk)) == 2) {
 		$sht(lostq=>$var(lk)) = 4;
 		sht_unlock("lostq=>$var(lk)");
+		if ($var(lclock) == 1) {
+			sht_unlock("admit=>calls");
+		}
 		sht_unlock("calls=>$var(ckey)");
 		sl_send_reply("487", "Request Terminated");
 		exit;
@@ -1494,8 +1499,10 @@ request_route {
 		sl_send_reply("503", "Service Unavailable");
 		exit;
 	}
-	# The license's number of calls (see licensecap.go): no call over it, except that under a paid license a 911 call, marked (flag 2) or dialled from a
-	# trusted source (flag 5), is never refused for it: it goes over, and is counted.
+	# The license's number of calls (see licensecap.go): no call over it, except that under a paid license a 911 call, with a strong marker (flag 3) or dialled
+	# from a trusted source (flag 5), is never refused for it: it goes over, and is counted. A weak marker does not: whoever may mark could pass any number.
+	# Under a small number the count and the admission are one step (the lock admit, held until the call is in the profile), so calls that arrive together
+	# cannot pass it.
 	$var(licap) = {{.LicenseCap}};
 	if ($sht(lic=>cap) != $null) {
 		$var(licap) = $sht(lic=>cap);
@@ -1504,12 +1511,17 @@ request_route {
 	if ($sht(lic=>over) != $null) {
 		$var(licover) = $sht(lic=>over);
 	}
+	$var(lclock) = 0;
+	if ($var(licap) > 0 && $var(licap) <= {{.SmallCap}}) {
+		sht_lock("admit=>calls");
+		$var(lclock) = 1;
+	}
 	$var(licn) = 0;
 	if ($var(licap) > 0) {
 		get_profile_size("licensed", "$var(licn)");
 	}
 	if ($var(licap) > 0 && $var(licn) >= $var(licap)) {
-		if ($var(licover) == 1 && (isflagset(2) || isflagset(5))) {
+		if ($var(licover) == 1 && (isflagset(3) || isflagset(5))) {
 			$var(sk) = "license_exceeded_emergency";
 			route(STAT_INC);
 			route(LOG_OK_G);
@@ -1517,6 +1529,9 @@ request_route {
 				xlog("L_WARN", "emergency call goes on over the license: $var(licn) calls are held and the license allows $var(licap)\n");
 			}
 		} else {
+			if ($var(lclock) == 1) {
+				sht_unlock("admit=>calls");
+			}
 			sht_unlock("calls=>$var(ckey)");
 {{- if .Emergency}}
 			if (isflagset(2)) {
@@ -1544,11 +1559,17 @@ request_route {
 	sht_unlock("calls=>$var(ckey)");
 	if (!dlg_manage()) {
 		# No dialog means no way to track this call: fail closed and free the slot.
+		if ($var(lclock) == 1) {
+			sht_unlock("admit=>calls");
+		}
 		$sht(calls=>$var(ckey)) = $null;
 		sl_send_reply("500", "Server Error");
 		exit;
 	}
 	set_dlg_profile("licensed");
+	if ($var(lclock) == 1) {
+		sht_unlock("admit=>calls");
+	}
 	$dlg_var(ckey) = $var(ckey);
 	$dlg_var(init_cseq) = $cs;
 	# A call to 911, or with an emergency marker, or a PSAP's call back.
@@ -3899,6 +3920,8 @@ event_route[dialog:start] {
 	$shtex(calls=>$dlg_var(ckey)) = {{.SlotAfter}};
 	$dlg_var(answered) = "1";
 	route(UP_KEEP);
+	# for the list of calls: when it was answered, its trunk, its Call-ID
+	$sht(live=>$dlg_var(ckey)) = "" + $TS + "|" + $dlg_var(trunk_id) + "|" + $dlg(callid);
 	route(PEER_NAMES);
 	route(TEXT_COUNT);
 {{- if .CDR}}
@@ -4141,6 +4164,7 @@ event_route[tm:local-request] {
 		$sht(up=>$var(ckey)) = $null;
 		$sht(age=>$var(ckey)) = $null;
 		$sht(longc=>$var(ckey)) = $null;
+		$sht(live=>$var(ckey)) = $null;
 {{- if .CDR}}
 		route(CDR_LOCAL);
 {{- end}}
@@ -4191,6 +4215,7 @@ event_route[dialog:end] {
 	$sht(up=>$dlg_var(ckey)) = $null;
 	$sht(age=>$dlg_var(ckey)) = $null;
 	$sht(longc=>$dlg_var(ckey)) = $null;
+	$sht(live=>$dlg_var(ckey)) = $null;
 {{- if .Topology}}
 	$var(tk) = $(dlg(callid){s.md5});
 	# The end of a dialog by a BYE is seen inside loose_route() before the BYE is relayed, and the BYE still needs the contact it goes to: the entries are left to
@@ -4285,6 +4310,7 @@ type mainData struct {
 	HTTPTimeoutMS, HTTPMaxData                   int      // what http_client waits for a sidecar, and the most bytes it keeps of an answer
 	I3ElementRe                                  string   // the same, as a regular expression
 	I3ElementID                                  string   // i3 logging: the FQDN of this element in the identifiers it makes
+	SmallCap                                     int      // a license's number of calls up to which it is counted and admitted under one lock
 	LicenseOver                                  bool     // a 911 call goes over the license's number of calls (a paid license)
 	CapProfiles                                  string   // the dialog profiles: every call's (licenseProfile) and those of the capped trunks
 	LicenseCap                                   int      // the calls the license allows at once; 0 is no bound
@@ -4479,7 +4505,7 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	d.CPS = len(cpsTrunks(c)) > 0
 	d.CapProfiles, d.CapSet = capProfiles(c), capSet(c)
 	d.ReplaySet, d.ReplayMax = replayLimit(c)
-	d.LicenseOver = ent.EmergencyOverCap()
+	d.LicenseOver, d.SmallCap = ent.EmergencyOverCap(), license.FreeSessions
 	d.LicenseCap, d.CapProfiles = ent.SessionCap(), strings.TrimSuffix(licenseProfile+";"+d.CapProfiles, ";")
 	d.BlockRedirects = blockRedirects(c)
 	d.DispatcherList = DispatcherListPath

@@ -3120,6 +3120,8 @@ func main() {
 		res = e.answerNamesAnotherCall()
 	case "license-cap":
 		res = e.licenseCap()
+	case "license-burst":
+		res = e.licenseBurst()
 	case "shared-call-id":
 		res = e.sharedCallID()
 	case "late-offer-call-sbc":
@@ -3584,8 +3586,28 @@ func (e *env) licenseCap() string {
 	push("0")
 	res += " pushed-none=" + attempt("lc11", plain)
 	push("1")
-	res += " emergency=" + attempt("lc12", emergency) + " number=" + attempt("lc13", dial911) + " regular=" + attempt("lc14", plain)
+	weak := func(m string) string { return addHeader(m, "Priority: emergency") }
+	res += " weak=" + attempt("lc15", weak) + " emergency=" + attempt("lc12", emergency) + " number=" + attempt("lc13", dial911) + " regular=" + attempt("lc14", plain)
 	return res
+}
+
+// licenseBurst sends forty calls at once and counts those that reach the trunk.
+func (e *env) licenseBurst() string {
+	invites := make([]string, 40)
+	for i := range invites {
+		id := fmt.Sprintf("lb%d", i)
+		invites[i] = e.rawInvite(&call{id: id, fromTag: "f" + id, ip: e.ip})
+	}
+	for _, m := range invites {
+		e.caller.send(sbcPort, m)
+	}
+	seen := map[string]bool{}
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); {
+		if m := e.trunk.recvMatching(500*time.Millisecond, isRequest("INVITE")); m != "" {
+			seen[headers(m, "Call-ID")[0]] = true
+		}
+	}
+	return fmt.Sprintf("admitted=%d", len(seen))
 }
 
 // largeAnswer is retransmit200 with an answer whose SDP is about size bytes: what each copy of the 200 the caller gets carries. "media" counts those with the

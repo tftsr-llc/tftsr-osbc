@@ -1576,8 +1576,8 @@ func TestAPairReplicatesItsDialogsAndCallSlotsOverTheHALink(t *testing.T) {
 			t.Errorf("lacks %q", want)
 		}
 	}
-	if n := strings.Count(k, "dmqreplicate=1"); n != 5 || !strings.Contains(grepLine(k, `"age=>`), "dmqreplicate=1") || !strings.Contains(grepLine(k, `"cdrl=>`), "dmqreplicate=1") || !strings.Contains(grepLine(k, `"up=>`), "dmqreplicate=1") || !strings.Contains(grepLine(k, `"dnspeer=>`), "dmqreplicate=1") {
-		t.Errorf("%d tables are replicated, want only the call slots, the data of the records, what is known of the answered calls, their ages and the names of the peers", n)
+	if n := strings.Count(k, "dmqreplicate=1"); n != 6 || !strings.Contains(grepLine(k, `"live=>`), "dmqreplicate=1") || !strings.Contains(grepLine(k, `"age=>`), "dmqreplicate=1") || !strings.Contains(grepLine(k, `"cdrl=>`), "dmqreplicate=1") || !strings.Contains(grepLine(k, `"up=>`), "dmqreplicate=1") || !strings.Contains(grepLine(k, `"dnspeer=>`), "dmqreplicate=1") {
+		t.Errorf("%d tables are replicated, want only the call slots, the data of the records, what is known of the answered calls, their ages, the list of calls and the names of the peers", n)
 	}
 	if strings.Index(k, `loadmodule "dmq.so"`) > strings.Index(k, `loadmodule "dialog.so"`) || strings.Index(k, `loadmodule "dmq.so"`) > strings.Index(k, `loadmodule "htable.so"`) {
 		t.Error("dmq must be loaded before dialog and htable")

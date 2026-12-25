@@ -214,17 +214,17 @@ DSCP marking, SIPREC, the alarms and CDR fields (separate items, see [ROADMAP.md
 
 **No call is ever ended to make room for another.** An emergency call with a strong marker (the service URN, `Resource-Priority` with the namespace `esnet`), or to a dialled emergency number from a trusted source, that finds its trunk at `max_calls` goes to the next trunk where the call has one, and on the last one is **let in above the limit**. It is counted in `cac_exceeded_emergency`, logged, and raises the alarm `calls.emergency.overlimit`. A carrier that enforces its own limit may still refuse it: keep `max_calls` below the carrier's number of channels.
 
-A call with only a **weak** marker (`Priority: emergency`, the namespace `emergency`) keeps the emergency routing, exemptions and reserve but does not go over the limit (plain 503): anyone who may mark could otherwise pass any limit. The license's number of calls is another limit: under a paid license it never refuses an emergency call, a weakly marked one included; in the free tier, a trial and a lab license it does ([LICENSING.md](LICENSING.md)).
+A call with only a **weak** marker (`Priority: emergency`, the namespace `emergency`) keeps the emergency routing, exemptions and reserve but does not go over the limit (plain 503): anyone who may mark could otherwise pass any limit. The license's number of calls is another limit: under a paid license it never refuses a strongly marked or dialled emergency call (a weakly marked one is refused); in the free tier, a trial and a lab license it does ([LICENSING.md](LICENSING.md)).
 
 The former `preemption` setting of a trunk still loads and has no effect.
 
 ## What can still refuse a 911 call
 
-"A 911 call" is a dialled emergency number from a trusted source, or a marked call of the emergency class. Not refused for: the number of calls of a paid license, a trunk's rate (`max_cps`), the INVITE limits of regular calls, a ban (a trusted address is never banned), a trunk's `max_calls` (but see the first line below).
+"A 911 call" is a dialled emergency number from a trusted source, or a call of the emergency class with a strong marker. Not refused for: the number of calls of a paid license, a trunk's rate (`max_cps`), the INVITE limits of regular calls, a ban (a trusted address is never banned), a trunk's `max_calls` (but see the first line below).
 
 | Refusal | Why it stays |
 |---|---|
-| a full trunk, for a call with only a **weak** marker (`Priority: emergency`, namespace `emergency`) | anyone who may mark could pass any limit |
+| a full trunk, or the number of calls of a paid license, for a call with only a **weak** marker (`Priority: emergency`, namespace `emergency`) | anyone who may mark could pass any limit |
 | more than the per-second bounds of emergency calls: one source (250 by default) and the node (500), for marked calls and for the dialled number | protection against floods |
 | a source that is not a trunk or an allowed source (403), or a banned unknown address | the access list |
 | the media relay has no free port or does not answer (503 `Media Unavailable`) | there is nothing to carry the audio with: watch `media.ports.high` |

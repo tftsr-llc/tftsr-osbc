@@ -77,6 +77,7 @@ unknown or damaged file stops the service from starting instead of being ignored
 
 | Alarm | Severity | Meaning |
 |---|---|---|
+| `license.calls.full` | critical | A hard limit of calls is reached (free tier, trial or lab license): the next call is refused, a 911 call included |
 | `license.grace` | critical | The license has expired: the system is in its grace period and is not operating under a valid license |
 | `license.expired` | critical | The license and its grace period have ended: 911 features and Enterprise capacity are off |
 | `license.support_ended` | major | Updates are no longer covered by the license |
@@ -271,7 +272,9 @@ the worker processes: Kamailio keeps no count of busy workers to read; an overlo
 
 ## Long calls and calls over a limit
 
-No call is ended by the SBC because of its age, silence or a full trunk. `calls.long` (minor) is raised while a call is older than `timers.max_call_seconds`; its text names the Call-IDs. Look whether the call is real; if it is dead, end it with `api calls end` ([MAINTENANCE.md](MAINTENANCE.md#ending-one-call)). `calls.emergency.overlimit` (major) is raised when an emergency call was let in above a trunk's `max_calls` (counter `cac_exceeded_emergency`) or above the number of calls of a paid license (`license_exceeded_emergency`; its text names which), and held for as long as `emergency.refused` is: size the trunk or the license. A trunk's number never refuses a strongly marked or dialled 911 call; the license's number does not under a paid license ([LICENSING.md](LICENSING.md)).
+No call is ended by the SBC because of its age, silence or a full trunk. `license.calls.full` (critical) is raised while the calls that are up reach a hard number (free tier, trial, lab); `calls list` shows them ([MAINTENANCE.md](MAINTENANCE.md#seeing-the-calls)).
+
+`calls.long` (minor) is raised while a call is older than `timers.max_call_seconds`; its text names the Call-IDs. Look whether the call is real; if it is dead, end it with `api calls end` ([MAINTENANCE.md](MAINTENANCE.md#ending-one-call)). `calls.emergency.overlimit` (major) is raised when an emergency call was let in above a trunk's `max_calls` (counter `cac_exceeded_emergency`) or above the number of calls of a paid license (`license_exceeded_emergency`; its text names which), and held for as long as `emergency.refused` is: size the trunk or the license. A trunk's number never refuses a strongly marked or dialled 911 call; the license's number does not under a paid license ([LICENSING.md](LICENSING.md)).
 
 ## Refused calls
 

@@ -75,6 +75,14 @@ The audit log has who asked, the number of calls last counted and whether it fai
 - Kamailio 6.1.5 skips the end event of a call (a few in thousands) when a BYE it made is answered before it has finished sending. The slot and the media session are therefore also released as each such BYE is made (`event_route[tm:local-request]`), which covers force and the call timers.
 - Calls the signalling service forgot at a restart have no dialog, so force does not end them; their media keeps the SBC from being shown `drained` until the relay lets go.
 
+## Seeing the calls
+
+```
+api calls list
+```
+
+(`GET /v1/calls`, `maintenance.read`.) Every call that is up on this node, the oldest first: its Call-ID, the trunk it was sent to, when it was answered and how old it is (a call that is being set up has only its Call-ID). The list is made every 30 s; a call that has just ended may show once more. The alarm `license.calls.full` says that a hard number of calls is reached: look here for a dead one.
+
 ## Ending one call
 
 ```
@@ -82,6 +90,8 @@ api calls end {"call_id":"the Call-ID"}
 ```
 
 (`POST /v1/calls/end`, administrator, audited.) Nothing ends a call but a BYE from a side of it and a person, so this is how a call that no side will end is ended (a dead peer, a lost ACK). It sends a BYE to both sides of an answered call and a CANCEL of one that rings, **an emergency call included**, and needs no quiesce. Every call with that Call-ID is ended (a Call-ID is chosen by the caller). The standby of a pair refuses: ask the active node. It answers when the call is gone; 409 when there is no such call. The alarm `calls.long` names the Call-IDs of long calls. A media session that has no dialog any more (after a restart of the signalling service) is not reached by this.
+
+**A leftover on a standby.** A call whose end the standby never heard of (a lost replication message, a cut HA link) stays in it: nothing ends it by time, and once that node is active it counts against the license. `calls list` there shows it and `calls end` removes it (the standby itself refuses, so after the takeover). Bounding it without a person needs the two nodes to compare their calls, which is not built.
 
 ## Built: manual switchover (M4.8e)
 
