@@ -1557,6 +1557,11 @@ request_route {
 	if (isflagset(2) || isflagset(4) || isflagset(5) || ($hdrc(Priority) > 0 && $(hdr(Priority)[0]{s.tolower}{s.trim}) == "psap-callback")) {
 		$dlg_var(urgent) = "1";
 	}
+	# A dialled emergency number that only the guarantee admitted (no emergency section, or a source that may not mark calls) is not of the emergency class,
+	# but its description is cut and counted like an emergency call's: refusing it would refuse a 911 call (docs/SDP-LIMITS.md).
+	if (isflagset(5)) {
+		$dlg_var(g911) = "1";
+	}
 	# Remember both peers, and where the caller is, for the life of the dialog.
 	$dlg_var(to_trunk) = $du;
 	$dlg_var(to_caller) = $su;
@@ -1799,6 +1804,11 @@ route[MSG_CUT] {
 	$var(msgdoc) = "";
 	$var(msgfp) = "";
 	$var(msgsec) = "";
+	# is this the answer to what the relay was given before? It is then not cut but made smaller in place (limAnswer). A late offer is not one.
+	$var(limans) = 0;
+	if ($dlg_var(sdplim) != $null && (is_method("ACK") || ($rs != $null && $dlg_var(offered) == "1") || ($rs == $null && is_method("PRACK") && $dlg_var(offered) != "1"))) {
+		$var(limans) = 1;
+	}
 	if ($(rb{s.len}) == 0 || $(rb{s.len}) >= 32000 || $(hdr(Content-Length)[1]) != $null || $(hdr(l)[1]) != $null || $(hdr(c)[1]) != $null || $(hdr(Content-Type)[1]) != $null) {
 		return;
 	}
@@ -1817,7 +1827,7 @@ route[MSG_CUT] {
 		route(STAT_INC);
 		route(LOG_OK_T);
 		if ($var(logok) == 1) {
-			xlog("L_WARN", "emergency call $ci from $si: $var(limcut) media sections left out, more than the media relay can be given\n");
+			xlog("L_WARN", "emergency call $ci from $si: $var(limcut) media sections left out or shortened, more than the media relay can be given\n");
 		}
 	}
 }
@@ -2313,7 +2323,7 @@ route[SDP_PRECHECK] {
 		if ($var(sdplim) != 0) {
 			$var(egress) = 1;
 			$var(sk) = "sdp_too_large";
-			if ($dlg_var(emergency) == "1") {
+			if ($dlg_var(emergency) == "1" || $dlg_var(g911) == "1") {
 				$var(sk) = "sdp_too_large_emergency";
 			}
 			route(STAT_INC);

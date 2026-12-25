@@ -17,7 +17,7 @@ The media relay (RTPEngine) writes every session description again, larger than 
 ## Work Implemented
 
 - **The limit** (`internal/render/egress_limit.go`, `docs/SDP-LIMITS.md`): before a description goes to the relay the script works out how large the relay can write it, from the sections, the payload types, the lines and the earlier descriptions of the call. At most 10 media sections and 48,000 bytes. A count alone does not hold: one section can be as large as many. Lines are counted as the relay reads them.
-- **Emergency calls:** the sections over the limit are taken out and declined in the answer to the caller; the first active audio section stays. A 488 is left for more than 64 sections or an audio section that is too large by itself.
+- **Emergency calls:** the sections over the limit are taken out of an offer (to 36,000 bytes where possible, to leave room for the answer) and declined in the answer to the caller; the first active audio section stays. An answer that is too large is made smaller where it stands, not refused: a refused answer ends the call. The same holds for a call to an emergency number that only the free guarantee admitted. A 488 is left for more than 64 sections or an audio section that is too large by itself.
 - **Other lengths:** the To-tag of an answer is limited to 1,024 characters, as tags of requests are. The relay no longer adds its statistics per audio source to its answers (`ssrc-reporting = none`), which nothing used and which grew with what a peer sent.
 - **Counters:** `sdp_too_large`, `sdp_too_large_emergency` (raises `emergency.refused`), `sdp_cut_emergency`, `reply_tag_too_long`.
 - **Services:** `kamailio` and `rtpengine` have no start limit any more; the pause before a new start is 1 and 2 seconds.

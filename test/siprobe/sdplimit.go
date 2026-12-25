@@ -7,7 +7,7 @@ package main
 //	A call is set up and carries audio. Then a second one brings, in the message WHERE names, an SDP that the media relay would write out as more than it can
 //	send. Printed: what came of the second call, and whether audio of the first one still crosses the relay.
 //
-//	WHERE  invite, invite-tcp, invite-multi (SDP and location), invite-911, answer, answer-tcp, reinvite, reinvite-tcp, trunk-reinvite, update, prack, ack, longtag (KIND n1), sources (KIND n1)
+//	WHERE  invite, invite-tcp, invite-multi (SDP and location), invite-911, answer, answer-tcp, answer-911 (the caller then ACKs, and the call has to stay), answer-911-near (KIND n1), reinvite, reinvite-tcp, trunk-reinvite, update, prack, ack, longtag (KIND n1), sources (KIND n1)
 //	KIND   see limitSDP
 
 import (
@@ -43,6 +43,12 @@ func limitSDP(ip string, port int, kind string) string {
 		return head + strings.Repeat(secure, n)
 	}
 	return ""
+}
+
+// nearSDP is an audio and a video section, the video naming one payload type "times" times: at 50 the script works out somewhat under 36,000 bytes for it.
+func nearSDP(ip string, port, times int) string {
+	return fmt.Sprintf("v=0\r\no=- 1 1 IN IP4 %s\r\ns=-\r\nc=IN IP4 %s\r\nt=0 0\r\nm=audio %d RTP/AVP 0\r\nm=video %d RTP/AVP%s\r\na=rtpmap:97 H264/90000\r\na=fmtp:97 %s\r\n",
+		ip, ip, port, port+2, strings.Repeat(" 97", times), strings.Repeat("x", 500))
 }
 
 // sections are the media lines of a message, all and those that are not declined.
@@ -161,6 +167,15 @@ func (e *env) limitCall(where, kind string) string {
 	if where == "invite-911" {
 		number, where = "911", "invite"
 	}
+	stays := where == "answer-911"
+	if stays {
+		number, where = "911", "answer"
+	}
+	offer, answer := "", limitSDP(e.ip, 41100, kind)
+	if where == "answer-911-near" { // an offer close to what the relay is given at most, and an answer far larger than it
+		number, where, stays = "911", "answer", true
+		offer, answer = nearSDP(e.ip, 40100, 50), nearSDP(e.ip, 41100, 600)
+	}
 	ruri, trunkURI := fmt.Sprintf("sip:%s@%s:%d", number, e.ip, sbcPort), fmt.Sprintf("sip:trunk@%s:%d", e.ip, trunkPort)
 	bad := limitSDP(e.ip, 40100, kind)
 	trunkGets := func(method string) string {
@@ -213,7 +228,11 @@ func (e *env) limitCall(where, kind string) string {
 		send(withSDP(c.request("PRACK", trunkURI, "tt"+id, 2, []string{rrs[0]}, "RAck: 1 1 INVITE\r\n"), bad))
 		return "caller=" + statusCode(final())
 	}
-	send(c.request("INVITE", ruri, "", 1, nil, ""))
+	invite := c.request("INVITE", ruri, "", 1, nil, "")
+	if offer != "" {
+		invite = withSDP(invite, offer)
+	}
+	send(invite)
 	inv := trunkGets("INVITE")
 	if inv == "" {
 		return "FAIL the trunk got no INVITE"
@@ -223,9 +242,16 @@ func (e *env) limitCall(where, kind string) string {
 		return "caller=" + statusCode(final())
 	}
 	if where == "answer" {
-		e.trunk.send(sbcPort, withSDP(strings.ReplaceAll(reply(inv, "200 OK", "tt"+id, true), "TRUNKIP", e.ip), limitSDP(e.ip, 41100, kind)))
+		e.trunk.send(sbcPort, withSDP(strings.ReplaceAll(reply(inv, "200 OK", "tt"+id, true), "TRUNKIP", e.ip), answer))
 		ok200 := final()
-		return "caller=" + statusCode(ok200) + " answer=" + sections(ok200)
+		out := "caller=" + statusCode(ok200) + " answer=" + sections(ok200)
+		if rrs := headers(ok200, "Record-Route"); stays && len(rrs) > 0 {
+			send(c.request("ACK", trunkURI, "tt"+id, 1, []string{rrs[0]}, ""))
+			ack := trunkGets("ACK") != ""
+			bye := e.trunk.recvMatching(2*time.Second, forCall(id, isRequest("BYE"))) != ""
+			out += fmt.Sprintf(" ack=%t bye=%t", ack, bye)
+		}
+		return out
 	}
 	e.trunkReply(inv, "200 OK", "tt"+id, true)
 	rrs := headers(final(), "Record-Route")
