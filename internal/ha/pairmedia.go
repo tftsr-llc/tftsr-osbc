@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -102,6 +103,11 @@ func SwitchoverPhrase(calls int) string {
 	}
 	return strconv.Itoa(calls) + " CALLS LOSE THEIR AUDIO"
 }
+
+var switchoverPhraseRe = regexp.MustCompile(`^(CALLS MAY LOSE THEIR AUDIO|1 CALL LOSES ITS AUDIO|[0-9]{1,6} CALLS LOSE THEIR AUDIO)$`)
+
+// IsSwitchoverPhrase says whether s has the form of SwitchoverPhrase: what a person typed goes into the audit log, and on to the node, only if it has.
+func IsSwitchoverPhrase(s string) bool { return switchoverPhraseRe.MatchString(s) }
 
 // confirmed says whether the phrase covers that many calls: it names as many or more (some may have ended since it was shown).
 func confirmed(phrase string, calls int) bool {

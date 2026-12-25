@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"regexp"
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
@@ -32,9 +31,6 @@ type SwitchoverRequest struct {
 type TakeoverRequest struct {
 	Confirm string `json:"confirm"`
 }
-
-// switchPhrase is the form of ha.SwitchoverPhrase: nothing else goes into the audit log or to the HA service.
-var switchPhrase = regexp.MustCompile(`^(CALLS MAY LOSE THEIR AUDIO|1 CALL LOSES ITS AUDIO|[0-9]{1,6} CALLS LOSE THEIR AUDIO)$`)
 
 func (s *Server) haRoutes() []Route {
 	return []Route{
@@ -67,7 +63,7 @@ func (s *Server) haSwitchover(c *Call) (any, error) {
 	defer cancel()
 	ask := s.deps.Switchover
 	if phrase := c.Body.(*SwitchoverRequest).Confirm; phrase != "" {
-		if s.deps.SwitchoverConfirmed == nil || !switchPhrase.MatchString(phrase) {
+		if s.deps.SwitchoverConfirmed == nil || !ha.IsSwitchoverPhrase(phrase) {
 			return nil, errf(http.StatusUnprocessableEntity, "invalid", "confirm is the phrase that the refusal of the switchover named, or is left out")
 		}
 		c.Note("confirmed", phrase)

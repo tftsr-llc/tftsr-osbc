@@ -21,7 +21,7 @@ import (
 const haControl = "/run/osbc-ha-sync/control.sock"
 
 // AsAPI is what the management service asks of others: the pair to switch over, and the helper of the upgrade to work on the uploaded image.
-func AsAPI(ctx context.Context, what string, out io.Writer) error {
+func AsAPI(ctx context.Context, what, phrase string, out io.Writer) error {
 	ask := func(op string) error {
 		s := &upgradeweb.Stager{Dir: uploadSpool}
 		m, err := s.Medium()
@@ -44,6 +44,9 @@ func AsAPI(ctx context.Context, what string, out io.Writer) error {
 		uid, _, err := lookup("osbc-ha")
 		if err != nil {
 			return err
+		}
+		if phrase != "" {
+			return ha.AskSwitchoverConfirmed(ctx, haControl, uid, phrase)
 		}
 		return ha.AskSwitchover(ctx, haControl, uid)
 	case "upgrade-verify":

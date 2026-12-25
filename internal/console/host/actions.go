@@ -3,9 +3,11 @@
 package host
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -68,14 +70,15 @@ func init() {
 		"license install paste": {do: licensePaste, lock: lockChange},
 		"license install usb":   {do: licenseUSB, lock: lockChange},
 
-		"ha status":     {do: haStatus},
-		"ha switchover": {do: haSwitchover, lock: lockChange, first: true, during: true},
-		"ha takeover":   {do: haTakeover, lock: lockChange, first: true, during: true},
-		"ha key create": {do: haKey("create"), lock: lockChange},
-		"ha key show":   {do: haKey("show"), takes: true},
-		"ha key enter":  {do: haKey("enter"), lock: lockChange},
-		"ha leave":      {do: haLeave, lock: lockChange},
-		"ha join":       {do: haJoin, lock: lockChange, first: true},
+		"ha status":            {do: haStatus},
+		"ha switchover":        {do: haSwitchover, lock: lockChange, first: true, during: true},
+		"ha switchover anyway": {do: haSwitchoverAnyway, lock: lockChange, first: true, during: true},
+		"ha takeover":          {do: haTakeover, lock: lockChange, first: true, during: true},
+		"ha key create":        {do: haKey("create"), lock: lockChange},
+		"ha key show":          {do: haKey("show"), takes: true},
+		"ha key enter":         {do: haKey("enter"), lock: lockChange},
+		"ha leave":             {do: haLeave, lock: lockChange},
+		"ha join":              {do: haJoin, lock: lockChange, first: true},
 
 		"certificate show":          {do: certShow},
 		"certificate check":         {do: certCheck},
@@ -475,8 +478,24 @@ func haStatus(_ context.Context, j *job) error {
 	return nil
 }
 
-func haSwitchover(ctx context.Context, j *job) error {
-	if err := j.asService(ctx, "", time.Minute, "helper", "as-api", "switchover"); err != nil {
+func haSwitchover(ctx context.Context, j *job) error { return askSwitchover(ctx, j) }
+
+// haSwitchoverAnyway is haSwitchover with the phrase that the refusal named and a person typed. It is recorded as the API records it.
+func haSwitchoverAnyway(ctx context.Context, j *job) error {
+	if !ha.IsSwitchoverPhrase(j.secret) {
+		return errors.New("that is not the phrase that the refusal of ha switchover named: nothing was done")
+	}
+	j.found("confirmed", j.secret)
+	return askSwitchover(ctx, j, j.secret)
+}
+
+func askSwitchover(ctx context.Context, j *job, phrase ...string) error {
+	var said bytes.Buffer
+	p := Proc{Prog: "helper", Args: append([]string{"as-api", "switchover"}, phrase...), Out: io.MultiWriter(j.out, &said), User: "osbc", Actor: j.who.plain, Limit: time.Minute}
+	if err := j.Run(ctx, p); err != nil {
+		if strings.Contains(said.String(), `confirm with "`) {
+			j.say("To do that here: ha switchover anyway, and type the phrase when it asks.")
+		}
 		return err
 	}
 	j.say("The switchover is asked for: ha status shows the role in a few seconds.")

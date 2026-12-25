@@ -44,7 +44,7 @@ var passes = map[string]passing{
 
 	"license show": always, "license host-id": always, "license install paste": refused, "license install usb": refused,
 
-	"ha status": always, "ha switchover": always, "ha takeover": always, "ha key show": always, "ha key create": refused, "ha key enter": refused, "ha leave": refused, "ha join": refused,
+	"ha status": always, "ha switchover": always, "ha switchover anyway": always, "ha takeover": always, "ha key show": always, "ha key create": refused, "ha key enter": refused, "ha leave": refused, "ha join": refused,
 
 	"certificate show": always, "certificate check": always, "certificate request": refused, "certificate self-signed": refused, "certificate install paste": refused,
 	"certificate install usb": refused,
