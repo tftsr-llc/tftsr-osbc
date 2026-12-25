@@ -43,11 +43,14 @@ spec, release `-2`) backports seven commits that are only on upstream master; th
   endpoint it printed the string, cut at the `@` of `PASSWORD@IP:PORT/DB`, which is the password of the session database of a pair
   (the journal of the appliance is kept on disk). The three messages now name the option and not the value. An environment variable
   (`RTPENGINE_REDIS_AUTH_PW`) was tried and rejected: systemd-coredump puts the whole environment of a crashed process into the journal.
+- A third patch, `rtpengine-mr26.3.1.5-reply-size.patch` (release `-4`), is our own too: a rewritten SDP longer than the 99,999 bytes that a string of the
+  control protocol may have ended the daemon (an assertion), and the media of every call with it. It is now an error of that one command, and so is a reply
+  that does not fit in a datagram. The SBC does not let a message get there by itself ([SDP-LIMITS.md](SDP-LIMITS.md)); the patch is the second line of defence.
 - Left out: upstream `9aa4cd06e` ("missing lock in notify_tcp_client"). It locks `tcp_connections_lock` then the stream,
   while closing a stream locks them the other way round, a deadlock when DTMF notification over TCP (`--dtmf-log-ng-tcp`,
   not set by the SBC) is on. The lock adds nothing: closing takes `tcp_connections_lock` to remove the stream before it closes
   the socket, so a stream seen by the notifier stays open while it holds that lock.
-- Source obligations (GPL-3.0): whoever gets the binary gets the tag, this patch and the spec (THIRD_PARTY_LICENSES.md).
+- Source obligations (GPL-3.0): whoever gets the binary gets the tag, these patches and the spec (THIRD_PARTY_LICENSES.md).
 - Test: `internal/relay` (`-tags integration`) opens tens of thousands of short control connections and counts the closes.
 - Upgrading: drop the patch when the new tag contains the commits. The build fails if it no longer applies.
 

@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -25,6 +26,7 @@ import (
 const (
 	restartWindow   = 10 * time.Minute // restarts counted
 	restartLimit    = 3                // this many in the window is a restart loop
+	relayCrashHold  = time.Hour        // a crash of the media relay keeps its alarm this long
 	refusalHold     = 5 * time.Minute  // a refused call keeps its alarm this long
 	emergencyHold   = 10 * time.Minute // an emergency refusal keeps its alarm this long
 	tlsMissingFor   = time.Minute      // a TLS trunk with no verified address this long is an alarm (the first probe takes a few seconds)
@@ -42,7 +44,7 @@ const (
 
 // signallingIDs are the alarms decided from the published status. They are managed only while that status is current: when it is not, what
 // they say is not known, and an alarm that was raised stays until a current status says it is over.
-var signallingIDs = []string{"signalling.down", "signalling.restarting", "media.relay.down", "emergency.refused", "invite.refused", "invite.ratelimited", "signalling.counters.unknown", "signalling.status.unknown", "signalling.memory.high", "signalling.memory.critical", "media.ports.high", "media.ports.critical", "media.reaper.stalled", "tls.cert.expiring", "tls.cert.expired", "tls.cert.notyet", "tls.cert.unreadable", "tls.cert.pair", "lost.unreachable", "lost.default_routing", "lost.unmapped_uri", "capture.feed_unreachable", "capture.feed_dropping", "msrp.text.declined"}
+var signallingIDs = []string{"signalling.down", "signalling.restarting", "media.relay.down", "media.relay.crashed", "emergency.refused", "invite.refused", "invite.ratelimited", "signalling.counters.unknown", "signalling.status.unknown", "signalling.memory.high", "signalling.memory.critical", "media.ports.high", "media.ports.critical", "media.reaper.stalled", "tls.cert.expiring", "tls.cert.expired", "tls.cert.notyet", "tls.cert.unreadable", "tls.cert.pair", "lost.unreachable", "lost.default_routing", "lost.unmapped_uri", "capture.feed_unreachable", "capture.feed_dropping", "msrp.text.declined"}
 
 // The use of the relay's ports from which the alarms are raised.
 const (
@@ -59,7 +61,7 @@ const (
 )
 
 // emergencyCounters are the counters of emergency calls the signalling service refused.
-var emergencyCounters = []string{"cac_refused_emergency", "license_refused_emergency", "emergency_refused_cap", "emergency_refused_source", "emergency_guarantee_refused", "tls_gate_refused_emergency", "dns_refused_emergency", "lost_overflow_unavailable_emergency", "route_failover_unavailable_emergency", "replay_too_large_emergency"}
+var emergencyCounters = []string{"cac_refused_emergency", "license_refused_emergency", "emergency_refused_cap", "emergency_refused_source", "emergency_guarantee_refused", "tls_gate_refused_emergency", "dns_refused_emergency", "lost_overflow_unavailable_emergency", "route_failover_unavailable_emergency", "replay_too_large_emergency", "sdp_too_large_emergency"}
 
 // refusalCounters are the counters of calls (not emergency calls) the signalling service refused with a 503: over a trunk's call limit or rate of calls, over its
 // source's rate or the global rate.
@@ -145,6 +147,11 @@ type sigTracker struct {
 	restarts    int
 	haveRest    bool
 	restartAt   []time.Time
+	relayRest   int       // the restarts of the media relay at the last look
+	haveRelay   bool      // there was a look
+	crashes     int       // the crashes of the media relay the alarm speaks of
+	crashSince  time.Time // the first of them
+	crashAt     time.Time // the last
 	emerg       map[string]int64
 	emergAt     time.Time
 	emergDetail string
@@ -218,6 +225,14 @@ func (t *sigTracker) seed(now time.Time, active []alarm.Alarm) {
 			for i := 0; i < restartLimit; i++ {
 				t.restartAt = append(t.restartAt, now)
 			}
+		case "media.relay.crashed":
+			t.crashAt, t.crashSince, t.crashes = now, now, 1
+			if m := crashRe.FindStringSubmatch(a.Detail); m != nil {
+				t.crashes, _ = strconv.Atoi(m[1])
+				if at, err := time.Parse("15:04:05Z", m[2]); err == nil {
+					t.crashSince = at
+				}
+			}
 		case "signalling.memory.high":
 			t.shmemLevel = max(t.shmemLevel, 1)
 		case "signalling.memory.critical":
@@ -230,6 +245,32 @@ func (t *sigTracker) seed(now time.Time, active []alarm.Alarm) {
 	}
 }
 
+// crashRe reads the detail of media.relay.crashed back.
+var crashRe = regexp.MustCompile(`^ended unexpectedly (\d+) times? since (\d\d:\d\d:\d\dZ)`)
+
+// relayCrashed is the alarm of a media relay that ended by itself. systemd starts it again within seconds, so its state says nothing: the count of the restarts
+// systemd made is what shows it. The first look is the baseline, and a count that fell is a restart by hand.
+func (t *sigTracker) relayCrashed(now time.Time, relay sigstatus.Service) []alarm.Condition {
+	if relay.Present {
+		if t.haveRelay && relay.Restarts > t.relayRest {
+			if t.crashes == 0 || now.Sub(t.crashAt) >= relayCrashHold {
+				t.crashes, t.crashSince = 0, now
+			}
+			t.crashes += relay.Restarts - t.relayRest
+			t.crashAt = now
+		}
+		t.relayRest, t.haveRelay = relay.Restarts, true
+	}
+	if t.crashes == 0 || now.Sub(t.crashAt) >= relayCrashHold {
+		return nil
+	}
+	times := "times"
+	if t.crashes == 1 {
+		times = "time"
+	}
+	return []alarm.Condition{{ID: "media.relay.crashed", Detail: fmt.Sprintf("ended unexpectedly %d %s since %s: the calls of that moment lost their audio", t.crashes, times, t.crashSince.UTC().Format("15:04:05Z"))}}
+}
+
 // conditions are the alarms that are true for the status, and the ids that status can speak for: with no current status only the alarm
 // about that is managed, so the alarms that were raised stay as they were. A table that could not be read speaks for nothing: its alarms
 // stay too, and an alarm says it cannot be read.
@@ -240,7 +281,7 @@ func (t *sigTracker) conditions(now time.Time, st sigstatus.Status, err error, t
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	managed = []string{"signalling.down", "signalling.restarting", "media.relay.down", "signalling.status.unknown", "signalling.counters.unknown", "emergency.refused", "invite.refused", "invite.ratelimited", "capture.feed_unreachable", "capture.feed_dropping", "msrp.text.declined"}
+	managed = []string{"signalling.down", "signalling.restarting", "media.relay.down", "media.relay.crashed", "signalling.status.unknown", "signalling.counters.unknown", "emergency.refused", "invite.refused", "invite.ratelimited", "capture.feed_unreachable", "capture.feed_dropping", "msrp.text.declined"}
 	if !st.Kamailio.Present || !st.Kamailio.Active {
 		conds = append(conds, alarm.Condition{ID: "signalling.down", Detail: "state " + st.Kamailio.State})
 	}
@@ -264,6 +305,7 @@ func (t *sigTracker) conditions(now time.Time, st sigstatus.Status, err error, t
 	if st.Relay.Present && !st.Relay.Active {
 		conds = append(conds, alarm.Condition{ID: "media.relay.down", Detail: "state " + st.Relay.State})
 	}
+	conds = append(conds, t.relayCrashed(now, st.Relay)...)
 	if !st.Kamailio.Present || !st.Kamailio.Active { // a service that is not running holds no memory: its alarms end (its being down is the alarm)
 		managed = append(managed, "signalling.memory.high", "signalling.memory.critical")
 		t.shmemLevel = 0

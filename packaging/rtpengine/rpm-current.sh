@@ -12,9 +12,9 @@ stamp="${out}/.inputs"
 
 digest() {
     if command -v sha256sum >/dev/null 2>&1; then
-        cat "${here}/rtpengine.conf" "${here}/rtpengine-hardening.conf" "${here}/rtpengine-forwarding.conf" "${here}/rtpengine-forwarding.service" "${here}/forwarding.sh" "${here}/start.sh" "${here}/rtpengine.spec" "${here}/rtpengine-mr26.3.1.5-tcp-close-race.patch" "${here}/rtpengine-mr26.3.1.5-redis-endpoint-log.patch" "${here}/osbc-ffmpeg.spec" "${here}/Containerfile" "${here}/codecs-check.sh" "${here}/../ffmpeg-src.lock" | sha256sum | cut -d' ' -f1
+        cat "${here}/rtpengine.conf" "${here}/rtpengine-hardening.conf" "${here}/rtpengine-forwarding.conf" "${here}/rtpengine-forwarding.service" "${here}/forwarding.sh" "${here}/start.sh" "${here}/rtpengine.spec" "${here}/rtpengine-mr26.3.1.5-tcp-close-race.patch" "${here}/rtpengine-mr26.3.1.5-redis-endpoint-log.patch" "${here}/rtpengine-mr26.3.1.5-reply-size.patch" "${here}/osbc-ffmpeg.spec" "${here}/Containerfile" "${here}/codecs-check.sh" "${here}/../ffmpeg-src.lock" | sha256sum | cut -d' ' -f1
     else
-        cat "${here}/rtpengine.conf" "${here}/rtpengine-hardening.conf" "${here}/rtpengine-forwarding.conf" "${here}/rtpengine-forwarding.service" "${here}/forwarding.sh" "${here}/start.sh" "${here}/rtpengine.spec" "${here}/rtpengine-mr26.3.1.5-tcp-close-race.patch" "${here}/rtpengine-mr26.3.1.5-redis-endpoint-log.patch" "${here}/osbc-ffmpeg.spec" "${here}/Containerfile" "${here}/codecs-check.sh" "${here}/../ffmpeg-src.lock" | shasum -a 256 | cut -d' ' -f1
+        cat "${here}/rtpengine.conf" "${here}/rtpengine-hardening.conf" "${here}/rtpengine-forwarding.conf" "${here}/rtpengine-forwarding.service" "${here}/forwarding.sh" "${here}/start.sh" "${here}/rtpengine.spec" "${here}/rtpengine-mr26.3.1.5-tcp-close-race.patch" "${here}/rtpengine-mr26.3.1.5-redis-endpoint-log.patch" "${here}/rtpengine-mr26.3.1.5-reply-size.patch" "${here}/osbc-ffmpeg.spec" "${here}/Containerfile" "${here}/codecs-check.sh" "${here}/../ffmpeg-src.lock" | shasum -a 256 | cut -d' ' -f1
     fi
 }
 

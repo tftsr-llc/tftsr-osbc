@@ -26,6 +26,8 @@ image. The tests then run the **real** Kamailio and RTPEngine inside a container
 - `kamailio -c` accepts the rendered config (IPv4 and IPv6), and rejects a deliberately broken one.
 - A normal call (INVITE, 200, ACK, BYE, 200) works end to end and the media address is anchored.
 - Abuse is blocked:
+  - session descriptions that the media relay could not answer are refused, the relay's process goes on and a call beside it keeps its audio (`TestAnSDPTooLarge…`, and a
+    test with calls at random: [SDP-LIMITS.md](SDP-LIMITS.md#tests));
   - in-dialog requests for unknown dialogs get 404, and only the call's methods are relayed (MESSAGE, REFER, NOTIFY...
     get 405);
   - a confirmed dialog and an early dialog (invented To-tag) cannot be steered to a third party: the next hop is pinned
