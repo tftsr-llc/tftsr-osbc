@@ -1,6 +1,6 @@
 # Design: transcoding in the media relay
 
-Status: design, nothing built. Owner decision of 2026-12-24: OSBC must transcode before release. Facts below were read on 2026-12-24; what has not been
+Status: design; the owner's decisions of 2026-12-25 are in section 11. Owner decision of 2026-12-24: OSBC must transcode before release. Facts below were read on 2026-12-24; what has not been
 proven by a build or a test says so.
 
 ## 1. What changes, in short
@@ -19,7 +19,7 @@ libavfilter, libavformat, libavutil, libswresample, libswscale, spandsp, opus, a
 
 Two ways:
 
-| | A. EPEL `ffmpeg-free` | B. own audio-only FFmpeg (recommended) |
+| | A. EPEL `ffmpeg-free` | B. own audio-only FFmpeg (**chosen**) |
 |---|---|---|
 | Work | list the packages in `packaging/rpms.list`, refresh the snapshot | a pinned FFmpeg source image (like `osbc-rtpengine-src`), a build stage, a package `osbc-ffmpeg-libs` |
 | Image | about 150 more packages, about 400 MiB installed (Mesa, LLVM, video, OCR and Samba libraries come along). Estimated from the metadata with a simple resolver, not measured by a build. `osbc-sbc:dev` is 761 MB today | expected a few MiB plus spandsp and bcg729 (not measured) |
@@ -81,9 +81,10 @@ One new trunk field, in the style of `allowed_codecs`:
 
 - **Feature.** `transcode_codecs` without the `transcoding` feature fails the render with `ErrNotLicensed`, as `siprec` does. The free tier never
   transcodes. Grace states keep it.
-- **Number.** The license server sells transcoding in packs of 10 (`internal/catalog`), but the license file has no field for the number: it is dropped at
-  issue. Proposal: `limits.transcoding_sessions` (a `Limit`, like `siprec_streams`; only with the feature) in `pkg/licensefile` and in the server. A
-  verifier without the field refuses the whole file (strict decoding), so it goes in before the first release.
+- **Number (decided, built).** `limits.transcoding_sessions` in `pkg/licensefile` (a `Limit`, only with the feature, `"unlimited"` for psap only).
+  Absent: unlimited for psap, the sessions for lab and evaluation, none for business. The license server writes the number sold (packs of 10). A verifier
+  without the field refuses the whole file, so it is in before the first release. Branches `feat/transcoding-license` (on `feat/release-keys-console`)
+  and `feat/transcoding-sessions` (license server). The counting below is not built.
 - **Counting.** A call counts when it is actually transcoded (the answer picked an added codec), not when a codec was offered. At the limit the SBC stops
   adding codecs to new calls, counts it and raises the alarm; calls that need no transcoding are not affected, and no running call is touched. Calls
   answered at the same moment may overshoot by a few: accept and report it rather than cut one.
@@ -91,13 +92,13 @@ One new trunk field, in the style of `allowed_codecs`:
 
 ## 6. Emergency calls (911)
 
-Proposal: **a call of the emergency class is never transcoded**, as planned in [AUDIOCODES-GAP-ANALYSIS.md](../AUDIOCODES-GAP-ANALYSIS.md): no added
-codecs are rendered for it. Reasons: TTY/TDD tones in the audio can be damaged by a lossy codec, transcoding adds delay and a CPU path that can be
-overloaded, and recordings should hold what the caller's side sent.
+**Decided: transcode an emergency call only as a rescue, opt-in,** where the call would otherwise have no audio.
 
-The case against: a 911 caller whose codecs the PSAP trunk does not take gets a 488 or no audio. Rescue transcoding (add PCMU/PCMA, used only if nothing
-else can be agreed) would save that call. It would have to be opt-in per trunk and never refused by the license number. Not proposed as default;
-question 4. PSAP trunks should in any case offer the caller's codecs through, so the problem is mostly a WebRTC or Opus-only caller.
+- Otherwise nothing is added to an emergency call, whatever `transcode_codecs` says: TTY/TDD tones can be damaged by a lossy codec, and transcoding
+  adds delay and a CPU path that can be overloaded.
+- The opt-in is a trunk field of its own, `transcode_rescue` (PSAP trunks). It adds PCMU and PCMA after the caller's codecs, so the relay transcodes only
+  when the trunk takes none of the caller's. That this is what the relay does, and that the order holds, is to be proven by the media test.
+- The license number never refuses a rescue; the feature is still needed.
 
 ## 7. A spoken message to the dispatcher
 
@@ -144,14 +145,12 @@ core: measure G.711 to Opus, G.722 and G.729 before stating a number in [SYSTEM-
 | 8 | Prompt to the dispatcher | M | 3; the no-call-drops work; question 6 |
 | 9 | Live media, HA, load and hostile-input tests | L | 4 |
 
-## 11. Questions for the owner
+## 11. Owner decisions (2026-12-25) and open questions
 
-1. FFmpeg: our own audio-only build (recommended: small, less attack surface, we own the updates) or EPEL's full `ffmpeg-free` (quick, about 400 MiB more)?
-2. Is the number of transcoded sessions enforced (a new license field, recommended), or does the `transcoding` feature allow any number up to the session
-   limit?
-3. A PSAP has transcoding and most PSAP calls are emergency calls, which section 6 does not transcode: it then serves administrative calls and, if
-   chosen, rescue. Is that what a PSAP is meant to get?
-4. Emergency calls: never transcode (proposed), or opt-in rescue transcoding where the call would otherwise fail?
-5. G.729 "as add-on": its own license feature (for example `g729`, not there today), or part of `transcoding`? It cannot be a separate package: the relay
-   links it at build time.
-6. The spoken message: who records it, what words, which languages?
+1. FFmpeg: **our own audio-only build.**
+2. The number of transcoded sessions **is a license field and is enforced** (business: the bought number, in tens; PSAP: unlimited), before the first
+   release.
+3. Emergency calls: **only as a rescue**, opt-in (section 6).
+4. G.729 is **part of `transcoding`**, no feature of its own.
+
+Open: who records the spoken message, what words, which languages.
