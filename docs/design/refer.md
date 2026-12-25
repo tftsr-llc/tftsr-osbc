@@ -37,6 +37,9 @@ An out-of-dialog `REFER` is still `405`.
 
 ### Who may transfer
 
+A `Replaces` and `refer_to: "peer"` identify a caller-side party by its address **and** the listener it came in on. For `peer`, every trunk that has
+the address must say `peer`, else the SBC is used.
+
 - A request from the callee side: the dialog's trunk (`trunk_id`) has `pass`. The winner of a parallel rule is the trunk that answered; all trunks of
   such a rule must agree on `refer`.
 - A request from the caller side: the caller's address is a source of a trunk (on that trunk's own listen address), and **every** trunk that has the
@@ -154,7 +157,8 @@ On a PSAP's transfer of an emergency call, `Refer-To` may name 911 or another em
 receives it: only what that party puts in its own `INVITE` reaches the next one. Headers of the transfer call cross unchanged like any call's.
 
 **How the transfer call is known** (`refer_to: "sbc"`, and attended transfer). When the SBC passes such a `REFER` it notes, on its side, the address(es) the `REFER` goes to and the number (or
-the digest of the replaced `Call-ID`) it named, for 60 seconds and one `INVITE` for each `REFER` (table `xfer`, replicated). Nothing the `INVITE`
+the digest of the replaced `Call-ID`) it named, for 60 seconds and one `INVITE` for each `REFER`, however many addresses that side has; a repeat of that one request (same `Call-ID`, From
+tag, `CSeq`, branch and Via sender) is the only other `INVITE` given the same answer (table `xfer`, replicated). Nothing the `INVITE`
 says about itself counts, so it cannot be forged: it needs the source address of that trunk, a PSAP's `REFER` on a verified emergency, and the
 number. "Verified" means the original call dialled an emergency number, was routed by LoST, or carried a marker from a source allowed to mark; a
 marker anyone can write gives no priority.
@@ -162,8 +166,8 @@ marker anyone can write gives no priority.
 The recognised call:
 
 - is not counted against `max_cps`, the unknown/trusted rate limits or the emergency rate bound;
-- is handled as a call with a strong emergency marker (with an `emergency` section): it may use the trunk's emergency reserve and preempt where the
-  trunk allows that, and is routed as marked calls are (route table first, then the rules);
+- is handled as a call with a strong emergency marker (with an `emergency` section): it may use the trunk's emergency reserve, never preempts (a transfer ends no
+  other call), and is routed as marked calls are (route table first, then the rules);
 - **does not go over a paid limit** (license, `max_calls` beyond the reserve) unless it dials an emergency number or one of the PSAP trunk's
   `transfer_codes`, by the owner's rule "emergency marker and emergency destination". A transfer to a fire or EMS number that is neither is therefore
   refused at a full license or trunk, as a marked call to an ordinary number is. An attended transfer's call counts as no emergency destination.

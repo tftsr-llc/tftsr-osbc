@@ -47,9 +47,9 @@ func TestTheTransferCallIsRecognisedOnceAndGoesOverNoPaidLimit(t *testing.T) {
 	f := mustRender(t, psapBase())
 	m := f["kamailio.cfg"]
 	r := scriptPart(t, m, "route[XFER_TAKE]")
-	wantIn(t, "script", r, `$var(xk) = $si + "|n:" + $(rU{s.unescape.user});`, `$var(xk) = $si + "|r:" +`, `sht_lock("xfer=>$var(xk)");`,
-		`$var(xm) = "b|" + $via0(branch)`, "setflag(8);", "setflag(2);", "setflag(3);", "setflag(4);", "$avp(xrt) = $var(xto);", `append_hf("Require: replaces\r\n");`)
-	for _, bad := range []string{"setflag(7)"} {
+	wantIn(t, "script", r, `$var(xkey) = "n:" + $(rU{s.unescape.user});`, `$var(xkey) = "r:" +`, `sht_lock("xfer=>$var(xs)");`,
+		"setflag(8);", "setflag(2);", "setflag(4);", "$avp(xrt) = $var(xto);", `append_hf("Require: replaces\r\n");`)
+	for _, bad := range []string{"setflag(3)", "setflag(7)"} {
 		if strings.Contains(r, bad) {
 			t.Errorf("XFER_TAKE holds %s", bad)
 		}
@@ -142,4 +142,67 @@ func TestA911CentreTransferGoesToThePeerAsSent(t *testing.T) {
 	m = mustRender(t, c)["kamailio.cfg"]
 	wantIn(t, "gate", scriptPart(t, m, "route[REFER_GATE]"), "if ($var(rask) == 0 && $dlg_var(trunk_id) =~ \"^pbx$\") {\n\t\t$var(rpeer) = 1;")
 	wantIn(t, "peer", scriptPart(t, m, "route[REFER_PEER]"), `$var(phost) = "pbx.example.com:5070;transport=tcp";`)
+}
+
+// The answer to a retransmission is kept for that one request: its Call-ID, From tag, CSeq, branch and sender.
+func TestARecognisedTransferCallAdmitsNoOther(t *testing.T) {
+	r := scriptPart(t, mustRender(t, psapBase())["kamailio.cfg"], "route[XFER_TAKE]")
+	i := strings.Index(r, "$var(xm) = ")
+	if i < 0 {
+		t.Fatal("no memo key")
+	}
+	line, _, _ := strings.Cut(r[i:], "\n")
+	wantIn(t, "memo key", line, "$(ci{s.md5})", "$(ft{s.md5})", "$cs", "$(var(xb){s.md5})", "$var(xk)")
+	wantIn(t, "take", r, `$var(xb) = $via0(branch) + " " + $via0(host) + " " + $via0(port);`)
+}
+
+// One REFER is one token, however many addresses the side it went to has.
+func TestOneTransferOneToken(t *testing.T) {
+	c := psapBase()
+	c.Trunks[0].Sources = []string{"203.0.113.5", "203.0.113.6"}
+	m := mustRender(t, c)["kamailio.cfg"]
+	keep := scriptPart(t, m, "route[XFER_KEEP]")
+	if n := strings.Count(keep, "route(XFER_ADD);"); n != 1 {
+		t.Errorf("%d tokens a REFER:\n%s", n, keep)
+	}
+	wantIn(t, "keep", keep, `$var(xside) = "g:carrier-a";`, `$sht(xfer=>p|203.0.113.5|$var(xkey)) = $var(xside);`, `$sht(xfer=>p|203.0.113.6|$var(xkey)) = $var(xside);`)
+	wantIn(t, "add", scriptPart(t, m, "route[XFER_ADD]"), `$var(xk) = $var(xside) + "|" + $var(xkey);`)
+	wantIn(t, "take", scriptPart(t, m, "route[XFER_TAKE]"), `$sht(xfer=>p|$var(xk))`)
+}
+
+// refer_to "peer" for a caller: on the trunk's own link only, and only when every trunk with that address is peer.
+func TestPeerForACallerNeedsItsLinkAndEveryTrunkOfTheAddress(t *testing.T) {
+	c := psapBase()
+	c.Listen.Addresses = []string{"198.51.100.10"}
+	c.Trunks[1].Sources = []string{"203.0.113.9"}
+	c.Trunks[0].ReferTo = config.ReferToPeer
+	c.Trunks = append(c.Trunks, config.Trunk{Name: "spare", Host: "203.0.113.5", Port: 5062, Transport: "udp"})
+	g := scriptPart(t, mustRender(t, c)["kamailio.cfg"], "route[REFER_GATE]")
+	link := c.Trunks[0].Local(c.Listen)
+	wantIn(t, "gate", g,
+		"if ($var(rask) == 1 && $dlg_var(caller_ip) == \"203.0.113.5\" && $dlg_var(cri) == \""+link+"\") {\n\t\t$var(rpok) = 1;",
+		"$var(rpno) = 1;", "if ($var(rpok) == 1 && $var(rpno) == 0) {")
+}
+
+// A replaced call's caller is told apart by the listener it came in on too.
+func TestReplacesComparesTheLink(t *testing.T) {
+	c := psapBase()
+	c.Listen.Addresses = []string{"198.51.100.10"}
+	c.Trunks[1].Sources = []string{"203.0.113.9"}
+	m := mustRender(t, c)["kamailio.cfg"]
+	wantIn(t, "keep", scriptPart(t, m, "route[XDLG_KEEP]"), `+ "|" + $dlg_var(cri);`)
+	link := c.Trunks[0].Local(c.Listen)
+	wantIn(t, "find", scriptPart(t, m, "route[REFER_REPLACED]"), "$var(bcri) = $(var(xv){s.select,6,|});", `$var(bcri) == "`+link+`"`, `$dlg_var(cri) == "`+link+`"`)
+	wantIn(t, "side", scriptPart(t, m, "route[REFER_SIDE]"), `$var(bip) == "203.0.113.5" && $var(bcri) == "`+link+`"`)
+}
+
+// The early return for a recognised transfer call leaves no variable of the message before.
+func TestTheEarlyReturnSetsTheEmergencyVariables(t *testing.T) {
+	flood := scriptPart(t, mustRender(t, psapBase())["kamailio.cfg"], "route[FLOOD]")
+	i := strings.Index(flood, "if (isflagset(8)) {")
+	if i < 0 {
+		t.Fatalf("no early return:\n%s", flood)
+	}
+	block, _, _ := strings.Cut(flood[i:], "return;")
+	wantIn(t, "early return", block, "$var(emerg) = 1;", "$var(strong) = 0;", "$var(eid) = $si;")
 }

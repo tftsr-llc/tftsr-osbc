@@ -547,6 +547,10 @@ route[FLOOD] {
 		if ($var(g911) == 1) {
 			setflag(5);
 		}
+		# what route[EMERGENCY] would have set, and is read later: nothing is left of the message before
+		$var(emerg) = {{if .Emergency}}1{{else}}0{{end}};
+		$var(strong) = 0;
+		$var(eid) = $si;
 		return;
 	}
 {{- end}}

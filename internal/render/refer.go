@@ -4,7 +4,9 @@ package render
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -115,6 +117,35 @@ func codeRegex(codes []string) string {
 	return strings.Join(parts, "|")
 }
 
+// onLink is the condition that the caller came in on the trunk's own link, empty with one listener.
+func onLink(c config.Config, t config.Trunk, v string) string {
+	if len(c.Listen.All()) < 2 {
+		return ""
+	}
+	return fmt.Sprintf(" && %s == \"%s\"", v, t.Local(c.Listen))
+}
+
+// peerForCaller sets $var(rpeer) for a REFER the caller sent: its address is one of a trunk with refer_to "peer", on that trunk's link, and every trunk
+// with the address says "peer" too.
+func peerForCaller(c config.Config) string {
+	if !slices.ContainsFunc(c.Trunks, func(t config.Trunk) bool { return t.ReferTo == config.ReferToPeer }) {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\t$var(rpok) = 0;\n\t$var(rpno) = 0;\n")
+	for _, t := range sortedTrunks(c) {
+		mark, link := "rpno", ""
+		if t.ReferTo == config.ReferToPeer {
+			mark, link = "rpok", onLink(c, t, "$dlg_var(cri)")
+		}
+		for _, ip := range sourcesOf(t) {
+			fmt.Fprintf(&b, "\tif ($var(rask) == 1 && $dlg_var(caller_ip) == \"%s\"%s) {\n\t\t$var(%s) = 1;\n\t}\n", ip, link, mark)
+		}
+	}
+	b.WriteString("\tif ($var(rpok) == 1 && $var(rpno) == 0) {\n\t\t$var(rpeer) = 1;\n\t}\n")
+	return b.String()
+}
+
 func referGate(c config.Config, emergency string) string {
 	var peers, codes strings.Builder
 	for _, t := range sortedTrunks(c) {
@@ -128,9 +159,6 @@ func referGate(c config.Config, emergency string) string {
 		switch {
 		case t.ReferTo == config.ReferToPeer:
 			set(fmt.Sprintf("$var(rask) == 0 && $dlg_var(trunk_id) =~ \"^%s$\"", name))
-			for _, ip := range sourcesOf(t) {
-				set(fmt.Sprintf("$var(rask) == 1 && $dlg_var(caller_ip) == \"%s\"", ip))
-			}
 		case t.ReferTo == "" && t.PSAP:
 			set(fmt.Sprintf("$var(rpe) == 1 && $dlg_var(trunk_id) =~ \"^%s$\"", name))
 		}
@@ -138,6 +166,7 @@ func referGate(c config.Config, emergency string) string {
 			fmt.Fprintf(&codes, "\tif ($var(rpsap) == 1 && $dlg_var(trunk_id) =~ \"^%s$\" && $var(rnum) =~ \"^(%s)$\") {\n\t\t$var(rdest) = 1;\n\t}\n", name, codeRegex(t.TransferCodes))
 		}
 	}
+	peers.WriteString(peerForCaller(c))
 	var psap strings.Builder
 	for _, t := range sortedTrunks(c) {
 		if t.PSAP && t.ReferPolicy() == config.ReferPass {
@@ -476,7 +505,7 @@ route[XDLG_KEEP] {
 	}
 	$var(xa) = "" + $dlg(from_tag);
 	$var(xb) = "" + $tt;
-	$sht(xdlg=>$dlg_var(ckey)) = "" + $dlg_var(caller_ip) + "|" + $dlg_var(trunk_id) + "|" + $(var(xa){s.encode.hexa}) + "|" + $(var(xb){s.encode.hexa}) + "|" + $var(xurg) + "|" + $var(xver);
+	$sht(xdlg=>$dlg_var(ckey)) = "" + $dlg_var(caller_ip) + "|" + $dlg_var(trunk_id) + "|" + $(var(xa){s.encode.hexa}) + "|" + $(var(xb){s.encode.hexa}) + "|" + $var(xurg) + "|" + $var(xver) + "|" + $dlg_var(cri);
 }
 
 # route[REFER_REPLACED]: $var(rcid), $var(rtt), $var(rft) of a Replaces, $var(rc) 1 when the caller of this call asks. $var(xto): the trunk on the other side of
@@ -496,6 +525,7 @@ route[REFER_REPLACED] {
 	$var(btt) = $(var(xv){s.select,3,|});
 	$var(xurg) = $(var(xv){s.select,4,|}{s.int});
 	$var(xver) = $(var(xv){s.select,5,|}{s.int});
+	$var(bcri) = $(var(xv){s.select,6,|});
 	$var(rfh) = $(var(rft){s.encode.hexa});
 	$var(rth) = $(var(rtt){s.encode.hexa});
 `)
@@ -505,9 +535,9 @@ route[REFER_REPLACED] {
 		name := regexp.QuoteMeta(t.Name)
 		var ours, theirs []string
 		for _, ip := range src {
-			ours = append(ours, fmt.Sprintf("$dlg_var(caller_ip) == \"%s\"", ip))
-			theirs = append(theirs, fmt.Sprintf("$var(bip) == \"%s\"", ip))
-			fmt.Fprintf(&sides, "\tif ($var(bip) == \"%s\") {\n\t\tif ($var(xto) == \"\" || $var(xto) == \"%s\") {\n\t\t\t$var(xto) = \"%s\";\n\t\t} else {\n\t\t\t$var(xto) = \"-\";\n\t\t}\n\t}\n", ip, t.Name, t.Name)
+			ours = append(ours, fmt.Sprintf("($dlg_var(caller_ip) == \"%s\"%s)", ip, onLink(c, t, "$dlg_var(cri)")))
+			theirs = append(theirs, fmt.Sprintf("($var(bip) == \"%s\"%s)", ip, onLink(c, t, "$var(bcri)")))
+			fmt.Fprintf(&sides, "\tif ($var(bip) == \"%s\"%s) {\n\t\tif ($var(xto) == \"\" || $var(xto) == \"%s\") {\n\t\t\t$var(xto) = \"%s\";\n\t\t} else {\n\t\t\t$var(xto) = \"-\";\n\t\t}\n\t}\n", ip, onLink(c, t, "$var(bcri)"), t.Name, t.Name)
 		}
 		// the sender of this REFER is trunk t: the callee of this call, or the caller at one of its addresses
 		sender := fmt.Sprintf("($var(rc) == 0 && $dlg_var(trunk_id) =~ \"^%s$\")", name)
@@ -526,78 +556,120 @@ route[REFER_REPLACED] {
 	return b.String()
 }
 
-// referTokens is route[XFER_KEEP], which notes a transfer call that is expected, and route[XFER_TAKE], which knows it when its INVITE arrives: by the address
-// the REFER went to and the number (or the replaced Call-ID) it named, once for each REFER, within a minute.
-func referTokens(c config.Config) string {
-	var b strings.Builder
-	b.WriteString("\n# route[XFER_KEEP]: $var(xkey) and $var(xv) (\"<priority>|<trunk or ->\") for every address of the side the REFER goes to.\nroute[XFER_KEEP] {\n")
-	keep := func(indent, ip string) {
-		fmt.Fprintf(&b, "%[1]s$var(xk) = %[2]s + \"|\" + $var(xkey);\n%[1]sroute(XFER_ADD);\n", indent, ip)
-	}
-	b.WriteString("\tif ($var(rc) == 0) {\n")
-	keep("\t\t", "\"\" + $dlg_var(caller_ip)")
+// sideGroups puts the trunks that share an address together: they are one side of a transfer. The result is the group's name for each trunk with an address.
+func sideGroups(c config.Config) map[string]string {
+	of := map[string]string{} // address to group
+	group := map[string]string{}
 	for _, t := range sortedTrunks(c) {
 		src := sourcesOf(t)
-		for _, from := range src {
-			for _, to := range src {
-				if from == to {
-					continue
+		if len(src) == 0 {
+			continue
+		}
+		name := t.Name
+		for _, ip := range src {
+			if g, ok := of[ip]; ok && g != name {
+				old := name
+				name = g
+				for k, v := range group {
+					if v == old {
+						group[k] = g
+					}
 				}
-				fmt.Fprintf(&b, "\t\tif ($dlg_var(caller_ip) == \"%s\") {\n", from)
-				keep("\t\t\t", "\""+to+"\"")
-				b.WriteString("\t\t}\n")
+				for k, v := range of {
+					if v == old {
+						of[k] = g
+					}
+				}
+			}
+		}
+		group[t.Name] = name
+		for _, ip := range src {
+			of[ip] = name
+		}
+	}
+	return group
+}
+
+// referTokens is route[XFER_KEEP], which notes a transfer call that is expected, and route[XFER_TAKE], which knows it when its INVITE arrives: by the address
+// the REFER went to and the number (or the replaced Call-ID) it named. There is one token for each REFER and side, whatever the side's addresses, for a minute.
+func referTokens(c config.Config) string {
+	group := sideGroups(c)
+	addresses := map[string][]string{}
+	for _, t := range sortedTrunks(c) {
+		for _, ip := range sourcesOf(t) {
+			if g := group[t.Name]; !slices.Contains(addresses[g], ip) {
+				addresses[g] = append(addresses[g], ip)
 			}
 		}
 	}
-	b.WriteString("\t\treturn;\n\t}\n")
-	for _, t := range sortedTrunks(c) {
-		if len(sourcesOf(t)) == 0 {
-			continue
+	var b strings.Builder
+	b.WriteString("\n# route[XFER_KEEP]: $var(xkey) and $var(xv) (\"<priority>|<trunk or ->|<destination>\") for the side the REFER goes to; each of its addresses\n# names the side.\nroute[XFER_KEEP] {\n")
+	side := func(test, g string) {
+		fmt.Fprintf(&b, "\t\tif (%s) {\n\t\t\t$var(xside) = \"g:%s\";\n", test, g)
+		for _, ip := range addresses[g] {
+			fmt.Fprintf(&b, "\t\t\t$sht(xfer=>p|%s|$var(xkey)) = $var(xside);\n", ip)
 		}
-		fmt.Fprintf(&b, "\tif ($dlg_var(trunk_id) =~ \"^%s$\") {\n", regexp.QuoteMeta(t.Name))
-		for _, ip := range sourcesOf(t) {
-			keep("\t\t", "\""+ip+"\"")
-		}
-		b.WriteString("\t}\n")
+		b.WriteString("\t\t}\n")
 	}
-	b.WriteString("\tif ($dlg_var(trunk_dyn) == 1 && $dlg_var(trunk_ip) != $null) {\n")
-	keep("\t\t", "\"\" + $dlg_var(trunk_ip)")
-	b.WriteString("\t}\n}\n")
+	b.WriteString("\tif ($var(rc) == 0) {\n\t\t$var(xside) = \"a:\" + $dlg_var(caller_ip);\n\t\t$sht(xfer=>p|$dlg_var(caller_ip)|$var(xkey)) = $var(xside);\n")
+	for _, g := range slices.Sorted(maps.Keys(addresses)) {
+		tests := make([]string, len(addresses[g]))
+		for i, ip := range addresses[g] {
+			tests[i] = fmt.Sprintf("$dlg_var(caller_ip) == \"%s\"", ip)
+		}
+		side(strings.Join(tests, " || "), g)
+	}
+	b.WriteString("\t} else {\n\t\t$var(xside) = \"t:\" + $dlg_var(trunk_id);\n")
+	for _, t := range sortedTrunks(c) {
+		if g, ok := group[t.Name]; ok {
+			side(fmt.Sprintf("$dlg_var(trunk_id) =~ \"^%s$\"", regexp.QuoteMeta(t.Name)), g)
+		}
+	}
+	b.WriteString("\t\tif ($dlg_var(trunk_dyn) == 1 && $dlg_var(trunk_ip) != $null) {\n\t\t\t$sht(xfer=>p|$dlg_var(trunk_ip)|$var(xkey)) = $var(xside);\n\t\t}\n\t}\n\troute(XFER_ADD);\n}\n")
 	b.WriteString(`
-# route[XFER_ADD]: one more call is expected under $var(xk) (two transfers to one number may be under way).
+# route[XFER_ADD]: one more call is expected under the side and $var(xkey) (two transfers to one number may be under way).
 route[XFER_ADD] {
+	$var(xk) = $var(xside) + "|" + $var(xkey);
 	sht_lock("xfer=>$var(xk)");
 	$var(xn) = 0;
 	if ($sht(xfer=>c|$var(xk)) != $null) {
 		$var(xn) = $sht(xfer=>c|$var(xk));
 	}
 	$sht(xfer=>c|$var(xk)) = $var(xn) + 1;
-	$sht(xfer=>$var(xk)) = $var(xv);
+	$sht(xfer=>v|$var(xk)) = $var(xv);
 	sht_unlock("xfer=>$var(xk)");
 }
 
-# route[XFER_TAKE]: a new INVITE of a trusted source: is it a transfer call that is expected? A retransmission gets the answer its first copy got (by branch).
+# route[XFER_TAKE]: a new INVITE of a trusted source: is it a transfer call that is expected? A retransmission of the same request (Call-ID, From tag, CSeq,
+# branch and sender) gets the answer its first copy got, and nothing else does.
 route[XFER_TAKE] {
-	$var(xk) = "";
+	$var(xkey) = "";
 	if ($hdr(Replaces) != $null) {
-		$var(xk) = $si + "|r:" + $(hdr(Replaces){s.select,0,;}{s.trim}{s.md5});
+		$var(xkey) = "r:" + $(hdr(Replaces){s.select,0,;}{s.trim}{s.md5});
 	} else if ($rU != $null) {
-		$var(xk) = $si + "|n:" + $(rU{s.unescape.user});
+		$var(xkey) = "n:" + $(rU{s.unescape.user});
 	}
-	if ($var(xk) == "" || $via0(branch) == $null) {
+	if ($var(xkey) == "" || $via0(branch) == $null) {
 		return;
 	}
-	$var(xm) = "b|" + $via0(branch) + "|" + $var(xk);
+	$var(xk) = $si + "|" + $var(xkey);
+	if ($sht(xfer=>p|$var(xk)) == $null) {
+		return;
+	}
+	$var(xs) = "" + $sht(xfer=>p|$var(xk));
+	$var(xs) = $var(xs) + "|" + $var(xkey);
+	$var(xb) = $via0(branch) + " " + $via0(host) + " " + $via0(port);
+	$var(xm) = "b|" + $(ci{s.md5}) + $(ft{s.md5}) + $cs + "|" + $(var(xb){s.md5}) + "|" + $var(xk);
 	$var(xv) = "";
-	sht_lock("xfer=>$var(xk)");
+	sht_lock("xfer=>$var(xs)");
 	if ($sht(xfer=>$var(xm)) != $null) {
 		$var(xv) = "" + $sht(xfer=>$var(xm));
-	} else if ($sht(xfer=>c|$var(xk)) != $null && $sht(xfer=>c|$var(xk)) > 0) {
-		$sht(xfer=>c|$var(xk)) = $sht(xfer=>c|$var(xk)) - 1;
-		$var(xv) = "" + $sht(xfer=>$var(xk));
+	} else if ($sht(xfer=>c|$var(xs)) != $null && $sht(xfer=>c|$var(xs)) > 0) {
+		$sht(xfer=>c|$var(xs)) = $sht(xfer=>c|$var(xs)) - 1;
+		$var(xv) = "" + $sht(xfer=>v|$var(xs));
 		$sht(xfer=>$var(xm)) = $var(xv);
 	}
-	sht_unlock("xfer=>$var(xk)");
+	sht_unlock("xfer=>$var(xs)");
 	if ($var(xv) == "") {
 		return;
 	}
@@ -617,8 +689,8 @@ route[XFER_TAKE] {
 		}
 `)
 	if c.Emergency != nil {
-		// what a call with a strong emergency marker gets: the class (reserve, rate limits, routing), may preempt, never ended to make room
-		b.WriteString("\t\tsetflag(2);\n\t\tsetflag(3);\n\t\tsetflag(4);\n")
+		// the class (reserve, rate limits, routing), never ended to make room; not flag 3: a transfer ends no other call
+		b.WriteString("\t\tsetflag(2);\n\t\tsetflag(4);\n")
 	}
 	b.WriteString(`		$var(sk) = "transfer_emergency";
 		route(STAT_INC);

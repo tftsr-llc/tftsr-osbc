@@ -10,7 +10,7 @@ import (
 
 // refer is a call the trunk (the callee, a PBX) answers and then transfers: it sends a REFER, the caller reports progress with a NOTIFY, and the call is
 // hung up. kind picks the headers of the REFER (and for "emergency" marks the call, for "notify-nul" spoils the NOTIFY's Event). The result says what each side got;
-// "fips" is a 911 call (the caller is the ESInet, the trunk the PSAP) transferred with a code the ESInet looks up. "attended" holds a second call with the trunk and transfers the first onto it (Replaces); the caller then places the transfer call. A leak is the address of the network behind the trunk (10.1.2.3) anywhere in the REFER the caller got.
+// "replay" is a 911 call transferred back through the SBC, followed by the transfer call and a second INVITE that shares only its branch. "fips" is a 911 call (the caller is the ESInet, the trunk the PSAP) transferred with a code the ESInet looks up. "attended" holds a second call with the trunk and transfers the first onto it (Replaces); the caller then places the transfer call. A leak is the address of the network behind the trunk (10.1.2.3) anywhere in the REFER the caller got.
 func (e *env) refer(kind string) string {
 	mark := func(m string) string { return m }
 	if kind == "emergency" {
@@ -18,7 +18,7 @@ func (e *env) refer(kind string) string {
 			return strings.Replace(m, "Max-Forwards: 70\r\n", "Max-Forwards: 70\r\nPriority: psap-callback\r\n", 1)
 		}
 	}
-	if kind == "fips" {
+	if kind == "fips" || kind == "replay" {
 		mark = dial911
 	}
 	c, rr, ok := e.establishWith("rf1", mark)
@@ -28,7 +28,7 @@ func (e *env) refer(kind string) string {
 	const plain, by = "Refer-To: <sip:15559990000@10.1.2.3>\r\n", "Referred-By: <sip:pbxuser@10.1.2.3>\r\n"
 	to := func(uri string) string { return "Refer-To: " + uri + "\r\n" + by }
 	transfer := map[string]string{
-		"number": plain + by, "emergency": plain + by, "notify-nul": plain + by,
+		"number": plain + by, "replay": plain + by, "emergency": plain + by, "notify-nul": plain + by,
 		"911": to("<sip:911@10.1.2.3>"), "name": to("<sip:alice@10.1.2.3>"),
 		"replaces": to("<sip:15559990000@10.1.2.3?Replaces=abc%3Bto-tag%3D1%3Bfrom-tag%3D2>"),
 		"fips":     to("<sip:*48201%23@10.1.2.3>"),
@@ -74,6 +74,21 @@ func (e *env) refer(kind string) string {
 		if inv != "" {
 			res += fmt.Sprintf(" require=%s replaces=%s", strings.Join(headers(inv, "Require"), "|"), strings.Join(headers(inv, "Replaces"), "|"))
 			e.trunk.send(sbcPort, fixLength(strings.ReplaceAll(reply(inv, "486 Busy Here", "ttrf3", false), "TRUNKIP", e.ip)))
+		}
+	}
+
+	if kind == "replay" && got != "" {
+		t := &call{id: "rf3", fromTag: "frf3", ip: e.ip}
+		first := t.request("INVITE", fmt.Sprintf("sip:15559990000@%s:%d", e.ip, sbcPort), "", 1, nil, "")
+		second := strings.Replace(first, "rf3@probe", "rf4@probe", 1)
+		second = strings.Replace(second, fmt.Sprintf("UDP %s:%d;", e.ip, callerPort), fmt.Sprintf("UDP %s:%d;", e.ip, callerPort+1), 1)
+		for _, m := range []string{first, second} {
+			e.caller.send(sbcPort, m)
+			inv := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
+			res += fmt.Sprintf(" transfer_reached=%v", inv != "")
+			if inv != "" {
+				e.trunk.send(sbcPort, fixLength(strings.ReplaceAll(reply(inv, "486 Busy Here", "ttrf3", false), "TRUNKIP", e.ip)))
+			}
 		}
 	}
 
