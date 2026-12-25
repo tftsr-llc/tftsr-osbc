@@ -27,7 +27,7 @@ function limMeasure(sdp) {
     l = lines[i];
     if (l.substring(0, 2) === "m=") {
       f = l.substring(2).split(/[ \t\r]+/);
-      if (l.substring(2).split(" ")[0].length > 16 || (l.split(" ")[2] || "").length > 32) { bad = "a media type or protocol that is too long"; }
+      if (f[0].length > 16 || (f[2] || "").length > 32) { bad = "a media type or protocol that is too long"; }
       cur = { size: LIM_FIXED + l.length, pts: f.slice(3).filter(function (t) { return t !== ""; }), of: {}, wild: 0, big: /[Ee][Vv][Ss]/.test(l) };
       all.push(cur);
       continue;
@@ -92,7 +92,7 @@ var LIM_TYPES = { audio: "a", video: "v", text: "t", application: "x", image: "i
 var LIM_PROTOS = ["RTP/AVP", "RTP/SAVP", "RTP/AVPF", "RTP/SAVPF", "UDP/TLS/RTP/SAVP", "UDP/TLS/RTP/SAVPF", "udptl", "UDPTL", "UDP/BFCP", "TCP/BFCP", "TCP/TLS/BFCP", "UDP/DTLS/SCTP", "TCP/DTLS/SCTP", "DTLS/SCTP"];
 
 function limKind(section) {
-  var m = /^m=([a-z]+) \d+(?:\/\d+)? ([^ \r\n]+) /.exec(section);
+  var m = /^m=([a-z]+)[ \t]+\d+(?:\/\d+)?[ \t]+([^ \t\r\n]+)[ \t]/.exec(section);
   if (m === null || LIM_TYPES[m[1]] === undefined || LIM_PROTOS.indexOf(m[2]) < 0) { return ""; }
   return LIM_TYPES[m[1]] + LIM_PROTOS.indexOf(m[2]);
 }
@@ -102,19 +102,26 @@ function limDeclined(kind, eol) {
   return "m=" + LIM_NAMES[kind.charAt(0)] + " 0 " + proto + (/RTP/.test(proto) ? " 0" : /udptl/i.test(proto) ? " t38" : " *") + eol + "c=IN IP4 0.0.0.0" + eol;
 }
 
-// An emergency offer is not refused for its sections: which of them ("parts", with the session first) are left out, by their place. The first audio section
-// that is not declined always stays; the last ones go until the number is right, then the largest until the size is: LIM_OFFER where that can be reached,
+// The section of an emergency call that always stays: its first audio section that is not declined, or with none the first section that is not; -1 when
+// there is neither.
+function limFirst(parts, live) {
+  var active = function (re) { return live.filter(function (i) { return re.test(parts[i]); })[0]; };
+  return active(/^m=audio[ \t]+[1-9]/) || active(/^m=[^ \t]+[ \t]+[1-9]/) || -1;
+}
+
+// An emergency offer is not refused for its sections: which of them ("parts", with the session first) are left out, by their place. The one that
+// limFirst names always stays; the last ones go until the number is right, then the largest until the size is: LIM_OFFER where that can be reached,
 // so that the answer has room, and the whole limit else. An empty list when nothing has to go, or when that would not help (the description is then
 // refused like any other).
 function limCut(parts, kept) {
   if (parts.length - 1 > LIM_CUT) { return []; }
-  var before = limKept(kept), m = limMeasure(parts.join("")), live = [], first = -1, i;
+  var before = limKept(kept), m = limMeasure(parts.join("")), live = [], first, i;
   if (m.bad !== "") { return []; }
   for (i = 1; i < parts.length; i++) {
     if (parts[i].substring(0, 10) === "m=message ") { continue; }
-    if (first < 0 && /^m=audio [1-9]/.test(parts[i])) { first = i; }
     live.push(i);
   }
+  first = limFirst(parts, live);
   if (first < 0) { return []; }
   return limDown(parts, m, before, live.slice(), first, LIM_OFFER) || limDown(parts, m, before, live, first, LIM_BYTES) || [];
 }
@@ -137,67 +144,91 @@ function limDown(parts, m, before, live, first, most) {
 }
 
 // An answer to an emergency call cannot be refused: without it the call ends. What is too large in it is made smaller where it stands, so that every section
-// keeps its place: sections the offer did not have go, the others but the audio are declined, the largest first, and audio that is too large by itself keeps
-// only what the call needs. Returns the new parts and how many were changed, or null when nothing has to be done, or nothing helps.
+// keeps its place: sections the offer did not have go, the others but the one that stays (limFirst) are declined, the declined ones and then the largest
+// first, and a session or a section that is still too large keeps only what the call needs, each line once. Message sections are the MSRP relay's and are
+// not measured: the media relay never gets them. Returns the new parts and how many were changed, or null when nothing has to be done, or nothing helps.
 function limAnswer(parts, kept) {
-  var before = limKept(kept), m = limMeasure(parts.join("")), out = parts.slice(), changed = 0, first = -1, live = [], i, big;
-  if (!limOver(limWith(m, before))) { return null; }
+  var before = limKept(kept), out = parts.slice(), changed = 0, live = [], i, big, first, costs;
+  var relayed = function () { return limMeasure(out.filter(function (s, at) { return at === 0 || s.substring(0, 10) !== "m=message "; }).join("")); };
+  var fits = function () { var n = relayed(); return n.bad === "" && !limOver(limWith(n, before)); };
+  if (!limOver(limWith(relayed(), before))) { return null; }
   var eol = parts.join("").indexOf("\r\n") >= 0 ? "\r\n" : "\n";
-  var fits = function () { var n = limMeasure(out.join("")); return n.bad === "" && !limOver(limWith(n, before)); };
   for (i = 1; i < out.length; i++) {
     if (out[i].substring(0, 10) === "m=message ") { continue; }
     if (before.costs.length > 0 && live.length >= before.costs.length) { out[i] = ""; changed++; continue; }
-    if (first < 0 && /^m=audio [1-9]/.test(out[i])) { first = i; }
     live.push(i);
   }
+  first = limFirst(out, live);
   while (!fits()) {
-    var costs = limMeasure(out.join("")).costs;
+    costs = relayed().costs;
     big = -1;
+    var gone = false;
     for (i = 0; i < live.length; i++) {
-      if (live[i] === first || !/^m=[^ \r\n]+ [1-9]/.test(out[live[i]])) { continue; }
-      if (big < 0 || costs[i] > costs[big]) { big = i; }
+      if (live[i] === first || out[live[i]] === limRefuse(out[live[i]], eol)) { continue; }
+      var dead = !/^m=[^ \t]+[ \t]+[1-9]/.test(out[live[i]]);
+      if (big < 0 || (dead && !gone) || (dead === gone && costs[i] > costs[big])) { big = i; gone = dead; }
     }
     if (big < 0) { break; }
     out[live[big]] = limRefuse(out[live[big]], eol);
     changed++;
   }
-  if (!fits() && first > 0) {
-    out[first] = limSlim(out[first], eol);
+  if (!fits()) {
     out[0] = limSlimSession(out[0], eol);
+    if (first > 0) { out[first] = limSlim(out[first], eol); }
     changed++;
   }
   return changed > 0 && fits() ? { parts: out, changed: changed } : null;
 }
 
+// the words of a media line, however far apart they are
+function limWords(line) { return line.split(/[ \t]+/).filter(function (w) { return w !== ""; }); }
+
 // a section of an answer, declined in its own words
 function limRefuse(section, eol) {
-  var f = section.split(/\r?\n/)[0].split(" ");
-  return f[0] + " 0 " + (f[2] || "RTP/AVP") + " " + (f[3] || "0").substring(0, 32) + eol + "c=IN IP4 0.0.0.0" + eol;
+  var f = limWords(section.split(/\r?\n/)[0]);
+  return f[0] + " 0 " + (f[2] || "RTP/AVP").substring(0, 32) + " " + (f[3] || "0").substring(0, 32) + eol + "c=IN IP4 0.0.0.0" + eol;
 }
 
 var LIM_NEEDED = /^(c=|a=(sendrecv|sendonly|recvonly|inactive|ptime:|rtcp-mux|mid:|setup:|fingerprint:|ice-ufrag:|ice-pwd:))/;
 
-// the first format and the telephone events, what says how they are carried, and one key
+// What a kept line says, so that it is kept once: a direction, an attribute, or the codec lines of one payload type.
+function limSays(line) {
+  var m = /^a=(rtpmap|fmtp):(\d{1,3}) /.exec(line);
+  if (m !== null) { return m[1] + m[2]; }
+  if (/^a=(sendrecv|sendonly|recvonly|inactive)/.test(line)) { return "direction"; }
+  m = /^a=([^:]*)/.exec(line);
+  return m !== null ? "a " + m[1] : line.charAt(0);
+}
+
+// the lines that "needed" takes, each thing once
+function limOnce(lines, needed) {
+  var seen = {};
+  return lines.filter(function (l) {
+    if (l === "" || l.length > 300 || !needed(l) || seen[limSays(l)] === true) { return false; }
+    seen[limSays(l)] = true;
+    return true;
+  });
+}
+
+// the first format and the ones that go with it (telephone events, real-time text), what says how they are carried, and one key
 function limSlim(section, eol) {
-  var lines = section.split(/\r?\n/), f = lines[0].split(" "), pts = [f[3]], events = {}, keys = 0, i, m;
+  var lines = section.split(/\r?\n/), f = limWords(lines[0]), pts = [f[3]], goes = {}, i, m;
   for (i = 1; i < lines.length; i++) {
-    m = /^a=rtpmap:(\d{1,3}) telephone-event\//i.exec(lines[i]);
-    if (m !== null) { events[m[1]] = true; }
+    m = /^a=rtpmap:(\d{1,3}) (telephone-event|t140|red)\//i.exec(lines[i]);
+    if (m !== null) { goes[m[1]] = true; }
   }
   for (i = 4; i < f.length && pts.length < 3; i++) {
-    if (events[f[i]] === true && pts.indexOf(f[i]) < 0) { pts.push(f[i]); }
+    if (goes[f[i]] === true && pts.indexOf(f[i]) < 0) { pts.push(f[i]); }
   }
-  var out = [f.slice(0, 3).concat(pts).join(" ")];
-  for (i = 1; i < lines.length; i++) {
-    if (lines[i].length > 300) { continue; }
-    m = /^a=(rtpmap|fmtp):(\d{1,3}) /.exec(lines[i]);
-    if (m !== null ? pts.indexOf(m[2]) >= 0 : LIM_NEEDED.test(lines[i]) || (/^a=crypto:/.test(lines[i]) && keys++ === 0)) { out.push(lines[i]); }
-  }
-  return out.join(eol) + eol;
+  var kept = limOnce(lines.slice(1), function (l) {
+    var c = /^a=(rtpmap|fmtp):(\d{1,3}) /.exec(l);
+    return c !== null ? pts.indexOf(c[2]) >= 0 : LIM_NEEDED.test(l) || /^a=crypto:/.test(l);
+  });
+  return [f.slice(0, 3).concat(pts).join(" ")].concat(kept).join(eol) + eol;
 }
 
 function limSlimSession(session, eol) {
-  return session.split(/\r?\n/).filter(function (l) { return l !== "" && l.length <= 300 && (/^[vost]=/.test(l) || LIM_NEEDED.test(l)); }).join(eol) + eol;
+  return limOnce(session.split(/\r?\n/), function (l) { return /^[vost]=/.test(l) || LIM_NEEDED.test(l); }).join(eol) + eol;
 }
 
 // before the relay: $var(sdplim) is 0 when the relay may be given the body, and $var(limkeep) what to keep with the call

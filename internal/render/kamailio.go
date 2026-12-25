@@ -1804,10 +1804,13 @@ route[MSG_CUT] {
 	$var(msgdoc) = "";
 	$var(msgfp) = "";
 	$var(msgsec) = "";
-	# is this the answer to what the relay was given before? It is then not cut but made smaller in place (limAnswer). A late offer is not one.
+	# Is this the answer to what the relay was given before? It is then not cut but made smaller in place (limAnswer). It is decided by the transaction, not
+	# by the call: what an ACK holds answers, what a reply holds answers when its request had a description, and a PRACK's when the last INVITE had none.
 	$var(limans) = 0;
-	if ($dlg_var(sdplim) != $null && (is_method("ACK") || ($rs != $null && $dlg_var(offered) == "1") || ($rs == $null && is_method("PRACK") && $dlg_var(offered) != "1"))) {
-		$var(limans) = 1;
+	if ($dlg_var(sdplim) != $null) {
+		if (is_method("ACK") || ($rs != $null && $(T_req($rb){s.len}) > 0 && $T_req($rb) =~ "(^|\n)v=0") || ($rs == $null && is_method("PRACK") && $dlg_var(late) == "1")) {
+			$var(limans) = 1;
+		}
 	}
 	if ($(rb{s.len}) == 0 || $(rb{s.len}) >= 32000 || $(hdr(Content-Length)[1]) != $null || $(hdr(l)[1]) != $null || $(hdr(c)[1]) != $null || $(hdr(Content-Type)[1]) != $null) {
 		return;
@@ -2715,6 +2718,14 @@ route[RELAY] {
 		exit;
 	}
 {{- end}}
+	# whether this INVITE offers, for its PRACK (route[MSG_CUT])
+	if (is_method("INVITE")) {
+		if ($var(sdp) == 1) {
+			$dlg_var(late) = $null;
+		} else {
+			$dlg_var(late) = "1";
+		}
+	}
 	# A message stream beside other streams is taken out, and the side it came from keeps its place for it.
 	if ($var(sdp) == 1 && is_method("INVITE|UPDATE|PRACK|ACK")) {
 		route(MSG_CUT);
@@ -3460,7 +3471,7 @@ onreply_route[MEDIA_REPLY] {
 				# relayed, rather than one whose retransmission would arrive without its media and parts. A later answer (a re-INVITE's) is
 				# relayed and not kept: refusing it would leave a call that is up without media.
 				$var(sk) = "replay_too_large";
-				if ($dlg_var(emergency) == "1") {
+				if ($dlg_var(emergency) == "1" || $dlg_var(g911) == "1") {
 					$var(sk) = "replay_too_large_emergency";
 				}
 				route(STAT_INC);

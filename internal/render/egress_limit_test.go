@@ -245,3 +245,55 @@ func TestAnEmergencyOfferLeavesRoomAndItsAnswerIsMadeToFit(t *testing.T) {
 		}
 	}
 }
+
+// Whatever makes an answer to an emergency call too large, it is made to fit: nothing in it that the relay would write out is left as large as it came.
+func TestEveryAnswerToAnEmergencyCallIsMadeToFit(t *testing.T) {
+	audio := "m=audio 40000 RTP/AVP 0\r\n"
+	video := func(n int) string {
+		return "m=video 40002 RTP/AVP" + strings.Repeat(" 97", n) + "\r\na=rtpmap:97 H264/90000\r\na=fmtp:97 " + strings.Repeat("x", 500) + "\r\n"
+	}
+	message := "m=message 40004 TCP/MSRP *\r\na=path:msrp://192.0.2.7:40004/a;tcp\r\n"
+	nine := strings.Repeat(audio, 9)
+	type c struct {
+		Name, Offer, Answer string
+		lines               []string // each of them is in what the relay is given, once
+	}
+	cases := []c{
+		{"a large declined section", limitHead + audio + video(1), limitHead + audio + strings.Replace(video(600), "m=video 40002", "m=video 0", 1), []string{"m=video 0 RTP/AVP 97\r\n"}},
+		{"a repeated direction", limitHead + audio, limitHead + audio + strings.Repeat("a=sendrecv\r\n", 1200), []string{"a=sendrecv\r\n"}},
+		{"a repeated codec line", limitHead + audio, limitHead + "m=audio 40000 RTP/AVP 0 0 0\r\n" + strings.Repeat("a=rtpmap:0 PCMU/8000\r\n", 900), []string{"a=rtpmap:0 PCMU/8000\r\n"}},
+		{"a repeated line of the session", limitHead + audio, limitHead + strings.Repeat("t=0 0\r\n", 1500) + audio, []string{"t=0 0\r\n"}},
+		{"no audio, and a long line of the session", limitHead + video(1), strings.Replace(limitHead, "t=0 0\r\n", "t=0 0\r\na=extmap:1 "+strings.Repeat("u", 25000)+"\r\n", 1) + video(600), []string{"m=video 40002 RTP/AVP 97\r\n", "a=rtpmap:97 H264/90000\r\n"}},
+		{"two spaces in a media line", limitHead + audio + video(1), limitHead + audio + strings.Replace(video(600), "m=video 40002", "m=video  40002", 1), []string{"m=video 0 RTP/AVP 97\r\n"}},
+		{"ten sections for the relay and a message stream", limitHead + nine + video(1), limitHead + nine + video(600) + message, []string{"m=video 0 RTP/AVP 97\r\n"}},
+	}
+	var got []struct{ Why, Body string }
+	egressNode(t, `console.log(JSON.stringify(input.map(function (c) {
+  var kept = limCheck(c.Offer, "").keep, r = msgCut(c.Answer, kept, true), body = r === null ? c.Answer : r.rest;
+  return { Why: limCheck(body, kept).why, Body: body };
+})));`, cases, &got)
+	for i, c := range cases {
+		if got[i].Why != "" {
+			t.Errorf("%s: still refused: %s", c.Name, got[i].Why)
+			continue
+		}
+		for _, l := range c.lines {
+			if n := strings.Count(got[i].Body, l); n != 1 {
+				t.Errorf("%s: %q %d times in %.600q", c.Name, l, n, got[i].Body)
+			}
+		}
+	}
+}
+
+// Without the emergency section a 911 call is counted as one wherever its description is refused, and is never given the label of the paid class.
+func TestAGuaranteed911CallIsCountedAsAnEmergencyCall(t *testing.T) {
+	cfg := mustRender(t, base())["kamailio.cfg"]
+	for _, counter := range []string{"sdp_too_large_emergency", "replay_too_large_emergency"} {
+		if !regexp.MustCompile(`\$dlg_var\(g911\) == "1"\) \{\s*\$var\(sk\) = "` + counter + `";`).MatchString(cfg) {
+			t.Errorf("%s does not count a guaranteed 911 call", counter)
+		}
+	}
+	if regexp.MustCompile(`g911\)[^\n]*\{\s*[^\n]*label=osbc-emergency`).MatchString(cfg) {
+		t.Error("a guaranteed 911 call is labelled as one of the paid class")
+	}
+}

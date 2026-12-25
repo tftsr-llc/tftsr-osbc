@@ -46,8 +46,10 @@ is still too large the largest ones are; the first active audio section always s
 has room left. The media relay and the trunk get the sections that are left, and the caller's answer names the others as declined (port 0, `c=IN IP4 0.0.0.0`) in
 their places, as RFC 3264 asks. This is done for up to 64 sections.
 
-An answer to an emergency call is made to fit where it stands, as refusing it would end the call: sections beyond those of the offer go, the others but the audio
-are declined, the largest first, and audio that is too large by itself keeps its first format, the telephone events, one key and what the connection needs.
+An answer to an emergency call is made to fit where it stands, as refusing it would end the call: sections beyond those of the offer go; the others but the first
+active audio section (without audio, the first active one) are declined, the declined ones and then the largest first; and a session part or a section that is
+still too large keeps only what the call needs, each line once (for the section: its first format, telephone events and real-time text, one key). Message
+streams are not counted: the media relay never gets them. Whether a description is an offer or an answer is decided by its own request and reply.
 `sdp_cut_emergency` counts both.
 
 This is so for every call to an emergency number from a trusted source, also without an `emergency` section (the free guarantee of
@@ -57,8 +59,8 @@ An emergency call still gets a `488`, or its answer is still refused, when this 
 
 - a media type of more than 16 characters, or a protocol of more than 32;
 - the script that works out the size fails (a script that fails counts as a refusal, for emergency calls too);
-- an offer of more than 64 sections, or with no active audio section;
-- an offer whose audio section is too large by itself;
+- an offer of more than 64 sections, or with no active section;
+- an offer whose section that stays is too large by itself;
 - an offer in which what would have to go is of a kind the script does not know;
 - a body of 32,000 bytes or more (refused as before these limits).
 

@@ -7,7 +7,7 @@ package main
 //	A call is set up and carries audio. Then a second one brings, in the message WHERE names, an SDP that the media relay would write out as more than it can
 //	send. Printed: what came of the second call, and whether audio of the first one still crosses the relay.
 //
-//	WHERE  invite, invite-tcp, invite-multi (SDP and location), invite-911, answer, answer-tcp, answer-911 (the caller then ACKs, and the call has to stay), answer-911-near (KIND n1), reinvite, reinvite-tcp, trunk-reinvite, update, prack, ack, longtag (KIND n1), sources (KIND n1)
+//	WHERE  invite, invite-tcp, invite-multi (SDP and location), invite-911, answer, answer-tcp, answer-911 (the caller then ACKs, and the call has to stay), answer-911-near (KIND n1), reoffer-911 (the trunk asks with a re-INVITE without SDP, the caller offers KIND), reinvite, reinvite-tcp, trunk-reinvite, update, prack, ack, longtag (KIND n1), sources (KIND n1)
 //	KIND   see limitSDP
 
 import (
@@ -167,6 +167,10 @@ func (e *env) limitCall(where, kind string) string {
 	if where == "invite-911" {
 		number, where = "911", "invite"
 	}
+	reoffer := where == "reoffer-911"
+	if reoffer {
+		number, where = "911", "trunk-reinvite"
+	}
 	stays := where == "answer-911"
 	if stays {
 		number, where = "911", "answer"
@@ -261,6 +265,18 @@ func (e *env) limitCall(where, kind string) string {
 	send(c.request("ACK", trunkURI, "tt"+id, 1, []string{rrs[0]}, ""))
 	if trunkGets("ACK") == "" {
 		return "FAIL the trunk got no ACK"
+	}
+	if reoffer {
+		e.trunk.send(sbcPort, fmt.Sprintf("INVITE sip:caller@%s:%d SIP/2.0\r\nVia: SIP/2.0/UDP %s:%d;rport;branch=z9hG4bKlimro\r\nMax-Forwards: 70\r\nRoute: %s\r\n"+
+			"From: <sip:callee@%s>;tag=tt%s\r\nTo: <sip:caller@%s>;tag=%s\r\nCall-ID: %s@probe\r\nCSeq: 50 INVITE\r\nContact: <sip:trunk@%s:%d>\r\nContent-Length: 0\r\n\r\n",
+			e.ip, callerPort, e.ip, trunkPort, rrs[0], e.ip, id, e.ip, c.fromTag, id, e.ip, trunkPort))
+		got := e.caller.recvMatching(6*time.Second, forCall(id, isRequest("INVITE")))
+		if got == "" {
+			return "FAIL the caller got no re-INVITE"
+		}
+		e.caller.send(sbcPort, withSDP(strings.ReplaceAll(reply(got, "200 OK", "", true), "TRUNKIP", e.ip), bad))
+		ok200 := e.trunk.recvMatching(6*time.Second, finalFor(id))
+		return "trunk=" + statusCode(ok200) + " offer=" + sections(ok200)
 	}
 	if where == "trunk-reinvite" {
 		e.trunk.send(sbcPort, fmt.Sprintf("INVITE sip:caller@%s:%d SIP/2.0\r\nVia: SIP/2.0/UDP %s:%d;rport;branch=z9hG4bKlimri\r\nMax-Forwards: 70\r\nRoute: %s\r\n"+

@@ -148,3 +148,11 @@ func TestA911OfferNearTheLimitTakesAMuchLargerAnswer(t *testing.T) {
 		t.Errorf("the relay was process %s, and is now %q", before, after)
 	}
 }
+
+// What a 200 holds is an offer when the request it replies to had none, whatever the call's first INVITE had: it is cut like any offer.
+func TestA911ReOfferInAReplyIsCutAsAnOffer(t *testing.T) {
+	s := startSBC(t, nil)
+	if got, want := s.probe("sdplimit:reoffer-911:n14"), "trunk=200 offer=10/10 first_call_audio=true"; got != want {
+		t.Errorf("want %q, got %q", want, got)
+	}
+}
