@@ -87,8 +87,7 @@ One new trunk field, in the style of `allowed_codecs`:
 - **Counting.** A call counts when it is actually transcoded (the answer picked an added codec), not when a codec was offered. At the limit the SBC stops
   adding codecs to new calls, counts it and raises the alarm; calls that need no transcoding are not affected, and no running call is touched. Calls
   answered at the same moment may overshoot by a few: accept and report it rather than cut one.
-- **PSAP.** The catalog function `psap()` in the license server checkout read for this design gives NENA, LoST and optionally HA and SIPREC, **not**
-  `transcoding`. If a PSAP license is meant to include it, that is a change there (question 3).
+- **PSAP.** Every PSAP license carries `transcoding`, with no number (license server `psap()`, `origin/main`): no cap applies.
 
 ## 6. Emergency calls (911)
 
@@ -150,7 +149,8 @@ core: measure G.711 to Opus, G.722 and G.729 before stating a number in [SYSTEM-
 1. FFmpeg: our own audio-only build (recommended: small, less attack surface, we own the updates) or EPEL's full `ffmpeg-free` (quick, about 400 MiB more)?
 2. Is the number of transcoded sessions enforced (a new license field, recommended), or does the `transcoding` feature allow any number up to the session
    limit?
-3. Does a PSAP license include transcoding? The license server's catalog does not add it today.
+3. A PSAP has transcoding and most PSAP calls are emergency calls, which section 6 does not transcode: it then serves administrative calls and, if
+   chosen, rescue. Is that what a PSAP is meant to get?
 4. Emergency calls: never transcode (proposed), or opt-in rescue transcoding where the call would otherwise fail?
 5. G.729 "as add-on": its own license feature (for example `g729`, not there today), or part of `transcoding`? It cannot be a separate package: the relay
    links it at build time.
