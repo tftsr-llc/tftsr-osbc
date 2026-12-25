@@ -210,6 +210,21 @@ epilogue handling out each make a test fail). Run with `make integration`.
 
 DSCP marking, SIPREC, the alarms and CDR fields (separate items, see [ROADMAP.md](ROADMAP.md)). A `urn:service:sos` Request-URI is routed only with a `lost` section (see [LOST.md](LOST.md)); without one it is refused, as the Request-URI is not the SBC's own address.
 
+## An unanswered 911 call
+
+A 911 call (a dialled emergency number from a trusted source, or a strong marker) **rings until the caller or the answering side ends it** (owner decision, 2026-12-24): `ring_seconds` does not end it, a queue can hold it for hours. Any other call, a weakly marked one included, is answered 408 at `ring_seconds`. Technically the transaction is given 23 days, the longest it can count. A person can end a stuck one (`calls list` shows it without an age, `calls end` sends the CANCEL); it counts against the license like any call.
+
+With several destinations (the names of a routing rule, the default trunk of a location overflow, a trunk's alternate addresses, the address a trunk's name had before):
+
+| This destination | A further one is listed | It is the last one |
+|---|---|---|
+| sends nothing at all | the next after 3 s | 408: a request with no reply at all has failed (about 30 s, SIP's own limit; 3 s where the SBC had already moved the call to it from another address) |
+| sends only `100 Trying` | the next after `no_progress_seconds`; with it off (the default) this one keeps the call, without limit | keeps the call, without limit |
+| sends `180`, `182` or `183` | keeps the call, without limit: a call that rang is not sent elsewhere | keeps the call, without limit |
+| refuses it | as for any call (408, 503 and the rule's replies move it on) | the caller gets the refusal |
+
+Two exceptions. A trunk's second or later address that sends only `100`, with a further address still listed and `no_progress_seconds` set, is given up on at `ring_seconds`, as before. And a destination that sent only `100` and was given up on after `no_progress_seconds` is not come back to: if every destination listed after it then turns out unable to take the call (down, not verified, a name that does not resolve), the call ends 408.
+
 ## A full trunk
 
 **No call is ever ended to make room for another.** An emergency call with a strong marker (the service URN, `Resource-Priority` with the namespace `esnet`), or to a dialled emergency number from a trusted source, that finds its trunk at `max_calls` goes to the next trunk where the call has one, and on the last one is **let in above the limit**. It is counted in `cac_exceeded_emergency`, logged, and raises the alarm `calls.emergency.overlimit`. A carrier that enforces its own limit may still refuse it: keep `max_calls` below the carrier's number of channels.

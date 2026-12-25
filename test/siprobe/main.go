@@ -3120,6 +3120,13 @@ func main() {
 		res = e.answerNamesAnotherCall()
 	case "license-cap":
 		res = e.licenseCap()
+	case "long-ring-number", "long-ring-marker", "long-ring-regular", "long-ring-number-100", "long-ring-marker-far", "long-ring-number-far", "long-ring-regular-far":
+		kind, rest, _ := strings.Cut(strings.TrimPrefix(os.Args[2], "long-ring-"), "-")
+		first := "180 Ringing"
+		if rest == "100" {
+			first = "100 Trying"
+		}
+		res = e.longRing(kind, first, rest == "far")
 	case "license-burst":
 		res = e.licenseBurst()
 	case "shared-call-id":

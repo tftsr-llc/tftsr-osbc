@@ -18,7 +18,7 @@ const (
 )
 
 // ErrTooLarge is a configuration that is right and does not fit in the memory of the signalling service.
-var ErrTooLarge = errors.New("the configuration is too large for the memory of the signalling service: use fewer trunks, routing rules or number rules, or give fewer trunks alternates, sources, lost_uris, emergency_reserved or preemption")
+var ErrTooLarge = errors.New("the configuration is too large for the memory of the signalling service: use fewer trunks, routing rules or number rules, or give fewer trunks alternates, sources, lost_uris or emergency_reserved")
 
 // CheckWithMemory runs the check of a configuration, which is given its private memory in megabytes. A refusal is ErrTooLarge when Kamailio says that this memory
 // ran out, or when it says nothing here (the check of an upgrade writes to the journal) and the same check passes with ample memory.

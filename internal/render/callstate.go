@@ -16,6 +16,9 @@ import (
 // the age at which a call is reported as long: the table age holds each answered call for that long, and when its entry runs out the call is put into the table longc,
 // which the status of the signalling service publishes and the management service raises the alarm calls.long from. Nothing is done to the call.
 
+// neverRingMS is the longest the transaction layer is given for an unanswered 911 call: 23 days, in milliseconds (it counts in 32 bits).
+const neverRingMS = 2_000_000_000
+
 // neverSeconds is the lifetime of what must last as long as a call (ten years): the dialog, its entries in the tables, the sessions of the media relay.
 const neverSeconds = 315360000
 

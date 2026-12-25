@@ -111,7 +111,8 @@ func TestLoSTOverflowGoesOnceAndNeverAfterRinging(t *testing.T) {
 	}
 }
 
-// With the chosen trunk the default one there is nowhere to go: the caller gets the refusal, and nothing else is tried.
+// With the chosen trunk the default one there is nowhere to go: the caller gets the refusal, and nothing else is tried. A full one is not a refusal: the
+// emergency call goes over its limit.
 func TestLoSTOverflowWithTheDefaultTrunkChosenGoesNowhere(t *testing.T) {
 	s := startLoST(t, 16, "", nil, func(c *config.Config) { c.LoST.DefaultTrunk = "psap-b" })
 	if got := s.probe("lost-overflow:same"); got != "psap-b=1 carrier-a=0 psap-r=0 final=500" {
@@ -119,7 +120,10 @@ func TestLoSTOverflowWithTheDefaultTrunkChosenGoesNowhere(t *testing.T) {
 	}
 	// and a full one too
 	s = startLoST(t, 16, "", nil, func(c *config.Config) { c.LoST.DefaultTrunk = "psap-b"; c.Trunks[1].MaxCalls = 1 })
-	s.wantOverflow(s.probe("lost-overflow:full"), "b=none final=503")
+	s.wantOverflow(s.probe("lost-overflow:full"), "a=psap-b b=psap-b", "c=psap-b")
+	if log, err := s.exec("cat", "/work/kamailio.log"); err != nil || !strings.Contains(log, "emergency call goes on over the cap") {
+		t.Errorf("the call over the limit is not logged: %v", err)
+	}
 }
 
 // A CANCEL: while the default trunk has the call it is cancelled there (the caller gets 487, the chosen trunk is not asked again); before the chosen trunk's
@@ -174,8 +178,8 @@ func TestProbeDetectsNoOverflowOfAFullTrunk(t *testing.T) {
 	}, psapBCapped(1))
 	got := s.probe("lost-overflow:full")
 	t.Log(got)
-	if !strings.Contains(got, "b=none") {
-		t.Fatalf("the probe does not see a call refused at a full trunk: %q", got)
+	if strings.Contains(got, "b=carrier-a") || !strings.Contains(got, "b=psap-b") {
+		t.Fatalf("the probe does not see a call that stayed at a full trunk: %q", got)
 	}
 }
 

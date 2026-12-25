@@ -186,7 +186,7 @@ A call routed by location whose chosen trunk is not `default_trunk` goes to `def
 both trunks refusing, each sees one INVITE. When the chosen trunk is the default trunk there is nothing to overflow to. **Retransmissions** of the caller's
 INVITE are absorbed by the transaction (no further INVITE goes anywhere), and a **CANCEL** goes to the trunk that has the call at that moment.
 
-**At a full chosen trunk** an emergency call goes to the default trunk; nothing is ended to make room on either. If the default trunk is at its limit too, an emergency call with a strong marker goes over that limit. A call that could not overflow raises `lost_overflow_unavailable` (and `lost_overflow_unavailable_emergency` for an emergency call, which counts as an emergency refusal).
+**At a full chosen trunk** an emergency call goes to the default trunk; nothing is ended to make room on either. If the default trunk is at its limit too, or is the chosen one, an emergency call with a strong marker goes over the limit. A call that could not overflow raises `lost_overflow_unavailable` (and `lost_overflow_unavailable_emergency` for an emergency call, which counts as an emergency refusal).
 
 Not overflowed: a call that was not routed by location, and a call that the chosen trunk refuses for another reason than the four of the first case.
 

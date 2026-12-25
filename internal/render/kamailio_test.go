@@ -491,10 +491,10 @@ func TestSlotTimingsLeaveAMargin(t *testing.T) {
 func TestRingAndCallLimitsAreConfigurable(t *testing.T) {
 	m := mustRender(t, base())["kamailio.cfg"]
 	for _, want := range []string{
-		`modparam("tm", "fr_inv_timer", 300000)`,     // milliseconds
-		`modparam("tm", "max_inv_lifetime", 300000)`, // milliseconds
-		`modparam("dialog", "early_timeout", 360)`,   // seconds: ring + 60
-		`$shtex(calls=>$var(ckey)) = 420;`,           // seconds: ring + 120
+		`modparam("tm", "fr_inv_timer", 300000)`,         // milliseconds
+		`modparam("tm", "max_inv_lifetime", 300000)`,     // milliseconds
+		`modparam("dialog", "early_timeout", 315360000)`, // an early dialog ends with its transaction
+		`$shtex(calls=>$var(ckey)) = 420;`,               // seconds: ring + 120
 		`modparam("dialog", "default_timeout", 315360000)`,
 		`$shtex(calls=>$dlg_var(ckey)) = 315360000;`,
 		`autoexpire=315360000`,
@@ -509,7 +509,7 @@ func TestRingAndCallLimitsAreConfigurable(t *testing.T) {
 	for _, want := range []string{
 		`modparam("tm", "fr_inv_timer", 600000)`,
 		`modparam("tm", "max_inv_lifetime", 600000)`,
-		`modparam("dialog", "early_timeout", 660)`,
+		`modparam("dialog", "early_timeout", 315360000)`,
 		`$shtex(calls=>$var(ckey)) = 720;`,
 		`modparam("dialog", "default_timeout", 315360000)`,
 		`"age=>size=14;autoexpire=86400;`,

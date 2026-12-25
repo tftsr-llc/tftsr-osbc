@@ -88,7 +88,7 @@ type Config struct {
 // Timers are the call-handling limits. The zero value means "use the default".
 type Timers struct {
 	// RingSeconds is how long a call may ring or queue before the SBC gives up on it
-	// (default 300). A PSAP may legitimately queue a call far longer than an enterprise.
+	// (default 300). A PSAP may legitimately queue a call far longer than an enterprise. It does not apply to an unanswered 911 call, which is not ended by time.
 	RingSeconds int `json:"ring_seconds"`
 	// MaxCallSeconds is the age at which an answered call is reported as long (default 12 h). The call is not ended: only a BYE or a person ends one.
 	MaxCallSeconds int `json:"max_call_seconds"`

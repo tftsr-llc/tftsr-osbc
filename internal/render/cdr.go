@@ -373,8 +373,11 @@ route[CDR_OFFER] {
 	$var(cdr_pk) = "p" + $dlg_var(ckey);
 	$sht(cdrl=>$var(cdr_pk)) = $var(cdr_p);
 	$shtex(cdrl=>$var(cdr_pk)) = %d;
+	if (isflagset(3) || isflagset(5)) {
+		$shtex(cdrl=>$var(cdr_pk)) = %d; # an unanswered 911 call may ring as long as any call lasts
+	}
 }
-`, cdrRingLife(o.EarlySec))
+`, cdrRingLife(o.EarlySec), neverSeconds)
 	}
 	b.WriteString(`
 # route[CDR_KNOWN]: $var(cdr_p) is what the dialog of a call that is not known to be answered says for its record, from what was set before its INVITE was sent (the copy on the other

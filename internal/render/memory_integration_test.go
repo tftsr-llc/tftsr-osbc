@@ -97,7 +97,12 @@ func TooLargeConfiguration() config.Config {
 	c.Emergency = &config.Emergency{Numbers: []string{"911"}}
 	moreTrunks(&c, config.MaxTrunks)
 	for i := range c.Trunks { // the options that take the most room in the script
-		c.Trunks[i].MaxCalls, c.Trunks[i].EmergencyReserved, c.Trunks[i].Preemption = 100, 10, true
+		c.Trunks[i].MaxCalls, c.Trunks[i].EmergencyReserved = 100, 10
+		if strings.HasPrefix(c.Trunks[i].Name, "x") { // only a trunk whose host is an address may have alternates
+			for j := range config.MaxAlternates {
+				c.Trunks[i].Alternates = append(c.Trunks[i].Alternates, config.Alternate{Host: fmt.Sprintf("198.19.%d.%d", i/250+j*4, 1+i%250), Port: 5060})
+			}
+		}
 	}
 	return c
 }

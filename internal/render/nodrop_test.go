@@ -127,3 +127,22 @@ func TestWhatIsKnownOfAnAnsweredCallIsKeptForTheListOfCalls(t *testing.T) {
 		}
 	}
 }
+
+// An unanswered 911 call is not ended by a timer (owner decision, 2026-12-24): its transaction is given the longest times there are, after every relay.
+func TestAnUnanswered911CallHasNoRingLimit(t *testing.T) {
+	f, err := Kamailio(withNoProgress(failingOver(), 8))
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := f["kamailio.cfg"]
+	wait := block(t, k, "route[NINE_WAIT] {")
+	inOrder(t, wait, "if (!(isflagset(3) || isflagset(5))) {", "t_set_max_lifetime(2000000000, 0);", "t_set_fr(2000000000, 32000);")
+	if n := strings.Count(k, "route(NINE_WAIT);"); n < 3 {
+		t.Errorf("set after %d relays", n)
+	}
+	for _, want := range []string{`modparam("dialog", "early_timeout", 315360000)`, "# an unanswered 911 call may ring as long as any call lasts"} {
+		if !strings.Contains(k, want) {
+			t.Errorf("lacks %q", want)
+		}
+	}
+}

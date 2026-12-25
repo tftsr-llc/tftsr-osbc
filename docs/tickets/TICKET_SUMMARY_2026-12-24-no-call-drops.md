@@ -12,6 +12,7 @@ Confirmed follow-ups: (a) preemption goes: an emergency call at a full trunk is 
 - `max_call_seconds` still loads; it is the age at which the alarm `calls.long` names the call.
 - No call is ended for another. An emergency call with a strong marker, or to 911 from a trusted source, goes over a full trunk's limit: counter `cac_exceeded_emergency`, alarm `calls.emergency.overlimit`.
 - An administrator can end any call, on the active node of a pair too.
+- An unanswered 911 call (dialled or strongly marked) has no ring limit; other calls keep it (docs/EMERGENCY.md, "An unanswered 911 call"). Lab check: a 911 call left ringing past `ring_seconds` toward a real queue.
 - A list of the calls that are up (`calls list`, `GET /v1/calls`), the alarm `license.calls.full`, and a hard small number that a burst cannot pass. A weak marker does not pass a paid license's number.
 - Known gap: a call whose end the standby never heard of stays there until a person ends it (needs a design).
 - Under a paid license (Business, PSAP, `enterprise`, grace included) a 911 call is never refused for the licensed number of calls, on one node and on a pair: counter `license_exceeded_emergency`, alarm `calls.emergency.overlimit` (owner decisions 2026-12-24, replacing 2026-12-08). The free tier and a trial stay at a hard 5, 911 included; a trial is held to 5 whatever its file says. Lab is unchanged (2, hard).

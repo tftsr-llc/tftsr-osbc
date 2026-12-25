@@ -207,7 +207,7 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `{"ring_seconds": 300, "max_call_seconds": 43200, "no_progress_seconds": 0}`,
 	},
 	"timers.ring_seconds": {
-		Help:    "How long a call may ring or queue before the SBC gives up on it, 30 to 3600 seconds. 0 means the default of 300. A PSAP may legitimately queue a call far longer than an enterprise.",
+		Help:    "How long a call may ring or queue before the SBC gives up on it, 30 to 3600 seconds. 0 means the default of 300. An unanswered 911 call is not given up on: it rings until a side ends it. A PSAP may legitimately queue a call far longer than an enterprise.",
 		Example: `300`,
 	},
 	"timers.max_call_seconds": {
