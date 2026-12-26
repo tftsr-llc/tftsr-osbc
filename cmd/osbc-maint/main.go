@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"os/user"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -87,12 +88,17 @@ func run(args []string, stdout, stderr io.Writer, runner sigstatus.Run) int {
 		out(stderr, "usage: osbc-maint run -spool DIR -owner USER [-root DIR] [-state-dir DIR]")
 		out(stderr, "       osbc-maint resume [-root DIR] [-state-dir DIR]   (as root: take calls again without the management service)")
 		out(stderr, "       osbc-maint quiesce [-code 480|503] [-root DIR] [-state-dir DIR]   (as root: refuse new calls)")
+		out(stderr, "       osbc-maint shutdown-wait [-stopping]   (before a shutdown or reboot: wait for the calls)")
+		out(stderr, "       osbc-maint shutdown-force              (as root: the shutdown does not wait)")
 		return 2
 	}
 	helper := func(root, stateDir string) journal {
 		logf := func(format string, a ...any) { _, _ = fmt.Fprintf(stdout, "osbc-maint: "+format+"\n", a...) }
 		socket := binrpc.Socket(strings.TrimPrefix(sigstatus.ControlSocket, "unix:"), 5*time.Second)
 		return journal{&maint.Helper{Root: root, StateDir: stateDir, Run: runner, RPC: socket, Now: time.Now, Sleep: time.Sleep, Logf: logf, HAOwner: haOwnerFor(root, stateDir)}, stdout}
+	}
+	if len(args) > 0 && (args[0] == "shutdown-wait" || args[0] == "shutdown-force" || args[0] == "shutdown-abort") {
+		return runShutdown(args, stdout, stderr, runner, func(root string) *maint.Helper { return helper(root, stateDirUnder(root)).Helper })
 	}
 	if len(args) > 0 && (args[0] == "resume" || args[0] == "quiesce") {
 		fs := flag.NewFlagSet("osbc-maint "+args[0], flag.ContinueOnError)
@@ -161,6 +167,9 @@ func run(args []string, stdout, stderr io.Writer, runner sigstatus.Run) int {
 		}
 	}
 }
+
+// stateDirUnder is the helper's own directory, under another root for a test.
+func stateDirUnder(root string) string { return filepath.Join(root, maint.DefaultStateDir) }
 
 // haOwnerFor is haOwner for a helper that keeps its record in the usual places, and nil for one that does not: the HA service reads the helper's record in its
 // own place only, so a quiesce recorded elsewhere would not keep a standby from taking over a node that refuses every call.

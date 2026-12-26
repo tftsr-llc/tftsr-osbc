@@ -399,6 +399,14 @@ func ParseShmem(b []byte) *MemUsage {
 	return &MemUsage{Used: used, Total: total, Percent: int(used * 100 / total)}
 }
 
+// BoundPorts is how many of the relay's ports are bound now; 0 when that cannot be read (a relay on another host has none here).
+func BoundPorts() int {
+	if p := ports(); p != nil {
+		return p.Used
+	}
+	return 0
+}
+
 // ports reads the use of the relay's port range, or nil when it cannot (the relay is on another host, the tables are not readable).
 func ports() *PortUsage {
 	lo, hi, err := relay.PortRange(RelayConf)

@@ -248,6 +248,9 @@ func (s *Server) maintenanceConditions() ([]alarm.Condition, []string) {
 	detail := refusing(r.Code)
 	if r.State == maint.NotInEffect {
 		detail = "the signalling service does not do what the last maintenance request asked"
+		if r.Since == nil && r.Code != 0 { // no quiesce on record
+			detail = refusing(r.Code) + " with no quiesce: a shutdown or reboot waits for the calls, or a resume did not reach the signalling service"
+		}
 	}
 	return []alarm.Condition{{ID: maintAlarm, Detail: detail}}, []string{maintAlarm}
 }

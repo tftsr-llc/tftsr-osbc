@@ -20,6 +20,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/console/spool"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 	"github.com/tftsr-llc/tftsr-osbc/internal/maint"
+	"github.com/tftsr-llc/tftsr-osbc/internal/shutdown"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 	"github.com/tftsr-llc/tftsr-osbc/internal/upgradeweb"
 )
@@ -153,8 +154,32 @@ func init() {
 		"console key add":       {do: consoleKeyAdd, lock: lockChange, apart: true},
 		"console key remove":    {do: consoleKeyRemove, lock: lockChange, during: true},
 
-		"restart":  {do: tool("systemctl", "--no-block", "reboot"), first: true},
-		"poweroff": {do: tool("systemctl", "--no-block", "poweroff"), first: true},
+		"restart":  {do: shutdownHost("reboot"), first: true},
+		"poweroff": {do: shutdownHost("poweroff"), first: true},
+	}
+}
+
+// shutdownHost restarts or powers off the SBC: the calls are waited for first (internal/shutdown), in front of the person and with everything still running. The
+// forced form (anyway) says not to wait, to this command and to a wait that runs already.
+func shutdownHost(how string) func(context.Context, *job) error {
+	return func(ctx context.Context, j *job) error {
+		if j.args["anyway"] != "" {
+			if err := j.run(ctx, "osbc-maint", "shutdown-force"); err != nil {
+				j.say("the wait is not switched off: %v", err) // the person said to go on: the shutdown is asked for all the same
+			}
+		} else if err := j.Run(ctx, Proc{Prog: "osbc-maint", Args: []string{"shutdown-wait"}, Out: j.out, Actor: j.who.plain, Limit: shutdown.MaxWait + 10*time.Minute}); err != nil {
+			return fmt.Errorf("the calls were not waited for, so nothing was done (restart anyway and poweroff anyway do not wait): %w", err)
+		} else if shutdown.ForcedLately(j.Root, j.Now()) {
+			j.say("another command ended the wait: what it asked for is done, restart or poweroff")
+			return nil
+		}
+		if err := j.run(ctx, "systemctl", "--no-block", how); err != nil {
+			if aerr := j.run(ctx, "osbc-maint", "shutdown-abort"); aerr != nil {
+				j.say("new calls may still be refused (maintenance resume takes them again): %v", aerr)
+			}
+			return err
+		}
+		return nil
 	}
 }
 

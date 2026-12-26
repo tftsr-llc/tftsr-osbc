@@ -383,3 +383,15 @@ func TestAnAdministratorEndsOneCall(t *testing.T) {
 		t.Error("the audit log does not say which address was ended")
 	}
 }
+
+// A shutdown that waits refuses calls with no quiesce on record: the alarm says what is refused.
+func TestTheAlarmNamesTheRefusalOfAShutdown(t *testing.T) {
+	r := newMaintRig(t)
+	r.sbc.published(2)
+	code := 503
+	r.sbc.st.Maintenance = &code
+	a := r.quiescedAlarm(t)
+	if a == nil || !strings.Contains(a.Detail, "503") || !strings.Contains(a.Detail, "shutdown") {
+		t.Fatalf("%+v", a)
+	}
+}

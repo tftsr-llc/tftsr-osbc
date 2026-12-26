@@ -204,7 +204,7 @@ var fieldDocs = map[string]fieldDoc{
 	},
 	"timers": {
 		Help:    "The call-handling time limits. Any value left at 0 or out uses its default.",
-		Example: `{"ring_seconds": 300, "max_call_seconds": 43200, "no_progress_seconds": 0}`,
+		Example: `{"ring_seconds": 300, "max_call_seconds": 43200, "no_progress_seconds": 0, "shutdown_wait_seconds": 900}`,
 	},
 	"timers.ring_seconds": {
 		Help:    "How long a call may ring or queue before the SBC gives up on it, 30 to 3600 seconds. 0 means the default of 300. An unanswered 911 call is not given up on: it rings until a side ends it. A PSAP may legitimately queue a call far longer than an enterprise.",
@@ -217,6 +217,10 @@ var fieldDocs = map[string]fieldDoc{
 	"timers.no_progress_seconds": {
 		Help:    "How long a destination may answer with nothing but 100 Trying before the SBC moves the call to the next destination (an alternate, a LoST default trunk, the next name of a routing rule). 0 means no limit but the ring time; otherwise 2 to 20 and under ring_seconds. A destination that has sent 180 or 183 keeps the call.",
 		Example: `0`,
+	},
+	"timers.shutdown_wait_seconds": {
+		Help:    "How long a shutdown or reboot that somebody asked for waits at most for the calls that are up (0 means 900, that is 15 minutes; otherwise 60 to 3600). A node of a pair waits until its standby has the media of every call and then hands them over; an SBC on its own refuses new calls, 911 included, with 503 and waits for the calls to end. Calls still up at the limit end with the host. restart anyway and poweroff anyway in the console do not wait.",
+		Example: `900`,
 	},
 	"security": {
 		Help:    "Who may send the SBC calls, and the flood limits that protect it. The defaults are safe: only trunk addresses may send initial INVITEs.",

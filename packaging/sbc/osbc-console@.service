@@ -3,8 +3,14 @@
 [Unit]
 Description=OSBC console: one command
 CollectMode=inactive-or-failed
+# a command must be startable while a shutdown waits for calls (restart anyway, poweroff anyway): a unit with the default dependencies conflicts with
+# shutdown.target and is refused then. osbc-quiesce.service ends the commands when its wait is over.
+DefaultDependencies=no
+After=sysinit.target basic.target
 
 [Service]
+# the slice of the instances would have the default dependencies of its own
+Slice=system.slice
 ExecStart=/usr/libexec/osbc-console-helper
 StandardInput=socket
 StandardOutput=journal

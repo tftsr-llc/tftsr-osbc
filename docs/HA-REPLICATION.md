@@ -402,7 +402,8 @@ The order after a loss of the standby is: its database, its relay, the full writ
 | The active node fails | the standby takes over as before | the same |
 | Planned switchover | refused; an administrator can confirm it with a phrase that names the number of calls ([MAINTENANCE.md](MAINTENANCE.md)) | refused and can be confirmed, if this standby has said anything about the media; a standby of an older release says nothing and holds nothing back |
 | New HA settings that need a switchover | held, however long it takes, until the standby has the media or a person confirms (`ha switchover anyway`, or the web page Maintenance, Pair switchover) | held the same way while calls are up, unless the standby never said anything about the media (an older release) |
-| Stop of the HA service or shutdown that nobody can be asked about (`systemctl`, the power button, the hypervisor) | wait for 10 s at most, then go on; the journal says how many calls lose their audio | go on |
+| Stop of the HA service (`systemctl stop osbc-ha`) | wait for 10 s at most, then go on; the journal says how many calls lose their audio | go on |
+| Shutdown or reboot of the machine | wait until the standby has the media, `timers.shutdown_wait_seconds` at most (15 minutes), then as above ([MAINTENANCE.md](MAINTENANCE.md#shutdown-and-reboot)) | the same, while calls are up |
 
 ### Actions that would cut audio
 
@@ -410,7 +411,7 @@ No call drops unless a person ends it or a BYE arrives. Every way an operator ha
 
 Two costs are told apart (`internal/ha/audioloss.go`):
 
-- **A stop of the node** (console `restart`, `poweroff`, `ha leave`, `service restart ha`): nothing is lost on the standby, and on an active node whose standby is heard, is not quiesced and has the media of every call. With no such standby, and on a single SBC, every call that is up loses its audio.
+- **A stop of the node** (console `restart anyway`, `poweroff anyway`, `ha leave`, `service restart ha`): nothing is lost on the standby, and on an active node whose standby is heard, is not quiesced and has the media of every call. With no such standby, and on a single SBC, every call that is up loses its audio.
 - **A restart of the media relay** (console `service restart media`, `config rollback`, `config import`, `network revert`, `backup restore`, `upgrade recover`, which ask whether or not the change at hand touches the relay; a commit or a rollback over REST, the CLI or the web interface that changes the relay's file): every call that is up on the node, unless it is the standby.
 - **A change of the addresses of a heartbeat path** (`ha.link`, `ha.second`) over REST, the CLI or the web interface asks for the same phrase: the hand-over that takes them is held while calls would lose their audio, and the pair is on one path meanwhile. The alarm `ha.settings.pending` says so at once. It goes on when the calls have ended, or with `ha switchover anyway`.
 
@@ -418,7 +419,7 @@ In the console the line ends in the word `anyway` and the phrase is asked for. O
 
 The number of calls is the one the signalling service published at most 90 seconds ago (it publishes every 30 seconds): a call that began after that is not counted, and a count of 0 that old also lets new HA settings be taken when the standby cannot say what it holds (`not_compared`). A standby that says which calls it lacks is believed over the count.
 
-**What cannot ask.** `systemctl stop osbc-ha`, `reboot` or `poweroff` from a root shell, the power button, a hypervisor shutdown, a restart of a unit after a crash, and the automatic revert of a commit that was not confirmed have nobody to ask. They behave as before: the active node waits 10 seconds at most for the standby to have the media and then goes on. Nothing here delays or blocks a shutdown.
+**What cannot ask.** `systemctl stop osbc-ha`, a restart of a unit after a crash, and the automatic revert of a commit that was not confirmed have nobody to ask. The active node waits 10 seconds at most for the standby to have the media and then goes on. A shutdown or reboot waits longer ([MAINTENANCE.md](MAINTENANCE.md#shutdown-and-reboot)); `osbc-ha` is ordered after the signalling service, the relay and the session database, so at a shutdown it stops, and hands over, while they still run.
 
 **What it cannot do.** A session that was never written before the active node failed is gone, and with it the audio of that call. After a takeover the journal of the new active node says how many calls that are up have no session.
 

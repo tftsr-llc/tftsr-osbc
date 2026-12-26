@@ -96,6 +96,9 @@ type Timers struct {
 	// trunk's alternate address, the default trunk of a location overflow, the next name of a routing rule). 0 (the default) means no limit but the ring
 	// time. A destination that has sent 180 or 183 has taken the call and keeps it.
 	NoProgressSeconds int `json:"no_progress_seconds,omitempty"`
+	// ShutdownWaitSeconds is how long a shutdown or reboot that somebody asked for waits at most for the calls that are up (default 900). Calls still up then
+	// end with the host. See docs/MAINTENANCE.md, "Shutdown and reboot".
+	ShutdownWaitSeconds int `json:"shutdown_wait_seconds,omitempty"`
 }
 
 // Timer defaults and bounds.
@@ -108,6 +111,10 @@ const (
 	MinNoProgressSeconds  = 2
 	MaxNoProgressSeconds  = 20
 	MaxMaxCallSeconds     = 172800
+
+	DefaultShutdownWaitSeconds = 900
+	MinShutdownWaitSeconds     = 60
+	MaxShutdownWaitSeconds     = 3600
 )
 
 // Ring returns the ring timeout in seconds, applying the default.
@@ -126,6 +133,14 @@ func (t Timers) MaxCall() int {
 	return t.MaxCallSeconds
 }
 
+// ShutdownWait returns the most a shutdown waits for calls, in seconds, applying the default.
+func (t Timers) ShutdownWait() int {
+	if t.ShutdownWaitSeconds == 0 {
+		return DefaultShutdownWaitSeconds
+	}
+	return t.ShutdownWaitSeconds
+}
+
 // NoProgress returns the time in seconds a destination may send 100 Trying alone, or 0 for no limit.
 func (t Timers) NoProgress() int { return t.NoProgressSeconds }
 
@@ -138,6 +153,9 @@ func (t Timers) validate() error {
 	}
 	if m := t.MaxCall(); t.MaxCallSeconds < 0 || m < MinMaxCallSeconds || m > MaxMaxCallSeconds {
 		return bad("max_call_seconds must be %d-%d", MinMaxCallSeconds, MaxMaxCallSeconds)
+	}
+	if w := t.ShutdownWait(); t.ShutdownWaitSeconds < 0 || w < MinShutdownWaitSeconds || w > MaxShutdownWaitSeconds {
+		return bad("shutdown_wait_seconds must be %d-%d", MinShutdownWaitSeconds, MaxShutdownWaitSeconds)
 	}
 	return nil
 }

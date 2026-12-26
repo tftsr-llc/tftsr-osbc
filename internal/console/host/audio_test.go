@@ -35,7 +35,7 @@ func paste(line string) string {
 
 func TestWhatWouldCutLiveAudioTakesThePhraseInTheConsole(t *testing.T) {
 	const phrase = "3 CALLS LOSE THEIR AUDIO"
-	for _, command := range []string{"restart", "poweroff", "ha leave", "service restart ha", "service restart media", "config rollback 3", "config import paste", "config import usb a.json", "network revert", "upgrade recover"} {
+	for _, command := range []string{"ha leave", "service restart ha", "service restart media", "config rollback 3", "config import paste", "config import usb a.json", "network revert", "upgrade recover"} {
 		ask := func(m *machine, line, said string) (string, int) {
 			return m.ask(t, console.Request{Words: strings.Fields(line), Confirmed: true, Phrase: said, Source: "console tty1", Paste: paste(line)})
 		}
@@ -72,6 +72,14 @@ func TestWhatWouldCutLiveAudioTakesThePhraseInTheConsole(t *testing.T) {
 			t.Fatalf("%q: %s", command, out)
 		}
 	}
+	// restart and poweroff wait for the calls (shutdown_test.go); the phrase is for the forced form, which does not
+	for _, command := range []string{"restart", "poweroff"} {
+		m := newMachine(t)
+		m.callsUp(t, 3)
+		if out, code := m.line(t, command+" anyway"); code == exitOK || len(m.procs) != 0 || !strings.Contains(out, `"`+phrase+`"`) {
+			t.Fatalf("%s: %d %s", command, code, out)
+		}
+	}
 	// what cuts no audio is not asked about
 	m := newMachine(t)
 	m.callsUp(t, 3)
@@ -82,7 +90,7 @@ func TestWhatWouldCutLiveAudioTakesThePhraseInTheConsole(t *testing.T) {
 	m = newMachine(t)
 	m.CallsUp = nil
 	m.put(t, apiConf, "x")
-	if out, code := m.line(t, "poweroff"); code == exitOK || !strings.Contains(out, "CALLS MAY LOSE THEIR AUDIO") || len(m.procs) != 0 {
+	if out, code := m.line(t, "poweroff anyway"); code == exitOK || !strings.Contains(out, "CALLS MAY LOSE THEIR AUDIO") || len(m.procs) != 0 {
 		t.Fatalf("%d %s", code, out)
 	}
 }
@@ -100,7 +108,7 @@ func TestTheStandbyAndAConfirmedHandOverAreStoppedWithoutAPhrase(t *testing.T) {
 		m.callsUp(t, 9)
 		m.put(t, "/etc/osbc-ha-runtime/runtime.json", "{}")
 		m.haStatus(t, `{"time":`+strconv.Quote(m.Now().Format("2006-01-02T15:04:05Z"))+`,"conditions":[],`+c.status+`}`)
-		out, code := m.line(t, "poweroff")
+		out, code := m.line(t, "poweroff anyway")
 		if (code != exitOK) != c.asks {
 			t.Errorf("%s: %d %s", name, code, out)
 		}

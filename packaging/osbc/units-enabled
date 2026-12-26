@@ -15,6 +15,7 @@ osbc-crl-fetch.path
 osbc-crl-install.timer
 osbc-crl-install.path
 osbc-maint.path
+osbc-quiesce.service
 osbc-upgrade-web.path
 osbc-files.path
 osbc-files-net.path

@@ -4780,6 +4780,9 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	if fw := Firewall(c); fw != "" {
 		files["osbc.nft"] = fw
 	}
+	if w := ShutdownWaitFileContent(c); w != "" {
+		files[ShutdownWaitFile] = w
+	}
 	if j := JournalRetention(c); j != "" {
 		files["journal-retention-days"] = j
 	}

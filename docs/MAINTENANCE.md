@@ -130,3 +130,36 @@ The helper quiesces a node of a pair only when the status file of the HA service
 **Known trade-off.** A resume that the running service does not confirm leaves the record in place, so the standby stays kept from taking over (and the alarm stands) until the service answers: the node must be put right then in any case.
 
 **Consequence (owner, decision 6).** While the standby is quiesced the pair has no failover: if the active node fails, neither node takes calls until an operator resumes the standby (`maintenance resume` in its console, or cancel in the API). A node of a pair that was quiesced as a single SBC is still refused when it is made a node of a pair (cfgstore).
+
+## Shutdown and reboot
+
+A shutdown or reboot that somebody asks for waits for the calls first: the console's `restart` and `poweroff`, the power button, the hypervisor's "shut down" (ACPI or the guest agent), and `systemctl reboot` or `poweroff`. A **forced** power off (the hypervisor's "stop" or "reset", the fence of the HA peer, pulled power, `--force`) runs nothing and ends every call.
+
+**What happens to the calls**
+
+| Node | What is done | When it goes down |
+|---|---|---|
+| Single SBC | new calls are refused with `503`, **911 included**, and OPTIONS too, so the carrier or ESInet takes another route. BYE, re-INVITE and the rest of a call that is up work as always | when no call is left and the media relay carries none |
+| Active node of a pair, standby there | nothing is refused. The signalling, the addresses and the audio are the pair's: **the calls go to the standby with the addresses** | as soon as the standby has the media of every call; until then the node goes on serving |
+| Active node of a pair, no standby that can take the role (none heard, or quiesced) | as a single SBC. A standby that comes back during the wait takes the calls, and the refusal ends | |
+| Standby | nothing: it carries no call | at once |
+
+On a pair there is no wait for "this node's calls to end" after the hand-over: the hand-over moves the addresses the calls use, so they are the other node's calls from that moment. Waiting is only for the standby to have their media.
+
+The limit of the wait is `timers.shutdown_wait_seconds` ([CONFIG.md](CONFIG.md)): 15 minutes unless it says otherwise, one hour at most. **Calls that are still up at the limit end.**
+
+**The second, forced command.** `restart anyway` or `poweroff anyway` in the console ends a wait that runs and waits for nothing itself. When calls would be cut it asks for the phrase that names them. Give it from a second login, or after leaving the first.
+
+**What the person sees.** The console prints what is waited for, how many calls are up and how long is left, when the number changes and every 30 seconds. A wait asked from outside writes the same lines to the system console (the screen of the machine, or the hypervisor's console) and the journal. The alarm `maintenance.quiesced` is raised while new calls are refused.
+
+**Audit.** The console's command is recorded as every command is. A shutdown asked from outside is recorded as `console.shutdown` by `system`, at its begin (calls up, limit) and end (`outcome`: `drained`, `hand-over`, `standby`, `forced`, `limit`, `passed`, `aborted`).
+
+**After the boot** the SBC takes calls: the refusal of a shutdown is kept in the running signalling service only. A quiesce that a person made stays, with its answer.
+
+**What the hypervisor may cut.** The wait is only as long as whoever powers the machine off lets it be.
+
+- A "shut down" of one virtual machine usually gives up after its own timeout and leaves the machine running (the wait goes on). If it is set to force a stop after the timeout, it cuts the calls: do not set that for an SBC, or make its timeout longer than the wait.
+- When the **hypervisor host** itself shuts down or reboots, its own limit per guest applies and it then powers the guest off (for example the stop timeout of a guest in Proxmox VE, `SHUTDOWN_TIMEOUT` of libvirt-guests, the shutdown delay of VMware autostart; minutes by default). Raise it above the wait, or move the calls first (`ha switchover`).
+- A UPS that shuts hosts down on battery is the same: the wait must fit into what the battery gives.
+
+How it is built: `osbc-quiesce.service` does nothing while the system runs; its stop is the wait, and it is ordered after everything a call needs, so systemd stops none of that until the wait is over. `reboot.target` and `poweroff.target` are given two hours instead of 30 minutes.

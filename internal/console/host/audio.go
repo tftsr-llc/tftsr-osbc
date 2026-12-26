@@ -18,7 +18,11 @@ import (
 func (e *Env) audioLoss(call console.Call) ha.AudioLoss {
 	var of func(bool, ha.NodeStatus, int) ha.AudioLoss
 	switch call.Command.Name {
-	case "restart", "poweroff", "ha leave":
+	case "restart", "poweroff":
+		if call.Args["anyway"] != "" { // without it the calls are waited for, and nothing is cut by the command
+			of = ha.HandoverAudioLoss
+		}
+	case "ha leave":
 		of = ha.HandoverAudioLoss
 	case "config rollback", "config import paste", "config import usb", "network revert", "backup restore", "upgrade recover": // each can restart the media relay
 		of = ha.RelayRestartAudioLoss

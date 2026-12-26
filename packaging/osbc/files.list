@@ -65,6 +65,12 @@
 0644 packaging/sbc/osbc-maint.service /usr/lib/systemd/system/osbc-maint.service
 0644 packaging/sbc/osbc-upgrade-recover.service /usr/lib/systemd/system/osbc-upgrade-recover.service
 0644 packaging/sbc/osbc-maint.path /usr/lib/systemd/system/osbc-maint.path
+0644 packaging/sbc/osbc-quiesce.service /usr/lib/systemd/system/osbc-quiesce.service
+0644 packaging/sbc/osbc-shutdown-target.conf /usr/lib/systemd/system/reboot.target.d/50-osbc.conf
+0644 packaging/sbc/osbc-shutdown-target.conf /usr/lib/systemd/system/poweroff.target.d/50-osbc.conf
+0644 packaging/sbc/osbc-shutdown-target.conf /usr/lib/systemd/system/halt.target.d/50-osbc.conf
+0644 packaging/sbc/osbc-shutdown-target.conf /usr/lib/systemd/system/kexec.target.d/50-osbc.conf
+0644 packaging/sbc/osbc-session-scope.conf /usr/lib/systemd/system/session-.scope.d/50-osbc.conf
 0644 packaging/sbc/osbc-upgrade-web.service /usr/lib/systemd/system/osbc-upgrade-web.service
 0644 packaging/sbc/osbc-files.service /usr/lib/systemd/system/osbc-files.service
 0644 packaging/sbc/osbc-files-net.service /usr/lib/systemd/system/osbc-files-net.service

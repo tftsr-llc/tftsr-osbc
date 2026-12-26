@@ -397,7 +397,8 @@
     "timers": {
       "ring_seconds": 120,
       "max_call_seconds": 7200,
-      "no_progress_seconds": 8
+      "no_progress_seconds": 8,
+      "shutdown_wait_seconds": 600
     },
     "tls_contexts": [
       {

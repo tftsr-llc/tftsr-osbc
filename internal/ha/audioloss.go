@@ -65,7 +65,7 @@ func HandoverAudioLoss(pair bool, node NodeStatus, calls int) AudioLoss {
 		return AudioLoss{}
 	}
 	p := node.Pair
-	if !pair || node.Role != "active" || p == nil || p.Peer.Role != "standby" || p.Peer.Quiesced == "yes" || !heardOnAPath(p.Peer) {
+	if !pair || !StandbyTakesOver(node) {
 		return allOf(calls)
 	}
 	switch m := p.Media; {
@@ -77,6 +77,12 @@ func HandoverAudioLoss(pair bool, node NodeStatus, calls int) AudioLoss {
 		return AudioLoss{}
 	}
 	return AudioLoss{-1, -1}
+}
+
+// StandbyTakesOver says whether this node is the active one and a standby is there to take the role when it stops: heard, and not quiesced.
+func StandbyTakesOver(node NodeStatus) bool {
+	p := node.Pair
+	return node.Role == "active" && p != nil && p.Peer.Role == "standby" && p.Peer.Quiesced != "yes" && heardOnAPath(p.Peer)
 }
 
 func heardOnAPath(p PairPeer) bool {
