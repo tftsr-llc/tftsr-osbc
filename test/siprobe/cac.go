@@ -32,7 +32,8 @@ func (e *env) cacCall(id, marker string) (status string, atTrunk bool) {
 }
 
 // cac fills a trunk capped at 3 calls with 1 reserved for emergency calls: two regular calls are admitted, the third is refused
-// before the trunk sees it, an emergency call (by its marker) takes the reserved place, the next one is refused too, and a call that dials 911 goes on over the cap.
+// before the trunk sees it, an emergency call (by its marker) takes the reserved place, the next one is refused too (a marker alone passes no limit), and a call
+// that dials 911 goes on over the cap.
 func (e *env) cac() string {
 	var out []string
 	for _, step := range []struct {

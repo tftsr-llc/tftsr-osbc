@@ -35,6 +35,7 @@ const (
 	AskPhrase      Asks = "phrase"     // once, of a backup
 	AskKey         Asks = "key"        // the key of the pair
 	AskTakeover    Asks = "takeover"   // the sentence that says the other node is off
+	AskSwitchover  Asks = "switchover" // the phrase that the refusal of a switchover named
 )
 
 // Command is an entry of the table.
@@ -109,6 +110,7 @@ var Table = []*Command{
 
 	{Name: "ha status", Help: "the role of this node and what it knows of the other one", Perm: auth.PermStatusRead},
 	{Name: "ha switchover", Help: "hand the active role to the other node", Perm: auth.PermMaintenance, Warning: "The active role goes to the other node, with the calls that are up."},
+	{Name: "ha switchover anyway", Help: "hand the active role over although calls lose their audio: asks for the phrase that ha switchover named when it refused", Perm: auth.PermMaintenance, Asks: AskSwitchover, Warning: "The active role goes to the other node. CALLS WHOSE MEDIA THE OTHER NODE DOES NOT HAVE LOSE THEIR AUDIO."},
 	{Name: "ha takeover", Help: "make this node active when the other one is dead and cannot be powered off by the SBC", Perm: auth.PermMaintenance, Asks: AskTakeover, Warning: "If the other node still runs, TWO ACTIVE NODES BREAK EVERY CALL. Go on only when it is powered off."},
 	{Name: "ha key create", Help: "make a new key of the pair on this node", Perm: adminOnly, Warning: "The other node needs the same key: until it has it the nodes do not hear each other."},
 	{Name: "ha key show", Help: "show the key of the pair once, to enter it on the other node", Perm: adminOnly, Warning: "The key is shown on this screen. Whoever has it can act as a node of the pair."},

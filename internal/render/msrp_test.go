@@ -267,25 +267,6 @@ func scriptRoute(t *testing.T, f Files, name string) string {
 	return block(t, f["kamailio.cfg"]+f["routes.cfg"], "route["+name+"] {")
 }
 
-func TestThePreemptionGateDoesNotMoveAnMSRPCallAndEndsItsSessionWhenItRefuses(t *testing.T) {
-	c := msrpRenderConfig()
-	c.Trunks[0].MaxCalls, c.Trunks[0].Preemption = 3, true
-	c.Routing = []config.RoutingRule{{Name: "e911", Prefix: "911", To: []string{"carrier-a", "psap"}}}
-	c.Routes = nil
-	f, err := KamailioFor(c, licenseWith(license.FeatureNENA))
-	if err != nil {
-		t.Fatal(err)
-	}
-	g := scriptRoute(t, f, "PREEMPT_GATE")
-	if !strings.Contains(g, `while ($dlg_var(rn1) != $null && $dlg_var(msrp) != "1")`) {
-		t.Errorf("the gate moves an MSRP call:\n%s", g)
-	}
-	i := strings.Index(g, `sl_send_reply("503", "Emergency Call Failed")`)
-	if i < 0 || !strings.Contains(g[:i], "route(MSRP_END)") {
-		t.Errorf("the gate's refusal leaves the relay's session:\n%s", g)
-	}
-}
-
 func TestTheOfferAndTheAnswerTakeNoBytesBeyondTheContentLength(t *testing.T) {
 	f := msrpFiles(t, msrpRenderConfig())
 	r := scriptRoute(t, f, "RELAY")

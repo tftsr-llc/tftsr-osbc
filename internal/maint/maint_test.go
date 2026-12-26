@@ -585,3 +585,15 @@ func TestTheStandbyIsToldFromEveryOtherNode(t *testing.T) {
 		t.Error("with the peer lost the calls may be this node's to carry")
 	}
 }
+
+// The standby's own media sessions are not trouble of the active node: a standby that cannot load a call has to be restarted, which begins with the quiesce.
+func TestAStandbyWhoseMediaSessionsAreIncompleteCanBeQuiesced(t *testing.T) {
+	for _, id := range []string{"ha.media.owner", "ha.sessions.missing", "ha.sessions.missing.emergency"} {
+		r := newRig(t)
+		r.pair(t)
+		r.haStatusWith(t, "standby", time.Second, `{"id":"`+id+`","key":"ha","detail":"x"}`)
+		if err := r.h.Quiesce(503); err != nil {
+			t.Errorf("%s: %v", id, err)
+		}
+	}
+}

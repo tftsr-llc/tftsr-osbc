@@ -23,6 +23,7 @@ func main() {
 	dialogs := flag.String("dialogs", "", "call IDs that have a dialog, comma separated")
 	shift := flag.Duration("shift", 2*time.Hour, "how far the clock is moved forward")
 	idle := flag.Duration("idle", time.Hour, "the idle time")
+	up := flag.Duration("up", 100*time.Hour, "how long the signalling service has run (only a session made since can be released)")
 	ports := flag.Bool("ports", false, "print the use of the relay's ports (from the kernel's tables and the relay's configuration) instead")
 	flag.Parse()
 	if *ports {
@@ -50,6 +51,7 @@ func main() {
 		Now:        func() time.Time { return time.Now().Add(*shift) },
 		Idle:       *idle,
 		MaxDeletes: 100,
+		Since:      time.Now().Add(-*up),
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

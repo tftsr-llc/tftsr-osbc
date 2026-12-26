@@ -25,6 +25,8 @@ type fakeHelper struct {
 func (f *fakeHelper) Quiesce(code int) error { f.asked = append(f.asked, code); return f.err }
 func (f *fakeHelper) Resume() error          { f.asked = append(f.asked, 0); return f.err }
 func (f *fakeHelper) Force() error           { return errors.New("never") }
+func (f *fakeHelper) EndSource(string) error { return errors.New("never") }
+func (f *fakeHelper) EndCall(string) error   { return errors.New("never") }
 
 func TestTheStandbyCarriesOutTheCommandOfTheActiveNodeAndTheAuditLogSaysSo(t *testing.T) {
 	f := &fakeHelper{}

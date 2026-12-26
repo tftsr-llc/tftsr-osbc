@@ -42,12 +42,22 @@ type Service struct {
 	Restarts int    `json:"restarts"`
 }
 
+// ReaperStuck is the exit status of osbc-reaper when sessions it released are still in the relay.
+const ReaperStuck = 3
+
+// ReaperKept is the exit status of osbc-reaper when quiet sessions without a dialog stay because nothing proves that their calls have ended.
+const ReaperKept = 4
+
 // Status is the published state.
 type Status struct {
 	Version  int       `json:"version"`
 	Time     time.Time `json:"time"`
 	Kamailio Service   `json:"kamailio"`
 	Relay    Service   `json:"relay"`
+	// ReaperStuck says the last run of osbc-reaper found that sessions it had released are still in the relay.
+	ReaperStuck bool `json:"reaper_stuck,omitempty"`
+	// ReaperKept says the last run of osbc-reaper kept quiet sessions without a dialog, whose calls may be up.
+	ReaperKept bool `json:"reaper_kept,omitempty"`
 	// CountersOK says the counters were read; when it is false they are not empty, they are unknown.
 	CountersOK bool             `json:"counters_ok"`
 	Counters   map[string]int64 `json:"counters,omitempty"`
@@ -78,6 +88,10 @@ type Status struct {
 	Ports *PortUsage `json:"ports,omitempty"`
 	// Lost is the state of the LoST sidecar (docs/LOST.md); nil on a host that has none.
 	Lost *LostInfo `json:"lost,omitempty"`
+	// LongCalls are the Call-IDs of the calls that have been up longer than max_call_seconds (they go on; a person or a BYE ends a call); nil when not known.
+	LongCalls *[]string `json:"long_calls,omitempty"`
+	// RingingLong counts the calls that have rung for longer than RingingLongAge, by source; nil when not known.
+	RingingLong *[]Ringing `json:"ringing_long,omitempty"`
 	// What follows is only there on a host with the SNMPv3 agent (CollectTrunks).
 	// KamailioSince is when the signalling service was started, which is when its counters began.
 	KamailioSince time.Time `json:"kamailio_since,omitzero"`
@@ -132,6 +146,12 @@ const maxCallID = 1024
 // maxDialogs bounds the listing: the dialog table of the signalling service holds fewer.
 const maxDialogs = 200000
 
+// maxDialogsFile bounds the published listing, at more than the largest one the signalling service can give, so that no listing is published that its readers
+// refuse (the reaper would then release nothing, with nothing that says so). The Call-IDs of one listing are at most one reply of the control socket
+// (binrpc.MaxReply); JSON writes a byte of one in two at most (no HTML escapes), and each is there twice (call_ids and calls). The rest of an entry of
+// calls (a trunk, an address, two times and the names of the fields) is under 600 bytes.
+const maxDialogsFile = 4*binrpc.MaxReply + 600*maxDialogs
+
 // Dialogs is the call IDs of the dialogs the signalling service holds, as of Time.
 type Dialogs struct {
 	Version int       `json:"version"`
@@ -142,6 +162,8 @@ type Dialogs struct {
 	Up *int `json:"up,omitempty"`
 	// Early are those of Up that are being set up. It is for the status, and not in this file.
 	Early int `json:"-"`
+	// Calls are the same dialogs for a person to read (see Calls).
+	Calls []Call `json:"calls,omitempty"`
 }
 
 // Run runs a command and returns its standard output.
@@ -240,6 +262,10 @@ func Collect(run Run, now time.Time) Status {
 	}
 	if st.Relay.Present { // a relay on another host has its ports elsewhere, and the packaged configuration here says nothing about them
 		st.Ports = ports()
+		if b, err := run("systemctl", "show", "osbc-reaper", "-p", "ExecMainStatus"); err == nil {
+			st.ReaperStuck = strings.TrimSpace(string(b)) == "ExecMainStatus="+strconv.Itoa(ReaperStuck)
+			st.ReaperKept = strings.TrimSpace(string(b)) == "ExecMainStatus="+strconv.Itoa(ReaperKept)
+		}
 	}
 	st.Lost = collectLost() // the sidecar is a service of its own: it is asked whether or not the signalling service runs
 	if !st.Kamailio.Active {
@@ -258,6 +284,10 @@ func Collect(run Run, now time.Time) Status {
 			st.TLSOK = append(st.TLSOK, k)
 		}
 		sort.Strings(st.TLSOK)
+	}
+	if b, err := run("kamcmd", "-s", kamailioCtl, "htable.dump", "longc"); err == nil && !refused(b) {
+		ids := textValues(b)
+		st.LongCalls = &ids
 	}
 	// the newer copy, and what can be read of it when an entry is damaged
 	if f, _ := hostdns.Newest(DNSFile, DNSCopy); f.Done != 0 || len(f.Names) > 0 {
@@ -537,13 +567,60 @@ func RunningMaintenance(run Run) (int, error) {
 	return 0, errors.New("sigstatus: the signalling service did not give the maintenance table")
 }
 
+func refused(b []byte) bool {
+	return bytes.Contains(b, []byte("error: ")) && !bytes.Contains(b, []byte("\ttype: "))
+}
+
+// maxLongCalls is how many long calls the status names.
+const maxLongCalls = 200
+
+// textValues are the values of text of a dump of a table that are usable Call-IDs, sorted.
+func textValues(b []byte) []string {
+	out := []string{}
+	sc := bufio.NewScanner(bytes.NewReader(b))
+	sc.Buffer(make([]byte, 0, 64<<10), 1<<20)
+	value := ""
+	for sc.Scan() {
+		k, v, ok := strings.Cut(strings.TrimSpace(sc.Text()), ": ")
+		switch {
+		case !ok:
+		case k == "name":
+			value = ""
+		case k == "value":
+			value = v
+		case k == "type" && v == "str" && safeCallID(value) && len(out) < maxLongCalls:
+			out = append(out, value)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// KeepLongCalls leaves of the long calls those whose dialog is still listed (on a pair a node may not hear of the end of a call).
+func (s *Status) KeepLongCalls(listed []string) {
+	if s.LongCalls == nil {
+		return
+	}
+	in := make(map[string]bool, len(listed))
+	for _, id := range listed {
+		in[id] = true
+	}
+	keep := []string{}
+	for _, id := range *s.LongCalls {
+		if in[id] {
+			keep = append(keep, id)
+		}
+	}
+	s.LongCalls = &keep
+}
+
 func table(run Run, name string) (map[string]int64, error) {
 	b, err := run("kamcmd", "-s", kamailioCtl, "htable.dump", name)
 	if err != nil {
 		return nil, err
 	}
 	// kamcmd exits 0 when the server refused the command (a table that is not defined) and says so on its output
-	if bytes.Contains(b, []byte("error: ")) && !bytes.Contains(b, []byte("\ttype: ")) {
+	if refused(b) {
 		return nil, fmt.Errorf("sigstatus: the signalling service refused the dump of %s", name)
 	}
 	return ParseDump(b)
@@ -561,11 +638,16 @@ func Publish(path string, st Status) error {
 
 // PublishDialogs writes the listing of the dialogs the same way.
 func PublishDialogs(path string, d Dialogs) error {
-	b, err := json.Marshal(d)
-	if err != nil {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false) // a Call-ID full of < and > must not take six bytes for each (maxDialogsFile)
+	if err := enc.Encode(d); err != nil {
 		return err
 	}
-	return writeAtomic(path, b)
+	if b.Len() > maxDialogsFile {
+		return fmt.Errorf("sigstatus: the listing of the dialogs has %d bytes, more than its readers take: it is not published", b.Len())
+	}
+	return writeAtomic(path, b.Bytes())
 }
 
 // ReadDialogs reads the published listing with the checks Read makes: a plain file only its owner can write, of a sane size, of this version, not older
@@ -581,11 +663,10 @@ func ReadDialogs(path string, now time.Time) (Dialogs, error) {
 	if err != nil {
 		return d, err
 	}
-	const limit = 16 << 20
-	if !fi.Mode().IsRegular() || fi.Mode().Perm()&0o022 != 0 || fi.Size() > limit {
+	if !fi.Mode().IsRegular() || fi.Mode().Perm()&0o022 != 0 || fi.Size() > maxDialogsFile {
 		return d, errors.New("sigstatus: the listing of the dialogs is not a plain file that only its owner can write")
 	}
-	b, err := io.ReadAll(io.LimitReader(f, limit+1))
+	b, err := io.ReadAll(io.LimitReader(f, maxDialogsFile+1))
 	if err != nil {
 		return d, err
 	}

@@ -88,10 +88,9 @@ type Config struct {
 // Timers are the call-handling limits. The zero value means "use the default".
 type Timers struct {
 	// RingSeconds is how long a call may ring or queue before the SBC gives up on it
-	// (default 300). A PSAP may legitimately queue a call far longer than an enterprise.
+	// (default 300). A PSAP may legitimately queue a call far longer than an enterprise. It does not apply to an unanswered 911 call, which is not ended by time.
 	RingSeconds int `json:"ring_seconds"`
-	// MaxCallSeconds caps the length of an answered call (default 12 h). Both ends get a BYE just before it; an
-	// emergency call is dropped at it without one, so long incidents need a larger value.
+	// MaxCallSeconds is the age at which an answered call is reported as long (default 12 h). The call is not ended: only a BYE or a person ends one.
 	MaxCallSeconds int `json:"max_call_seconds"`
 	// NoProgressSeconds is how long a destination may answer with nothing but 100 Trying before the SBC moves the call to the next destination (a
 	// trunk's alternate address, the default trunk of a location overflow, the next name of a routing rule). 0 (the default) means no limit but the ring
@@ -332,9 +331,7 @@ type Trunk struct {
 	// EmergencyReserved is how many of MaxCalls only emergency calls may use (the emergency class must be configured): regular
 	// calls are refused once MaxCalls minus this many are in use, emergency calls up to MaxCalls.
 	EmergencyReserved int `json:"emergency_reserved,omitempty"`
-	// Preemption lets an emergency call that finds the trunk at MaxCalls end a regular call to make room (newest first, a call still
-	// ringing before an answered one, never an emergency call). It needs MaxCalls and the emergency class; off by default, and then the
-	// emergency call is refused at the cap as before.
+	// Preemption has no effect: no call is ever ended for another (an emergency call goes over MaxCalls instead). It is kept so that an older configuration loads.
 	Preemption bool `json:"preemption,omitempty"`
 	// MaxCPS limits the rate of new calls to this trunk, in calls a second (a token bucket refilled this many tokens a second, judged
 	// in whole seconds); 0 is no limit. A call over the limit is refused with 503 before anything is sent to the trunk, and counted.

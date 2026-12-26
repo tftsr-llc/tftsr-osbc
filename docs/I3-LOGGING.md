@@ -69,7 +69,7 @@ Limits:
 - A message over 65000 bytes, and more than 50 a second of one call each way (received ones counted by address), are counted and not copied.
 - A message received from an address that is neither one the call has used nor one configured for a trunk is not copied (a hostname trunk with no `sources` that answers from
   an address it was not sent to).
-- The BYEs the SBC makes itself (an operator's `dlg.end_dlg`, the cap on a call's length, preemption) and the replies it makes without a transaction are not copied as messages.
+- The BYEs the SBC makes itself (an operator ending a call) and the replies it makes without a transaction are not copied as messages.
 - A call that is refused before it is admitted (over a limit, no route) has no copies.
 - A call that has ended is filed for 120 s more; an entry that nothing ended expires with the call cap plus an hour. The entries are copied to the other node of a pair.
 

@@ -172,39 +172,6 @@ func (s *sbc) endAllDialogs() {
 	s.kamcmd("dlg.end_dlg", entry[1], id[1])
 }
 
-// The last timer, which both nodes have, when no node acted at the cap (that the active node alone acts there: callstate_integration_test.go): whichever node ends the call, and if both do, there is one
-// record of it in the end.
-func TestACallThatReachesItsTimeLimitOnBothNodesIsOneRecord(t *testing.T) {
-	short := func(_ int, f Files) {
-		k := regexp.MustCompile(`modparam\("dialog", "default_timeout", \d+\)`).ReplaceAllString(f["kamailio.cfg"], `modparam("dialog", "default_timeout", 9)`)
-		// ... and what tells the end of a long call from that of one without an ACK is made as short
-		f["kamailio.cfg"] = regexp.MustCompile(`\$var\(cdr_dur\) >= \d+ && `).ReplaceAllString(k, "$$var(cdr_dur) >= 5 && ")
-	}
-	a, b := movedPair(t, short)
-	started := time.Now()
-	result := a.probeAsync("moved-sbc")
-	a.waitFor("established", 20*time.Second)
-	heldBy(t, b)
-	a.moveCallsTo(b)
-	result() // the script lets go of the call at the limit and tells the ends nothing, on every node: this is about the record
-	all := func() []cdr.Record { return append(a.records(), b.records()...) }
-	wait(t, 30*time.Second, "a node has the record", func() bool { return len(all()) > 0 })
-	time.Sleep(3 * time.Second) // the timers of the two nodes are not of one second
-	rs := all()
-	if len(rs) > 2 || len(a.records()) > 1 || len(b.records()) > 1 {
-		t.Fatalf("%d records: %+v", len(rs), rs)
-	}
-	for _, r := range rs {
-		if r.ID != rs[0].ID {
-			t.Errorf("two records of one call have two identifiers: %+v", rs)
-		}
-		complete(t, a, r, r.Node, cdr.CauseMaxDuration, started)
-	}
-	if n := a.stat("cdr_unmade") + b.stat("cdr_unmade"); n != 0 {
-		t.Errorf("%d records are counted as lost", n)
-	}
-}
-
 // There and back: the first node is lost and comes back, takes the call from the second, and the call ends there. One record, and it is whole.
 func TestACallThatIsTakenOverTwiceHasOneRecord(t *testing.T) {
 	a, b := movedPair(t, nil)

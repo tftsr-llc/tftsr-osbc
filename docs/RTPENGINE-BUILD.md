@@ -46,6 +46,9 @@ spec, release `-2`) backports seven commits that are only on upstream master; th
 - A third patch, `rtpengine-mr26.3.1.5-reply-size.patch` (release `-4`), is our own too: a rewritten SDP longer than the 99,999 bytes that a string of the
   control protocol may have ended the daemon (an assertion), and the media of every call with it. It is now an error of that one command, and so is a reply
   that does not fit in a datagram. The SBC does not let a message get there by itself ([SDP-LIMITS.md](SDP-LIMITS.md)); the patch is the second line of defence.
+- A fourth patch, `rtpengine-mr26.3.1.5-keep-session.patch` (release `-5`), is our own: the standby of a pair ended a session before it loaded the version the
+  active node had just written, and lost the call when the new version could not be loaded (a port of it was taken, often that of a recording's copy). The
+  version that was there is now put back ([HA-REPLICATION.md](HA-REPLICATION.md), "Every session on both nodes").
 - Left out: upstream `9aa4cd06e` ("missing lock in notify_tcp_client"). It locks `tcp_connections_lock` then the stream,
   while closing a stream locks them the other way round, a deadlock when DTMF notification over TCP (`--dtmf-log-ng-tcp`,
   not set by the SBC) is on. The lock adds nothing: closing takes `tcp_connections_lock` to remove the stream before it closes
