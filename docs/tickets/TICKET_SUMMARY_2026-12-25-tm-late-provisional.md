@@ -36,4 +36,4 @@ The owner decided to patch `tm` of Kamailio 6.1.5. Upstream has a fix (commit `9
   the winner's 200 is suggested and not written.
 - Not covered: a branch whose only first reply the script refuses (dropped, so not recorded), a branch that first replies after `tm` has freed the call
   (about 5 s), and the same ordering on a `6xx` of one branch.
-  Also a caller's CANCEL crossing the winner's 200 within microseconds. Whether these are accepted as known limits is the owner's decision, not yet made.
+  Also a caller's CANCEL crossing the winner's 200 within microseconds. The owner accepted these as known limits on 2026-12-26.
