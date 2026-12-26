@@ -492,7 +492,10 @@ func (w *Watcher) dial(ctx context.Context, c candidate) {
 			w.repeats = w.repeats[:n-1] // it does not count: with the servers back the calls that wait are soon recorded
 		}
 	case nothingToRecord(err):
-		st.missing = false
+		// a call that was not recorded, or whose recording was lost, is so still while it is silent: only the end of its media changes that
+		if !errors.Is(err, ErrNoAudio) || st.tries == 0 && st.broken == 0 {
+			st.missing = false
+		}
 		st.looks++
 		st.next = now.Add(growing(2*time.Second, st.looks, maxLookWait))
 	case errors.Is(err, ErrPorts):

@@ -667,3 +667,39 @@ func (d dialObserver) Start(ctx context.Context, server string, s Session) (Reco
 func dialFunc(see func(Session), inner dialer) dialObserver {
 	return dialObserver{inner: inner, see: see}
 }
+
+// A call that is not recorded stays counted when a later look finds no audio on it: it is still up and still has no recording.
+func TestASilentLookDoesNotClearACallThatIsNotRecorded(t *testing.T) {
+	for name, fail := range map[string]func(r *watchRig){
+		"the relay gave no copy": func(r *watchRig) { r.f.err = ErrMedia; r.w.Tick(context.Background()) },
+		"no server took it":      func(r *watchRig) { r.f.failed = map[string]bool{"a": true}; r.w.Tick(context.Background()) },
+		"its recording lost its audio": func(r *watchRig) {
+			r.w.Tick(context.Background())
+			r.svc.takeAll()
+			q, _ := r.w.Find(context.Background(), "c1")
+			r.w.mu.Lock()
+			r.w.again(q)
+			r.w.mu.Unlock()
+		},
+	} {
+		r := newWatchRig()
+		r.pending = []Pending{{CallID: "c1", FromTag: "ft"}}
+		fail(r)
+		if n, _ := r.w.NotRecorded(); n != 1 {
+			t.Fatalf("%s: %d not recorded before the silent look", name, n)
+		}
+		r.f.err, r.f.failed = ErrNoAudio, nil
+		r.now = r.now.Add(time.Hour)
+		tries := len(r.f.calls)
+		r.w.Tick(context.Background())
+		if n, _ := r.w.NotRecorded(); len(r.f.calls) == tries || n != 1 {
+			t.Errorf("%s: %d dials in the silent look, %d not recorded", name, len(r.f.calls)-tries, n)
+		}
+		r.f.err = ErrNoSession
+		r.now = r.now.Add(time.Hour)
+		r.w.Tick(context.Background())
+		if n, _ := r.w.NotRecorded(); n != 0 {
+			t.Errorf("%s: a call whose media has ended is counted: %d", name, n)
+		}
+	}
+}

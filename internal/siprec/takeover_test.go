@@ -380,14 +380,17 @@ func TestACodecWithNoNameIsNotTakenForSilence(t *testing.T) {
 	}
 	later := 2 * time.Second
 	for name, steps := range map[string][]step{
-		"packets come":             {{one: quietSide(900), two: quietSide(900), wantError: ErrNoAudio}, {after: later, one: quietSide(1000), two: quietSide(1000), wantError: ErrMedia}},
+		"packets come":             {{one: quietSide(900), two: quietSide(900), wantError: ErrNoAudio}, {after: later, one: quietSide(1000), two: quietSide(1000), wantError: ErrMedia}, {one: quietSide(1000), two: quietSide(1000), wantError: ErrMedia}},
 		"long packets, 60 ms each": {{one: named, two: quietSide(900), wantError: ErrNoAudio}, {after: later, one: named, two: quietSide(933), wantError: ErrMedia}},
 		"only the count of before the takeover": {{one: quietSide(900), two: quietSide(900), wantError: ErrNoAudio},
 			{after: later, one: quietSide(900), two: quietSide(900), wantError: ErrNoAudio}},
 		"a few packets are no audio": {{one: quietSide(900), two: quietSide(900), wantError: ErrNoAudio}, {after: time.Minute, one: quietSide(912), two: quietSide(900), wantError: ErrNoAudio}},
 		"one side has no name":       {{one: named, two: quietSide(900), wantError: ErrNoAudio}, {after: later, one: named, two: quietSide(1000), wantError: ErrMedia}},
 		"one side is quiet":          {{one: named, two: quietSide(900), wantError: ErrNoAudio}, {after: later, one: named, two: quietSide(900), recorded: true}},
-		"a side that never sent":     {{one: named, two: quietSide(0), recorded: true}},
+		// the dial of a further server subscribes again at once: it gets the same answer
+		"asked again at once": {{one: named, two: quietSide(900), wantError: ErrNoAudio}, {after: later, one: named, two: quietSide(900), recorded: true},
+			{one: named, two: quietSide(900), recorded: true}, {after: time.Second, one: named, two: quietSide(901), recorded: true}},
+		"a side that never sent": {{one: named, two: quietSide(0), recorded: true}},
 		"looks too close to tell": {{one: named, two: quietSide(900), wantError: ErrNoAudio}, {after: time.Millisecond, one: named, two: quietSide(901), wantError: ErrNoAudio},
 			{after: later, one: named, two: quietSide(1000), wantError: ErrMedia}},
 		"a count that starts again": {{one: named, two: quietSide(900), wantError: ErrNoAudio}, {after: later, one: named, two: quietSide(10), wantError: ErrNoAudio},
@@ -407,5 +410,73 @@ func TestACodecWithNoNameIsNotTakenForSilence(t *testing.T) {
 				t.Errorf("%s, look %d: %v, made a copy: %v", name, i+1, err, made)
 			}
 		}
+	}
+}
+
+// Each further recording server is dialled with a subscription of its own, moments after the one before: what the looks told of a quiet side holds for it too.
+func TestAQuietSideDoesNotKeepTheOtherServersFromBeingDialled(t *testing.T) {
+	section := "m=audio 30000 RTP/AVP 0\r\na=recvonly\r\n"
+	answer := "v=0\r\no=- 2 2 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\n" + section + section
+	for name, c := range map[string]struct {
+		mode        string
+		first       string // what the first server answers
+		wantServers int
+	}{
+		"the second server takes over from the first": {mode: ModeActiveStandby, first: "503 Service Unavailable", wantServers: 1},
+		"both servers in parallel":                    {mode: ModeParallel, first: "200", wantServers: 2},
+	} {
+		n := newNG(t, map[string]string{"query": queryOf(0, sideOf("PCMU/8000"), quietSide(900)), "unsubscribe": "d6:result2:oke", "create answer": "d6:result2:oke",
+			"connect": "d6:result2:oke", "create": benc(m{"result": "ok", "sdp": "v=0\r\nc=IN IP4 192.0.2.1\r\nm=audio 20000 RTP/AVP 0\r\na=sendrecv\r\na=rtcp:20001\r\n"})})
+		one, two := newRecorder(t, c.first), newRecorder(t, "200")
+		one.answers(answer)
+		two.answers(answer)
+		// the relay lists the legs on the sides of the call once they are connected
+		var legs []string
+		n.on("connect", func(req string) {
+			x := legTagIn.FindStringSubmatch(req)
+			legs = append(legs, x[2])
+			quiet := quietSide(900)
+			var subs []any
+			for _, l := range legs {
+				subs = append(subs, m{"tag": l, "type": "pub/sub"})
+			}
+			quiet["subscribers"] = subs
+			n.set("query", queryOf(0, sideOf("PCMU/8000", legs...), quiet))
+		})
+		now := time.Unix(1000, 0)
+		sub := &Subscriber{Client: &relay.Client{Addr: n.addr}, Pair: true, now: func() time.Time { return now }}
+		svc := &Service{Group: Group{Servers: []string{one.addr, two.addr}, Mode: c.mode, Parallel: 2,
+			Dialer: &UDPDialer{Media: sub, Local: "127.0.0.1:0", FromURI: "sip:sbc@127.0.0.1", URI: func(s string) string { return "sip:rec@" + s }}}}
+		r := Request{CallID: "c", FromTag: "ft", ToTag: "tt", Caller: "sip:a@192.0.2.1", Emergency: true}
+		if st, err := svc.Start(context.Background(), r); !errors.Is(err, ErrNoAudio) {
+			t.Fatalf("%s: the first look cannot tell: %+v %v", name, st, err)
+		}
+		now = now.Add(2 * time.Second)
+		st, err := svc.Start(context.Background(), r)
+		if err != nil || !st.Recording || len(st.Servers) != c.wantServers || !slices.Contains(st.Servers, two.addr) {
+			t.Errorf("%s: %+v %v (%v)", name, st, err, st.why)
+		}
+		_ = svc.Stop(context.Background(), "c")
+	}
+}
+
+// What was heard of a call before the node gave its role up says nothing when it takes the call back.
+func TestTheMarksOfTheSidesGoWithTheRole(t *testing.T) {
+	n := newNG(t, map[string]string{"query": queryOf(0, quietSide(900), quietSide(900))})
+	now, left := time.Unix(1000, 0), false
+	s := &Subscriber{Client: &relay.Client{Addr: n.addr}, Pair: true, now: func() time.Time { return now }, Left: func() bool { return left }}
+	look := func() error {
+		_, err := s.Subscribe(context.Background(), "c", []string{"ft", "tt"})
+		return err
+	}
+	if err := look(); !errors.Is(err, ErrNoAudio) {
+		t.Fatal(err)
+	}
+	left = true
+	s.HasLeft() // the watcher asks in every round
+	left, now = false, now.Add(time.Hour)
+	n.set("query", queryOf(0, quietSide(5000), quietSide(5000)))
+	if err := look(); !errors.Is(err, ErrNoAudio) {
+		t.Fatalf("an old mark was compared with: %v", err)
 	}
 }

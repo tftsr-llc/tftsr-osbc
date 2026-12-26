@@ -75,10 +75,11 @@ type Subscriber struct {
 	marks map[owedLeg]packetMark
 }
 
-// packetMark is the packets of a stream at a look, and when.
+// packetMark is the packets of a stream at the look that judged it, when that was, and what the look told (hears).
 type packetMark struct {
-	packets int64
-	at      time.Time
+	packets       int64
+	at            time.Time
+	audio, unsure bool
 }
 
 type owedLeg struct{ callID, tag string }
@@ -100,8 +101,16 @@ type copyState struct {
 
 var errLeft = fmt.Errorf("%w: this node is not the active one any more", ErrMedia)
 
-// HasLeft is Left, or false.
-func (s *Subscriber) HasLeft() bool { return s.Left != nil && s.Left() }
+// HasLeft is Left, or false. A node that has left forgets what it heard of the calls (hears): that says nothing when it takes them back.
+func (s *Subscriber) HasLeft() bool {
+	left := s.Left != nil && s.Left()
+	if left {
+		s.mu.Lock()
+		s.marks = nil
+		s.mu.Unlock()
+	}
+	return left
+}
 
 // Subscription is the relay's offer for a recording: the SDP to send the recording server, and the tag that names the subscription.
 type Subscription struct {
@@ -216,7 +225,8 @@ func unnamedPackets(media map[string]any) int64 {
 }
 
 // hears says whether audio with no name comes on a side: the packets of its stream grew since the look before. (The relay lists no sources, "ssrc-reporting =
-// none", and a count alone may be that of before a takeover.) It does not know yet at the first look, or one too soon after it to tell.
+// none", and a count alone may be that of before a takeover.) It does not know yet at the first look. A look too soon after another to tell anything new is told
+// what that one was: the dial of each further recording server subscribes again moments later, and must get the same answer.
 func (s *Subscriber) hears(callID, tag string, packets int64) (audio, unsure bool) {
 	now := time.Now()
 	if s.now != nil {
@@ -237,12 +247,12 @@ func (s *Subscriber) hears(callID, tag string, packets int64) (audio, unsure boo
 	case grown >= heardUnnamed:
 		audio = true
 	case now.Sub(before.at) < lookApart:
-		return false, true // the mark stays
+		return before.audio, before.unsure // the mark stays
 	}
 	if s.marks == nil || len(s.marks) >= maxMarks {
 		s.marks = map[owedLeg]packetMark{}
 	}
-	s.marks[key] = packetMark{packets, now}
+	s.marks[key] = packetMark{packets, now, audio, unsure}
 	return audio, unsure
 }
 
