@@ -27,6 +27,11 @@ func (m *maintaining) EndSource(a string) error {
 	return m.err
 }
 
+func (m *maintaining) ReleaseSession(id, confirm string) error {
+	m.ids = append(m.ids, "release "+id+" "+confirm)
+	return m.err
+}
+
 func (m *maintaining) EndCall(id string) error {
 	m.ids = append(m.ids, id)
 	return m.err
@@ -85,6 +90,8 @@ func TestAMaintenanceRequestThatIsNotOneIsRefused(t *testing.T) {
 		"quiesce with another code":    id + `"op":"quiesce","tag":"200"}`,
 		"quiesce with a padded code":   id + `"op":"quiesce","tag":"0503"}`,
 		"resume with a code":           id + `"op":"resume","tag":"503"}`,
+		"resume with a confirmation":   id + `"op":"resume","confirm":"x"}`,
+		"a release of no session":      id + `"op":"release-session","confirm":"x"}`,
 	} {
 		dir := newSpool(t)
 		if err := os.WriteFile(filepath.Join(dir, RequestFile), []byte(body), 0o600); err != nil {
@@ -112,5 +119,20 @@ func TestOneCallIsEndedThroughTheSpool(t *testing.T) {
 	}
 	if len(ap.ids) != 2 || ap.ids[0] != "a@198.51.100.1" || ap.ids[1] != "source 2001:db8::1" || ap.n() != 0 {
 		t.Errorf("%q, %d applies", ap.ids, ap.n())
+	}
+}
+
+func TestASessionIsReleasedThroughTheSpool(t *testing.T) {
+	dir := newSpool(t)
+	ap := &maintaining{}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runHelper(ctx, t, dir, ap)
+	c := &Client{Dir: dir, Timeout: time.Minute, Poll: 5 * time.Millisecond}
+	if err := c.ReleaseSession("a@198.51.100.1", "CUT IT"); err != nil {
+		t.Fatal(err)
+	}
+	if len(ap.ids) != 1 || ap.ids[0] != "release a@198.51.100.1 CUT IT" {
+		t.Errorf("%q", ap.ids)
 	}
 }

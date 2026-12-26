@@ -90,13 +90,33 @@ api calls end {"call_id":"the Call-ID"}
 api calls end {"source":"192.0.2.10","confirm":"END RINGING CALLS"}
 ```
 
-(`POST /v1/calls/end`, administrator, audited.) Nothing ends a call but a BYE from a side of it and a person, so this is how a call that no side will end is ended (a dead peer, a lost ACK). It sends a BYE to both sides of an answered call and a CANCEL of one that rings, **an emergency call included**, and needs no quiesce. Every call with that Call-ID is ended (a Call-ID is chosen by the caller). The standby of a pair refuses: ask the active node. It answers when the call is gone; 409 when there is no such call. The alarm `calls.long` names the Call-IDs of long calls. A media session that has no dialog any more (after a restart of the signalling service) is not reached by this.
+(`POST /v1/calls/end`, administrator, audited.) Nothing ends a call but a BYE from a side of it and a person, so this is how a call that no side will end is ended (a dead peer, a lost ACK). It sends a BYE to both sides of an answered call and a CANCEL of one that rings, **an emergency call included**, and needs no quiesce. Every call with that Call-ID is ended (a Call-ID is chosen by the caller). The standby of a pair refuses: ask the active node. It answers when the call is gone; 409 when there is no such call. The alarm `calls.long` names the Call-IDs of long calls. A media session that has no dialog any more (after a restart of the signalling service) is not reached by this: see [releasing a media session without a call](#releasing-a-media-session-without-a-call).
 
 With `source` (an IP address, instead of `call_id`), every call that is **ringing** from that address when the command is given is ended, emergency calls included (`confirm` must be `END RINGING CALLS`); answered calls from it are left and never get a BYE, and calls that arrive after the command are left. New calls from the address are not refused. It works for 60 s; with more calls than that allows, ask again.
 
 A ringing call that has no transaction (a copy of the other node's ringing call, after a takeover or a restart) cannot be cancelled: its dialog is removed instead, once it is a minute old; the removal takes up to about 20 s more, and changes only the tables of the node that does it. The active node of a pair also removes these by itself once they are a minute old.
 
 **A leftover on a standby.** A call whose end the standby never heard of (a lost replication message, a cut HA link) stays in it: nothing ends it by time, and once that node is active it counts against the license. `calls list` there shows it and `calls end` removes it (the standby itself refuses, so after the takeover). Bounding it without a person needs the two nodes to compare their calls, which is not built.
+
+## Releasing a media session without a call
+
+A session of the media relay whose call has no dialog, and that nothing proves to be ended, holds its ports until the relay is restarted, which ends the audio of every call. `osbc-reaper` does not release it (the rule: no call is dropped but by a person or a BYE); a person can, one at a time. These are: sessions made before the signalling service was started or before the node became the active one, sessions of emergency calls, and sessions whose times do not agree. `media.sessions.unproven`, `media.ports.high` and `media.ports.critical` point here.
+
+| Where | List | Release one |
+|---|---|---|
+| `osbc-cli` | `media sessions` | `media release CALL-ID` (at a terminal; asks for the phrase) |
+| Console of the SBC | `media sessions` | `media release CALL-ID` (warns, then asks for the phrase) |
+| API, scripts | `GET /v1/media/sessions` (`api media sessions list`) | `POST /v1/media/sessions/release` with `call_id` and `confirm` (`api media sessions release {...}`) |
+
+Every role sees the list. Releasing needs `maintenance.manage` (administrator), as `calls end` does, and is in the audit log with the Call-ID, the phrase, whether the session is of an emergency call, when it was made, its last packet and its ports.
+
+The list has, for each session, the Call-ID, how long ago the relay made it, when its last media packet came, its ports and whether it is labelled as an emergency (911) call. Judge from these. A recent packet means somebody is sending audio. A long quiet does not prove that the call is over (a call on hold, a silent open line). Nothing is chosen for you and there is no release of several at once.
+
+**The phrase.** `CUT THE AUDIO IF IN USE`; for the session of an emergency call `CUT THE 911 AUDIO IF IN USE`, after a warning of its own. The wrong one releases nothing.
+
+**Refused** (nothing is released): a session whose call the SBC holds a dialog of (end it with `calls end`; the signalling service is asked again just before the release); a session that is not in the list; a list older than five minutes; a listing of the dialogs that cannot be read; the standby of a pair, or a node whose role is not known; a relay that holds sessions of the other node or does not answer.
+
+The list is made by `osbc-reaper` every minute (`/run/osbc-reaper/held.json`, at most the 5000 oldest; the count of all is shown, and sessions that the relay could not be asked about are only counted). The release is made by the root helper `osbc-maint`, which reaches the relay on the loopback for it. A relay on another host is neither listed nor released. The web interface has no page for this yet.
 
 ## Built: manual switchover (M4.8e)
 

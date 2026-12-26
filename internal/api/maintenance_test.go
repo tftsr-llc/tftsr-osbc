@@ -19,16 +19,18 @@ import (
 
 // fakeSBC plays the helper and the published status.
 type fakeSBC struct {
-	rec     maint.Record
-	recErr  error
-	st      sigstatus.Status
-	stErr   error
-	err     error
-	asked   []int
-	ended   []string
-	now     func() time.Time
-	block   chan struct{}
-	entered chan struct{}
+	released   []string
+	releaseErr error
+	rec        maint.Record
+	recErr     error
+	st         sigstatus.Status
+	stErr      error
+	err        error
+	asked      []int
+	ended      []string
+	now        func() time.Time
+	block      chan struct{}
+	entered    chan struct{}
 }
 
 func (f *fakeSBC) Quiesce(code int) error {
@@ -382,4 +384,9 @@ func TestAnAdministratorEndsOneCall(t *testing.T) {
 	if text := r.auditText(); !strings.Contains(text, "192.0.2.1") {
 		t.Error("the audit log does not say which address was ended")
 	}
+}
+
+func (f *fakeSBC) ReleaseSession(id, confirm string) error {
+	f.released = append(f.released, id+" "+confirm)
+	return f.releaseErr
 }

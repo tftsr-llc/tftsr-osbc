@@ -89,6 +89,8 @@ type Request struct {
 	Op     string          `json:"op,omitempty"`
 	Tag    string          `json:"tag,omitempty"`
 	Config json.RawMessage `json:"config,omitempty"`
+	// Confirm is what a person typed to release a relay session (OpRelease).
+	Confirm string `json:"confirm,omitempty"`
 }
 
 // OpConfirmNetwork is the operation that confirms the change of the host's network that waits for it.
@@ -110,6 +112,8 @@ const (
 	OpForce     = "force"
 	OpEndCall   = "end-call"   // Tag: the Call-ID of the call a person ends
 	OpEndSource = "end-source" // Tag: the source address whose ringing calls a person ends
+	// OpRelease (Tag: the Call-ID, Confirm: what was typed) releases one session of the media relay that has no dialog.
+	OpRelease = "release-session"
 )
 
 // OpReapply asks for the TLS profile of the configuration in the request to be loaded again, without a restart.
@@ -127,6 +131,7 @@ type Maintainer interface {
 	Force() error
 	EndCall(callID string) error
 	EndSource(addr string) error
+	ReleaseSession(callID, confirm string) error
 }
 
 // ErrRefused marks an operation the helper will not do on this host (rather than one that failed).
@@ -328,6 +333,11 @@ func (c *Client) Force() error { return c.short(Request{Op: OpForce}) }
 // EndSource asks the helper to end every ringing call from this address.
 func (c *Client) EndSource(addr string) error { return c.short(Request{Op: OpEndSource, Tag: addr}) }
 
+// ReleaseSession asks the helper to release this session of the media relay, with what the person typed.
+func (c *Client) ReleaseSession(callID, confirm string) error {
+	return c.short(Request{Op: OpRelease, Tag: callID, Confirm: confirm})
+}
+
 // EndCall asks the helper to end the calls with this Call-ID.
 func (c *Client) EndCall(callID string) error { return c.short(Request{Op: OpEndCall, Tag: callID}) }
 
@@ -441,7 +451,7 @@ func Handle(dir string, ap Applier, owner int) (Result, error) {
 	if !idRE.MatchString(req.ID) {
 		return Result{}, errors.New("applyspool: the request has no valid id")
 	}
-	if req.Op == OpQuiesce || req.Op == OpResume || req.Op == OpForce || req.Op == OpEndCall || req.Op == OpEndSource {
+	if req.Op == OpQuiesce || req.Op == OpResume || req.Op == OpForce || req.Op == OpEndCall || req.Op == OpEndSource || req.Op == OpRelease {
 		return handleMaintenance(root, ap, req)
 	}
 	if req.Op == OpSNMP {
@@ -501,7 +511,8 @@ func handleMaintenance(root *os.Root, ap Applier, req Request) (Result, error) {
 			}
 		}
 	}
-	if len(req.Config) != 0 || (req.Op == OpQuiesce && code == 0) || (req.Op != OpQuiesce && req.Op != OpEndCall && req.Op != OpEndSource && req.Tag != "") || ((req.Op == OpEndCall || req.Op == OpEndSource) && req.Tag == "") {
+	takesTag := req.Op == OpEndCall || req.Op == OpEndSource || req.Op == OpRelease
+	if len(req.Config) != 0 || (req.Op == OpQuiesce && code == 0) || (req.Op != OpQuiesce && !takesTag && req.Tag != "") || (takesTag && req.Tag == "") || (req.Op != OpRelease && req.Confirm != "") {
 		return Result{}, errors.New("applyspool: the request is not a valid maintenance operation")
 	}
 	res := Result{ID: req.ID}
@@ -514,6 +525,8 @@ func handleMaintenance(root *os.Root, ap Applier, req Request) (Result, error) {
 		err = m.Quiesce(code)
 	case req.Op == OpForce:
 		err = m.Force()
+	case req.Op == OpRelease:
+		err = m.ReleaseSession(req.Tag, req.Confirm)
 	case req.Op == OpEndCall:
 		err = m.EndCall(req.Tag)
 	case req.Op == OpEndSource:

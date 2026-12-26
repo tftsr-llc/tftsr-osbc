@@ -4396,7 +4396,7 @@ event_route[dialog:end] {
 # the other node's ringing call, after that node was lost. Nothing can end it, and no timer removes it. The node sends itself the dialog module's message for
 # the removal of a copy, which puts nothing on the wire and tells the peer nothing, and frees what the call held. The relay's session, if this node has one,
 # stays: osbc-reaper releases a session only when its call is proven to be ended, and one made before this node became the active one (or before the
-# signalling service started) is not, so it holds its ports until the relay is restarted (media.sessions.unproven). The value is "<call entry>|<From-tag>|<Call-ID>", the key "<h_entry>:<h_id>".
+# signalling service started) is not, so it holds its ports until the relay is restarted or a person releases it (media.sessions.unproven, "media release"). The value is "<call entry>|<From-tag>|<Call-ID>", the key "<h_entry>:<h_id>".
 event_route[htable:expired:orph] {
 	$var(orid) = $shtrecord(key);
 	$var(orv) = $shtrecord(value);

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -22,6 +23,8 @@ type Session struct {
 	// Emergency says the session belongs to an emergency call (the signalling service labels it): such a session is never released here, because an
 	// emergency call is not released by the network for being quiet; nothing releases it by time.
 	Emergency bool
+	// Ports are the ports the session holds here.
+	Ports []int
 }
 
 // EmergencyLabel is the label the signalling service gives the relay session of an emergency call (rtpengine_manage "label=").
@@ -160,6 +163,9 @@ func parseSession(ans map[string]any) (Session, error) {
 			streams, _ := media["streams"].([]any)
 			for _, sv := range streams {
 				stream, _ := sv.(map[string]any)
+				if n, ok := number(stream["local port"]); ok && n > 0 && n < 65536 {
+					s.Ports = append(s.Ports, int(n))
+				}
 				for _, key := range []string{"last packet", "last user packet", "last kernel packet"} {
 					if n, ok := number(stream[key]); ok {
 						if t := unix(n); t.After(s.LastPacket) {
@@ -170,6 +176,8 @@ func parseSession(ans map[string]any) (Session, error) {
 			}
 		}
 	}
+	slices.Sort(s.Ports)
+	s.Ports = slices.Compact(s.Ports)
 	return s, nil
 }
 
@@ -254,6 +262,12 @@ type Result struct {
 	Foreign   int // sessions held for the other node of the pair: while there are any, nothing is released
 	Stuck     int // released sessions the relay still has
 	Kept      int // idle sessions without a dialog that stay, because nothing proves that their call has ended (Options.Since)
+	// Held are the sessions without a dialog that no run releases by itself (held.go), whatever their idle time.
+	Held []HeldSession
+}
+
+func (r *Result) hold(id string, s Session) {
+	r.Held = append(r.Held, HeldSession{CallID: id, Created: s.Created, LastSignal: s.LastSignal, LastPacket: s.LastPacket, Ports: s.Ports, Emergency: s.Emergency})
 }
 
 // ProofMargin is allowed for between the times of the relay, of the services and of the two nodes of a pair when a session is proven to be newer or older than them.
@@ -292,8 +306,15 @@ func Reap(ctx context.Context, o Options) (Result, error) {
 		r.Orphans++
 		s, err := query(ctx, o.Relay, id)
 		if err != nil || s.Created.IsZero() || !s.plausible(now) {
+			if err == nil && !s.Created.IsZero() {
+				r.hold(id, s)
+			}
 			r.skip(id, s, err)
 			continue
+		}
+		unproven := o.Since.IsZero() || !s.Created.After(o.Since.Add(ProofMargin))
+		if s.Emergency || unproven {
+			r.hold(id, s)
 		}
 		if s.Emergency {
 			r.Protected++
@@ -303,7 +324,7 @@ func Reap(ctx context.Context, o Options) (Result, error) {
 			r.Active++
 			continue
 		}
-		if o.Since.IsZero() || !s.Created.After(o.Since.Add(ProofMargin)) { // no call is dropped but by a person or a BYE: in doubt it stays
+		if unproven { // no call is dropped but by a person or a BYE: in doubt it stays
 			r.Kept++
 			continue
 		}

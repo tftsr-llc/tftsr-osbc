@@ -20,6 +20,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/console/spool"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 	"github.com/tftsr-llc/tftsr-osbc/internal/maint"
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 	"github.com/tftsr-llc/tftsr-osbc/internal/upgradeweb"
 )
@@ -57,6 +58,9 @@ func init() {
 		"maintenance status":  {do: maintenanceStatus},
 		"maintenance quiesce": {do: quiesce, lock: lockMaint},
 		"maintenance resume":  {do: tool("osbc-maint", "resume"), first: true},
+
+		"media sessions": {do: tool("osbc-maint", "sessions")},
+		"media release":  {do: mediaRelease, lock: lockMaint, during: true, apart: true},
 
 		"upgrade status":        {do: upgradeStatus},
 		"upgrade verify usb":    {do: upgradeUSB("verify"), lock: lockChange, apart: true},
@@ -436,6 +440,15 @@ func quiesce(ctx context.Context, j *job) error {
 	}
 	j.say("New calls are refused. The calls that are up go on: show status counts them. Take calls again with maintenance resume.")
 	return nil
+}
+
+// mediaRelease releases one session of the media relay with the phrase that a person typed; osbc-maint makes every check.
+func mediaRelease(ctx context.Context, j *job) error {
+	if j.secret != relay.ConfirmRelease && j.secret != relay.ConfirmReleaseEmergency {
+		return errors.New("that is not the phrase: nothing was released")
+	}
+	j.found("confirmed", j.secret)
+	return j.run(ctx, "osbc-maint", "release-session", "-call-id", j.args["call-id"], "-confirm", j.secret)
 }
 
 func (e *Env) haNode() (ha.NodeStatus, bool, error) {

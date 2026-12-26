@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"os/user"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/applyspool"
 	"github.com/tftsr-llc/tftsr-osbc/internal/binrpc"
 	"github.com/tftsr-llc/tftsr-osbc/internal/maint"
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
 
@@ -80,6 +82,50 @@ func (j journal) EndCall(callID string) error {
 	return j.done("end call "+strconv.Quote(callID), j.Helper.EndCall(callID))
 }
 
+func (j journal) ReleaseSession(callID, confirm string) error {
+	return j.done("release the relay session "+strconv.Quote(callID), j.Helper.ReleaseSession(callID, confirm))
+}
+
+// relayOf opens the media relay's control port, which its own configuration names (and which must be on the loopback).
+func relayOf(root string) func() (relay.Relay, error) {
+	return func() (relay.Relay, error) {
+		addr, err := relay.ListenTCPNG(filepath.Join(root, sigstatus.RelayConf))
+		if err != nil {
+			return nil, err
+		}
+		c := &relay.Client{Addr: addr, TCP: true}
+		return c, c.Check()
+	}
+}
+
+// sessions prints the list of the sessions of the media relay that stay (relay.HeldList), for a person.
+func sessions(stdout, stderr io.Writer, path string, now time.Time) int {
+	l, err := relay.ReadHeld(path, now)
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "osbc-maint: there is no current list of the sessions that stay (is osbc-reaper.timer running, and are the calls listed?):", err)
+		return 1
+	}
+	ago := func(t time.Time) string {
+		if t.IsZero() {
+			return "never"
+		}
+		return now.Sub(t).Truncate(time.Minute).String() + " ago"
+	}
+	for _, s := range l.Sessions {
+		ports := make([]string, len(s.Ports))
+		for i, p := range s.Ports {
+			ports[i] = strconv.Itoa(p)
+		}
+		kind := ""
+		if s.Emergency {
+			kind = "  EMERGENCY (911)"
+		}
+		_, _ = fmt.Fprintf(stdout, "%s%s\n    made %s, last packet %s, last signalling %s, ports %s\n", s.CallID, kind, ago(s.Created), ago(s.LastPacket), ago(s.LastSignal), strings.Join(ports, ","))
+	}
+	_, _ = fmt.Fprintf(stdout, "%d sessions without a dialog that stay, %d listed; %d the relay could not be asked about.\n", l.Total, len(l.Sessions), l.NotJudged)
+	return 0
+}
+
 // run returns the exit status: 0 done (also a request that was refused: that is an answer), 1 the spool could not be used, 2 bad usage.
 func run(args []string, stdout, stderr io.Writer, runner sigstatus.Run) int {
 	out := func(w io.Writer, a ...any) { _, _ = fmt.Fprintln(w, a...) }
@@ -87,12 +133,14 @@ func run(args []string, stdout, stderr io.Writer, runner sigstatus.Run) int {
 		out(stderr, "usage: osbc-maint run -spool DIR -owner USER [-root DIR] [-state-dir DIR]")
 		out(stderr, "       osbc-maint resume [-root DIR] [-state-dir DIR]   (as root: take calls again without the management service)")
 		out(stderr, "       osbc-maint quiesce [-code 480|503] [-root DIR] [-state-dir DIR]   (as root: refuse new calls)")
+		out(stderr, "       osbc-maint sessions [-root DIR]   (as root: the relay sessions without a dialog that stay)")
+		out(stderr, "       osbc-maint release-session -call-id ID -confirm PHRASE [-root DIR] [-state-dir DIR]   (as root: release one; cuts its audio if in use)")
 		return 2
 	}
 	helper := func(root, stateDir string) journal {
 		logf := func(format string, a ...any) { _, _ = fmt.Fprintf(stdout, "osbc-maint: "+format+"\n", a...) }
 		socket := binrpc.Socket(strings.TrimPrefix(sigstatus.ControlSocket, "unix:"), 5*time.Second)
-		return journal{&maint.Helper{Root: root, StateDir: stateDir, Run: runner, RPC: socket, Now: time.Now, Sleep: time.Sleep, Logf: logf, HAOwner: haOwnerFor(root, stateDir)}, stdout}
+		return journal{&maint.Helper{Root: root, StateDir: stateDir, Run: runner, RPC: socket, Now: time.Now, Sleep: time.Sleep, Logf: logf, HAOwner: haOwnerFor(root, stateDir), Relay: relayOf(root)}, stdout}
 	}
 	if len(args) > 0 && (args[0] == "resume" || args[0] == "quiesce") {
 		fs := flag.NewFlagSet("osbc-maint "+args[0], flag.ContinueOnError)
@@ -117,6 +165,31 @@ func run(args []string, stdout, stderr io.Writer, runner sigstatus.Run) int {
 			do = func() error { return h.Quiesce(code) }
 		}
 		if do() != nil {
+			return 1
+		}
+		return 0
+	}
+	if len(args) > 0 && (args[0] == "sessions" || args[0] == "release-session") {
+		fs := flag.NewFlagSet("osbc-maint "+args[0], flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		root := fs.String("root", "/", "the directory the state is kept under")
+		stateDir := fs.String("state-dir", maint.DefaultStateDir, "where the helper records what was asked")
+		var id, confirm string
+		if args[0] == "release-session" {
+			fs.StringVar(&id, "call-id", "", "the session")
+			fs.StringVar(&confirm, "confirm", "", "the phrase that says that its audio is cut if it is in use")
+		}
+		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || (args[0] == "release-session" && id == "") {
+			return usage()
+		}
+		if geteuid() != 0 {
+			out(stderr, "osbc-maint: "+args[0]+" is run as root")
+			return 1
+		}
+		if args[0] == "sessions" {
+			return sessions(stdout, stderr, filepath.Join(*root, relay.HeldFile), time.Now())
+		}
+		if helper(*root, *stateDir).ReleaseSession(id, confirm) != nil { // the journal line says why
 			return 1
 		}
 		return 0

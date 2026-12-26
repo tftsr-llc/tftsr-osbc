@@ -14,9 +14,10 @@ import (
 )
 
 type helper struct {
-	ended  []string
-	rec    maint.Record
-	forced int
+	released []string
+	ended    []string
+	rec      maint.Record
+	forced   int
 }
 
 func (h *helper) Quiesce(code int) error {
@@ -70,4 +71,9 @@ func TestAnAdministratorQuiescesFromTheCommandLine(t *testing.T) {
 	if h.rec.Code != 0 {
 		t.Errorf("quiesced without a yes: %d", h.rec.Code)
 	}
+}
+
+func (h *helper) ReleaseSession(id, confirm string) error {
+	h.released = append(h.released, id+" "+confirm)
+	return nil
 }

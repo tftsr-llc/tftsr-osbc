@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 	"github.com/tftsr-llc/tftsr-osbc/internal/support"
 )
 
@@ -296,10 +297,16 @@ var kinds = map[string]kind{
 	"index":    number(1, 100),
 	"hours":    number(1, int(support.MaxWindow/time.Hour)),
 	"call-id":  match(`^[!-~]{1,255}$`, "the Call-ID of a call"),
-	"code":     oneOf("the answer to new calls", "480", "503"),
-	"moment":   {help: "2026-12-23T10:00 (UTC), 10min, 2h, 3d", check: checkMoment},
-	"clock":    {help: "2026-12-23T10:00:00 (UTC)", check: checkClock},
-	"host":     {help: "a name or an IP address", check: checkHost},
+	"session": {help: "the Call-ID of a session", check: func(s string) (string, error) {
+		if !relay.ValidCallID(s) {
+			return "", errors.New("the Call-ID of a session")
+		}
+		return s, nil
+	}},
+	"code":   oneOf("the answer to new calls", "480", "503"),
+	"moment": {help: "2026-12-23T10:00 (UTC), 10min, 2h, 3d", check: checkMoment},
+	"clock":  {help: "2026-12-23T10:00:00 (UTC)", check: checkClock},
+	"host":   {help: "a name or an IP address", check: checkHost},
 	"address": {help: "an IP address", check: func(s string) (string, error) {
 		a, ok := plainAddr(s)
 		if !ok {

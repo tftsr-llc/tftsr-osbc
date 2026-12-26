@@ -349,7 +349,7 @@ func (t *sigTracker) conditions(now time.Time, st sigstatus.Status, err error, t
 	if st.Relay.Present {
 		managed = append(managed, "media.sessions.stuck", "media.sessions.unproven")
 		if st.ReaperKept {
-			conds = append(conds, alarm.Condition{ID: "media.sessions.unproven", Detail: "the media relay has quiet sessions without a dialog whose calls nothing proves to be ended: they stay"})
+			conds = append(conds, alarm.Condition{ID: "media.sessions.unproven", Detail: "the media relay has quiet sessions without a dialog whose calls nothing proves to be ended: they stay (media sessions lists them)"})
 		}
 		if st.ReaperStuck {
 			t.stuckAt = now
