@@ -2,7 +2,8 @@
 # or resume request the unprivileged service left in /var/spool/osbc-maint, saves the state, tells the signalling service through its
 # control socket and writes the answer back. It has a spool of its own so that it never waits behind an apply. Started by
 # osbc-maint.path; it is never enabled by itself. It also releases a session of the media relay that a person chose (MAINTENANCE.md), and for that it
-# has IPv4 on 127.0.0.1. That reaches every service that listens there, not only the relay's control port (the unit cannot be limited to one port).
+# has IPv4 on the loopback (127.0.0.0/8) in the network of the host. That reaches every service that listens there, not only the relay's control port (the
+# unit cannot be limited to one port), and the abstract unix sockets of the host.
 [Unit]
 Description=OSBC maintenance helper (quiesce and resume)
 

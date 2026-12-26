@@ -129,16 +129,6 @@ func TestAPersonReleasesExactlyTheRelaySessionThatWasSeen(t *testing.T) {
 	for _, id := range []string{a, b} {
 		ng(t, s, "command=offer", "call-id="+id, "from-tag=ft", "sdp=@/work/offer.sdp")
 	}
-	// audio comes for the session that is to be released
-	ports := regexp.MustCompile(`"local port":(\d+)`).FindAllStringSubmatch(ng(t, s, "command=query", "call-id="+a), -1)
-	if len(ports) == 0 {
-		t.Fatal("the session has no ports")
-	}
-	for _, p := range ports {
-		if out, err := s.exec("bash", "-c", `printf '\x80\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00\x01audio' >/dev/udp/127.0.0.1/`+p[1]); err != nil {
-			t.Fatalf("sending a packet: %v\n%s", err, out)
-		}
-	}
 	before := relaySessions(t, s)
 	want := []string{a, b, live}
 	slices.Sort(want)
@@ -170,7 +160,6 @@ func TestAPersonReleasesExactlyTheRelaySessionThatWasSeen(t *testing.T) {
 	// another session takes the Call-ID after the person saw the first: the list still names the first
 	old := seenOf(t, s, a)
 	ng(t, s, "command=delete", "call-id="+a, "delete-delay:=0")
-	time.Sleep(1100 * time.Millisecond) // a seen mark is the creation time in seconds
 	ng(t, s, "command=offer", "call-id="+a, "from-tag=ft2", "sdp=@/work/offer.sdp")
 	current := seenOf(t, s, a)
 	if current == old {
@@ -178,9 +167,22 @@ func TestAPersonReleasesExactlyTheRelaySessionThatWasSeen(t *testing.T) {
 	}
 	refused("a session that was replaced", a, old, "not the session that was shown")
 
+	// audio comes for the session as it is now, the one to be released
+	ports := regexp.MustCompile(`"local port":(\d+)`).FindAllStringSubmatch(ng(t, s, "command=query", "call-id="+a), -1)
+	if len(ports) == 0 {
+		t.Fatal("the session has no ports")
+	}
+	for _, p := range ports {
+		if out, err := s.exec("bash", "-c", `printf '\x80\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00\x01audio' >/dev/udp/127.0.0.1/`+p[1]); err != nil {
+			t.Fatalf("sending a packet: %v\n%s", err, out)
+		}
+	}
 	out, err := releaseSession(s, a, relay.ConfirmRelease, current)
 	if err != nil || !strings.Contains(out, "release the relay session "+strconv.Quote(a)+" done") {
 		t.Fatalf("releasing the session as it is: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "last packet at the release: ") || strings.Contains(out, "last packet at the release: never") {
+		t.Errorf("the relay did not see the audio of the session that was released:\n%s", out)
 	}
 	left := slices.DeleteFunc(slices.Clone(before), func(id string) bool { return id == a })
 	if got := relaySessions(t, s); !slices.Equal(got, left) {
