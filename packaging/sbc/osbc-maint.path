@@ -2,6 +2,10 @@
 # service has left a request. The helper removes the request before it acts on it, so this does not loop.
 [Unit]
 Description=OSBC maintenance helper: a request from the management service is waiting
+# requests are taken while a shutdown waits for calls too (docs/MAINTENANCE.md, "Shutdown and reboot")
+DefaultDependencies=no
+After=sysinit.target
+Before=paths.target
 
 [Path]
 PathExists=/var/spool/osbc-maint/request.json

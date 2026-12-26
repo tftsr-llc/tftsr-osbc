@@ -131,6 +131,8 @@ Keys are ed25519, ECDSA, RSA from 3072 bits, or one of these on a security key (
 | `console key remove NUMBER` | remove an SSH key of osbcadmin | admin | yes |
 | `restart [anyway]` | restart the SBC once its calls have ended or moved to its standby; anyway does not wait, with the phrase that a refusal named | admin | yes |
 | `poweroff [anyway]` | power the SBC off once its calls have ended or moved to its standby; anyway does not wait, with the phrase that a refusal named | admin | yes |
+| `restart cancel` | end a restart that waits for calls: nothing is restarted, and new calls are taken again | admin |  |
+| `poweroff cancel` | end a poweroff that waits for calls: nothing is powered off, and new calls are taken again | admin |  |
 
 The `support` commands work also when the web interface is down, and at any time (`support export` waits for a change that waits for its confirmation). [SUPPORT-BUNDLE.md](SUPPORT-BUNDLE.md) says what is in a bundle. Say what happened, when and what you expected in your message to support: the console takes no sentence in a command, the web interface and `osbc-cli` put your words into the bundle. `show logs support` says why one was not made.
 

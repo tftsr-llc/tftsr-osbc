@@ -50,5 +50,5 @@ done
 [ "$#" = 0 ] || systemctl --quiet enable "$@"
 # the wait before a shutdown is the stop of its unit: a host that was upgraded has it from now on, not only after its next boot
 if [ -d /run/systemd/system ] && [ "${SYSTEMD_OFFLINE:-0}" != 1 ]; then
-	systemctl --quiet --no-block start osbc-quiesce.service || :
+	systemctl --quiet --no-block start osbc-quiesce.service osbc-shutdown-tidy.timer || :
 fi

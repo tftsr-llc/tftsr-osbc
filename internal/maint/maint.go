@@ -411,11 +411,19 @@ func (h *Helper) ShutdownRefuse() error {
 	if running, err := sigstatus.RunningMaintenance(h.Run); err == nil && running != 0 {
 		return nil
 	}
+	unlock, err := h.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	return h.tell(render.DefaultDrainCode)
 }
 
 // ShutdownAllow takes back ShutdownRefuse for a shutdown that does not come: the running service does again what the record says.
 func (h *Helper) ShutdownAllow() error {
+	if unlock, err := h.lock(); err == nil {
+		defer unlock() // without it too: taking calls is allowed on any host, as in Resume
+	}
 	rec, err := ReadRecord(h.record())
 	if err != nil {
 		rec = Record{} // a record that cannot be read must not leave an SBC refusing emergency calls

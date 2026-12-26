@@ -23,10 +23,13 @@ import (
 
 // The files, under the root of the host. Dir is in memory: a boot removes all of it.
 const (
-	Dir        = "run/osbc-shutdown"
-	forceFile  = Dir + "/force"  // when a person said not to wait
-	passedFile = Dir + "/passed" // when a wait came to its end
-	statusFile = Dir + "/status.json"
+	Dir          = "run/osbc-shutdown"
+	forceFile    = Dir + "/force"  // when a person said not to wait
+	passedFile   = Dir + "/passed" // when a wait came to its end
+	statusFile   = Dir + "/status.json"
+	cancelFile   = Dir + "/cancel"   // when a person cancelled, or took calls again
+	refusingFile = Dir + "/refusing" // while new calls are refused: written again at every step of a wait
+	resultFile   = Dir + "/result.json"
 	// SettingFile holds the limit in seconds (timers.shutdown_wait_seconds); absent for the default.
 	SettingFile = "etc/osbc-shutdown/wait_seconds"
 )
@@ -45,6 +48,12 @@ const (
 	// believed is how long a force or a wait that ended counts for: the shutdown that follows comes within seconds, and one that never came must not let a
 	// later one skip its wait.
 	believed = 5 * time.Minute
+	// passedFor is how long a wait that ended counts for: the stop that follows it comes within seconds.
+	passedFor = time.Minute
+	// noStandby is how long no standby must be there before the active node of a pair refuses calls: one status that cannot be read is not a lost standby.
+	noStandby = 5 * time.Second
+	// leftFor is how long a refusal stays with no wait running before it is taken back: the shutdown it was for has not come.
+	leftFor = 2 * time.Minute
 	// fresh is how old the status of a wait may be for another wait to take its limit over.
 	fresh      = 10 * time.Second
 	sayEvery   = 30 * time.Second
@@ -63,6 +72,8 @@ const (
 	Limit    Outcome = "limit"
 	Passed   Outcome = "passed" // a wait ended a moment ago
 	Aborted  Outcome = "aborted"
+	// Cancelled: a person cancelled the wait, or took calls again.
+	Cancelled Outcome = "cancelled"
 )
 
 // Result is how a wait ended and how many calls were up then (-1: not known).
@@ -81,9 +92,11 @@ type Status struct {
 
 // Env is the machine.
 type Env struct {
-	Root  string
-	Now   func() time.Time
-	Sleep func(time.Duration)
+	Root string
+	// Stopping says that systemd has queued the shutdown: it cannot be cancelled, and calls that a person takes again stay taken while the wait goes on.
+	Stopping bool
+	Now      func() time.Time
+	Sleep    func(time.Duration)
 	// Node says whether this host is a node of a pair, and what its HA service says (the zero value when it says nothing).
 	Node func() (bool, ha.NodeStatus)
 	// Calls is how many calls are up (-1: not known), and whether the media relay still carries media.
@@ -97,7 +110,7 @@ type Env struct {
 // then taken again.
 func (e Env) Wait(ctx context.Context, limit time.Duration) Result {
 	start := e.Now()
-	if e.recent(passedFile) {
+	if e.within(passedFile, passedFor) {
 		return Result{Passed, -1}
 	}
 	since, until := start, start.Add(limit)
@@ -109,12 +122,19 @@ func (e Env) Wait(ctx context.Context, limit time.Duration) Result {
 		refusedAt, said time.Time
 		zeros, last     = 0, -2
 		lastErr         string
+		alone           time.Time // since when no standby is there (zero: one is)
+		resumed         bool
 	)
 	end := func(o Outcome, calls int) Result {
 		_ = os.Remove(filepath.Join(e.Root, statusFile))
-		if o == Aborted {
+		if b, err := json.Marshal(ended{e.Now().UTC(), o, calls}); err == nil {
+			if err := writeFile(e.Root, resultFile, b); err != nil {
+				e.Say("%v", err)
+			}
+		}
+		if o == Aborted || o == Cancelled {
 			if refusing {
-				if err := e.Allow(); err != nil {
+				if err := e.allow(); err != nil {
 					e.Say("new calls may still be refused: %v (maintenance resume takes them again)", err)
 				}
 			}
@@ -133,10 +153,27 @@ func (e Env) Wait(ctx context.Context, limit time.Duration) Result {
 		}
 		calls, media := e.Calls()
 		now := e.Now()
+		if !resumed && CancelledSince(e.Root, start) {
+			if !e.Stopping {
+				e.Say("cancelled: nothing is restarted or powered off, and new calls are taken as before")
+				return end(Cancelled, calls)
+			}
+			resumed = true
+			if refusing && e.allow() == nil {
+				refusing = false
+			}
+			e.Say("new calls are taken again, as a person asked; the shutdown is queued and still comes, after the calls that are up or at the limit")
+		}
+		takes := pair && ha.StandbyTakesOver(node)
+		if !pair || takes {
+			alone = time.Time{}
+		} else if alone.IsZero() {
+			alone = now
+		}
 		var what string
-		if pair && ha.StandbyTakesOver(node) {
+		if takes {
 			if refusing { // the standby is back: it takes the new calls with the role, or this node does until then
-				if err := e.Allow(); err == nil {
+				if err := e.allow(); err == nil {
 					refusing = false
 				}
 			}
@@ -147,8 +184,13 @@ func (e Env) Wait(ctx context.Context, limit time.Duration) Result {
 			}
 			zeros = 0
 			what = "waiting for the standby to have the media: " + loss.String()
+		} else if pair && !refusing && now.Sub(alone) < noStandby {
+			zeros = 0
+			what = "waiting: the pair does not say that a standby is there"
 		} else {
-			if err := e.Refuse(); err != nil {
+			if resumed {
+				// nothing is refused any more
+			} else if err := e.Refuse(); err != nil {
 				if err.Error() != lastErr {
 					lastErr = err.Error()
 					e.Say("new calls are not refused yet: %v", err)
@@ -157,9 +199,15 @@ func (e Env) Wait(ctx context.Context, limit time.Duration) Result {
 				refusing, refusedAt = true, now
 				e.Say("new calls are refused, emergency (911) calls included: the other side takes another route")
 			}
-			if calls == 0 && !media && refusing {
+			if refusing {
+				if err := writeTime(e.Root, refusingFile, now); err != nil && err.Error() != lastErr {
+					lastErr = err.Error()
+					e.Say("%v", err)
+				}
+			}
+			if calls == 0 && !media && (refusing || resumed) {
 				zeros++
-				if zeros >= 2 && now.Sub(refusedAt) >= settle {
+				if zeros >= 2 && (resumed || now.Sub(refusedAt) >= settle) {
 					e.Say("no call is left: the shutdown goes on")
 					return end(Drained, 0)
 				}
@@ -177,7 +225,7 @@ func (e Env) Wait(ctx context.Context, limit time.Duration) Result {
 				what = "waiting for " + strconv.Itoa(calls) + " calls to end"
 			}
 		}
-		if e.recent(forceFile) {
+		if e.within(forceFile, believed) {
 			e.Say("forced: the shutdown goes on with the calls that are up")
 			return end(Forced, calls)
 		}
@@ -187,7 +235,11 @@ func (e Env) Wait(ctx context.Context, limit time.Duration) Result {
 		}
 		if calls != last || now.Sub(said) >= sayEvery {
 			last, said = calls, now
-			e.Say("%s; %s left. To go on now: restart anyway, or poweroff anyway", what, until.Sub(now).Round(time.Second))
+			keep := ""
+			if !e.Stopping {
+				keep = ". To keep the SBC running: restart cancel, or poweroff cancel"
+			}
+			e.Say("%s; %s left. To go on now: restart anyway, or poweroff anyway%s", what, until.Sub(now).Round(time.Second), keep)
 		}
 		if err := writeStatus(e.Root, Status{Time: now.UTC(), Since: since.UTC(), Until: until.UTC(), Calls: calls}); err != nil && err.Error() != lastErr {
 			lastErr = err.Error()
@@ -197,17 +249,54 @@ func (e Env) Wait(ctx context.Context, limit time.Duration) Result {
 	}
 }
 
-func (e Env) recent(name string) bool {
-	b, err := readFile(filepath.Join(e.Root, name))
+// allow takes calls again and forgets that they were refused.
+func (e Env) allow() error {
+	if err := e.Allow(); err != nil {
+		return err
+	}
+	return remove(e.Root, refusingFile)
+}
+
+// within says whether the time in the file is less than span away.
+func (e Env) within(name string, span time.Duration) bool {
+	at, ok := readTime(e.Root, name)
+	age := e.Now().Sub(at)
+	return ok && age < span && age > -span
+}
+
+func readTime(root, name string) (time.Time, bool) {
+	b, err := readFile(filepath.Join(root, name))
 	if err != nil {
-		return false
+		return time.Time{}, false
 	}
 	at, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(string(b)))
-	if err != nil {
-		return false
+	return at, err == nil
+}
+
+func remove(root string, names ...string) error {
+	var errs []error
+	for _, name := range names {
+		if err := os.Remove(filepath.Join(root, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
+		}
 	}
-	age := e.Now().Sub(at)
-	return age < believed && age > -believed
+	return errors.Join(errs...)
+}
+
+// Tidy takes back a refusal that nobody waits for: the wait was killed, or systemd did not carry out the shutdown that followed it. It is called only while the
+// system runs. It says whether it did.
+func (e Env) Tidy() (bool, error) {
+	at, ok := readTime(e.Root, refusingFile)
+	if !ok || e.Now().Sub(at) < leftFor {
+		return false, nil
+	}
+	if _, running := ReadStatus(e.Root, e.Now()); running {
+		return false, nil
+	}
+	if err := e.Allow(); err != nil {
+		return false, err
+	}
+	return true, remove(e.Root, refusingFile, forceFile, passedFile)
 }
 
 // Force says that nobody waits: the wait that runs, or the next within some minutes, ends at once.
@@ -215,19 +304,37 @@ func Force(root string, now time.Time) error { return writeTime(root, forceFile,
 
 // ForcedLately says whether a command said a moment ago not to wait.
 func ForcedLately(root string, now time.Time) bool {
-	return Env{Root: root, Now: func() time.Time { return now }}.recent(forceFile)
+	return Env{Root: root, Now: func() time.Time { return now }}.within(forceFile, believed)
 }
 
-// Forget takes back a force and a wait that ended: the shutdown they were for does not come.
-func Forget(root string) error {
-	var errs []error
-	for _, name := range []string{forceFile, passedFile} {
-		if err := os.Remove(filepath.Join(root, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			errs = append(errs, err)
-		}
-	}
-	return errors.Join(errs...)
+// Cancel ends the waits that run now: a console wait does nothing more, one of a queued shutdown refuses no calls any more.
+func Cancel(root string, now time.Time) error { return writeTime(root, cancelFile, now) }
+
+// CancelledSince says whether Cancel was called at since or later.
+func CancelledSince(root string, since time.Time) bool {
+	at, ok := readTime(root, cancelFile)
+	return ok && !at.Before(since)
 }
+
+// ended is the file that says how the last wait ended.
+type ended struct {
+	Time    time.Time `json:"time"`
+	Outcome Outcome   `json:"outcome"`
+	Calls   int       `json:"calls"`
+}
+
+// ResultSince is how the last wait ended, when it ended at since or later.
+func ResultSince(root string, since time.Time) (Result, bool) {
+	var v ended
+	b, err := readFile(filepath.Join(root, resultFile))
+	if err != nil || json.Unmarshal(b, &v) != nil || v.Time.Before(since) {
+		return Result{}, false
+	}
+	return Result{v.Outcome, v.Calls}, true
+}
+
+// Forget takes back a force, a wait that ended and the note of a refusal: the shutdown they were for does not come.
+func Forget(root string) error { return remove(root, forceFile, passedFile, refusingFile) }
 
 // ReadStatus is the status of a wait that runs now.
 func ReadStatus(root string, now time.Time) (Status, bool) {

@@ -7,6 +7,7 @@ CollectMode=inactive-or-failed
 # shutdown.target and is refused then. osbc-quiesce.service ends the commands when its wait is over.
 DefaultDependencies=no
 After=sysinit.target basic.target
+Before=shutdown.target
 
 [Service]
 # the slice of the instances would have the default dependencies of its own

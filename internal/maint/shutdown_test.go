@@ -2,7 +2,13 @@
 
 package maint
 
-import "testing"
+import (
+	"testing"
+	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/deploy"
+	"github.com/tftsr-llc/tftsr-osbc/internal/shutdown"
+)
 
 // The refusal of a shutdown is in the running service only: after the boot the SBC takes calls, with nothing to undo.
 func TestTheRefusalOfAShutdownIsNotKept(t *testing.T) {
@@ -33,6 +39,35 @@ func TestAShutdownLeavesAnOperatorsQuiesceAlone(t *testing.T) {
 		t.Fatalf("%v %q", err, r.svc.running)
 	}
 	if err := r.h.ShutdownAllow(); err != nil || r.svc.running != "486" {
+		t.Fatalf("%v %q", err, r.svc.running)
+	}
+}
+
+// An upgrade takes calls again by itself: that does not cancel the restart that a person asked for.
+func TestAResumeOfTheSoftwareDoesNotCancelAWait(t *testing.T) {
+	r := newRig(t)
+	if err := r.h.Resume(); err != nil {
+		t.Fatal(err)
+	}
+	if shutdown.CancelledSince(r.root, r.now.Add(-time.Hour)) {
+		t.Error("cancelled")
+	}
+}
+
+// The refusal of a shutdown waits its turn behind whoever changes the maintenance state; taking calls again does not give up for that.
+func TestTheRefusalOfAShutdownTakesTheLock(t *testing.T) {
+	r := newRig(t)
+	r.h.LockWait = 10 * time.Millisecond
+	unlock, err := deploy.LockPair(r.root, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	if err := r.h.ShutdownRefuse(); err == nil || r.svc.running != "" {
+		t.Fatalf("%v %q", err, r.svc.running)
+	}
+	r.svc.running = "503"
+	if err := r.h.ShutdownAllow(); err != nil || r.svc.running != "" {
 		t.Fatalf("%v %q", err, r.svc.running)
 	}
 }

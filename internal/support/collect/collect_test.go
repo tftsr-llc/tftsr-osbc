@@ -394,7 +394,7 @@ func TestNoSecretIsInABundle(t *testing.T) {
 var noSecrets = map[string]string{
 	"/etc/osbc-appliance-kernel": "a file: a version", "/etc/osbc-appliance-kernel-module": "a file: a version", "/etc/osbc-appliance-packages": "a file: the list of the packages",
 	"/etc/osbc-kamailio-packages": "a file: the list of the packages", "/etc/osbc-sbc-packages": "a file: the list of the packages",
-	"/etc/osbc-firewall": "rules made of the configuration, which holds no secret", "/etc/osbc-journal": "a number of days", "/etc/osbc-shutdown": "a number of seconds", "/etc/osbc-license": "the license file is signed, not secret; it is not in a bundle",
+	"/etc/osbc-firewall": "rules made of the configuration, which holds no secret", "/etc/osbc-journal": "a number of days", "/etc/osbc-shutdown": "a number of seconds", "/run/osbc-shutdown": "times and a count of calls", "/etc/osbc-license": "the license file is signed, not secret; it is not in a bundle",
 	"/run/osbc": "the installer's medium, not on an SBC", "/run/osbc-installer": "the installer's lock, not on an SBC", "/run/osbc-crl": "the state of public lists", "/run/osbc-crl-installed": "the state of public lists",
 	"/run/osbc-dialog": "a socket", "/run/osbc-ha": "the published state", "/run/osbc-ha-sync": "sockets", "/run/osbc-i3log": "the published state", "/run/osbc-license": "the published state, without the key",
 	"/run/osbc-msrp": "the published state", "/run/osbc-replica": "a socket", "/run/osbc-sigstatus": "the published state", "/run/osbc-siprec": "the published state", "/run/osbc-trace": "a socket",

@@ -92,3 +92,47 @@ func TestAPersonCanWatchAndForceWhileItWaits(t *testing.T) {
 	wantLines(t, "../sbc/osbc-console@.service", "DefaultDependencies=no", "After=sysinit.target basic.target", "Slice=system.slice")
 	wantLines(t, "../sbc/osbc-sigstatus.service", "DefaultDependencies=no")
 }
+
+// systemd refuses to start a unit from a socket, a timer or a path that is queued to stop, and every unit with the default dependencies is queued when a
+// shutdown is: what must work while the wait goes on has none.
+func TestWhatMustWorkDuringTheWaitIsNotQueuedToStop(t *testing.T) {
+	for _, f := range []string{"../sbc/osbc-console.socket", "../sbc/osbc-console@.service", "../sbc/osbc-sigstatus.timer", "../sbc/osbc-sigstatus.service",
+		"../sbc/osbc-maint.path", "../sbc/osbc-maint.service"} {
+		wantLines(t, f, "DefaultDependencies=no")
+		if after := words(t, f, "After"); !after["sysinit.target"] {
+			t.Errorf("%s is not after sysinit.target", f)
+		}
+		if words(t, f, "Conflicts")["shutdown.target"] {
+			t.Errorf("%s conflicts with a shutdown", f)
+		}
+	}
+	for _, f := range []string{"../sbc/osbc-console.socket", "../sbc/osbc-console@.service"} {
+		if !words(t, f, "Before")["shutdown.target"] {
+			t.Errorf("%s is not ordered before shutdown.target", f)
+		}
+	}
+	after := words(t, "../sbc/osbc-quiesce.service", "After")
+	for _, u := range []string{"osbc-maint.path", "osbc-sigstatus.timer"} {
+		if !after[u] {
+			t.Errorf("%s would be stopped while calls are waited for", u)
+		}
+	}
+}
+
+func TestARefusalThatIsLeftIsTidiedByATimer(t *testing.T) {
+	wantLines(t, "../sbc/osbc-shutdown-tidy.service", "Type=oneshot", "ExecStart=/usr/sbin/osbc-maint shutdown-tidy", "ConditionPathExists=/run/osbc-shutdown/refusing")
+	wantLines(t, "../sbc/osbc-shutdown-tidy.timer", "OnUnitActiveSec=1min", "WantedBy=timers.target")
+	list := readFile(t, "../osbc/files.list")
+	for _, f := range []string{"osbc-shutdown-tidy.service", "osbc-shutdown-tidy.timer"} {
+		if !strings.Contains(list, "packaging/sbc/"+f+" /usr/lib/systemd/system/"+f) {
+			t.Errorf("%s is not in the package", f)
+		}
+	}
+	if !strings.Contains(readFile(t, "../osbc/units-enabled"), "\nosbc-shutdown-tidy.timer\n") {
+		t.Error("the timer is not enabled")
+	}
+	wantLines(t, "../sbc/osbc-tmpfiles.conf", "d /run/osbc-shutdown 0755 root root -")
+	if !strings.Contains(readFile(t, "../sbc/osbc-maint.service"), "-/run/osbc-shutdown") {
+		t.Error("a resume of the maintenance helper cannot tell a wait")
+	}
+}

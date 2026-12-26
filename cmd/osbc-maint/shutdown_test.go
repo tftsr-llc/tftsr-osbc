@@ -9,6 +9,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/shutdown"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/console/spool"
 )
@@ -49,14 +52,23 @@ func records(t *testing.T, root string) string {
 
 // A restart of the unit (an upgrade of the package) is no shutdown.
 func TestTheUnitWaitsOnlyWhenTheSystemGoesDown(t *testing.T) {
-	root := t.TempDir()
-	h := &host{system: "running"}
-	var out, errs bytes.Buffer
-	if code := run([]string{"shutdown-wait", "-stopping", "-root", root}, &out, &errs, h.run); code != 0 {
-		t.Fatalf("%d %s", code, errs.String())
+	for _, system := range []string{"running", "degraded"} {
+		h := &host{system: system}
+		var out, errs bytes.Buffer
+		if code := run([]string{"shutdown-wait", "-stopping", "-root", t.TempDir()}, &out, &errs, h.run); code != 0 {
+			t.Fatalf("%d %s", code, errs.String())
+		}
+		if len(h.cmds) != 1 || out.Len() != 0 {
+			t.Fatalf("%s: %q %q", system, h.cmds, out.String())
+		}
 	}
-	if len(h.cmds) != 1 || out.Len() != 0 {
-		t.Fatalf("%q %q", h.cmds, out.String())
+	// no answer, or another one, is not a sign that the system runs on
+	for _, system := range []string{"", "maintenance", "unknown"} {
+		h := &host{system: system}
+		var out, errs bytes.Buffer
+		if code := run([]string{"shutdown-wait", "-stopping", "-root", t.TempDir()}, &out, &errs, h.run); code != 0 || out.Len() == 0 {
+			t.Fatalf("%q: no wait: %d %q", system, code, out.String())
+		}
 	}
 }
 
@@ -100,5 +112,74 @@ func TestAForceSaysNotToWait(t *testing.T) {
 	geteuid = func() int { return 1000 }
 	if code := run([]string{"shutdown-force", "-root", root}, &out, &errs, stopped); code == 0 {
 		t.Error("not root")
+	}
+}
+
+func TestOnlyAWaitThatRunsAndIsNotQueuedIsCancelled(t *testing.T) {
+	old := geteuid
+	geteuid = func() int { return 0 }
+	defer func() { geteuid = old }()
+	root := t.TempDir()
+	cancel := func(system string) (int, string) {
+		var out, errs bytes.Buffer
+		code := run([]string{"shutdown-cancel", "-root", root}, &out, &errs, (&host{system: system}).run)
+		return code, errs.String()
+	}
+	if code, said := cancel("running"); code == 0 || !strings.Contains(said, "no shutdown is waiting") {
+		t.Errorf("%d %q", code, said)
+	}
+	status := filepath.Join(root, "run/osbc-shutdown/status.json")
+	if err := os.MkdirAll(filepath.Dir(status), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(status, []byte(`{"time":"`+time.Now().UTC().Format(time.RFC3339Nano)+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, said := cancel("stopping"); code == 0 || !strings.Contains(said, "cannot be cancelled") {
+		t.Errorf("%d %q", code, said)
+	}
+	if code, said := cancel("running"); code != 0 {
+		t.Errorf("%d %q", code, said)
+	}
+}
+
+// Calls that a killed wait left refused are taken again, but never while the system goes down.
+func TestTidyActsOnlyWhileTheSystemRuns(t *testing.T) {
+	old := geteuid
+	geteuid = func() int { return 0 }
+	defer func() { geteuid = old }()
+	root := t.TempDir()
+	marker := filepath.Join(root, "run/osbc-shutdown/refusing")
+	if err := os.MkdirAll(filepath.Dir(marker), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(marker, []byte("2026-01-01T00:00:00Z\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		system string
+		stays  bool
+	}{{"stopping", true}, {"", true}, {"running", false}} {
+		var out, errs bytes.Buffer
+		if code := run([]string{"shutdown-tidy", "-root", root}, &out, &errs, (&host{system: c.system}).run); code != 0 {
+			t.Fatalf("%d %s", code, errs.String())
+		}
+		if _, err := os.Stat(marker); (err == nil) != c.stays {
+			t.Errorf("%q: %v", c.system, err)
+		}
+	}
+}
+
+// "maintenance resume", in the console or the web interface, ends the refusal of a wait that runs, which would set it again a second later.
+func TestAResumeThatAPersonAsksForTellsTheWait(t *testing.T) {
+	old := geteuid
+	geteuid = func() int { return 0 }
+	defer func() { geteuid = old }()
+	root := t.TempDir()
+	start := time.Now().Add(-time.Second)
+	var out, errs bytes.Buffer
+	run([]string{"resume", "-root", root, "-state-dir", t.TempDir()}, &out, &errs, (&host{system: "running"}).run) // whether it can tell the service is not the point
+	if !shutdown.CancelledSince(root, start) {
+		t.Errorf("the wait is not told: %s %s", out.String(), errs.String())
 	}
 }

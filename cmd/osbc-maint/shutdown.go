@@ -28,7 +28,7 @@ import (
 // The wait before a shutdown or a reboot (internal/shutdown). The console runs "shutdown-wait" before it asks systemd; osbc-quiesce.service runs
 // "shutdown-wait -stopping" when the system goes down for whatever else asked for it: the power button, the hypervisor, the upgrade.
 
-// runShutdown is shutdown-wait, shutdown-force and shutdown-abort.
+// runShutdown is shutdown-wait, shutdown-force, shutdown-abort, shutdown-cancel and shutdown-tidy.
 func runShutdown(args []string, stdout, stderr io.Writer, runner sigstatus.Run, h func(root string) *maint.Helper) int {
 	fs := flag.NewFlagSet("osbc-maint "+args[0], flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -52,6 +52,48 @@ func runShutdown(args []string, stdout, stderr io.Writer, runner sigstatus.Run, 
 		_, _ = fmt.Fprintln(stdout, "the shutdown does not wait for the calls that are up")
 		return 0
 	}
+	// systemctl ends with a failure for every answer but "running": the answer is what counts
+	system := func() string {
+		out, _ := runner("systemctl", "is-system-running")
+		return strings.TrimSpace(string(out))
+	}
+	runs := func() bool { s := system(); return s == "running" || s == "degraded" }
+	if args[0] == "shutdown-cancel" || args[0] == "shutdown-tidy" {
+		if geteuid() != 0 {
+			_, _ = fmt.Fprintln(stderr, "osbc-maint: "+args[0]+" is run as root")
+			return 1
+		}
+	}
+	if args[0] == "shutdown-cancel" {
+		switch _, waiting := shutdown.ReadStatus(*root, time.Now()); {
+		case system() == "stopping":
+			_, _ = fmt.Fprintln(stderr, "osbc-maint: the system is going down, which cannot be cancelled (maintenance resume takes new calls until it does)")
+		case !waiting:
+			_, _ = fmt.Fprintln(stderr, "osbc-maint: no shutdown is waiting: there is nothing to cancel")
+		default:
+			if err := shutdown.Cancel(*root, time.Now()); err != nil {
+				_, _ = fmt.Fprintln(stderr, "osbc-maint:", err)
+				return 1
+			}
+			_, _ = fmt.Fprintln(stdout, "the wait is cancelled: nothing is restarted or powered off, and new calls are taken as before")
+			return 0
+		}
+		return 1
+	}
+	if args[0] == "shutdown-tidy" {
+		if !runs() {
+			return 0
+		}
+		done, err := shutdown.Env{Root: *root, Now: time.Now, Allow: h(*root).ShutdownAllow}.Tidy()
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, "osbc-maint:", err)
+			return 1
+		}
+		if done {
+			_, _ = fmt.Fprintln(stdout, "osbc-maint: calls were refused for a shutdown that did not come: they are taken again")
+		}
+		return 0
+	}
 	if args[0] == "shutdown-abort" { // the shutdown that was waited for did not come
 		helper := h(*root)
 		if err := errors.Join(shutdown.Forget(*root), helper.ShutdownAllow()); err != nil {
@@ -61,16 +103,14 @@ func runShutdown(args []string, stdout, stderr io.Writer, runner sigstatus.Run, 
 		_, _ = fmt.Fprintln(stdout, "the SBC does what it did before with new calls")
 		return 0
 	}
-	if stopping {
-		// systemctl ends with a failure for every answer but "running": the answer is what counts
-		if out, _ := runner("systemctl", "is-system-running"); strings.TrimSpace(string(out)) != "stopping" {
-			return 0
-		}
+	// the wait is left out only when systemd says that the system runs on: no answer is not that
+	if stopping && runs() {
+		return 0
 	}
 	helper := h(*root)
 	say := func(format string, a ...any) { _, _ = fmt.Fprintf(stdout, format+"\n", a...) }
 	env := shutdown.Env{
-		Root: *root, Now: time.Now, Sleep: time.Sleep, Say: say,
+		Root: *root, Stopping: stopping, Now: time.Now, Sleep: time.Sleep, Say: say,
 		Node:   func() (bool, ha.NodeStatus) { return haNode(*root) },
 		Calls:  func() (int, bool) { return callsUp(runner, helper.RPC) },
 		Refuse: helper.ShutdownRefuse, Allow: helper.ShutdownAllow,
@@ -98,7 +138,7 @@ func runShutdown(args []string, stdout, stderr io.Writer, runner sigstatus.Run, 
 			say("the commands of the console were not ended: %v", err)
 		}
 	}
-	if res.Outcome == shutdown.Aborted && !stopping {
+	if (res.Outcome == shutdown.Aborted || res.Outcome == shutdown.Cancelled) && !stopping {
 		return 1
 	}
 	return 0

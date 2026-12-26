@@ -1,0 +1,27 @@
+# Installed as /usr/lib/systemd/system/osbc-shutdown-tidy.service, started by its timer. A wait before a shutdown that was killed, or a shutdown that systemd
+# did not carry out, leaves new calls refused: with no wait running for two minutes on a system that runs on, they are taken again (docs/MAINTENANCE.md).
+[Unit]
+Description=OSBC: take back the refusal of a shutdown that did not come
+ConditionPathExists=/run/osbc-shutdown/refusing
+
+[Service]
+Type=oneshot
+# the control socket of the signalling service (root with no capability is bound by its mode)
+SupplementaryGroups=kamailio
+ExecStart=/usr/sbin/osbc-maint shutdown-tidy
+TimeoutStartSec=120
+UMask=0022
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+IPAddressDeny=any
+PrivateNetwork=yes
+ProtectSystem=strict
+ReadWritePaths=/run/osbc-shutdown -/etc/kamailio/dbtext
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native

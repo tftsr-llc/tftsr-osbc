@@ -150,9 +150,15 @@ The limit of the wait is `timers.shutdown_wait_seconds` ([CONFIG.md](CONFIG.md))
 
 **The second, forced command.** `restart anyway` or `poweroff anyway` in the console ends a wait that runs and waits for nothing itself. When calls would be cut it asks for the phrase that names them. Give it from a second login, or after leaving the first.
 
+**Cancel.** `restart cancel` or `poweroff cancel` ends a wait that was started in the console: nothing goes down and new calls are taken again. `maintenance resume` does the same. A shutdown asked from outside (power button, hypervisor, `systemctl`) is queued by systemd and cannot be cancelled: `maintenance resume` then takes new calls until the machine goes down, and the wait does not refuse them again.
+
+**What is left behind is tidied.** A wait that was killed, or a shutdown that systemd did not carry out, would leave new calls refused. With no wait running for two minutes on a system that runs on, `osbc-shutdown-tidy.timer` takes them again. On a pair, the active node refuses only after no standby has been there for 5 seconds: one status that cannot be read refuses nothing.
+
+**While it waits** the web interface and the API stay up (the state is published, and resume, force and end a call are carried out).
+
 **What the person sees.** The console prints what is waited for, how many calls are up and how long is left, when the number changes and every 30 seconds. A wait asked from outside writes the same lines to the system console (the screen of the machine, or the hypervisor's console) and the journal. The alarm `maintenance.quiesced` is raised while new calls are refused.
 
-**Audit.** The console's command is recorded as every command is. A shutdown asked from outside is recorded as `console.shutdown` by `system`, at its begin (calls up, limit) and end (`outcome`: `drained`, `hand-over`, `standby`, `forced`, `limit`, `passed`, `aborted`).
+**Audit.** The console's command is recorded as every command is, with how the wait ended (`outcome`) and the calls that were up then (`calls_left`). A shutdown asked from outside is recorded as `console.shutdown` by `system`, at its begin (calls up, limit) and end (`outcome`: `drained`, `hand-over`, `standby`, `forced`, `limit`, `passed`, `aborted`, `cancelled`).
 
 **After the boot** the SBC takes calls: the refusal of a shutdown is kept in the running signalling service only. A quiesce that a person made stays, with its answer.
 

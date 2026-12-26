@@ -327,3 +327,128 @@ func TestAShutdownThatDidNotComeIsForgotten(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 }
+
+// restart cancel: the wait that a person started ends with nothing done and the calls taken again.
+func TestACancelEndsAConsoleWaitAndTakesCallsAgain(t *testing.T) {
+	m := newSBC(t, 2)
+	m.each = func(p time.Duration) {
+		if p == 20*time.Second {
+			if err := Cancel(m.env.Root, m.now); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	r, took := m.wait(t, 15*time.Minute)
+	if r.Outcome != Cancelled || took > 22*time.Second || m.refused {
+		t.Fatalf("%+v %s refused=%v", r, took, m.refused)
+	}
+	if said := strings.Join(m.said, "\n"); !strings.Contains(said, "poweroff cancel") {
+		t.Errorf("the way to cancel is not said: %s", said)
+	}
+	// it is over: the next wait is not cancelled by it, and is made in full
+	m.each = nil
+	m.now = m.now.Add(time.Second)
+	if r, _ := m.wait(t, time.Minute); r.Outcome != Limit {
+		t.Fatalf("%+v", r)
+	}
+}
+
+// A shutdown that systemd has queued cannot be cancelled: calls that a person takes again stay taken, and the wait goes on.
+func TestAResumeDuringAShutdownFromOutsideIsNotUndone(t *testing.T) {
+	m := newSBC(t, 2)
+	m.env.Stopping = true
+	m.each = func(p time.Duration) {
+		if p == 20*time.Second {
+			if err := Cancel(m.env.Root, m.now); err != nil {
+				t.Fatal(err)
+			}
+			m.refused = false
+		}
+		if p > 21*time.Second && m.refused {
+			t.Fatal("refused again after the resume")
+		}
+	}
+	if r, _ := m.wait(t, time.Minute); r.Outcome != Limit || m.refused {
+		t.Fatalf("%+v refused=%v", r, m.refused)
+	}
+	if said := strings.Join(m.said, "\n"); strings.Contains(said, "poweroff cancel") {
+		t.Errorf("a cancel is offered that cannot be had: %s", said)
+	}
+}
+
+// One status of the HA service that cannot be read does not make the active node of a pair refuse calls.
+func TestOneUnreadableStatusDoesNotRefuseCalls(t *testing.T) {
+	m := newSBC(t, 3)
+	m.pair, m.node = true, activeNode(ha.MediaIncomplete, 1)
+	m.each = func(p time.Duration) {
+		switch {
+		case p >= 30*time.Second:
+			m.node = activeNode(ha.MediaComplete, 0)
+		case p%(10*time.Second) < 3*time.Second:
+			m.node = ha.NodeStatus{}
+		default:
+			m.node = activeNode(ha.MediaIncomplete, 1)
+		}
+	}
+	if r, _ := m.wait(t, time.Hour); r.Outcome != HandOver || m.refuses != 0 {
+		t.Fatalf("%+v refuses=%d", r, m.refuses)
+	}
+}
+
+func TestHowAWaitEndedIsKept(t *testing.T) {
+	m := newSBC(t, 3)
+	start := m.now
+	m.wait(t, time.Minute)
+	if r, ok := ResultSince(m.env.Root, start); !ok || r.Outcome != Limit || r.Calls != 3 {
+		t.Fatalf("%+v %v", r, ok)
+	}
+	if _, ok := ResultSince(m.env.Root, m.now.Add(time.Second)); ok {
+		t.Error("the end of an earlier wait is taken for a later one")
+	}
+}
+
+// A wait that was killed, or a shutdown that systemd did not carry out, leaves calls refused: that is taken back.
+func TestARefusalThatNobodyWaitsForIsTakenBack(t *testing.T) {
+	m := newSBC(t, 3)
+	m.wait(t, time.Minute) // ends at the limit; the shutdown it was for does not come
+	tidy := func() bool {
+		done, err := m.env.Tidy()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return done
+	}
+	if tidy() || !m.refused {
+		t.Fatal("taken back before the shutdown had its time")
+	}
+	m.now = m.now.Add(3 * time.Minute)
+	if !tidy() || m.refused {
+		t.Fatal("still refused")
+	}
+	if tidy() {
+		t.Error("taken back twice")
+	}
+	if r, took := m.wait(t, time.Minute); r.Outcome == Passed || took == 0 {
+		t.Errorf("the next shutdown does not wait: %+v", r)
+	}
+}
+
+func TestAWaitThatRunsIsNotTidiedAway(t *testing.T) {
+	m := newSBC(t, 3)
+	m.each = func(p time.Duration) {
+		if done, err := m.env.Tidy(); err != nil || done || !m.refused {
+			t.Fatalf("%s: %v %v", p, done, err)
+		}
+	}
+	m.wait(t, 5*time.Minute)
+}
+
+// The shutdown that a wait was for comes within seconds: a minute later the wait is made again.
+func TestAPassedWaitDoesNotCountForLong(t *testing.T) {
+	m := newSBC(t, 3)
+	m.wait(t, time.Minute)
+	m.now = m.now.Add(2 * time.Minute)
+	if r, _ := m.wait(t, time.Minute); r.Outcome != Limit {
+		t.Fatalf("%+v", r)
+	}
+}

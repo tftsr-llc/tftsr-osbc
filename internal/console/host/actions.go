@@ -156,6 +156,9 @@ func init() {
 
 		"restart":  {do: shutdownHost("reboot"), first: true},
 		"poweroff": {do: shutdownHost("poweroff"), first: true},
+		// taking calls again: never held up
+		"restart cancel":  {do: tool("osbc-maint", "shutdown-cancel"), first: true, during: true},
+		"poweroff cancel": {do: tool("osbc-maint", "shutdown-cancel"), first: true, during: true},
 	}
 }
 
@@ -167,11 +170,20 @@ func shutdownHost(how string) func(context.Context, *job) error {
 			if err := j.run(ctx, "osbc-maint", "shutdown-force"); err != nil {
 				j.say("the wait is not switched off: %v", err) // the person said to go on: the shutdown is asked for all the same
 			}
-		} else if err := j.Run(ctx, Proc{Prog: "osbc-maint", Args: []string{"shutdown-wait"}, Out: j.out, Actor: j.who.plain, Limit: shutdown.MaxWait + 10*time.Minute}); err != nil {
-			return fmt.Errorf("the calls were not waited for, so nothing was done (restart anyway and poweroff anyway do not wait): %w", err)
-		} else if shutdown.ForcedLately(j.Root, j.Now()) {
-			j.say("another command ended the wait: what it asked for is done, restart or poweroff")
-			return nil
+		} else {
+			start := j.Now()
+			err := j.Run(ctx, Proc{Prog: "osbc-maint", Args: []string{"shutdown-wait"}, Out: j.out, Actor: j.who.plain, Limit: shutdown.MaxWait + 10*time.Minute})
+			if r, ok := shutdown.ResultSince(j.Root, start); ok { // for the record of this command
+				j.found("outcome", string(r.Outcome))
+				j.found("calls_left", strconv.Itoa(r.Calls))
+			}
+			if err != nil {
+				return fmt.Errorf("nothing was restarted or powered off (restart anyway and poweroff anyway do not wait): %w", err)
+			}
+			if shutdown.ForcedLately(j.Root, j.Now()) {
+				j.say("another command ended the wait: what it asked for is done, restart or poweroff")
+				return nil
+			}
 		}
 		if err := j.run(ctx, "systemctl", "--no-block", how); err != nil {
 			if aerr := j.run(ctx, "osbc-maint", "shutdown-abort"); aerr != nil {

@@ -88,3 +88,35 @@ func TestAForcedWaitDoesNotAskForItsOwnShutdown(t *testing.T) {
 		t.Fatalf("%d %q %s", code, m.commands(), out)
 	}
 }
+
+func TestRestartAndPoweroffCanBeCancelled(t *testing.T) {
+	for _, command := range []string{"restart cancel", "poweroff cancel"} {
+		m := newMachine(t)
+		m.callsUp(t, 3)
+		out, code := m.ask(t, console.Request{Words: strings.Fields(command), Source: "console tty1"}) // taking calls again asks nothing
+		if code != exitOK || m.commands() != "osbc-maint shutdown-cancel" {
+			t.Fatalf("%s: %d %q %s", command, code, m.commands(), out)
+		}
+	}
+}
+
+// The record of the command says how the wait ended and how many calls were up then.
+func TestTheRecordSaysHowTheWaitEnded(t *testing.T) {
+	for outcome, fails := range map[shutdown.Outcome]bool{shutdown.Limit: false, shutdown.Forced: false, shutdown.Cancelled: true} {
+		m := newMachine(t)
+		m.say = func(p Proc) (string, error) {
+			if p.Prog == "osbc-maint" && p.Args[0] == "shutdown-wait" {
+				m.put(t, "/run/osbc-shutdown/result.json", `{"time":"2026-12-23T10:00:00Z","outcome":"`+string(outcome)+`","calls":2}`)
+				if fails {
+					return "", errors.New("exit status 1")
+				}
+			}
+			return "", nil
+		}
+		m.line(t, "poweroff")
+		ev := m.events[len(m.events)-1]
+		if ev.Detail["outcome"] != string(outcome) || ev.Detail["calls_left"] != "2" {
+			t.Errorf("%s: %+v", outcome, ev.Detail)
+		}
+	}
+}

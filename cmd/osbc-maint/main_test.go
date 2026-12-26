@@ -152,8 +152,8 @@ func TestTheImageShipsTheHelper(t *testing.T) {
 	unit := shipped(t, "osbc-maint.service")
 	for _, want := range []string{
 		"ExecStart=/usr/sbin/osbc-maint run -spool /var/spool/osbc-maint -owner osbc\n",
-		"SupplementaryGroups=osbc kamailio\n",                                               // the spool, and the control socket
-		"ReadWritePaths=-/etc/kamailio/dbtext /var/spool/osbc-maint -/var/lib/osbc-maint\n", // a resume must start even if one is gone
+		"SupplementaryGroups=osbc kamailio\n",                                                                   // the spool, and the control socket
+		"ReadWritePaths=-/etc/kamailio/dbtext /var/spool/osbc-maint -/var/lib/osbc-maint -/run/osbc-shutdown\n", // a resume must start even if one is gone
 		"PrivateNetwork=yes\n",
 		"CapabilityBoundingSet=\n", "NoNewPrivileges=yes\n", "IPAddressDeny=any\n", "ProtectSystem=strict\n", "RestrictAddressFamilies=AF_UNIX\n",
 	} {

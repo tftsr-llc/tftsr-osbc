@@ -22,6 +22,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/applyspool"
 	"github.com/tftsr-llc/tftsr-osbc/internal/binrpc"
 	"github.com/tftsr-llc/tftsr-osbc/internal/maint"
+	"github.com/tftsr-llc/tftsr-osbc/internal/shutdown"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
 
@@ -69,7 +70,14 @@ func (j journal) done(what string, err error) error {
 func (j journal) Quiesce(code int) error {
 	return j.done("quiesce "+strconv.Itoa(code), j.Helper.Quiesce(code))
 }
-func (j journal) Resume() error { return j.done("resume", j.Helper.Resume()) }
+
+// Resume is a person's "maintenance resume". A wait before a shutdown is told first: it would refuse the calls again a second later (internal/shutdown).
+func (j journal) Resume() error {
+	if err := shutdown.Cancel(j.Root, j.Now()); err != nil && j.Logf != nil {
+		j.Logf("a shutdown that waits could not be told: %v", err)
+	}
+	return j.done("resume", j.Helper.Resume())
+}
 func (j journal) Force() error {
 	return j.done("force (ending the calls that are left)", j.Helper.Force())
 }
@@ -90,6 +98,7 @@ func run(args []string, stdout, stderr io.Writer, runner sigstatus.Run) int {
 		out(stderr, "       osbc-maint quiesce [-code 480|503] [-root DIR] [-state-dir DIR]   (as root: refuse new calls)")
 		out(stderr, "       osbc-maint shutdown-wait [-stopping]   (before a shutdown or reboot: wait for the calls)")
 		out(stderr, "       osbc-maint shutdown-force              (as root: the shutdown does not wait)")
+		out(stderr, "       osbc-maint shutdown-cancel             (as root: end a wait that a person started, nothing goes down)")
 		return 2
 	}
 	helper := func(root, stateDir string) journal {
@@ -97,7 +106,7 @@ func run(args []string, stdout, stderr io.Writer, runner sigstatus.Run) int {
 		socket := binrpc.Socket(strings.TrimPrefix(sigstatus.ControlSocket, "unix:"), 5*time.Second)
 		return journal{&maint.Helper{Root: root, StateDir: stateDir, Run: runner, RPC: socket, Now: time.Now, Sleep: time.Sleep, Logf: logf, HAOwner: haOwnerFor(root, stateDir)}, stdout}
 	}
-	if len(args) > 0 && (args[0] == "shutdown-wait" || args[0] == "shutdown-force" || args[0] == "shutdown-abort") {
+	if len(args) > 0 && (args[0] == "shutdown-wait" || args[0] == "shutdown-force" || args[0] == "shutdown-abort" || args[0] == "shutdown-cancel" || args[0] == "shutdown-tidy") {
 		return runShutdown(args, stdout, stderr, runner, func(root string) *maint.Helper { return helper(root, stateDirUnder(root)).Helper })
 	}
 	if len(args) > 0 && (args[0] == "resume" || args[0] == "quiesce") {
