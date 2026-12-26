@@ -222,3 +222,26 @@ func TestAReleaseIsOfTheSessionThatWasShown(t *testing.T) {
 		t.Errorf("%v %v %s", err, l.f.deleted, s.LastPacket)
 	}
 }
+
+// Two sessions of one Call-ID can be made within one second: the mark tells them apart by the microseconds the relay gives.
+func TestASessionMadeInTheSameSecondHasAnotherMark(t *testing.T) {
+	mark := func(us int64) string {
+		s, err := parseSession(map[string]any{"created": int64(1700000000), "created_us": us, "tags": map[string]any{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := time.Unix(1700000000, us*1000); !s.Created.Equal(want) {
+			t.Errorf("made at %v, want %v", s.Created, want)
+		}
+		return SeenMark(s.Created)
+	}
+	a, b := mark(10), mark(20)
+	if a == b || !ValidSeen(a) || !ValidSeen(b) {
+		t.Errorf("marks %q and %q", a, b)
+	}
+	for name, us := range map[string]any{"text": "soon", "negative": int64(-1), "a whole second": int64(1_000_000)} {
+		if _, err := parseSession(map[string]any{"created": int64(1700000000), "created_us": us}); err == nil {
+			t.Errorf("%s: a creation time that cannot be is read", name)
+		}
+	}
+}

@@ -32,7 +32,7 @@ Not built: a page in the web interface; a release on a relay on another host. A 
 
 - Unit tests, vet and lint are run (see the commit).
 - Integration tests against the real relay are written (`internal/render/release_session_integration_test.go`) and vetted, but have NOT been run: `go test -tags integration -count=1 -run '^(TestAPersonReleasesExactlyTheRelaySessionThatWasSeen|TestTheSessionOfA911CallIsShownAsSuchAndNeedsItsOwnPhrase)$' ./internal/render/` (after `make sbc-image`). They drive the root helper the console runs, not the API or `osbc-cli`.
-- The seen mark is the creation time in whole seconds: a session replaced within the same second is not told from the one shown.
+- The seen mark is the creation time the relay gives, to the microsecond, so a session replaced under the same Call-ID is told from the one shown.
 - A second look of the security reviewer at the fixes.
 - On a lab SBC: restart the signalling service with a call up, wait a minute, `media sessions`, release it with audio flowing, hear it stop and see the ports freed; try it for a 911 call; try a session with a call (refused).
 - On a lab SBC: `osbc-maint.service` starts with its new sandbox, reaches the relay, and `maintenance quiesce` / `resume` and `calls end` still work; `osbc-reaper.service` writes the list and the console and API read it.

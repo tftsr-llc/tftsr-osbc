@@ -76,7 +76,8 @@ func relaySessions(t *testing.T, s *sbc) []string {
 
 func seenOf(t *testing.T, s *sbc, callID string) string {
 	t.Helper()
-	return relay.SeenMark(time.Unix(queryNumber(t, ng(t, s, "command=query", "call-id="+callID), "created"), 0))
+	ans := ng(t, s, "command=query", "call-id="+callID)
+	return relay.SeenMark(time.Unix(queryNumber(t, ans, "created"), queryNumber(t, ans, "created_us")*1000))
 }
 
 // publishHeld publishes the list with the reaper's own judgement: the signalling service is taken to be younger than every session, so none is proven

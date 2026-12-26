@@ -70,11 +70,11 @@ type HeldList struct {
 // NoMarkWarning is said wherever a session is shown or released: the label is set on calls that the SBC knew to be 911 calls, and only on those.
 const NoMarkWarning = "No emergency mark on a session does not prove that its call is not a 911 call."
 
-// SeenMark names a session as a person was shown it: when the relay made it, in Unix seconds. A release asks for it, so that another session that
+// SeenMark names a session as a person was shown it: when the relay made it, in Unix microseconds. A release asks for it, so that another session that
 // has taken the same Call-ID meanwhile is not released. Media that flows does not refuse a release: the person is told that it cuts it.
-func SeenMark(created time.Time) string { return strconv.FormatInt(created.Unix(), 10) }
+func SeenMark(created time.Time) string { return strconv.FormatInt(created.UnixMicro(), 10) }
 
-var seenRe = regexp.MustCompile(`^[0-9]{1,12}$`)
+var seenRe = regexp.MustCompile(`^[0-9]{1,18}$`)
 
 // ValidSeen says whether mark has the form of a SeenMark.
 func ValidSeen(mark string) bool { return seenRe.MatchString(mark) }

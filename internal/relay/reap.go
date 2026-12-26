@@ -151,6 +151,13 @@ func parseSession(ans map[string]any) (Session, error) {
 		}
 		*dst = unix(n)
 	}
+	if v, present := ans["created_us"]; present {
+		us, ok := number(v)
+		if !ok || us < 0 || us >= 1_000_000 {
+			return Session{}, errors.New(`relay: "created_us" in the answer is not the microseconds of a time`)
+		}
+		s.Created = s.Created.Add(time.Duration(us) * time.Microsecond)
+	}
 	tags, _ := ans["tags"].(map[string]any)
 	for _, tv := range tags {
 		tag, _ := tv.(map[string]any)
