@@ -973,3 +973,16 @@ func TestSessionsThatTheReaperKeepsInDoubtAreAnAlarm(t *testing.T) {
 		}
 	}
 }
+
+// The alarm of the sessions that stay is one of those that only a current status speaks for, and it ends on a host whose relay is gone.
+func TestTheAlarmOfUnprovenSessionsEndsWithTheRelay(t *testing.T) {
+	if !hasID(signallingIDs, "media.sessions.unproven") {
+		t.Error("media.sessions.unproven is not among the alarms of the status")
+	}
+	var tr sigTracker
+	st := up()
+	st.Relay.Present, st.Relay.Active = false, false
+	if _, managed := tr.conditions(time.Now(), st, nil, nil); !slices.Contains(managed, "media.sessions.unproven") {
+		t.Errorf("an alarm raised before the relay went away never ends: %v", managed)
+	}
+}
