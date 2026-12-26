@@ -639,6 +639,7 @@ func TestCIStopsClearlyWhenTheSnapshotDigestIsMissingOrStale(t *testing.T) {
 	for _, kind := range []struct{ name, file, lockKey, lockFile, image string }{
 		{"rpms", "rpms.digest", "rpms_lock", "rpms.lock", "osbc-rpms"},
 		{"rtpengine-src", "rtpengine-src.digest", "src_lock", "rtpengine-src.lock", "osbc-rtpengine-src"},
+		{"kamailio-src", "kamailio-src.digest", "src_lock", "kamailio-src.lock", "osbc-kamailio-src"},
 	} {
 		dir := t.TempDir()
 		write := func(name, body string) {
