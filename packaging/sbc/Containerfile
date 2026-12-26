@@ -94,6 +94,8 @@ COPY docs/OSBC-ALARM-MIB.txt docs/OSBC-STATUS-MIB.txt /build/tree/docs/
 COPY packaging/sbc /build/tree/packaging/sbc
 COPY packaging/osbc /build/tree/packaging/osbc
 COPY --from=tools /out /build/tree/bin
+# the patched tm module of the Kamailio image goes into the package, so that an upgrade brings it with the configuration that loads it
+RUN install -D -m 0755 /usr/lib64/osbc/kamailio/tm.so /build/tree/kamailio/tm.so
 # The package of a test build has 0.test in its name. It is older than the package of the release with the same version, and newer than that of the version before.
 # The same sources give the same package, byte for byte: the dates in it are the release's and not the build's. The package on the ISO must be the one that is
 # installed in the image, and the two can come of two builds.
@@ -159,11 +161,11 @@ RUN timeout -k 5 5 true && test -x /usr/sbin/osbc-dns
 # What the package put in place is as it says: every file, mode and owner; and the configuration folders of the service users are root's.
 RUN set -eu; \
     rpm -V osbc; \
-    ! find /etc/kamailio /etc/valkey \( -user kamailio -o -user valkey \) | grep .; \
+    if find /etc/kamailio /etc/valkey \( -user kamailio -o -user valkey \) | grep .; then echo "a service user owns configuration" >&2; exit 1; fi; \
     [ "$(stat -c '%U:%G %a' /etc/kamailio /etc/valkey | tr '\n' ' ')" = "root:root 755 root:valkey 750 " ]; \
     cmp /usr/share/osbc/chrony.conf /etc/chrony.conf; \
     for u in $(grep -v '^#' /usr/share/osbc/units-enabled); do systemctl is-enabled --quiet "$u" || { echo "$u is not enabled" >&2; exit 1; }; done; \
-    ! systemctl is-enabled --quiet osbc-api.service
+    if systemctl is-enabled --quiet osbc-api.service; then echo "osbc-api.service is enabled" >&2; exit 1; fi
 
 # What build this is, for what is made of the image: a disk or a medium with the name of a release is made of a release alone.
 ARG OSBC_RELEASE=
