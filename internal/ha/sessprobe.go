@@ -21,6 +21,11 @@ type SessionProbe struct {
 	Addr     netip.AddrPort
 	Password string
 	Timeout  time.Duration // for the whole probe (2 s by default)
+	// Fresh, if set, is called when the database took the write and did not have the key of the probe before: it was restarted, or no probe reached it for longer
+	// than the key lives. What was written to it before is gone, or was never written. And when the probe before failed: the relay may not have written either.
+	Fresh func()
+
+	failed bool // the probe before (they are made one after the other)
 }
 
 // SessionDBPort is the port of the session database on the HA link (a test ties it to the one the renderer writes into the database's file and the firewall).
@@ -34,8 +39,17 @@ const (
 
 // Probe says nil when the peer's database took the write, and why not otherwise (the password is never in the answer).
 func (p *SessionProbe) Probe(ctx context.Context) error {
+	fresh, err := p.probe(ctx)
+	if err == nil && (fresh || p.failed) && p.Fresh != nil {
+		p.Fresh()
+	}
+	p.failed = err != nil
+	return err
+}
+
+func (p *SessionProbe) probe(ctx context.Context) (fresh bool, err error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return false, err
 	}
 	timeout := p.Timeout
 	if timeout <= 0 {
@@ -46,7 +60,7 @@ func (p *SessionProbe) Probe(ctx context.Context) error {
 	var d net.Dialer
 	c, err := d.DialContext(ctx, "tcp", p.Addr.String())
 	if err != nil {
-		return fmt.Errorf("the database of the peer cannot be reached: %w", err)
+		return false, fmt.Errorf("the database of the peer cannot be reached: %w", err)
 	}
 	defer func() { _ = c.Close() }()
 	if dl, ok := ctx.Deadline(); ok {
@@ -55,22 +69,26 @@ func (p *SessionProbe) Probe(ctx context.Context) error {
 	stop := context.AfterFunc(ctx, func() { _ = c.SetDeadline(time.Unix(1, 0)) }) // a stop or the time cuts a read that is waiting
 	defer stop()
 	r := bufio.NewReaderSize(c, maxProbeReply)
-	for _, cmd := range [][]string{{"AUTH", p.Password}, {"SET", probeKey, "1", "EX", probeKeyLife}} {
+	for _, cmd := range [][]string{{"AUTH", p.Password}, {"EXISTS", probeKey}, {"SET", probeKey, "1", "EX", probeKeyLife}} {
 		if _, err := c.Write(respCommand(cmd)); err != nil {
-			return fmt.Errorf("the database of the peer: %w", ctxErr(ctx, err))
+			return false, fmt.Errorf("the database of the peer: %w", ctxErr(ctx, err))
 		}
 		line, err := readReplyLine(r)
 		if err != nil {
-			return fmt.Errorf("the database of the peer: %w", ctxErr(ctx, err))
+			return false, fmt.Errorf("the database of the peer: %w", ctxErr(ctx, err))
+		}
+		if cmd[0] == "EXISTS" { // whatever else it answers, the write is what is asked
+			fresh = line == ":0"
+			continue
 		}
 		if line != "+OK" {
 			if cmd[0] == "AUTH" { // the code only: a server that does not know AUTH may repeat its argument, which is the password
 				line = strings.Fields(line + " ")[0]
 			}
-			return fmt.Errorf("the database of the peer refused %s: %s", cmd[0], clipReply(line))
+			return false, fmt.Errorf("the database of the peer refused %s: %s", cmd[0], clipReply(line))
 		}
 	}
-	return nil
+	return fresh, nil
 }
 
 func ctxErr(ctx context.Context, err error) error {
@@ -98,7 +116,7 @@ func readReplyLine(r *bufio.Reader) (string, error) {
 		return "", err
 	}
 	s := strings.TrimSuffix(strings.TrimSuffix(string(line), "\n"), "\r")
-	if s == "" || (s[0] != '+' && s[0] != '-') {
+	if s == "" || (s[0] != '+' && s[0] != '-' && s[0] != ':') {
 		return "", errors.New("the answer is not one of the protocol")
 	}
 	return s, nil

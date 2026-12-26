@@ -5,7 +5,7 @@ import { h, table } from './dom.js';
 import { overviewBox } from './overview.js';
 import { consoleFilesPanel } from './files.js';
 import { refreshNow } from './pair.js';
-import { activeAlarms, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, upgradeReadiness, UPGRADE_STEPS, QUIESCE_CODES, FORCE_PHRASE, validCallId, maintenanceText, plain, listOf, errorText, formatTime, switchoverPlan, switchoverProgress, takeoverPlan, takeoverProgress, takeoverFailedAt, TAKEOVER_PHRASE, quiesceHelp, peerQuiescePlan, recordingsPlace, recordingsWhy } from './lib.js';
+import { activeAlarms, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, upgradeReadiness, UPGRADE_STEPS, QUIESCE_CODES, FORCE_PHRASE, validCallId, maintenanceText, plain, listOf, errorText, formatTime, switchoverPlan, switchoverProgress, switchoverPhrase, takeoverPlan, takeoverProgress, takeoverFailedAt, TAKEOVER_PHRASE, quiesceHelp, peerQuiescePlan, recordingsPlace, recordingsWhy } from './lib.js';
 
 const notice = (kind, text) => h('p', { class: kind, role: kind === 'error' ? 'alert' : 'status' }, text);
 const has = (ctx, perm) => listOf(ctx.state.me.permissions).includes(perm);
@@ -90,6 +90,30 @@ function takeoverSection(ctx, ha, body) {
   }, 'Take over by hand');
   body.push(h('h2', null, 'Take over by hand'), h('p', null, plan.intro), h('p', { class: 'notice warn', role: 'status' }, plan.warning),
     h('div', { class: 'toolbar' }, h('label', { for: 'tkp' }, `Type ${TAKEOVER_PHRASE} to allow it`), phrase, go), box);
+}
+
+// The switchover was refused because calls would lose their audio: the person may type the phrase that the refusal named and hand the role over all the same.
+function switchoverAnyway(ctx, plan, sw, need, why) {
+  const phrase = h('input', { type: 'text', id: 'swp', autocomplete: 'off', spellcheck: 'false' });
+  const out = h('div');
+  const go = h('button', {
+    type: 'button', class: 'danger', on: {
+      click: async () => {
+        if (phrase.value !== need) { out.replaceChildren(notice('error', `Type ${need} exactly.`)); return; }
+        go.disabled = true;
+        const here = stillHere(ctx);
+        let a = null;
+        try { a = await ctx.api('POST', '/v1/ha/switchover', {}, { confirm: phrase.value }); } catch { /* said below */ }
+        if (!here()) return;
+        if (a && okStatus(a)) { await followSwitchover(ctx, plan, sw, here); return; }
+        const next = a ? switchoverPhrase(a.body) : null; // more calls than a moment ago
+        if (next) { switchoverAnyway(ctx, plan, sw, next, errorText(a.status, a.body)); return; }
+        go.disabled = false;
+        out.replaceChildren(notice('error', a ? errorText(a.status, a.body) : 'The request could not be made.'));
+      },
+    },
+  }, 'Switch over all the same');
+  sw.replaceChildren(notice('error', why), h('div', { class: 'toolbar' }, h('label', { for: 'swp' }, `Type ${need} to allow it`), phrase, go), out);
 }
 
 // The active node of a pair asks its standby to quiesce or resume (the address of the pair is always the active node's, which is never quiesced itself): the standby
@@ -204,6 +228,8 @@ export async function maintenanceView(ctx) {
             const here = stillHere(ctx);
             const a = await ctx.api('POST', '/v1/ha/switchover', {});
             if (!here()) return '';
+            const need = okStatus(a) ? null : switchoverPhrase(a.body);
+            if (need) { switchoverAnyway(ctx, plan, sw, need, errorText(a.status, a.body)); return ''; }
             if (!okStatus(a)) return errorText(a.status, a.body);
             await followSwitchover(ctx, plan, sw, here);
             return '';

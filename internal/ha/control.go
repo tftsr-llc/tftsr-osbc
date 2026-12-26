@@ -35,6 +35,14 @@ type roleReader interface{ State() State }
 // takeoverNode is a node that can take over by hand.
 type takeoverNode interface{ RequestTakeover() error }
 
+// confirmNode is a node that takes the phrase of a person who hands the role over although calls lose their audio (pairmedia.go).
+type confirmNode interface {
+	RequestSwitchoverConfirmed(phrase string) error
+}
+
+// maxPhrase is the longest phrase that is taken with a request.
+const maxPhrase = 64
+
 // forwardWait is how long a standby waits for the active node's answer to the request it forwards (less than the time the socket gives a request).
 const forwardWait = 8 * time.Second
 
@@ -46,7 +54,9 @@ type Control struct {
 	// Forward, when set, is what a standby does with the request: it asks the active node, over the link of the pair, to hand the role to it. Without it a
 	// standby answers as the node itself does (it is not the active node).
 	Forward func(ctx context.Context) error
-	Logf    func(format string, args ...any)
+	// ForwardConfirmed is Forward with the phrase that a person typed.
+	ForwardConfirmed func(ctx context.Context, phrase string) error
+	Logf             func(format string, args ...any)
 }
 
 // Run serves until ctx is done. The socket is removed when it ends.
@@ -70,7 +80,8 @@ func (c *Control) Run(ctx context.Context) error {
 			if b, ok, err := settingsRequest(c.Node, string(req)); ok {
 				return b, err
 			}
-			if string(req) != ctlSwitchover {
+			verb, phrase, _ := strings.Cut(string(req), " ")
+			if verb != ctlSwitchover || len(phrase) > maxPhrase {
 				return nil, errors.New("the request is not one this socket takes")
 			}
 			if rr, ok := c.Node.(roleReader); ok && c.Forward != nil {
@@ -80,13 +91,20 @@ func (c *Control) Run(ctx context.Context) error {
 					}
 					fctx, cancel := context.WithTimeout(ctx, forwardWait)
 					defer cancel()
+					if phrase != "" && c.ForwardConfirmed != nil {
+						return []byte("asked"), c.ForwardConfirmed(fctx, phrase)
+					}
 					if err := c.Forward(fctx); err != nil {
 						return nil, err
 					}
 					return []byte("asked"), nil
 				}
 			}
-			if err := c.Node.RequestSwitchover(); err != nil {
+			ask := c.Node.RequestSwitchover
+			if cn, ok := c.Node.(confirmNode); ok && phrase != "" {
+				ask = func() error { return cn.RequestSwitchoverConfirmed(phrase) }
+			}
+			if err := ask(); err != nil {
 				return nil, err
 			}
 			return []byte("asked"), nil
@@ -133,5 +151,11 @@ func AskTakeover(ctx context.Context, path string, uid int) error {
 // sent and not answered is ErrOutcomeUnknown.
 func AskSwitchover(ctx context.Context, path string, uid int) error {
 	_, err := LocalCall(ctx, path, uid, []byte(ctlSwitchover), 15*time.Second)
+	return err
+}
+
+// AskSwitchoverConfirmed is AskSwitchover with the phrase that the refusal named and a person typed.
+func AskSwitchoverConfirmed(ctx context.Context, path string, uid int, phrase string) error {
+	_, err := LocalCall(ctx, path, uid, []byte(ctlSwitchover+" "+phrase), 15*time.Second)
 	return err
 }

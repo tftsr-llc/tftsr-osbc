@@ -436,7 +436,7 @@ func TestAPasteEndsWhereTheTerminalSaysSo(t *testing.T) {
 
 // Without single keys half a line that comes behind an answer would not be seen: the answer does not count.
 func TestATerminalThatCannotBeWatchedAnswersNothing(t *testing.T) {
-	for line, in := range map[string]string{"restart": "y\n", "ha takeover confirm": ha.TakeoverPhrase + "\n", "license install paste": "LICENSE\n.\n", "console password": "one one one one\none one one one\n"} {
+	for line, in := range map[string]string{"restart": "y\n", "ha takeover confirm": ha.TakeoverPhrase + "\n", "ha switchover anyway confirm": ha.SwitchoverPhrase(3) + "\n", "license install paste": "LICENSE\n.\n", "console password": "one one one one\none one one one\n"} {
 		for name, set := range map[string]func(s *session){
 			"no single keys": func(s *session) { s.raw = func() (func(), error) { return nil, errors.New("no") } },
 			"no number":      func(s *session) { s.pending = func() int { return -1 } },

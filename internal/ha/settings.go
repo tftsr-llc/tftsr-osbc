@@ -309,6 +309,17 @@ func (n *Node) ApplySettings(sum string) (done bool, err error) {
 			return false, errSettingsPeer
 		}
 	}
+	if m, _ := n.media(Active); m.Missing == 0 {
+		n.setMediaAt = time.Time{}
+	} else {
+		if n.setMediaAt.IsZero() {
+			n.setMediaAt = now
+		}
+		if now.Sub(n.setMediaAt) < settingsMediaWait {
+			n.setWhy = errSettingsMedia.Error()
+			return false, errSettingsMedia
+		}
+	}
 	if err := n.askSwitchoverLocked(now, p, settingsStand, n.setLink, n.setSecond); err != nil {
 		n.setWhy = err.Error()
 		return false, err

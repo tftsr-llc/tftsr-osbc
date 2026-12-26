@@ -208,6 +208,7 @@ This is the open list; the roadmap has the detail.
 - [Installing an SBC from the ISO](docs/INSTALL.md)
 - [High availability replication](docs/HA-REPLICATION.md), [Maintenance](docs/MAINTENANCE.md) and [Upgrading from a mounted ISO](docs/UPGRADE.md)
 - [Call history (CDR)](docs/CDR.md)
+- [How large a session description may be](docs/SDP-LIMITS.md)
 - [Alarms](docs/ALARMS.md) (with the [SNMP MIB](docs/OSBC-ALARM-MIB.txt)) and [Monitoring](docs/MONITORING.md) (with the [Grafana dashboards](docs/grafana))
 - [Testing](docs/TESTING.md), [Load testing](docs/LOADTEST.md), [Build inputs](docs/BUILD-INPUTS.md) and the [ticket summaries](docs/tickets/) of the work done, one per piece of work
 
