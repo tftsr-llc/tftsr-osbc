@@ -62,6 +62,8 @@ type Subscriber struct {
 	// such a call to the session database would have the other node's relay read the call again, without the recording made there. The copies stay in the relay of
 	// this node, which gets no audio, until it forgets the call; if the node takes the call back first, the next recording takes them away. Nil is never.
 	Left func() bool
+	// now is time.Now; a test sets it.
+	now func() time.Time
 
 	mu    sync.Mutex
 	looks int    // counts the looks for broken copies
@@ -69,6 +71,14 @@ type Subscriber struct {
 	open  map[string]*copyState
 	// owed are the legs that could not be taken away yet, or that the relay may still make (it did not answer in time), with the sides of the call.
 	owed map[owedLeg][]string
+	// marks are the packet counts of the sides whose codec the relay did not name at the last look (hears).
+	marks map[owedLeg]packetMark
+}
+
+// packetMark is the packets of a stream at a look, and when.
+type packetMark struct {
+	packets int64
+	at      time.Time
 }
 
 type owedLeg struct{ callID, tag string }
@@ -138,8 +148,9 @@ func legTags(tag string) []string {
 type session struct {
 	// written is whether the relay wrote the session to the session database. It writes the sessions it makes; one it read from there starts as not written.
 	written bool
-	audio   map[string][]string // the codecs seen on the audio streams of each tag ("" for a stream with no packet yet)
+	audio   map[string][]string // the codecs seen on the audio streams of each tag ("" for a stream the relay names no codec of)
 	copies  []string            // the legs of recordings there are
+	unnamed map[string]int64    // the packets of each tag's audio streams that have no codec name
 }
 
 func reasonIs(err error, reason string) bool {
@@ -173,27 +184,71 @@ func copiesOf(side map[string]any) []string {
 // unnamed is a codec the relay sees packets of and does not name.
 const unnamed = "with no name"
 
-// audioOf is the codec the relay sees on an audio stream: "" when there was no audio yet. (Digits and comfort noise are not audio: they come beside a codec.)
+const (
+	// lookApart is the least time between two looks that a silence can be told from (the watcher looks again after it), and heardUnnamed the packets that are audio: less
+	// than 2 s of audio with packets of 60 ms, and more than the RTCP on the same port in a minute.
+	lookApart    = 2 * time.Second
+	heardUnnamed = 25
+	// maxMarks bounds the marks: those of calls that ended are never looked at again. All are forgotten then, which costs one more look for each call.
+	maxMarks = 1 << 16
+)
+
+// audioOf is the codec the relay names on an audio stream: "" when it names none. (Digits and comfort noise are not audio: they come beside a codec.) The relay
+// names none both when no packet came since it has the call and when it cannot name the codec of those that did.
 func audioOf(media map[string]any) string {
-	codec := str(media, "codec")
-	if notAudio(codec) {
-		return ""
+	if codec := str(media, "codec"); !notAudio(codec) {
+		return codec
 	}
-	if codec == "" {
-		in, _ := media["ingress SSRCs"].([]any)
-		for _, v := range in {
-			s, _ := v.(map[string]any)
-			if n, _ := s["packets"].(int64); n > 0 {
-				return unnamed
-			}
-		}
+	return ""
+}
+
+// unnamedPackets are the packets of an audio stream the relay names no codec of: 0 when it names one, a codec of digits too. The count is restored with a call that
+// is taken over.
+func unnamedPackets(media map[string]any) int64 {
+	if str(media, "codec") != "" {
+		return 0
 	}
-	return codec
+	in, _ := audioPackets(map[string]any{"medias": []any{media}})
+	if len(in) == 0 {
+		return 0
+	}
+	return in[0]
+}
+
+// hears says whether audio with no name comes on a side: the packets of its stream grew since the look before. (The relay lists no sources, "ssrc-reporting =
+// none", and a count alone may be that of before a takeover.) It does not know yet at the first look, or one too soon after it to tell.
+func (s *Subscriber) hears(callID, tag string, packets int64) (audio, unsure bool) {
+	now := time.Now()
+	if s.now != nil {
+		now = s.now()
+	}
+	key := owedLeg{callID, tag}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if packets == 0 {
+		delete(s.marks, key)
+		return false, false
+	}
+	before, ok := s.marks[key]
+	grown := packets - before.packets
+	switch {
+	case !ok || grown < 0:
+		unsure = true
+	case grown >= heardUnnamed:
+		audio = true
+	case now.Sub(before.at) < lookApart:
+		return false, true // the mark stays
+	}
+	if s.marks == nil || len(s.marks) >= maxMarks {
+		s.marks = map[owedLeg]packetMark{}
+	}
+	s.marks[key] = packetMark{packets, now}
+	return audio, unsure
 }
 
 // look asks the relay about the sides of a call that are to be recorded.
 func (s *Subscriber) look(ctx context.Context, callID string, tags []string) (session, error) {
-	out := session{audio: map[string][]string{}}
+	out := session{audio: map[string][]string{}, unnamed: map[string]int64{}}
 	found := false
 	for _, tag := range tags {
 		m, side, err := s.side(ctx, callID, tag)
@@ -214,6 +269,7 @@ func (s *Subscriber) look(ctx context.Context, callID string, tags []string) (se
 		for _, v := range medias {
 			if md, _ := v.(map[string]any); str(md, "type") == "audio" {
 				out.audio[tag] = append(out.audio[tag], audioOf(md))
+				out.unnamed[tag] += unnamedPackets(md)
 			}
 		}
 		for _, name := range copiesOf(side) {
@@ -284,7 +340,16 @@ func (s *Subscriber) codecsOf(ctx context.Context, callID string, ses session, t
 		}
 		names[i] = ses.audio[tag][0]
 	}
-	if names[0] == "" && names[1] == "" {
+	unsure := false
+	for i, tag := range tags {
+		audio, maybe := s.hears(callID, tag, ses.unnamed[tag])
+		if audio {
+			names[i] = unnamed
+		}
+		unsure = unsure || maybe
+	}
+	// a side that may have audio with no name is not described by the other before the next look has told
+	if unsure && !slices.Contains(names, unnamed) || names[0] == "" && names[1] == "" {
 		return nil, ErrNoAudio
 	}
 	var declared [2][]codecLine

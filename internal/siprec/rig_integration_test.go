@@ -115,7 +115,7 @@ func bothNodes(t *testing.T) (one, two *relay.Client) {
 func nodeAt(t *testing.T, n int, media, ng string) (*relay.Client, func(), func() string) {
 	t.Helper()
 	args := []string{"--foreground", "--log-stderr", "--log-level=6", "--table=-1", "--interface=" + media, "--listen-ng=" + ng, "--listen-tcp-ng=" + ng,
-		"--port-min=" + strconv.Itoa(rigPortMin), "--port-max=" + strconv.Itoa(rigPortMax), "--timeout=3600", "--silent-timeout=3600", "--delete-delay=0"}
+		"--port-min=" + strconv.Itoa(rigPortMin), "--port-max=" + strconv.Itoa(rigPortMax), "--ssrc-reporting=none", "--timeout=3600", "--silent-timeout=3600", "--delete-delay=0"}
 	if n != 0 {
 		args = append(args, "--redis=127.0.0.1:6379/"+strconv.Itoa(n), "--redis-write=127.0.0.1:6379/"+strconv.Itoa(3-n), "--subscribe-keyspace="+strconv.Itoa(n), "--no-redis-required")
 	}

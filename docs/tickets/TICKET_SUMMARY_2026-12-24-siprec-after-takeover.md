@@ -53,4 +53,4 @@ Cause: RTPEngine mr26.3.1.5 does not write the SDP parameters of a call (`media-
 - With the relay's kernel forwarding: recorded calls that talk, are on hold and are silent for some minutes: no recording is made anew (journal of `osbc-siprec`: no line "is no longer recorded").
 - The page Recordings in a browser, with a call in a codec the recording server did not take.
 - Switch back (a second takeover), and a restart of `osbc-siprec` with calls up.
-- Open, found when main was merged in (not yet run on a relay): main sets `ssrc-reporting = none`, so `query` lists no `ingress SSRCs`. A call that was taken over whose packets have a codec the relay cannot name then looks as if it had no audio: it is not tried and not alarmed.
+- A call taken over with a codec the relay cannot name, on the real relay with `ssrc-reporting = none`: after two looks it is alarmed, not left as silent. Not yet run: the integration tests with the option set in the test rig. Also check that a taken-over call on hold, with RTCP on the audio port, raises no alarm.

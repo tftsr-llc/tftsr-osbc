@@ -165,7 +165,6 @@ func TestASubscriptionIsAskedForOnlyWhereTheSessionIsThisRelays(t *testing.T) {
 		"the list says ours, no codec is known":   {pair: true, fresh: true, side: opus, err: ErrMedia},
 		"taken over, one side sends only digits":  {pair: true, side: sideOf("telephone-event/8000"), other: speaking, want: "create"},
 		"taken over, only digits so far":          {pair: true, side: sideOf("telephone-event/8000"), err: ErrNoAudio},
-		"taken over, packets of an unnamed codec": {pair: true, side: m{"medias": []any{m{"type": "audio", "ingress SSRCs": []any{m{"SSRC": 1, "packets": 3}}}}}, err: ErrMedia},
 		"taken over, two audio streams of a side": {pair: true, side: m{"medias": []any{m{"type": "audio", "codec": "PCMU/8000"}, m{"type": "audio"}}}, err: ErrMedia},
 	} {
 		if c.other == nil {
@@ -360,5 +359,53 @@ func TestFlushGoesOnAfterALegItCannotTakeAway(t *testing.T) {
 	s.Flush(context.Background())
 	if d := time.Since(start); d > time.Second || len(s.owed) != 10 {
 		t.Fatalf("a relay that does not answer took %v, %d owed", d, len(s.owed))
+	}
+}
+
+// quietSide is a side whose codec the relay does not name, as a relay with "ssrc-reporting = none" answers: no list of sources, only the packets of the stream. They
+// are restored with the call, so a count says nothing by itself.
+func quietSide(packets int) m {
+	return m{"medias": []any{m{"type": "audio", "protocol": "RTP/AVP", "ingress SSRCs": []any{},
+		"streams": []any{m{"stats": m{"packets": packets, "bytes": packets * 100}}, m{"stats": m{"packets": 7}}}}}}
+}
+
+// A codec the relay cannot name is told from silence by the packets that came between two looks.
+func TestACodecWithNoNameIsNotTakenForSilence(t *testing.T) {
+	named := sideOf("PCMU/8000")
+	type step struct {
+		after     time.Duration // since the look before
+		one, two  m
+		recorded  bool
+		wantError error
+	}
+	later := 2 * time.Second
+	for name, steps := range map[string][]step{
+		"packets come":             {{one: quietSide(900), two: quietSide(900), wantError: ErrNoAudio}, {after: later, one: quietSide(1000), two: quietSide(1000), wantError: ErrMedia}},
+		"long packets, 60 ms each": {{one: named, two: quietSide(900), wantError: ErrNoAudio}, {after: later, one: named, two: quietSide(933), wantError: ErrMedia}},
+		"only the count of before the takeover": {{one: quietSide(900), two: quietSide(900), wantError: ErrNoAudio},
+			{after: later, one: quietSide(900), two: quietSide(900), wantError: ErrNoAudio}},
+		"a few packets are no audio": {{one: quietSide(900), two: quietSide(900), wantError: ErrNoAudio}, {after: time.Minute, one: quietSide(912), two: quietSide(900), wantError: ErrNoAudio}},
+		"one side has no name":       {{one: named, two: quietSide(900), wantError: ErrNoAudio}, {after: later, one: named, two: quietSide(1000), wantError: ErrMedia}},
+		"one side is quiet":          {{one: named, two: quietSide(900), wantError: ErrNoAudio}, {after: later, one: named, two: quietSide(900), recorded: true}},
+		"a side that never sent":     {{one: named, two: quietSide(0), recorded: true}},
+		"looks too close to tell": {{one: named, two: quietSide(900), wantError: ErrNoAudio}, {after: time.Millisecond, one: named, two: quietSide(901), wantError: ErrNoAudio},
+			{after: later, one: named, two: quietSide(1000), wantError: ErrMedia}},
+		"a count that starts again": {{one: named, two: quietSide(900), wantError: ErrNoAudio}, {after: later, one: named, two: quietSide(10), wantError: ErrNoAudio},
+			{after: later, one: named, two: quietSide(100), wantError: ErrMedia}},
+	} {
+		n := newNG(t, map[string]string{"unsubscribe": "d6:result2:oke",
+			"create": benc(m{"result": "ok", "sdp": "v=0\r\nc=IN IP4 192.0.2.1\r\nm=audio 20000 RTP/AVP 0\r\na=sendrecv\r\na=rtcp:20001\r\n"})})
+		now := time.Unix(1000, 0)
+		s := &Subscriber{Client: &relay.Client{Addr: n.addr}, Pair: true, now: func() time.Time { return now }}
+		for i, st := range steps {
+			now = now.Add(st.after)
+			n.set("query", queryOf(0, st.one, st.two))
+			before := count(n.commands(), "create")
+			_, err := s.Subscribe(context.Background(), "c", []string{"ft", "tt"})
+			made := count(n.commands(), "create") > before
+			if st.recorded && (err != nil || !made) || !st.recorded && (!errors.Is(err, st.wantError) || made) {
+				t.Errorf("%s, look %d: %v, made a copy: %v", name, i+1, err, made)
+			}
+		}
 	}
 }
