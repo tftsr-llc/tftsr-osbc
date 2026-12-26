@@ -457,3 +457,14 @@ func TestATrunkWithEmergencyByRulesIsReadAsTheRulesAre(t *testing.T) {
 		}
 	}
 }
+
+// A media relay by name is the one lookup left in the signalling service: a name server that is silent delays every start of a process by it.
+func TestWarnsOfAMediaRelayByName(t *testing.T) {
+	for socket, want := range map[string]bool{"udp:relay.example.com:22222": true, "udp:Relay:22222": true, "udp:localhost:22222": false, "udp:127.0.0.1:22222": false, "udp:192.0.2.9:22222": false} {
+		c := Config{RTPEngine: RTPEngine{Socket: socket}, Trunks: []Trunk{{Name: "one", Host: "192.0.2.1"}}}
+		w, ok := warned(c.Warnings(), WarnRelayByName)
+		if ok != want || ok && (w.Level != LevelWarning || strings.Contains(strings.ToLower(w.String()), "relay.example")) {
+			t.Errorf("%s: %v %+v", socket, ok, w)
+		}
+	}
+}

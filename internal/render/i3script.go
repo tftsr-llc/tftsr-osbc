@@ -93,8 +93,8 @@ route[I3_END] {
 	}
 	$var(i3key) = $dlg_var(i3key);
 	$var(i3ci) = $dlg_var(i3ci);
-	$var(i3c) = $dlg_var(i3c);
-	$var(i3i) = $dlg_var(i3i);
+	$var(i3c) = "" + $dlg_var(i3c);
+	$var(i3i) = "" + $dlg_var(i3i);
 	$var(i3from) = $dlg_var(i3from);
 	$var(i3to) = $dlg_var(i3to);
 	$var(i3tok) = $dlg_var(i3tok);
@@ -107,8 +107,8 @@ route[I3_END_LOCAL] {
 		return;
 	}
 	$var(i3key) = $(ci{s.md5});
-	$var(i3v) = $sht(i3call=>$var(i3key));
-	if ($var(i3v) == $null) {
+	$var(i3v) = "" + $sht(i3call=>$var(i3key));
+	if ($var(i3v) == "") {
 		return;
 	}
 	$var(i3ci) = $ci;
@@ -133,8 +133,8 @@ route[I3_END_ONCE] {
 	sht_unlock("i3done=>$var(i3k)");
 	$var(i3rk) = "r|" + $var(i3tok);
 	$sht(i3done=>$var(i3rk)) = $null;
-	$var(i3v) = $sht(i3call=>$var(i3key));
-	if ($var(i3v) != $null && $(var(i3v){s.select,5, }) == $var(i3tok)) {
+	$var(i3v) = "" + $sht(i3call=>$var(i3key));
+	if ($var(i3v) != "" && $(var(i3v){s.select,5, }) == $var(i3tok)) {
 		$shtex(i3call=>$var(i3key)) = %d;
 	}
 	$var(i3v) = "- " + $var(i3c) + " " + $var(i3i);
@@ -150,8 +150,8 @@ route[I3_RX] {
 		return;
 	}
 	$var(i3key) = $(ci{s.md5});
-	$var(i3v) = $sht(i3call=>$var(i3key));
-	if ($var(i3v) == $null) {
+	$var(i3v) = "" + $sht(i3call=>$var(i3key));
+	if ($var(i3v) == "") {
 		return;
 	}
 	$var(i3t) = $(var(i3v){s.select,0, });
@@ -201,8 +201,8 @@ route[I3_TX] {
 		return;
 	}
 	$var(i3key) = $(ci{s.md5});
-	$var(i3v) = $sht(i3call=>$var(i3key));
-	if ($var(i3v) == $null) {
+	$var(i3v) = "" + $sht(i3call=>$var(i3key));
+	if ($var(i3v) == "") {
 		return;
 	}
 	$var(i3t) = $(var(i3v){s.select,0, });
@@ -215,9 +215,9 @@ route[I3_TX] {
 	if ($(var(i3p){s.replace,$var(i3q),}) == $var(i3p)) {
 		# read again under the lock: another send of the call may be adding one
 		sht_lock("i3call=>$var(i3key)");
-		$var(i3w) = $sht(i3call=>$var(i3key));
+		$var(i3w) = "" + $sht(i3call=>$var(i3key));
 		$var(i3p) = $(var(i3w){s.select,6, });
-		if ($var(i3w) != $null && $(var(i3p){s.replace,$var(i3q),}) == $var(i3p) && $(var(i3p){s.count,,}) <= %d) {
+		if ($var(i3w) != "" && $(var(i3p){s.replace,$var(i3q),}) == $var(i3p) && $(var(i3p){s.count,,}) <= %d) {
 			$sht(i3call=>$var(i3key)) = $var(i3w) + $sndto(ip) + ",";
 		}
 		sht_unlock("i3call=>$var(i3key)");
@@ -252,8 +252,8 @@ route[I3_ROUTE] {
 	$var(i3rk) = "r|" + $(var(i3v){s.select,5, });
 	$var(i3d) = "," + $sndto(ip) + ":" + $sndto(port) + ",";
 	sht_lock("i3done=>$var(i3rk)");
-	$var(i3w) = $sht(i3done=>$var(i3rk));
-	if ($var(i3w) == $null) {
+	$var(i3w) = "" + $sht(i3done=>$var(i3rk));
+	if ($var(i3w) == "") {
 		sht_unlock("i3done=>$var(i3rk)");
 		return;
 	}
@@ -284,8 +284,8 @@ route[I3_MOVED] {
 	}
 	$var(i3rk) = "r|" + $dlg_var(i3tok);
 	sht_lock("i3done=>$var(i3rk)");
-	$var(i3w) = $sht(i3done=>$var(i3rk));
-	if ($var(i3w) != $null) {
+	$var(i3w) = "" + $sht(i3done=>$var(i3rk));
+	if ($var(i3w) != "") {
 		$sht(i3done=>$var(i3rk)) = "overflow " + $(var(i3w){s.select,1, });
 	}
 	sht_unlock("i3done=>$var(i3rk)");

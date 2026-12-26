@@ -210,7 +210,7 @@ func NewCSV(w io.Writer) *CSV {
 // Columns are the columns of the export, in order.
 var Columns = []string{"id", "call_id", "start_time", "ring_time", "answer_time", "end_time", "pdd_seconds", "duration_seconds", "total_seconds", "caller_number", "caller_pai",
 	"called_number", "called_number_original", "direction", "ingress_trunk", "egress_trunk", "src", "src_transport", "dst", "dst_transport", "status", "reason", "answered",
-	"end_cause", "emergency", "emergency_marker", "recorded", "node"}
+	"end_cause", "emergency", "emergency_marker", "recorded", "node", "unknown"}
 
 func cell(s string) string {
 	if s != "" && strings.ContainsRune("=+-@\t\r", rune(s[0])) {
@@ -250,7 +250,7 @@ func (c *CSV) Write(r Record) error {
 	}
 	row := []string{r.ID, r.CallID, r.StartTime.UTC().Format(time.RFC3339), ts(r.RingTime), ts(r.AnswerTime), r.EndTime.UTC().Format(time.RFC3339), pdd, strconv.Itoa(r.DurationSeconds),
 		strconv.Itoa(r.TotalSeconds), r.CallerNumber, r.CallerPAI, r.CalledNumber, r.CalledNumberOriginal, r.Direction, r.IngressTrunk, r.EgressTrunk, r.Src, r.SrcTransport, r.Dst,
-		r.DstTransport, strconv.Itoa(r.Status), r.Reason, strconv.FormatBool(r.Answered), r.EndCause, strconv.FormatBool(r.Emergency), r.EmergencyMarker, strconv.FormatBool(r.Recorded), node}
+		r.DstTransport, strconv.Itoa(r.Status), r.Reason, strconv.FormatBool(r.Answered), r.EndCause, strconv.FormatBool(r.Emergency), r.EmergencyMarker, strconv.FormatBool(r.Recorded), node, strings.Join(r.Unknown, " ")}
 	for i := range row {
 		row[i] = cell(row[i])
 	}

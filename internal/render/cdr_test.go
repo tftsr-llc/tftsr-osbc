@@ -136,7 +136,7 @@ func TestEveryRouteTheRecordsCallIsDefined(t *testing.T) {
 func TestNothingFromTheNetworkReachesTheQueueExceptAsHexadecimal(t *testing.T) {
 	f := mustRender(t, base())
 	untrusted := regexp.MustCompile(`\$(ci|fU|rU|ru|ft|tt|hdr\(|var\(cdr_r\)|var\(cdr_du\)|var\(cdr_out\)|var\(cdr_oru\)|var\(cdr_ing\)|dlg_var\(cdr_rs\)|dlg_var\(to_trunk\)|dlg_var\(trunk_id\))`)
-	for _, n := range []string{"CDR_HEAD", "CDR_SFX", "CDR_UNANSWERED", "CDR_ANSWER", "CDR_ANSEND", "CDR_FAIL", "CDR_SL"} {
+	for _, n := range []string{"CDR_HEAD", "CDR_SFX", "CDR_UNANSWERED", "CDR_ANSWER", "CDR_ANSEND", "CDR_FAIL", "CDR_SL", "CDR_KNOWN", "CDR_FIND"} {
 		for i, l := range strings.Split(cdrRoute(t, f, n), "\n") {
 			l = strings.TrimSpace(l)
 			if strings.HasPrefix(l, "#") || !strings.Contains(l, "=") {
@@ -144,7 +144,7 @@ func TestNothingFromTheNetworkReachesTheQueueExceptAsHexadecimal(t *testing.T) {
 			}
 			lhs, rhs, _ := strings.Cut(l, "=")
 			lhs = strings.TrimSpace(lhs)
-			feeds := strings.HasPrefix(lhs, "$var(cdr_h)") || lhs == "$var(cdr_val)" || lhs == "$var(cdr_sfx)" || strings.HasPrefix(lhs, "$sht(cdrq") || strings.HasPrefix(lhs, "$sht(cdrl")
+			feeds := strings.HasPrefix(lhs, "$var(cdr_h)") || lhs == "$var(cdr_val)" || lhs == "$var(cdr_sfx)" || strings.HasPrefix(lhs, "$sht(cdrq") || strings.HasPrefix(lhs, "$sht(cdrl") || lhs == "$var(cdr_p)" || lhs == "$dlg_var(cdr_v)"
 			if feeds && untrusted.MatchString(rhs) {
 				t.Errorf("route[%s] line %d puts text from the network into the record as it is: %s", n, i+1, l)
 			}
@@ -202,9 +202,23 @@ func TestDirectionAndTheTrunkOfASource(t *testing.T) {
 }
 
 func TestTheNodeIsNamed(t *testing.T) {
-	f := mustRender(t, base())
-	if !strings.Contains(cdrRoute(t, f, "CDR_SFX"), `$var(cdr_s) = "single";`) {
-		t.Error("the node of a single SBC")
+	single, pair := cdrFiles(t, base()), pairFiles(t)
+	for _, tc := range []struct {
+		f    Files
+		node string
+	}{{single, "single"}, {pair, "node1"}} {
+		hex := fmt.Sprintf("%x", tc.node)
+		for name, body := range map[string]string{"CDR_ANSEND": cdrRoute(t, tc.f, "CDR_ANSEND"), "CDR_UNANSWERED": cdrRoute(t, tc.f, "CDR_UNANSWERED"), "expired": eventBody(t, tc.f, "event_route[htable:expired:cdrl]")} {
+			if !strings.Contains(body, ` + " `+hex+`";`) {
+				t.Errorf("%s does not name %s", name, tc.node)
+			}
+		}
+		// what a call keeps goes to the other node: it must not name the node that made it, since the one that ends the call writes the record
+		for _, r := range []string{"CDR_SFX", "CDR_ANSWER", "CDR_KNOWN"} {
+			if strings.Contains(cdrRoute(t, tc.f, r), hex) {
+				t.Errorf("route[%s] names the node", r)
+			}
+		}
 	}
 }
 

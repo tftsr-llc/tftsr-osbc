@@ -129,3 +129,18 @@ func TestSinceGivesARecordOnceThoughItIsInTheFilesTwice(t *testing.T) {
 		t.Fatalf("%d %v", len(got), err)
 	}
 }
+
+// A record of the other node that names a field outside the set, or ends more than a day from now, is not taken. A clock that is a little ahead is no reason.
+func TestARecordOfThePeerFromTheFutureIsRefused(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	s := openT(t, Options{Now: func() time.Time { return now }})
+	at := func(n int, end time.Time) Record {
+		return rec(n, func(r *Record) { r.StartTime, r.EndTime, r.AnswerTime, r.RingTime = now, end, nil, nil })
+	}
+	odd := at(3, now)
+	odd.Unknown = []string{"surprise"}
+	n, err := s.AdoptPeer([]Record{at(1, now.Add(25*time.Hour)), at(2, now.Add(23*time.Hour)), odd}, "node2")
+	if err != nil || n != 1 || s.PeerSkipped() != 2 {
+		t.Errorf("%d taken, %d skipped, %v", n, s.PeerSkipped(), err)
+	}
+}

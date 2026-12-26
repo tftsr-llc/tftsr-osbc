@@ -67,8 +67,9 @@ unknown or damaged file stops the service from starting instead of being ignored
 - **Sources today.** The service decides the license, clock, time-source and audit alarms itself, every 30 s, from what its status shows. The
   alarms of the signalling service and the media relay come from `osbc-sigstatus` (a helper run every 30 s by `osbc-sigstatus.timer` as a user of its own in the group of the signalling service, not as root; it
   asks systemd and the signalling service's control socket (mode 0660) and publishes `/run/osbc-sigstatus/status.json`): the service down (`signalling.down`),
-  three restarts in ten minutes (`signalling.restarting`), the media relay down when it runs on this host (`media.relay.down`), a TLS trunk
-  with no address that showed a certificate naming it for a minute (`trunk.tls`, one per trunk), and an emergency call refused (`emergency.refused`,
+  three restarts in ten minutes (`signalling.restarting`), the media relay down when it runs on this host (`media.relay.down`), a media relay that ended by itself, though systemd had it running again within seconds
+  (`media.relay.crashed`, from the first restart that systemd made, for an hour after the last; save the journal of `rtpengine` for support), a TLS trunk
+  with no address that showed a certificate naming it for a minute (`trunk.tls`, one per trunk), a trunk whose host name does not resolve (`trunk.dns`, one per trunk: after a minute when no address is known, after five when its last known address is in use), an allowed source by name that does not resolve (`source.dns`, one per name, after five minutes), calls from such a trunk or source that will be refused within six hours or are refused (`dns.trust_ending`, `dns.trust_ended`: the text says since or from when and what to enter), a resolver that has not finished a run for five minutes (`dns.stalled`), and an emergency call refused (`emergency.refused`,
   while an emergency refusal counter has risen in the last ten minutes). A control socket that gives no counters is `signalling.counters.unknown`. A status older than two minutes is `signalling.status.unknown` (the helper
   is itself watched), and the alarms of the signalling service stay as they were until a current status says otherwise.
   The LoST sidecar (see [LoST routing](#lost-routing)) is read the same way. **Not built yet:** worker saturation (Kamailio keeps no count of busy workers) (the call detail record alarms are [below](#call-detail-records)).
@@ -94,10 +95,17 @@ unknown or damaged file stops the service from starting instead of being ignored
 | `audit.console.records` | major | Records of what was done on the console did not reach the audit log: they were refused, or cannot be taken |
 | `audit.rotation.failing` | major | The audit log cannot be rotated |
 | `trunk.tls` | major | A TLS trunk has no address with a verified certificate that names it |
+| `trunk.dns` | major | The host name of a trunk does not resolve: calls go to its last known address, or are not sent to it when none is known |
+| `source.dns` | major | The host name of an allowed source does not resolve: calls from it are taken from its last known addresses, for a day at most |
+| `dns.trust_ending` | critical | Within 6 hours calls from a trunk or an allowed source, 911 included, will be refused: its host name does not resolve, and the last known addresses are not trusted for longer |
+| `dns.trust_ended` | critical | Calls from a trunk or an allowed source, 911 included, are refused: its host name has not resolved for too long |
+| `dns.not_kept` | major | The last known addresses of the host names cannot be written to the disk: after a restart of the host in an outage of DNS there are none, or old ones |
+| `dns.stalled` | critical | The resolver of the host names has not finished a run for more than 5 minutes: calls from their addresses are refused an hour after its last one |
 | `signalling.down` | critical | The signalling service is not running |
 | `maintenance.quiesced` | critical | The SBC is quiesced and refuses new calls |
 | `signalling.restarting` | critical | The signalling service keeps restarting |
 | `media.relay.down` | critical | The media relay is not running |
+| `media.relay.crashed` | critical | The media relay ended unexpectedly and was started again: every call that was up at that moment lost its audio |
 | `tls.cert.expiring` | major | A TLS certificate or CA file ends within 30 days |
 | `tls.cert.expired` | critical | A TLS certificate or CA file has ended |
 | `tls.cert.notyet` | major | A TLS certificate of the SBC (or every certificate of a CA file) is not valid yet by this host's clock: peers refuse it, or this host refuses theirs |
@@ -151,8 +159,8 @@ unknown or damaged file stops the service from starting instead of being ignored
 | `snmp.users.missing` | minor | A user of the SNMPv3 agent has no usable password files on this node, and cannot ask it |
 | `snmp.setup.failed` | minor | The SNMPv3 agent could not be set up with the configuration and the passwords of this SBC: a change is not in effect for it |
 | `snmp.auth.failed` | warning | The SNMPv3 agent refused messages of an allowed source: a user or a password that it does not know, or no encryption |
-| `cdr.write.failing` | major | The call detail record store cannot be written, or its queue cannot be read: finished calls are lost after two minutes |
-| `cdr.records.lost` | major | Call detail records were dropped (a flood of refused calls over the limit, or queue entries that were not records): some calls have no record |
+| `cdr.write.failing` | major | The call detail record store cannot be written, or its queue cannot be read: finished calls are lost after two minutes (one with less than 128 MB of shared memory) |
+| `cdr.records.lost` | major | Call detail records were lost (calls that ended with no data of the call on this node after a takeover, a flood over the limit, records that waited too long in the queue, or queue entries that were not records): some calls have no record |
 | `cdr.status.unknown` | major | The status of the call detail record service is missing or not current: it may not be running, and finished calls may not be recorded |
 | `lost.unreachable` | major | The LoST sidecar does not answer, or every LoST server is unavailable: calls that need a mapping go to the default trunk |
 | `lost.default_routing` | major | Calls went to the default trunk because LoST could not answer (a timeout, an unreachable or failing server, a refusal, an overload, or no answer from the sidecar) |
@@ -268,7 +276,7 @@ the worker processes: Kamailio keeps no count of busy workers to read; an overlo
 `invite.refused` (major) is raised when `cac_refused`, `cps_refused` or `license_refused` rose between two looks of the management service (30 s apart): a trunk over its call limit or its rate of calls, or the SBC at the number of calls its license allows, which is lost traffic of a peer. `invite.ratelimited`
 (minor) is the same for `rate_refused_source` (a source over `trusted_invite_per_sec`) and `rate_refused_global` (over `global_invite_per_sec`): a flood, which a spoofed source address in a UDP trunk's range can cause without being
 the peer, so it is kept apart and does not hide the first. Both are held for 5 minutes after the last rise, and the detail names the counters that rose in the run and when it began (it does not change while the refusals go on, so the
-alarm file is not written every half minute). Emergency calls have their own alarm, `emergency.refused`; `tls_gate_refused` is `trunk.tls`. A counter that falls (a restart, or the script's reset at 2^30) counts in full; the first look sets
+alarm file is not written every half minute). Emergency calls have their own alarm, `emergency.refused`; `tls_gate_refused` is `trunk.tls`, `dns_refused` is `trunk.dns`. A counter that falls (a restart, or the script's reset at 2^30) counts in full; the first look sets
 the baseline. Refusals of unknown sources (`unknown_invite_per_sec`) are not counted: they are the ban list's business.
 
 ## LoST routing
@@ -352,8 +360,14 @@ Raised while the configuration has an `snmp` section, from the status the agent 
 Raised from the status `osbc-cdr` writes every 5 seconds (`/var/lib/osbc-cdr/status.json`: counts and flags only; [CDR.md](CDR.md)) while the running configuration keeps records (the `cdr` section is not switched off). They end when it is. While the status is
 missing or older than two minutes only `cdr.status.unknown` is decided. A call is never held up by any of them.
 
-- `cdr.write.failing` (major): the store cannot be written (a full or failing disk) or the queue in the signalling service cannot be read. Finished calls wait in the queue for two minutes; after that they are lost. Ends when a write works again.
-- `cdr.records.lost` (major): the signalling service dropped records because more calls ended or were refused in a second than a record budget allows (`cdr_dropped`; the budgets come from the shared memory, see [CDR.md](CDR.md#how-a-record-is-made); a retransmitted INVITE of a refusal that has its record is not counted), or the service took queue entries that were not records out of the queue. Held for 30 minutes after the last. The counts are since the service started: what they hold when the management service starts raises nothing.
+- `cdr.write.failing` (major): the store cannot be written (a full or failing disk) or the queue in the signalling service cannot be read. Finished calls wait in the queue for two minutes (one minute with less than 128 MB of shared memory); after that they are lost. Ends when a write works again.
+- `cdr.records.lost` (major): records of calls are missing for good. The detail says how many since the alarm was raised, and why, each reason by itself:
+  - *calls that ended with no data of the call on this node* (`cdr_unmade`): after a takeover, a call the other node could not tell this node about (the two were not connected when it was answered, or one ran an earlier release), or a call from before this node's signalling service was started again. These calls went through; only the record is missing;
+  - *over the limit of records in a second* (`cdr_dropped`): more calls ended or were refused in a second than a record budget allows (the budgets come from the shared memory, see [CDR.md](CDR.md#how-a-record-is-made); a retransmitted INVITE of a refusal that has its record is not counted);
+  - *waited in the queue for longer than it keeps them* (`cdr_expired`: two minutes, one minute with less than 128 MB of shared memory): `osbc-cdr` did not run or could not write; look for `cdr.write.failing` and `cdr.status.unknown` before it;
+  - *entries of the queue that were not records*: a fault of the SBC. Send a support bundle.
+
+  Held for 30 minutes after the last. The counts are since the services started: what they hold when the management service starts raises nothing.
 
 ## Logins and users
 

@@ -75,6 +75,7 @@ not hide the topology of a call that goes between networks that cannot.
   quoted comma inside a line, is not split correctly. The SBC's lines are the ones that name the addresses it listens on.
 - A request that goes out of a second interface of a pair or an interface of its own is given the `Record-Route` of both interfaces by the double
   Record-Route; the address of the second one is the SBC's own and still shows to the far side.
+- A name in quotes in a `Record-Route` line of the caller's request is left out (it may hold a comma, by which the lines are told apart): the caller gets its line back without the name.
 - The proxies a side asked to be on the route of the dialog (its `Record-Route` lines) are left out of what the other side is given, and the SBC puts them on the
   requests it relays as a `Route`, and keeps them for the requests it ends the call with. The trunk is given a line of the SBC's own address in the place of each
   `Record-Route` line of the caller's request (marked `topod`), because the dialog module counts on getting them back; the caller is not given them.

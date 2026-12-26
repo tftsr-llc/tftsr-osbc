@@ -13,13 +13,6 @@ import (
 // EgressJSPath is where the generated egress checker is installed on the SBC.
 const EgressJSPath = "/etc/kamailio/osbc-egress.js"
 
-// DNSScriptPath is where the generated host-name resolver is installed on the SBC.
-const DNSScriptPath = "/etc/kamailio/osbc-dns.sh"
-
-// DNSScriptTools are the programs osbc-dns.sh runs (shell builtins aside). The image build checks that every
-// one is installed (packaging/sbc/Containerfile) and a test keeps this list equal to what the script uses.
-var DNSScriptTools = []string{"sh", "xargs", "timeout", "getent", "grep", "cut", "head", "cat", "sort", "awk", "logger", "kamcmd"}
-
 // egressJS builds the SDP checker Kamailio calls through app_jsdt (the KEMI JavaScript engine that ships in
 // the base kamailio package).
 //
@@ -60,7 +53,7 @@ func egressJS(c config.Config) string {
 	}
 	j4, _ := json.Marshal(adv4)
 	j6, _ := json.Marshal(adv6)
-	return strings.NewReplacer("@ADV4@", string(j4), "@ADV6@", string(j6)).Replace(egressJSTmpl)
+	return strings.NewReplacer("@ADV4@", string(j4), "@ADV6@", string(j6)).Replace(egressJSTmpl + sdpLimitJS)
 }
 
 func hex4(a, b byte) string {
@@ -771,8 +764,10 @@ function msgSections(sdp) {
   return out;
 }
 
-function msgCut(sdp) {
-  var parts = msgSections(sdp), lenient = sdp.split(SEP_FINE), seen = [], rest = parts[0], msgs = [], i, m;
+// "emerg" is null, or for an emergency call what is kept of its limits ("" at first): sections the relay could not carry are then taken out as well (limCut),
+// or, when this is an answer, made smaller where they stand (limAnswer): an answer's sections keep their places.
+function msgCut(sdp, emerg, answer) {
+  var parts = msgSections(sdp), lenient = sdp.split(SEP_FINE), seen = [], rest, msgs = [], cut = [], changed = 0, made, n = 0, i, m;
   for (i = 0; i < lenient.length; i++) {
     m = LINE.exec(lenient[i]);
     if (m !== null && (m[1] === "m" || m[1] === "M")) { seen.push(lenient[i]); }
@@ -780,9 +775,22 @@ function msgCut(sdp) {
   if (seen.length !== parts.length - 1) { return null; }
   for (i = 1; i < parts.length; i++) {
     if (parts[i].split(SEP_FINE)[0] !== seen[i - 1]) { return null; }
-    if (parts[i].substring(0, 10) === "m=message ") { msgs.push({ at: i - 1, s: parts[i] }); } else { rest += parts[i]; }
   }
-  return msgs.length === 0 || msgs.length === parts.length - 1 ? null : { rest: rest, msgs: msgs };
+  if (typeof emerg === "string" && answer) {
+    made = limAnswer(parts, emerg);
+    if (made !== null) { parts = made.parts; changed = made.changed; }
+  } else if (typeof emerg === "string") {
+    cut = limCut(parts, emerg);
+  }
+  rest = parts[0];
+  // a group names sections that are not there any more: the call goes on without it
+  if (cut.length > 0 || changed > 0) { rest = rest.replace(/^a=group:[^\n]*(\n|$)/gm, ""); }
+  for (i = 1; i < parts.length; i++) {
+    if (parts[i].substring(0, 10) === "m=message ") { msgs.push({ at: i - 1, s: parts[i] }); n++; }
+    else if (cut.indexOf(i - 1) >= 0) { msgs.push({ at: i - 1, kind: limKind(parts[i]) }); }
+    else { rest += parts[i]; }
+  }
+  return (msgs.length === 0 && changed === 0) || n === parts.length - 1 ? null : { rest: rest, msgs: msgs, changed: changed };
 }
 
 function msgSplice(rest, msgs) {
@@ -839,22 +847,27 @@ function msgRelayed(reply) {
 
 // msgCutBody takes the message streams out of a body that has other streams too: {body, at, doc, fp}, at being "place:s" (MSRPS) or "place:p" for each; null when
 // there is nothing to take out. msgSpliceBody puts at each of those places a declined stream (port 0), or at the first the section it is given: the relay's.
-function msgCutBody(body, ct) {
+function msgCutBody(body, ct, emerg, answer) {
   var b = msgBody(body, ct);
   if (b === null) { return null; }
-  var r = msgCut(b.sdp);
+  var r = msgCut(b.sdp, emerg, answer);
   if (r === null) { return null; }
-  var at = r.msgs.map(function (m) { return m.at + ":" + (/^m=message [^ \r\n]+ TCP\/TLS\/MSRP[ \r\n]/.test(m.s) ? "s" : "p"); });
-  return { body: b.pre + r.rest + b.post, at: at.join(","), doc: msgOfferDoc(r.rest, r.msgs), fp: msgFingerprint(r.msgs[0].s) };
+  var at = r.msgs.map(function (m) { return m.at + ":" + (m.kind || (/^m=message [^ \r\n]+ TCP\/TLS\/MSRP[ \r\n]/.test(m.s) ? "s" : "p")); });
+  var texts = r.msgs.filter(function (m) { return !m.kind; });
+  return { body: b.pre + r.rest + b.post, at: at.join(","), doc: msgOfferDoc(r.rest, texts), fp: texts.length > 0 ? msgFingerprint(texts[0].s) : "", cut: r.msgs.length - texts.length + r.changed };
 }
+
+// the places of the message streams alone: another trunk is not offered the sections that were left out
+function msgPlaces(at) { return at.split(",").filter(function (e) { return /:[ps]$/.test(e); }).join(","); }
 
 function msgSpliceBody(body, ct, at, section) {
   var b = msgBody(body, ct);
-  if (b === null || !/^\d{1,3}:[ps](,\d{1,3}:[ps])*$/.test(at)) { return null; }
-  var eol = b.sdp.indexOf("\r\n") >= 0 ? "\r\n" : "\n";
-  var msgs = at.split(",").map(function (e, i) {
+  if (b === null || !/^\d{1,3}:([ps]|[avtxi]\d{1,2})(,\d{1,3}:([ps]|[avtxi]\d{1,2}))*$/.test(at)) { return null; }
+  var eol = b.sdp.indexOf("\r\n") >= 0 ? "\r\n" : "\n", texts = 0;
+  var msgs = at.split(",").map(function (e) {
     var p = e.split(":");
-    return { at: parseInt(p[0], 10), s: i === 0 && section ? section.replace(/\r\n/g, eol) : "m=message 0 " + (p[1] === "s" ? "TCP/TLS/MSRP" : "TCP/MSRP") + " *" + eol + "c=IN IP4 0.0.0.0" + eol };
+    if (p[1].length > 1) { return { at: parseInt(p[0], 10), s: limDeclined(p[1], eol) }; }
+    return { at: parseInt(p[0], 10), s: texts++ === 0 && section ? section.replace(/\r\n/g, eol) : "m=message 0 " + (p[1] === "s" ? "TCP/TLS/MSRP" : "TCP/MSRP") + " *" + eol + "c=IN IP4 0.0.0.0" + eol };
   });
   return b.pre + msgSplice(b.sdp, msgs) + b.post;
 }
@@ -872,7 +885,7 @@ function osbc_msg_replace() {
   var done = 0;
   try {
     var body = bodyBytes();
-    var out = body === null ? null : msgReplaceBody(body, KSR.pv.get("$cT") || "", KSR.pv.get("$dlg_var(msg_c)") || "", KSR.pv.get("$dlg_var(mix_to_t)") || "");
+    var out = body === null ? null : msgReplaceBody(body, KSR.pv.get("$cT") || "", msgPlaces(KSR.pv.get("$dlg_var(msg_c)") || ""), KSR.pv.get("$dlg_var(mix_to_t)") || "");
     if (out !== null) {
       KSR.pv.sets("$var(msgbody)", toHex(out));
       done = 1;
@@ -886,8 +899,10 @@ function osbc_msg_cut() {
   var done = 0;
   try {
     var body = bodyBytes(); // never $rb as a string: it is decoded, and its characters are not the bytes that are sent
-    var r = body === null ? null : msgCutBody(body, KSR.pv.get("$cT") || "");
+    var emerg = KSR.pv.get("$dlg_var(emergency)") === "1" || KSR.pv.get("$dlg_var(g911)") === "1" ? KSR.pv.get("$dlg_var(sdplim)") || "" : null;
+    var r = body === null ? null : msgCutBody(body, KSR.pv.get("$cT") || "", emerg, KSR.pv.get("$var(limans)") === 1);
     if (r !== null) {
+      KSR.pv.seti("$var(limcut)", r.cut);
       KSR.pv.sets("$var(msgbody)", toHex(r.body));
       KSR.pv.sets("$var(msgat)", r.at);
       KSR.pv.sets("$var(msgdoc)", r.doc);
@@ -911,7 +926,10 @@ function osbc_msg_splice() {
   var done = 0;
   try {
     var body = bodyBytes();
-    var out = body === null ? null : msgSpliceBody(body, KSR.pv.get("$cT") || "", KSR.pv.get("$var(msgat)") || "", KSR.pv.get("$var(msgsec)") || "");
+    var places = KSR.pv.get("$var(msgat)") || "";
+    // the trunk that is offered the text at the caller's places did not offer the sections that were left out
+    if (KSR.pv.get("$var(msgonly)") === 1) { places = msgPlaces(places); }
+    var out = body === null ? null : msgSpliceBody(body, KSR.pv.get("$cT") || "", places, KSR.pv.get("$var(msgsec)") || "");
     if (out !== null) {
       KSR.pv.sets("$var(msgbody)", toHex(out));
       done = 1;

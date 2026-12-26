@@ -4,8 +4,6 @@ package render
 
 import (
 	"fmt"
-	"net"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -92,12 +90,9 @@ func nextSnippet(c config.Config, t config.Trunk, in string) string {
 		"%[1]s\t$var(pvneed) = 0;\n%[1]s\t$ru = $var(oru);\n%[1]s\troute(NEXT_TRUNK);\n%[1]s\treturn;\n%[1]s}\n", in, t.Name)
 }
 
-// dynLine is the line of a trunk's setup after which its checks start.
-var dynLine = regexp.MustCompile(`\t\t\$var\(trunkdyn\) = \d;\n`)
-
 // passOver is what a destination passed over in the failure route does not do: count a refused call or log one. The call may still be delivered, and a
 // refusal counter of an emergency call pages; route[ROUTE_MOVE] counts the pass, and the call's failure when none is left.
-var passOver = strings.NewReplacer("route(STAT_INC);", "$var(sk) = \"\";", "route(LOG_OK_T);", "$var(logok) = 0;")
+var passOver = strings.NewReplacer("route(DNS_NONE);", "$var(sk) = \"\";", "route(STAT_INC);", "$var(sk) = \"\";", "route(LOG_OK_T);", "$var(logok) = 0;")
 
 // nextRoutes is route[NEXT_TRUNK] and route[DISPATCH_ALT], or nothing when no rule has several destinations.
 func nextRoutes(c config.Config) string {
@@ -128,12 +123,7 @@ func nextRoutes(c config.Config) string {
 	b.WriteString("\t$avp(lrt) = $null;\n\t$var(ovpv) = 0;\n\t$var(retx) = 0;\n\t$var(lostcall) = 0;\n\t$var(ovfno) = 0;\n\t$var(rt) = $var(ovrt);\n")
 	for _, t := range sortedTrunks(c) {
 		if follows(c, t.Name) {
-			// the setup of a trunk the list names is built without the lists, so its name check is put in by hand, ahead of its admission checks
 			block := trunkBlock(alone, t)
-			if gate := reachGateAlt(c, t, listHosts(c)); gate != "" {
-				at := dynLine.FindStringIndex(block)
-				block = block[:at[1]] + gate + block[at[1]:]
-			}
 			// a call to an emergency number goes on over a trunk's cap only where no destination is left after this one
 			block = strings.ReplaceAll(block, "if (isflagset(5)) {", "if (isflagset(5) && "+lastDestinationInCall+") {")
 			b.WriteString(passOver.Replace(overflowBlock(block)))
@@ -141,41 +131,4 @@ func nextRoutes(c config.Config) string {
 	}
 	b.WriteString("\t$var(ovfno) = 1;\n}\n")
 	return b.String()
-}
-
-// listHosts are the host names (not addresses) of the destinations that a routing list passes over or ends on, in order and once each: the resolver script keeps
-// only whether each resolves. A trunk with alternate addresses is chosen by the dispatcher and is left out.
-func listHosts(c config.Config) []string {
-	var out []string
-	for _, t := range c.Trunks {
-		if (leads(c, t.Name) || follows(c, t.Name)) && len(t.Alternates) == 0 && net.ParseIP(strings.Trim(config.CanonicalHost(t.Host), "[]")) == nil {
-			out = append(out, config.CanonicalHost(t.Host))
-		}
-	}
-	slices.Sort(out)
-	return slices.Compact(out)
-}
-
-// reachGate is what the setup of a destination of a routing list does first: a name that did not resolve at the last run of the resolver is not sent to (tm would
-// answer the send with 478 and end the call, with no failure route to move it on), so the call goes to the next destination of its list. With none after it
-// (the last of the list, or a call that has no list) the send is tried as before: a name the resolver could not look up is not proof that the call cannot
-// be sent, and an emergency call is never refused on it. Nothing for a trunk no list names, an address, or a trunk with alternates.
-func reachGate(c config.Config, t config.Trunk, listed []string) string {
-	next := nextSnippet(c, t, "\t\t\t")
-	if !reachable(t, listed) || next == "" { // the last of every list it is in: nothing to move on to (and Kamailio refuses an empty block)
-		return ""
-	}
-	return fmt.Sprintf("\t\tif ($sht(dnsdest=>%s) == \"down\") {\n%s\t\t}\n", config.CanonicalHost(t.Host), next)
-}
-
-// reachGateAlt is the same in route[DISPATCH_ALT], where the destinations after this one are in the call ($dlg_var(rn1) was moved up before the setup).
-func reachGateAlt(c config.Config, t config.Trunk, listed []string) string {
-	if !reachable(t, listed) || !leads(c, t.Name) {
-		return ""
-	}
-	return fmt.Sprintf("\t\tif ($sht(dnsdest=>%s) == \"down\" && $dlg_var(rn1) != $null) {\n\t\t\t$var(ovfno) = 1;\n\t\t\treturn;\n\t\t}\n", config.CanonicalHost(t.Host))
-}
-
-func reachable(t config.Trunk, listed []string) bool {
-	return slices.Contains(listed, config.CanonicalHost(t.Host)) && len(t.Alternates) == 0
 }

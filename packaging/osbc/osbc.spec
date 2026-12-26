@@ -30,6 +30,16 @@ grep -v '^#' "$tree/packaging/osbc/files.list" | while read -r mode src dst; do
 	install -D -p -m "$mode" "$tree/$src" "%{buildroot}$dst"
 	echo "%%attr($mode,root,root) $dst"
 done > files.rpm
+# what the screen above the login says of this system: the product and its version, which every upgrade changes with the package. SSH greets with the product alone: the version
+# would tell everybody on the network what to try
+case "%{osbc_release}" in
+1) shown="%{osbc_version}" ;;
+0.test) shown="%{osbc_version} (a test build)" ;;
+*) shown="%{osbc_version} (a development build)" ;;
+esac
+install -d %{buildroot}/etc/issue.d %{buildroot}/usr/share/osbc
+printf 'Version         %%s\n\n' "$shown" > %{buildroot}/etc/issue.d/osbc.issue
+echo 'OSBC Session Border Controller' > %{buildroot}/usr/share/osbc/ssh-banner
 install -d %{buildroot}/usr/share/osbc/console-home %{buildroot}/etc/osbc/tls %{buildroot}/etc/systemd/system/osbc-msrp.socket.d %{buildroot}/etc/systemd/system/osbc-lost.service.d
 
 # The users have fixed ids, at the low end of the system range and away from where packages are given theirs, so that the state they own keeps its owner whatever the order
@@ -94,6 +104,8 @@ fi
 %files -f files.rpm
 %dir %attr(0755,root,root) /usr/share/osbc
 %dir %attr(0755,root,root) /usr/share/osbc/mibs
+%attr(0644,root,root) /etc/issue.d/osbc.issue
+%attr(0644,root,root) /usr/share/osbc/ssh-banner
 # the home of osbcadmin: empty, and not theirs
 %dir %attr(0755,root,root) /usr/share/osbc/console-home
 %dir %attr(0755,root,root) /usr/share/licenses/osbc

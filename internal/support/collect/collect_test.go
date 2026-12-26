@@ -27,6 +27,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/configdoc"
+	"github.com/tftsr-llc/tftsr-osbc/internal/console/spool"
 	"github.com/tftsr-llc/tftsr-osbc/internal/support"
 	"github.com/tftsr-llc/tftsr-osbc/internal/trace"
 )
@@ -910,7 +911,7 @@ func consoleOf(h *host, comment, conf string) {
 	h.put("/var/lib/osbc-console/waits.json", js(map[string]any{"format": 2, "conf": conf, "version": 6, "made": 7, "boot": "b-1", "tries": 5, "gave_up": true, "files": []any{map[string]any{"path": "/etc/osbc/tls/pbx.key"}},
 		"prior": map[string]any{"format": 2, "conf": conf, "version": 5}}))
 	h.put("/var/lib/osbc-console/admin-keys.json", js(map[string]any{"keys": []any{map[string]any{"fingerprint": "SHA256:abc", "type": "ssh-ed25519", "comment": comment, "by": "alice"}}}))
-	h.put("/var/lib/osbc-console/last-use.json", js(map[string]any{"SHA256:abc": map[string]any{"at": now, "from": "192.0.2.7"}}))
+	h.put("/var/lib/osbc-console/last-use.json", js(map[string]any{"SHA256:abc": map[string]any{"at": now, "from": "192.0.2.7"}, "SHA256:V2MoPPSKDTk0": map[string]any{"at": now, "from": "192.0.2.8"}}))
 	h.put("/etc/osbc-console/osbcadmin.keys", "ssh-ed25519 AAAA "+comment+"\n")
 	h.put("/var/lib/osbc-console/before/restore", comment)
 	h.put("/var/lib/osbc-console/captures/osbc-capture-sbc-20261223-100000.pcap", "what a caller said "+comment)
@@ -935,7 +936,7 @@ func TestABundleHoldsTheStateOfTheConsole(t *testing.T) {
 	got, st := h.made()
 	for name, want := range map[string][]string{
 		"console/state.json": {`"closed": true`, "carrier-a.crt is not as before", "use network revert", `"boot_menu_open": false`}, "console/change.json": {"/etc/osbc/tls/pbx.key", `"gave_up": true`, `"tries": 5`, `"version": 5`},
-		"console/keys.json": {"SHA256:abc", "alice"}, "console/last-use.json": {"192.0.2.7"}, "console/files.json": {"captures/osbc-capture-sbc-20261223-100000.pcap", "backups/osbc-backup-sbc"},
+		"console/keys.json": {"SHA256:abc", "alice"}, "console/last-use.json": {"SHA256:abc", "192.0.2.7", "SHA256:V2MoPPSKDTk0", "192.0.2.8"}, "console/files.json": {"captures/osbc-capture-sbc-20261223-100000.pcap", "backups/osbc-backup-sbc"},
 		"console/waiting-records.jsonl": {`"written":"2026-12-23T11:50:00Z"`, "console.show.logs", "network web-allow"}, "upgrades/web.json": {"the checks failed"},
 	} {
 		for _, w := range want {
@@ -988,6 +989,46 @@ func TestTheNewestRecordsThatWaitStay(t *testing.T) {
 	text := got["console/waiting-records.jsonl"]
 	if n := strings.Count(text, "\n"); n != maxWaiting || strings.Contains(text, "n-2-") || !strings.Contains(text, "n-3-") || !strings.Contains(text, fmt.Sprintf("n-%d-", maxWaiting+2)) {
 		t.Errorf("%d lines", n)
+	}
+}
+
+// The records have the names that the console gives them. What another name has is not read: a link, a file that is not whole, a name with something before or behind it.
+func TestOnlyRecordsAreReadAsRecords(t *testing.T) {
+	h := full(t)
+	const good = "01798000000000000000-00000000000000aa.json"
+	for _, n := range []string{good, "x" + good, good + ".part", good + "\n", "." + good, good[1:], "0" + good, "01798000000000000000-00000000000000BB.json", strings.Replace(good, "json", "jsonl", 1), strings.Replace(good, ".json", "xjson", 1),
+		"0x798000000000000000-00000000000000aa.json", "01798000000000000000-00000000000000a.json", "01798000000000000000-00000000000000ag.json"} {
+		h.put("/var/spool/osbc-console/"+n, fmt.Sprintf(`{"actor":"a","action":"console.x","target":%q,"result":"ok"}`, "named "+n))
+	}
+	if err := spool.Write(filepath.Join(h.env.Root, spool.Dir), now, audit.Event{Actor: "a", Action: "console.show", Target: "as-written", Result: "ok"}); err != nil {
+		t.Fatal(err)
+	}
+	h.ask(nil)
+	got, _ := h.made()
+	text := got["console/waiting-records.jsonl"]
+	if strings.Count(text, "\n") != 2 || !strings.Contains(text, `"named `+good+`"`) || !strings.Contains(text, "as-written") {
+		t.Errorf("%s", text)
+	}
+}
+
+// The state of the console names files and reasons in the words of programs: it is left out when not every secret is known to look for.
+func TestTheConsoleIsLeftOutWhenASecretCannotBeRead(t *testing.T) {
+	h := full(t)
+	consoleOf(h, "tel-0151-privately", "x")
+	h.put("/etc/osbc-api/api.key", "") // it is being written
+	h.ask(nil)
+	got, st := h.made()
+	for name := range got {
+		if strings.HasPrefix(name, "console/") {
+			t.Errorf("%s is in the bundle", name)
+		}
+	}
+	told := false
+	for _, p := range st.Parts {
+		told = told || p.ID == "console" && len(p.Notes) == 1 && strings.Contains(p.Notes[0], "left out: a file with secrets could not be read")
+	}
+	if !told || got["node/version.json"] == "" && got["contents.json"] == "" {
+		t.Errorf("%v", st.Parts)
 	}
 }
 

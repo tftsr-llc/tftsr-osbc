@@ -196,3 +196,38 @@ func TestTheListOfContentsIsWhole(t *testing.T) {
 		seen[p.ID] = true
 	}
 }
+
+// The console asks for it, to say whose request waits. What is no request is none.
+func TestTheRequestThatWaits(t *testing.T) {
+	now := time.Now()
+	c := Client{Spool: t.TempDir(), State: t.TempDir()}
+	if _, ok := c.Pending(); ok {
+		t.Error("there is none")
+	}
+	id, err := c.Ask(Request{Action: ActionMake, By: "alice", From: now.Add(-time.Hour), To: now}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, ok := c.Pending(); !ok || r.ID != id || r.By != "alice" || r.Action != ActionMake {
+		t.Errorf("%v %+v", ok, r)
+	}
+	p := filepath.Join(c.Spool, RequestFile)
+	if err := os.WriteFile(p, []byte(`{"id":"x"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := c.Pending(); ok {
+		t.Error("a request without an id was taken")
+	}
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/etc/hosts", p); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := (Client{Spool: filepath.Join(c.Spool, "none")}).Pending(); ok {
+		t.Error("a folder that is not there has one")
+	}
+	if _, ok := c.Pending(); ok {
+		t.Error("a link was followed")
+	}
+}
