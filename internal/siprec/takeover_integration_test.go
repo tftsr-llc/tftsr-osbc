@@ -312,7 +312,14 @@ func TestACallTakenOverThatChangesItsCodecStaysRecorded(t *testing.T) {
 		media.Codecs = func(context.Context, string) (CallCodecs, error) { return CallCodecs{Caller: kept, Callee: kept}, nil }
 		svc := rigService(ng, addr)
 		svc.Group.Dialer.(*UDPDialer).Media = media
-		if st, err := svc.Start(context.Background(), c.request()); err != nil || !st.Recording {
+		st, err := svc.Start(context.Background(), c.request())
+		if errors.Is(err, ErrNoAudio) {
+			// the relay names no codec of this call: the first look cannot tell audio from the packets of before, the next one can (the watcher tries again)
+			c.talk(2 * heardUnnamed)
+			time.Sleep(lookApart)
+			st, err = svc.Start(context.Background(), c.request())
+		}
+		if err != nil || !st.Recording {
 			t.Fatalf("%+v %v: %v", st, err, st.why)
 		}
 		if inv := strings.Join(invites(), ""); strings.Count(inv, " RTP/AVP "+offered+"\r\n") != 2 {
