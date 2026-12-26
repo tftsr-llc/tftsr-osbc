@@ -41,14 +41,15 @@ func TestAParallelRuleMarksTheCallAndNamesTheOthers(t *testing.T) {
 }
 
 // The tm module of the SBC is the patched one (packaging/kamailio): a first provisional reply of a branch that arrives as another answers is recorded by it and the
-// branch is cancelled, so nothing in the script makes a reply wait.
+// branch is cancelled, so the script neither makes a reply wait nor cancels the branches again at the
+// ACK: a cancel asked for while the first reply of such a branch is being handled makes tm throw that reply away.
 func TestAForkUsesThePatchedTransactionModuleAndNeverWaits(t *testing.T) {
 	for name, c := range map[string]config.Config{"fork": forked(), "no fork": base()} {
 		cfg := mustRender(t, c)["kamailio.cfg"]
 		if !strings.Contains(cfg, "\nloadmodule \"/usr/lib64/osbc/kamailio/tm.so\"\n") || strings.Contains(cfg, `loadmodule "tm.so"`) {
 			t.Errorf("%s: the patched tm module is not the one loaded", name)
 		}
-		for _, no := range []string{"FORK_LATE_RING", "forklate", "usleep", "cfgutils"} {
+		for _, no := range []string{"FORK_LATE_RING", "forklate", "usleep", "cfgutils", "t_cancel_callid", "fkcx"} {
 			if strings.Contains(cfg, no) {
 				t.Errorf("%s: the configuration still has %s", name, no)
 			}

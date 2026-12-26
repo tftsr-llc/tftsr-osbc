@@ -2624,14 +2624,6 @@ route[RELAY] {
 		route(ENDCALL);
 		exit;
 	}
-{{- if .Fork}}
-	# The caller's ACK of the answer of a call that went to several trunks: the branches that did not win are cancelled once more. tm cancels those that had
-	# rung when the answer came; one whose first reply was still being handled by another worker at that moment is missed, and rings on at its trunk.
-	if (is_method("ACK") && has_totag() && $ft == $dlg(from_tag) && $dlg_var(fkwin) != $null && $dlg_var(fkcx) == $null) {
-		$dlg_var(fkcx) = "1";
-		t_cancel_callid("$ci", "$dlg_var(init_cseq)", "0");
-	}
-{{- end}}
 	route(HAS_SDP);
 	# The flags for the media relay. A request that goes to the trunk (the call's first INVITE, or a later request from
 	# the caller's side) also carries the trunk's media_security flags; a request that comes from the trunk does not.

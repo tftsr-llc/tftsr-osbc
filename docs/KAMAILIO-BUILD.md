@@ -37,12 +37,13 @@ configuration loads it by that path, and the package `osbc` carries it, so an up
 | Patch (in `packaging/kamailio/`) | What |
 |---|---|
 | `kamailio-6.1.5-tm-late-provisional.patch` | Upstream commit `9bd125f8dc` (branch 6.1, released in 6.1.6): when a 2xx completes a forked INVITE, the branches that have not replied yet are marked as cancelled while the reply lock is still held. Before, a first provisional reply handled right after the 200 was thrown away and the branch was never sent a CANCEL. |
-| `kamailio-6.1.5-tm-wait-match.patch` | Our own change on top: reply matching asks whether the transaction is on wait before it reads the branch flag, not after, so a process interrupted between the two cannot skip that first reply. |
+| `kamailio-6.1.5-tm-wait-match.patch` | Our own change on top: reply matching asks whether the transaction is on wait before it reads the branch flag, not after, so a process interrupted between the two cannot skip that first reply. A cancel asked for after the answer (the caller's CANCEL crossing the 200, `t_cancel_callid`) also leaves the branches without a reply alone, which would otherwise lose a first reply handled in that moment. It also adds the dated change notice to every changed file. |
 
 - Source: the pinned image of `packaging/kamailio-src.digest` (commit and tree hash in `packaging/kamailio-src.lock`), checked by the build.
 - Built with `make` (the RPMs are built with CMake; the same settings). Kamailio refuses a module whose version or compile flags are not its own, and the last
   step of the image build loads the module once, so a difference stops the build.
-- `packaging/osbc/osbc.spec` requires `kamailio = 6.1.5`. At a change of the Kamailio version: drop the backport if the version has it (6.1.6 does), rebase what
+- `packaging/osbc/osbc.spec` requires `kamailio = 6.1.5-0.el9.rocky`, the exact build (another build of the same version may have other compile
+  flags). At a change of the Kamailio version or release: drop the backport if the version has it (6.1.6 does), rebase what
   is left, and update the tag and commit, the lock, the source image and the spec.
 
 ## Deferred to M2

@@ -70,8 +70,13 @@ func TestTheKamailioSourceIsPinnedAndIsTheInstalledVersion(t *testing.T) {
 			t.Errorf("packaging/rpms.list does not install %s %s, the version the module is built from", p, l["tag"])
 		}
 	}
-	if !regexp.MustCompile(`(?m)^Requires: +.*\bkamailio = ` + regexp.QuoteMeta(l["tag"]) + `(,|$)`).MatchString(read(t, "packaging/osbc/osbc.spec")) {
-		t.Errorf("packaging/osbc/osbc.spec does not require kamailio = %s, the version its tm module is built for", l["tag"])
+	// version and release: a rebuild of the same version may be built with other options, which Kamailio refuses at start
+	vr := regexp.MustCompile(`(?m)^kamailio kamailio-(` + regexp.QuoteMeta(l["tag"]) + `-\S+)$`).FindStringSubmatch(read(t, "packaging/rpms.list"))
+	if vr == nil {
+		t.Fatalf("packaging/rpms.list does not name the release of kamailio %s", l["tag"])
+	}
+	if !regexp.MustCompile(`(?m)^Requires: +.*\bkamailio = ` + regexp.QuoteMeta(vr[1]) + `(,|$)`).MatchString(read(t, "packaging/osbc/osbc.spec")) {
+		t.Errorf("packaging/osbc/osbc.spec does not require kamailio = %s, the build its tm module is made for", vr[1])
 	}
 	p := readPin(t, "packaging/kamailio-src.digest", "src_lock")
 	if want := hex12(read(t, "packaging/kamailio-src.lock")); p.lock != want {
@@ -101,5 +106,33 @@ func TestTheKamailioSourceIsPinnedAndIsTheInstalledVersion(t *testing.T) {
 	}
 	if !strings.Contains(read(t, "packaging/osbc/files.list"), "\n0644 kamailio/tm.so /usr/lib64/osbc/kamailio/tm.so\n") {
 		t.Error("the package osbc does not carry the patched tm module: an upgrade would not bring it")
+	}
+}
+
+// The GPL (version 2, section 2a) wants a changed file to say that it was changed and when: every file a patch touches gets such a notice from a patch.
+func TestEveryFileThatAPatchChangesSaysSoWithADate(t *testing.T) {
+	patches, err := filepath.Glob(filepath.Join(root, "packaging/kamailio/*.patch"))
+	if err != nil || len(patches) == 0 {
+		t.Fatalf("no patch of Kamailio found: %v", err)
+	}
+	touched := map[string]bool{}
+	noticed := map[string]bool{}
+	notice := regexp.MustCompile(`^\+.*Changed by TFTSR .* on 20\d\d-\d\d-\d\d`)
+	for _, p := range patches {
+		file := ""
+		for _, l := range strings.Split(read(t, "packaging/kamailio/"+filepath.Base(p)), "\n") {
+			if f, ok := strings.CutPrefix(l, "+++ b/"); ok {
+				file = f
+				touched[f] = true
+			}
+			if notice.MatchString(l) {
+				noticed[file] = true
+			}
+		}
+	}
+	for f := range touched {
+		if !noticed[f] {
+			t.Errorf("%s is changed by a patch and no patch puts a dated notice in it", f)
+		}
 	}
 }

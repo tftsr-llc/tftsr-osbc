@@ -16,8 +16,8 @@ License:        AGPL-3.0-only AND GPL-2.0-or-later
 URL:            https://github.com/tftsr-llc/tftsr-osbc
 
 Requires:       /bin/sh, coreutils, diffutils, findutils, grep, systemd
-# kamailio = 6.1.5: its tm module in this package is built for that version alone
-Requires:       kamailio = 6.1.5, kamailio-tls, kamailio-http_client, ngcp-rtpengine, ngcp-rtpengine-kmod-src
+# kamailio = 6.1.5-0.el9.rocky: its tm module in this package is built for that build alone
+Requires:       kamailio = 6.1.5-0.el9.rocky, kamailio-tls, kamailio-http_client, ngcp-rtpengine, ngcp-rtpengine-kmod-src
 Requires:       NetworkManager, chrony, nftables, valkey
 # the users below join groups of these packages, and files are given to them
 Requires(pre):  /bin/sh, shadow-utils, systemd, kamailio
