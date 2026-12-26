@@ -22,9 +22,9 @@ AmbientCapabilities=
 NoNewPrivileges=yes
 SystemCallFilter=@system-service
 SystemCallErrorNumber=EPERM
-# to 127.0.0.1 only (the relay's control port; its protocol has no authentication), and it can listen on nothing
+# to the local loopback only (the relay's control port; its protocol has no authentication), and it can listen on nothing
 IPAddressDeny=any
-IPAddressAllow=127.0.0.1
+IPAddressAllow=127.0.0.0/8
 RestrictNetworkInterfaces=lo
 SocketBindDeny=any
 ProtectSystem=strict
