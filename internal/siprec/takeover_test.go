@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -63,9 +64,9 @@ func sideOf(codec string, subscribers ...string) m {
 // sessionMade is when the sessions of queryOf were made.
 const sessionMade = 950
 
-// runsFor is the relay's answer to "statistics": since how many seconds it runs.
+// runsFor is the relay's answer to "statistics": since how many seconds it runs. The relay gives the number as a string.
 func runsFor(seconds int) string {
-	return benc(m{"result": "ok", "statistics": m{"totalstatistics": m{"uptime": seconds}}})
+	return benc(m{"result": "ok", "statistics": m{"totalstatistics": m{"uptime": strconv.Itoa(seconds)}}})
 }
 
 func queryOf(written int, ft, tt m) string {
@@ -517,6 +518,32 @@ func TestASessionThatWasOnlyLoadedIsNotAskedForASubscription(t *testing.T) {
 		made := slices.DeleteFunc(n.commands(), func(x string) bool { return x == "query" })
 		if len(made) == 0 || made[0] != c.want {
 			t.Errorf("%s: the relay was sent %v, want %s first", name, made, c.want)
+		}
+	}
+}
+
+func TestARelayThatDoesNotSayHowLongItRunsIsWrittenToTheJournalOnceAMinute(t *testing.T) {
+	for name, statistics := range map[string]string{
+		"it refuses":            refusal("no"),
+		"no uptime in it":       benc(m{"result": "ok", "statistics": m{"totalstatistics": m{}}}),
+		"not a number":          benc(m{"result": "ok", "statistics": m{"totalstatistics": m{"uptime": "soon"}}}),
+		"a number below it":     runsFor(-1),
+		"too large":             runsFor(10_000_000_000),
+		"a reason of two lines": refusal("no\nALARM: not one"),
+	} {
+		n := newNG(t, map[string]string{"statistics": statistics})
+		var lines []string
+		now := time.Unix(1000, 0)
+		s := &Subscriber{Client: &relay.Client{Addr: n.addr}, now: func() time.Time { return now },
+			Logf: func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }}
+		for _, after := range []time.Duration{0, 59 * time.Second, time.Second} {
+			now = now.Add(after)
+			if s.madeHere(context.Background(), time.Unix(sessionMade, 0)) {
+				t.Errorf("%s: a session of unknown age counts as made here", name)
+			}
+		}
+		if len(lines) != 2 || !strings.Contains(lines[0], "how long it runs") || strings.Contains(lines[0], "\n") {
+			t.Errorf("%s: the journal has %q, want one line at once and one a minute later", name, lines)
 		}
 	}
 }

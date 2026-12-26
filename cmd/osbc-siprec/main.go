@@ -94,7 +94,7 @@ func realMain(ctx context.Context, args []string, _, stderr io.Writer) int {
 	role := &siprec.Role{}
 	// the word about the role comes every few seconds; the address of the SBC is gone at once
 	standby := func() bool { return cfg.Pair && (role.Standby() || !siprec.HoldsAddress(cfg.Local)) }
-	media := &siprec.Subscriber{Left: standby, Client: &relay.Client{Addr: cfg.NG}, Pair: cfg.Pair, Ports: ports}
+	media := &siprec.Subscriber{Left: standby, Client: &relay.Client{Addr: cfg.NG}, Pair: cfg.Pair, Ports: ports, Logf: logger.Printf}
 	dialer, err := newDialer(cfg, media, logger.Printf)
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "osbc-siprec:", err)

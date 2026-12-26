@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -65,6 +66,8 @@ type Subscriber struct {
 	Left func() bool
 	// Since is since when this node has served the calls, zero when that is not known (Watcher.ActiveSince). Nil is always.
 	Since func() time.Time
+	// Logf writes to the journal. Nil writes nothing.
+	Logf func(format string, args ...any)
 	// now is time.Now; a test sets it.
 	now func() time.Time
 
@@ -76,6 +79,8 @@ type Subscriber struct {
 	owed map[owedLeg][]string
 	// marks are the packet counts of the sides whose codec the relay did not name at the last look (hears).
 	marks map[owedLeg]packetMark
+	// noUptime is when it was last written that the relay does not say how long it runs.
+	noUptime time.Time
 }
 
 // packetMark is the packets of a stream at the look that judged it, when that was, and what the look told (hears).
@@ -344,7 +349,12 @@ func (s *Subscriber) madeHere(ctx context.Context, made time.Time) bool {
 		}
 	}
 	ans, err := s.Client.Do(ctx, map[string]any{"command": "statistics"})
+	now := time.Now()
+	if s.now != nil {
+		now = s.now()
+	}
 	if err != nil {
+		s.sayNoUptime(now, err.Error())
 		return false
 	}
 	all, _ := ans["statistics"].(map[string]any)
@@ -354,11 +364,24 @@ func (s *Subscriber) madeHere(ctx context.Context, made time.Time) bool {
 		v, perr := strconv.ParseInt(str(totals, "uptime"), 10, 64)
 		up, ok = v, perr == nil
 	}
-	now := time.Now()
-	if s.now != nil {
-		now = s.now()
+	if !ok || up < 0 || up > int64(math.MaxInt64/time.Second) {
+		s.sayNoUptime(now, "no usable uptime in its statistics")
+		return false
 	}
-	return ok && up >= 0 && made.After(now.Add(-time.Duration(up)*time.Second))
+	return made.After(now.Add(-time.Duration(up) * time.Second))
+}
+
+// sayNoUptime writes, at most once a minute, that the relay does not say how long it runs: no session then counts as made by it, and none is asked for a subscription.
+func (s *Subscriber) sayNoUptime(now time.Time, why string) {
+	s.mu.Lock()
+	say := s.Logf != nil && now.Sub(s.noUptime) >= time.Minute
+	if say {
+		s.noUptime = now
+	}
+	s.mu.Unlock()
+	if say {
+		s.Logf("siprec: the media relay does not tell how long it runs (%q): recorded calls are copied by their own legs", why)
+	}
 }
 
 // unknown gives the copies of a call that are none of ours that stand or are being made: those of an earlier run of the service, of the node that was active before, and

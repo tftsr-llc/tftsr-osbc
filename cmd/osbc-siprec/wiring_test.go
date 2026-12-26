@@ -81,7 +81,7 @@ func TestThePartsOfTheServiceAreJoined(t *testing.T) {
 				answer = fmt.Sprintf("d7:createdi%de17:last redis updatei5e6:result2:ok4:tagsd2:ft", time.Now().Add(time.Minute).Unix()) + side + "2:tt" + side + "ee"
 			}
 			if cmd[1] == "statistics" {
-				answer = "d6:result2:ok10:statisticsd15:totalstatisticsd6:uptimei86400eeee"
+				answer = "d6:result2:ok10:statisticsd15:totalstatisticsd6:uptime5:86400eee"
 			}
 			_, _ = relay.WriteTo([]byte(cookie+" "+answer), from)
 		}
@@ -292,7 +292,7 @@ func TestACallInACodecThatWasNotTakenIsListed(t *testing.T) {
 			// made well after the node became active, by a relay that has run for a day: the one of this node
 			return cookie + fmt.Sprintf(" d7:createdi%de17:last redis updatei5e6:result2:ok4:tagsd2:ft", time.Now().Add(time.Minute).Unix()) + side + leg + "2:tt" + side + "ee"
 		case cmd[1] == "statistics":
-			return cookie + " d6:result2:ok10:statisticsd15:totalstatisticsd6:uptimei86400eeee"
+			return cookie + " d6:result2:ok10:statisticsd15:totalstatisticsd6:uptime5:86400eee"
 		case cmd[1] == "subscribe request":
 			again.Store(again.Load() || gone.Load())
 			gone.Store(false)
