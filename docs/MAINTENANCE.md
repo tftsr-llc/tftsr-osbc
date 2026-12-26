@@ -75,11 +75,34 @@ The audit log has who asked, the number of calls last counted and whether it fai
 - Kamailio 6.1.5 skips the end event of a call (a few in thousands) when a BYE it made is answered before it has finished sending. The slot and the media session are therefore also released as each such BYE is made (`event_route[tm:local-request]`), which covers force and the call timers.
 - Calls the signalling service forgot at a restart have no dialog, so force does not end them; their media keeps the SBC from being shown `drained` until the relay lets go.
 
+## Seeing the calls
+
+```
+api calls list
+```
+
+(`GET /v1/calls`, `maintenance.read`.) Every call that is up or being set up on this node: the answered ones first, the oldest first, then the ringing ones. Each has its Call-ID and the source address it came from; an answered one the trunk it was sent to, when it was answered and how old it is; a ringing one `"ringing": true` and how long it has rung. The list is made every 30 s; a call that has just ended may show once more. The alarm `license.calls.full` says that a hard number of calls is reached: look here for a dead one.
+
+## Ending one call
+
+```
+api calls end {"call_id":"the Call-ID"}
+api calls end {"source":"192.0.2.10","confirm":"END RINGING CALLS"}
+```
+
+(`POST /v1/calls/end`, administrator, audited.) Nothing ends a call but a BYE from a side of it and a person, so this is how a call that no side will end is ended (a dead peer, a lost ACK). It sends a BYE to both sides of an answered call and a CANCEL of one that rings, **an emergency call included**, and needs no quiesce. Every call with that Call-ID is ended (a Call-ID is chosen by the caller). The standby of a pair refuses: ask the active node. It answers when the call is gone; 409 when there is no such call. The alarm `calls.long` names the Call-IDs of long calls. A media session that has no dialog any more (after a restart of the signalling service) is not reached by this.
+
+With `source` (an IP address, instead of `call_id`), every call that is **ringing** from that address when the command is given is ended, emergency calls included (`confirm` must be `END RINGING CALLS`); answered calls from it are left and never get a BYE, and calls that arrive after the command are left. New calls from the address are not refused. It works for 60 s; with more calls than that allows, ask again.
+
+A ringing call that has no transaction (a copy of the other node's ringing call, after a takeover or a restart) cannot be cancelled: its dialog is removed instead, once it is a minute old; the removal takes up to about 20 s more, and changes only the tables of the node that does it. The active node of a pair also removes these by itself once they are a minute old.
+
+**A leftover on a standby.** A call whose end the standby never heard of (a lost replication message, a cut HA link) stays in it: nothing ends it by time, and once that node is active it counts against the license. `calls list` there shows it and `calls end` removes it (the standby itself refuses, so after the takeover). Bounding it without a person needs the two nodes to compare their calls, which is not built.
+
 ## Built: manual switchover (M4.8e)
 
 `POST /v1/ha/switchover` (administrator or an admin token, audited) asks the **active** node to hand the role to its standby. The management service calls the HA service through `/run/osbc-ha-sync/control.sock` (the folder of the replication socket; only the management service's user may use it, checked by the kernel's record of the other end). The node refuses at once, with the reason, unless it is the active node and its standby is seen on **both** heartbeat paths, says it is ready, reaches the gateway and has answered since this node last lost the gateway. A request that is taken stands for 30 s and is spent when the node hands over (a standby that does not become ready in that time leaves it unanswered, and nothing later carries it out). The hand-over is the one the gateway-loss rule and a planned stop already use: the node releases the virtual addresses, says in its heartbeats that it handed over, and the standby takes the role at once, with no fence. A node that cannot release its addresses stays active and says so (`ha.release.failed`); a node that changed role less than 2 minutes ago refuses the request (a retried or replayed request must not reach the node that has just taken over and send the role back, every call with it). The request is asked once: if the release fails the request is spent, the node stays active and the alarm says so, and the answer `asked` only says the node took the request, so look at the status of the pair. A request that is not answered in time, or is turned away as busy, is answered 503 (it may still be carried out), not as a refusal. If the standby cannot take the addresses (a fault of its own), the node that handed over takes the role back after the hold-down, so the pair is never left with no active node by a switchover. A standby that dies between the release and its own take leaves the pair with no active node until the fence rules act (the site's policy applies). There is no switch back: the old active node stays a standby (decision of the gap analysis: no second glitch).
 
-**Limit.** Calls that are up when the role moves are lost, as in a failover: the calls are not replicated yet (M4.6). Quiesce first (and wait for `drained`) when that matters; a quiesced node of a pair is still refused (decision 8).
+**The media of the calls.** A switchover is refused while the standby does not have the media of every call that is up, because those calls would have no audio afterwards. The refusal says how many calls, and how many of them are emergency calls. The standby loads them by itself, so try again after half a minute. An administrator who cannot wait types the phrase that the refusal names, for example `3 CALLS LOSE THEIR AUDIO` (in the web interface it is asked for after the refusal; in the API it is `confirm`). The phrase is refused when more calls are missing by then than it names, and it is in the audit log. On the console of the SBC, `ha switchover` is refused with the same words, and `ha switchover anyway` asks for the phrase (it is typed, never part of the line) and records it in the audit log as the API does. A stop, a shutdown or an upgrade of the active node waits for 10 seconds at most and goes on. How it works: [HA-REPLICATION.md](HA-REPLICATION.md#every-session-on-both-nodes).
 
 ## Built: a switchover from either node
 

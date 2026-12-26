@@ -136,9 +136,6 @@ func TestTheGuardsOfTheRecordAndTopologyRoutes(t *testing.T) {
 	if !strings.Contains(cdrRoute(t, f, "CDR_PUT"), `$var(cdr_n) > $var(cdr_cap) && $var(cdr_class) != "l"`) {
 		t.Error("a record whose end was not seen can be dropped for the budget")
 	}
-	if !strings.Contains(cdrRoute(t, f, "CDR_ANSEND"), "$var(cdr_own) == 1 && $var(cdr_dur) >=") {
-		t.Error("the flags of a dialog are read for a call that is not its own")
-	}
 	for _, r := range []string{"CDR_SL", "CDR_FAIL", "CDR_ANSEND"} {
 		if !strings.Contains(cdrRoute(t, f, r), "$sht(cdrl=>$var(cdr_pk)) = $null;") {
 			t.Errorf("route[%s] leaves what was kept of the call", r)

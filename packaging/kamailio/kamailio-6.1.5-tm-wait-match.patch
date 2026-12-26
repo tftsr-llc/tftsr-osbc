@@ -1,0 +1,114 @@
+Local change to Kamailio 6.1.5, module tm (GPL-2.0-or-later, same licence as the module). Not an upstream commit. It goes on top of kamailio-6.1.5-tm-late-provisional.patch.
+
+Reply matching read the branch flag F_RB_CANCELED first and asked whether the transaction is on wait afterwards, without the reply lock. The process that handles the 2xx sets
+the flag first and puts the transaction on wait afterwards, so a process interrupted between the two reads could see "not cancelled" and then "on wait", and skip the first
+provisional reply of a branch that was to be cancelled. The two are now read in the other order.
+
+A cancel asked for after the INVITE was answered (the CANCEL of the caller crossing the 200, t_cancel_callid from the script) marked the buffer of the CANCEL of a branch without a
+reply as busy for a moment, although nothing is sent for such a branch. A first provisional reply handled in that moment was thrown away, and the branch was never sent a CANCEL.
+Such a branch is now left alone.
+
+It also puts in every changed file, those of the first patch too, the dated notice of the change that the licence asks for (GPL-2.0, section 2a).
+
+diff --git a/src/modules/tm/t_cancel.c b/src/modules/tm/t_cancel.c
+index b3ee85db0c..20aa186a66 100644
+--- a/src/modules/tm/t_cancel.c
++++ b/src/modules/tm/t_cancel.c
+@@ -21,6 +21,8 @@
+  *
+  */
+ 
++/* Changed by TFTSR LLC on 2026-12-25 for OpenSBC Oxide: defer_cancel_unreplied() added (Kamailio commit 9bd125f8dc); prepare_to_cancel() leaves the branches it deferred alone. */
++
+ #include <stdio.h> /* for FILE* in fifo_uac_cancel */
+ #ifdef EXTRA_DEBUG
+ #include <assert.h>
+@@ -98,6 +100,16 @@ void prepare_to_cancel(
+ 	mask = ~skip_branches;
+ 	membar_depends();
+ 	for(i = 0; i < branches_no; i++) {
++		/* A branch that defer_cancel_unreplied() left, of an answered INVITE:
++		 * its CANCEL is built by reply_received() on the first provisional
++		 * reply, which needs local_cancel.buffer free. Marking it BUSY here,
++		 * only for cancel_branch() to free it again without sending anything
++		 * (no reply yet), would make a reply handled in between be dropped
++		 * and, retransmissions being stopped, the branch never canceled. */
++		if(is_invite(t) && t->uas.status >= 200 && t->uas.status < 300
++				&& t->uac[i].last_received < 100
++				&& (t->uac[i].request.flags & F_RB_CANCELED))
++			continue;
+ 		*cancel_bm |= ((mask & (1 << i)) && prepare_cancel_branch(t, i, 1))
+ 					  << i;
+ 	}
+diff --git a/src/modules/tm/t_cancel.h b/src/modules/tm/t_cancel.h
+index 2d737cd02b..e5b756112e 100644
+--- a/src/modules/tm/t_cancel.h
++++ b/src/modules/tm/t_cancel.h
+@@ -21,6 +21,8 @@
+  *
+  */
+ 
++/* Changed by TFTSR LLC on 2026-12-25 for OpenSBC Oxide: declarations for it added (Kamailio commit 9bd125f8dc). */
++
+ 
+ #ifndef _CANCEL_H
+ #define _CANCEL_H
+diff --git a/src/modules/tm/t_lookup.c b/src/modules/tm/t_lookup.c
+index 8ae030e35f..357898e6f6 100644
+--- a/src/modules/tm/t_lookup.c
++++ b/src/modules/tm/t_lookup.c
+@@ -39,6 +39,8 @@
+  *
+  */
+ 
++/* Changed by TFTSR LLC on 2026-12-25 for OpenSBC Oxide: t_reply_matching() reads the wait state before the branch flags. */
++
+ 
+ #include "../../core/comp_defs.h"
+ #include "../../core/compiler_opt.h"
+@@ -1364,6 +1366,7 @@ int t_reply_matching(struct sip_msg *p_msg, int *p_branch)
+ 	short is_cancel;
+ 	short is_local_cancel;
+ 	short is_cinv_rpl; /* 1xx or negative final reply to a canceled INVITE */
++	int on_wait;
+ 
+ 	/* make compiler warnings happy */
+ 	loopi = 0;
+@@ -1470,6 +1473,14 @@ int t_reply_matching(struct sip_msg *p_msg, int *p_branch)
+ 		if(unlikely(branch_id >= p_cell->nr_of_outgoings))
+ 			continue;
+ 
++		/* Read before the branch flags below. F_RB_CANCELED is set before the
++		 * transaction is put on wait, so a transaction seen on wait here cannot
++		 * be missing the flag when it is read; in the other order, a 2xx handled
++		 * by another process in between would get this reply skipped and the
++		 * branch never canceled. */
++		on_wait = t_on_wait(p_cell);
++		membar_read();
++
+ 		is_local_cancel = is_cancel && is_invite(p_cell)
+ 						  && p_cell->uac[branch_id].local_cancel.buffer_len;
+ 		is_cinv_rpl =
+@@ -1513,8 +1524,7 @@ int t_reply_matching(struct sip_msg *p_msg, int *p_branch)
+ 			 * deferred branch CANCEL or ACK its negative final response, can
+ 			 * arrive after the INVITE is in WAIT. */
+ 			if(unlikely((p_cell->flags & T_IN_AGONY)
+-						|| (t_on_wait(p_cell) && !is_local_cancel
+-								&& !is_cinv_rpl))) {
++						|| (on_wait && !is_local_cancel && !is_cinv_rpl))) {
+ 				LM_INFO("skipping late reply match for transaction already in "
+ 						"terminated phase: T=%p wait=%d flags=0x%x\n",
+ 						p_cell, t_on_wait(p_cell), p_cell->flags);
+diff --git a/src/modules/tm/t_reply.c b/src/modules/tm/t_reply.c
+index 4f9fd74523..6ffbbfeb46 100644
+--- a/src/modules/tm/t_reply.c
++++ b/src/modules/tm/t_reply.c
+@@ -21,6 +21,8 @@
+  *
+  */
+ 
++/* Changed by TFTSR LLC on 2026-12-25 for OpenSBC Oxide: unreplied branches are marked canceled under REPLY_LOCK (Kamailio commit 9bd125f8dc). */
++
+ /** Defines:
+  *           TM_ONREPLY_FINAL_DROP_OK - allows dropping the final reply
+  *            from the tm onreply_routes, but comes with a small performance

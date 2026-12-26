@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -62,6 +63,8 @@ type Subscriber struct {
 	// such a call to the session database would have the other node's relay read the call again, without the recording made there. The copies stay in the relay of
 	// this node, which gets no audio, until it forgets the call; if the node takes the call back first, the next recording takes them away. Nil is never.
 	Left func() bool
+	// Since is since when this node has served the calls, zero when that is not known (Watcher.ActiveSince). Nil is always.
+	Since func() time.Time
 	// now is time.Now; a test sets it.
 	now func() time.Time
 
@@ -155,8 +158,10 @@ func legTags(tag string) []string {
 
 // session is what the relay says of a call.
 type session struct {
-	// written is whether the relay wrote the session to the session database. It writes the sessions it makes; one it read from there starts as not written.
+	// written is whether the relay wrote the session to the session database. It writes the sessions it makes, and, when its node becomes active, those it loaded too.
 	written bool
+	// made is when the session was made, on whichever node that was (zero: the relay does not tell).
+	made    time.Time
 	audio   map[string][]string // the codecs seen on the audio streams of each tag ("" for a stream the relay names no codec of)
 	copies  []string            // the legs of recordings there are
 	unnamed map[string]int64    // the packets of each tag's audio streams that have no codec name
@@ -271,6 +276,10 @@ func (s *Subscriber) look(ctx context.Context, callID string, tags []string) (se
 		if n, _ := m["last redis update"].(int64); n > 0 {
 			out.written = true
 		}
+		if sec, _ := m["created"].(int64); sec > 0 {
+			us, _ := m["created_us"].(int64)
+			out.made = time.Unix(sec, us*1000)
+		}
 		if side == nil {
 			continue
 		}
@@ -312,15 +321,44 @@ func (s *Subscriber) Subscribe(ctx context.Context, callID string, fromTags []st
 	}
 	st.old = s.unknown(ses.copies)
 	fresh := s.Fresh != nil && s.Fresh(callID)
-	if fresh && ses.written {
+	if fresh && ses.written && s.madeHere(ctx, ses.made) {
 		return s.subscribePlain(ctx, callID, st)
 	}
 	st.codec, err = s.codecsOf(ctx, callID, ses, fromTags)
 	if err != nil {
-		// not by the other way, whatever Fresh says: it may be wrong (a standby that lost the word about its role), and the session is one the relay did not write
+		// not by the other way, whatever Fresh says: it may be wrong (a standby that lost the word about its role), and the session is one the relay did not make
 		return Subscription{}, err
 	}
 	return s.subscribeLegs(ctx, callID, st)
+}
+
+// madeHere says whether the relay made a session itself: it is younger than the run of the relay, which loads its sessions when it starts, and than the time this node
+// has served the calls (the margin is for the clock of the other node). What is not known is not made here.
+func (s *Subscriber) madeHere(ctx context.Context, made time.Time) bool {
+	if made.IsZero() {
+		return false
+	}
+	if s.Since != nil {
+		if since := s.Since(); since.IsZero() || !made.After(since.Add(relay.ProofMargin)) {
+			return false
+		}
+	}
+	ans, err := s.Client.Do(ctx, map[string]any{"command": "statistics"})
+	if err != nil {
+		return false
+	}
+	all, _ := ans["statistics"].(map[string]any)
+	totals, _ := all["totalstatistics"].(map[string]any)
+	up, ok := totals["uptime"].(int64)
+	if !ok {
+		v, perr := strconv.ParseInt(str(totals, "uptime"), 10, 64)
+		up, ok = v, perr == nil
+	}
+	now := time.Now()
+	if s.now != nil {
+		now = s.now()
+	}
+	return ok && up >= 0 && made.After(now.Add(-time.Duration(up)*time.Second))
 }
 
 // unknown gives the copies of a call that are none of ours that stand or are being made: those of an earlier run of the service, of the node that was active before, and

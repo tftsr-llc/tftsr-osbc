@@ -1054,6 +1054,13 @@ function osbc_mp_join() {
   return 1;
 }
 
+// The 487 of a cancelled call whose destination is silent (event_route[htable:expired:cxl]). The script's t_reply_callid cannot reply from a timer, the
+// control command can. The Call-ID is the caller's: JSON.stringify keeps it a string. A call that is over already has no transaction, and nothing happens.
+function osbc_cancelled() {
+  KSR.jsonrpcs.exec(JSON.stringify({ jsonrpc: "2.0", method: "tm.reply_callid", id: 1,
+    params: [487, "Request Terminated", String(KSR.pv.get("$var(cxlci)")), String(KSR.pv.get("$var(cxlcs)")), "osbc-cancelled", "Server: OSBC", ""] }));
+}
+
 function osbc_pre() {
   var bad = 1;
   try { bad = scan("pre"); } catch (e) { warn("osbc-egress: " + e + "\n"); }

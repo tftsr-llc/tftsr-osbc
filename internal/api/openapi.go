@@ -74,7 +74,7 @@ func openAPI(routes []Route, version, sourceURL string) ([]byte, error) {
 			if err != nil {
 				return nil, err
 			}
-			op["requestBody"] = map[string]any{"required": true, "content": map[string]any{"application/json": map[string]any{"schema": reqSchema}}}
+			op["requestBody"] = map[string]any{"required": !rt.NoBody, "content": map[string]any{"application/json": map[string]any{"schema": reqSchema}}}
 		}
 		responses[strconv.Itoa(ok)] = success
 		errs := []int{http.StatusForbidden}

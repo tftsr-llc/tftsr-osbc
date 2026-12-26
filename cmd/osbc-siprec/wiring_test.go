@@ -62,6 +62,9 @@ func TestThePartsOfTheServiceAreJoined(t *testing.T) {
 			}
 			cookie, q, _ := strings.Cut(string(buf[:n]), " ")
 			call, cmd := ofCall.FindStringSubmatch(q), ngOrder.FindStringSubmatch(q)
+			if strings.Contains(q, "7:command10:statistics") {
+				call, cmd = []string{"", "-"}, []string{"", "statistics"}
+			}
 			if call == nil || cmd == nil {
 				continue
 			}
@@ -74,7 +77,11 @@ func TestThePartsOfTheServiceAreJoined(t *testing.T) {
 			mu.Unlock()
 			answer := "d12:error-reason2:no6:result5:errore"
 			if cmd[1] == "query" {
-				answer = "d17:last redis updatei5e6:result2:ok4:tagsd2:ft" + side + "2:tt" + side + "ee"
+				// made well after the node became active, by a relay that has run for a day: the one of this node
+				answer = fmt.Sprintf("d7:createdi%de17:last redis updatei5e6:result2:ok4:tagsd2:ft", time.Now().Add(time.Minute).Unix()) + side + "2:tt" + side + "ee"
+			}
+			if cmd[1] == "statistics" {
+				answer = "d6:result2:ok10:statisticsd15:totalstatisticsd6:uptimei86400eeee"
 			}
 			_, _ = relay.WriteTo([]byte(cookie+" "+answer), from)
 		}
@@ -272,7 +279,7 @@ func TestACallInACodecThatWasNotTakenIsListed(t *testing.T) {
 	const head = "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\n"
 	relay := answering(func(msg string) string {
 		cookie, q, _ := strings.Cut(msg, " ")
-		cmd := regexp.MustCompile(`7:command\d+:(query|subscribe request|subscribe answer|unsubscribe)`).FindStringSubmatch(q)
+		cmd := regexp.MustCompile(`7:command\d+:(query|statistics|subscribe request|subscribe answer|unsubscribe)`).FindStringSubmatch(q)
 		switch {
 		case cmd == nil:
 			return ""
@@ -282,7 +289,10 @@ func TestACallInACodecThatWasNotTakenIsListed(t *testing.T) {
 			if m := regexp.MustCompile(`8:from-tag\d+:(osbcrec-s-[0-9a-f-]{25})`).FindStringSubmatch(q); m != nil && !gone.Load() {
 				leg = bstr(m[1]) + side
 			}
-			return cookie + " d17:last redis updatei5e6:result2:ok4:tagsd2:ft" + side + leg + "2:tt" + side + "ee"
+			// made well after the node became active, by a relay that has run for a day: the one of this node
+			return cookie + fmt.Sprintf(" d7:createdi%de17:last redis updatei5e6:result2:ok4:tagsd2:ft", time.Now().Add(time.Minute).Unix()) + side + leg + "2:tt" + side + "ee"
+		case cmd[1] == "statistics":
+			return cookie + " d6:result2:ok10:statisticsd15:totalstatisticsd6:uptimei86400eeee"
 		case cmd[1] == "subscribe request":
 			again.Store(again.Load() || gone.Load())
 			gone.Store(false)

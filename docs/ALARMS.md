@@ -78,6 +78,7 @@ unknown or damaged file stops the service from starting instead of being ignored
 
 | Alarm | Severity | Meaning |
 |---|---|---|
+| `license.calls.full` | critical | A hard limit of calls is reached (free tier, trial or lab license): the next call is refused, a 911 call included |
 | `license.grace` | critical | The license has expired: the system is in its grace period and is not operating under a valid license |
 | `license.expired` | critical | The license and its grace period have ended: 911 features and Enterprise capacity are off |
 | `license.support_ended` | major | Updates are no longer covered by the license |
@@ -131,9 +132,11 @@ unknown or damaged file stops the service from starting instead of being ignored
 | `tls.ocsp.status.unknown` | major | The installer of the OCSP answers does not report: a revoked certificate would not be noticed |
 | `signalling.memory.high` | major | 80% or more of the signalling service's shared memory is in use: dialogs, transactions and tables live there, and at 100% calls fail |
 | `signalling.memory.critical` | critical | 90% or more of the signalling service's shared memory is in use: new calls are about to fail |
-| `media.ports.high` | major | 70% or more of the media relay's ports are in use: a leaked session holds its ports for hours, and at 100% every new call is refused |
+| `media.ports.high` | major | 70% or more of the media relay's ports are in use: a session that nothing released keeps its ports until the reaper or a person releases it, and at 100% every new call is refused |
 | `media.ports.critical` | critical | 90% or more of the media relay's ports are in use: new calls, emergency calls too, are about to be refused |
 | `media.reaper.stalled` | major | The dialogs of the signalling service have not been listed for some minutes, so no media relay session without a dialog is released |
+| `media.sessions.stuck` | major | Sessions of ended calls are still in the media relay after their release, with their ports: the relay says that it released them and has not. Take a support bundle and call support; a restart of the relay frees them and ends the audio of every call |
+| `media.sessions.unproven` | minor | Sessions of the media relay have no dialog and have been quiet for long, and nothing proves that their calls have ended: the signalling service was restarted, or the node took the calls over, after they began. They stay, with their ports: the relay releases no session by time. When calls are known to be over and the ports run short, end them in a quiet time by a restart of the relay, which ends the audio of every call |
 | `signalling.counters.unknown` | major | The signalling service is running but its counters cannot be read, so refused calls and TLS trunks are not watched |
 | `signalling.status.unknown` | major | The state of the signalling service is not known: its status is missing or out of date |
 | `invite.refused` | major | Calls were refused with a 503 over a trunk's call limit or rate of calls |
@@ -167,6 +170,9 @@ unknown or damaged file stops the service from starting instead of being ignored
 | `lost.unmapped_uri` | major | LoST answered with a mapping none of whose URIs is a configured trunk: calls went to the default trunk |
 | `capture.feed_unreachable` | major | A capture feed over tcp or tls cannot be reached or is too slow, or its password file is missing on this host, so its copy is dropped; calls are not affected |
 | `capture.feed_dropping` | minor | A capture feed drops copies because its queue is full, it is over its rate cap, a message is too large, or sends fail; calls are not affected |
+| `calls.emergency.overlimit` | major | An emergency call was let in over a trunk's limit of calls or the licensed number of calls |
+| `calls.ringing.long` | minor | Calls have rung for more than 10 minutes without an answer: they go on; if they are not real calls, end them by their source (calls end) |
+| `calls.long` | minor | A call has been up longer than max_call_seconds: it goes on; end it by its Call-ID (calls end) if it is dead |
 | `emergency.refused` | critical | An emergency call was refused (capacity, source, or a TLS trunk without a verified certificate) |
 | `ha.peer.lost` | major | The peer node cannot be heard on either heartbeat path: an active node is running with no standby; a standby will fence the peer or take over, or wait, as the site chose (see ha.fence.hold and ha.pair.unformed); after a start node 2 first leaves node 1 the time of a whole fence, counted while the gateway answers (the alarm then says how long) |
 | `ha.path.lost` | minor | One of the two heartbeat paths to the peer is lost (the other still works): a second fault would be taken for the loss of the peer |
@@ -185,6 +191,10 @@ unknown or damaged file stops the service from starting instead of being ignored
 | `ha.heartbeat.refused` | minor | The heartbeats that come from the address of the peer have been refused for half a minute or more, and none was authentic: the two nodes have different keys, or the same node id (the alarm says which), so they do not hear each other |
 | `ha.service.crashed` | major | The HA service of this node ended without being stopped and was started again (the alarm says how often in the last ten minutes, and stays for ten minutes after the last time). If this node was the active one, the other node takes the role when it runs, and calls that were being set up may have failed. A node that runs alone takes the role again itself after some seconds when the other one was confirmed powered off before the crash (by its controller, or by a person who took over by hand) or its controller confirms it now. Otherwise, with on_fence_failure: hold, nobody is active and a person has to take over by hand (ha.fence.hold). Once may be chance; when it happens again, take a support bundle and call support, and keep the other node active |
 | `ha.sessions.unwritable` | major | This node cannot write to the session database of its peer (the peer's address on the HA link does not answer, refuses the password, or refuses the write): the media sessions of calls made from now on do not reach the peer, so a failover would lose their media; the reason is in the alarm |
+| `ha.media.owner` | major | The media relay of this node does not follow the role of the node (the reason is in the alarm). On the active node the sessions of calls that were taken over keep their ports after the call, their recordings can go silent, and the next failover can lose them |
+| `ha.sessions.missing.emergency` | critical | Calls that are up, an emergency call among them (or it is not known that there is none), are not in the media relay of the standby and would have no audio after a takeover (the alarm says how many). The standby loads them again by itself every few seconds; when the alarm stays for a minute, do not switch over before the calls have ended, take a support bundle and call support |
+| `ha.sessions.missing` | major | Calls that are up are not in the media relay of the standby and would have no audio after a takeover (the alarm says how many). The standby loads them again by itself every few seconds; when the alarm stays for a minute, do not switch over before the calls have ended, take a support bundle and call support |
+| `ha.sessions.unproven` | minor | Sessions that the active node's media relay does not have stay on the standby, because nothing proves that their calls have ended (a signalling service of one of the nodes was restarted after they began, or does not list its calls). They hold ports there: the relay releases no session by time |
 | `ha.settings.pending` | major | A node of a pair still runs on the HA settings of before the last change: the active node takes new ones only after the standby holds the configuration and can take the role |
 | `ha.active.quiesced` | critical | The active node of a pair is quiesced and refuses new calls, 911 included: resume it, or switch over to the standby |
 | `ha.standby.quiesced` | critical | The standby of a pair is quiesced: it does not take over, so the pair has no failover until an operator resumes it |
@@ -270,6 +280,12 @@ A TLS context with `ocsp_url` and `ocsp_cert_files` has each pinned peer certifi
 `signalling.memory.high` and `.critical` are raised at 80% and 90% of the signalling service's shared memory (`shmem:real_used_size` against `shmem:total_size`, read by `osbc-sigstatus` every 30 s) and end below 75% and 85%, so
 a use that hovers at a limit does not raise and clear an alarm each half minute. The size is the one the capacity profile sets (`SHM_MEMORY`). A reading that cannot be made while the service runs raises nothing and ends nothing (a service so short of memory that it cannot answer is seen as `signalling.counters.unknown` when its tables cannot be read either); the alarms end when the service is not running, which `signalling.down` reports. The detail names the percentage, not the bytes, so an alarm that stays raised is not written to disk every half minute. **Not done:** the load of
 the worker processes: Kamailio keeps no count of busy workers to read; an overload shows as 503 answers, which is the next alarm on the list.
+
+## Long calls and calls over a limit
+
+No call is ended by the SBC because of its age, silence or a full trunk. `license.calls.full` (critical) is raised while the calls that are up reach a hard number (free tier, trial, lab); `calls list` shows them ([MAINTENANCE.md](MAINTENANCE.md#seeing-the-calls)).
+
+`calls.long` (minor) is raised while a call is older than `timers.max_call_seconds`; its text names the Call-IDs. Look whether the call is real; if it is dead, end it with `api calls end` ([MAINTENANCE.md](MAINTENANCE.md#ending-one-call)). `calls.ringing.long` (minor) is raised while calls have rung for more than 10 minutes; its text says how many and from which source addresses. A queue may hold a 911 call that long: nothing is done to it. `calls.emergency.overlimit` (major) is raised when an emergency call was let in above a trunk's `max_calls` (counter `cac_exceeded_emergency`) or above the number of calls of a paid license (`license_exceeded_emergency`; its text names which), and held for as long as `emergency.refused` is: size the trunk or the license. A trunk's number never refuses a dialled 911 call or a strongly marked call to an emergency destination; the license's number does not under a paid license ([LICENSING.md](LICENSING.md)).
 
 ## Refused calls
 

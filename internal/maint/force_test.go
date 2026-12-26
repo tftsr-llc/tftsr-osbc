@@ -26,12 +26,17 @@ type calls struct {
 	*service
 	dialogs []dialog
 	ended   []string
+	noted   []string        // the calls noted as cancelled (table cxl)
 	deafTo  map[string]bool // calls that stay, whatever is sent to them
 	refuse  map[string]bool // calls whose command fails
 	hidden  int             // dialogs the count has and the listing does not
 	answers bool            // a ringing call is answered while it is being cancelled
 	broken  bool            // the listing cannot be read
 	unfound map[string]bool // calls the listing has and the lookup does not find
+	from    map[int]string  // the address each dialog came from
+	young   map[int]bool    // dialogs made just now (the others are old)
+	now     func() time.Time
+	orphan  map[string]bool // unanswered dialogs with no transaction (copies of the other node's calls)
 	lost    map[string]int  // BYEs of a call that the service says it sent and did not (it was short of memory)
 }
 
@@ -41,6 +46,23 @@ func (c *calls) rpc(method string, args ...any) ([]any, error) {
 	}
 	find := func(ok func(dialog) bool) int { return slices.IndexFunc(c.dialogs, ok) }
 	switch method {
+	case "tm.list":
+		var out []any
+		for _, d := range c.dialogs {
+			if !c.orphan[d.call] {
+				out = append(out, binrpc.Struct{{Name: "callid", Value: "Call-ID: " + d.call + "\r\n"}})
+			}
+		}
+		return out, nil
+	case "htable.sets":
+		c.noted = append(c.noted, fmt.Sprint(args...))
+		if args[0] == "orph" {
+			i := find(func(d dialog) bool { return args[1] == fmt.Sprintf("7:%d", d.id) })
+			if i >= 0 {
+				c.dialogs[i].state = 5
+			}
+		}
+		return nil, nil
 	case "htable.get":
 		if c.running == "" {
 			return nil, &binrpc.Fault{Code: 500, Reason: "Key name doesn't exist in htable."}
@@ -75,8 +97,9 @@ func (c *calls) rpc(method string, args ...any) ([]any, error) {
 			variable := func(k, v string) binrpc.Member { return binrpc.Member{Value: binrpc.Struct{{Name: k, Value: v}}} }
 			out = append(out, binrpc.Struct{
 				{Name: "h_entry", Value: int64(7)}, {Name: "h_id", Value: int64(d.id)}, {Name: "state", Value: int64(d.state)},
+				{Name: "init_ts", Value: c.started(d.id)},
 				{Name: "caller", Value: binrpc.Struct{{Name: "cseq", Value: fmt.Sprint(100 + d.id)}}},
-				{Name: "variables", Value: binrpc.Struct{variable("sdp", "v=0\r\nstate: 5\r\ninit_cseq: 999\r\n"), variable("init_cseq", fmt.Sprint(d.id))}},
+				{Name: "variables", Value: binrpc.Struct{variable("sdp", "v=0\r\nstate: 5\r\ninit_cseq: 999\r\n"), variable("init_cseq", fmt.Sprint(d.id)), variable("caller_ip", c.from[d.id])}},
 			})
 		}
 		return out, nil
@@ -99,7 +122,10 @@ func (c *calls) rpc(method string, args ...any) ([]any, error) {
 		return nil, nil
 	case "tm.cancel":
 		i := find(func(d dialog) bool { return d.call == args[0] })
-		if i < 0 || args[1] != fmt.Sprint(c.dialogs[i].id) || c.refuse[c.dialogs[i].call] {
+		if i >= 0 && c.refuse[c.dialogs[i].call] {
+			return nil, &binrpc.Fault{Code: 500, Reason: "no"}
+		}
+		if i < 0 || args[1] != fmt.Sprint(c.dialogs[i].id) || c.orphan[c.dialogs[i].call] {
 			return nil, &binrpc.Fault{Code: 400, Reason: "Transaction not found"}
 		}
 		c.ended = append(c.ended, "CANCEL "+c.dialogs[i].call)
@@ -114,11 +140,20 @@ func (c *calls) rpc(method string, args ...any) ([]any, error) {
 	return nil, &binrpc.Fault{Code: 500, Reason: "no such command"}
 }
 
+// started is when a dialog was made: an hour ago, or now for a young one.
+func (c *calls) started(id int) int64 {
+	if c.young[id] {
+		return c.now().Unix()
+	}
+	return c.now().Add(-time.Hour).Unix()
+}
+
 func forceRig(t *testing.T, ds ...dialog) (*rig, *calls) {
 	t.Helper()
 	r := newRig(t)
 	c := &calls{service: r.svc, dialogs: ds, deafTo: map[string]bool{}, refuse: map[string]bool{}}
 	r.h.RPC = c.rpc
+	c.now = func() time.Time { return r.h.Now() }
 	r.h.ForceBudget = 100 * time.Millisecond
 	if err := r.h.Quiesce(503); err != nil {
 		t.Fatal(err)

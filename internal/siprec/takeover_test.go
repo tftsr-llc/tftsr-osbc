@@ -60,8 +60,16 @@ func sideOf(codec string, subscribers ...string) m {
 	return m{"tag": "x", "medias": []any{md}, "subscribers": append(subs, m{"tag": "other", "type": "offer/answer"})}
 }
 
+// sessionMade is when the sessions of queryOf were made.
+const sessionMade = 950
+
+// runsFor is the relay's answer to "statistics": since how many seconds it runs.
+func runsFor(seconds int) string {
+	return benc(m{"result": "ok", "statistics": m{"totalstatistics": m{"uptime": seconds}}})
+}
+
 func queryOf(written int, ft, tt m) string {
-	return benc(m{"result": "ok", "last redis update": written, "tags": m{"ft": ft, "tt": tt}})
+	return benc(m{"result": "ok", "created": sessionMade, "created_us": 0, "last redis update": written, "tags": m{"ft": ft, "tt": tt}})
 }
 
 func (n *ng) set(cmd, answer string) {
@@ -170,10 +178,10 @@ func TestASubscriptionIsAskedForOnlyWhereTheSessionIsThisRelays(t *testing.T) {
 		if c.other == nil {
 			c.other = c.side
 		}
-		n := newNG(t, map[string]string{"query": queryOf(c.written, c.side, c.other), "unsubscribe": "d6:result2:oke",
+		n := newNG(t, map[string]string{"query": queryOf(c.written, c.side, c.other), "statistics": runsFor(100), "unsubscribe": "d6:result2:oke",
 			"subscribe request": benc(m{"result": "ok", "sdp": plainOffer, "to-tag": "sub"}),
 			"create":            benc(m{"result": "ok", "sdp": "v=0\r\nc=IN IP4 192.0.2.1\r\nm=audio 20000 RTP/AVP 0\r\na=sendrecv\r\na=rtcp:20001\r\n"})})
-		s := &Subscriber{Client: &relay.Client{Addr: n.addr}, Pair: c.pair, Fresh: func(string) bool { return c.fresh }}
+		s := &Subscriber{Client: &relay.Client{Addr: n.addr}, Pair: c.pair, Fresh: func(string) bool { return c.fresh }, now: func() time.Time { return time.Unix(1000, 0) }}
 		_, err := s.Subscribe(context.Background(), "c", []string{"ft", "tt"})
 		var made []string
 		for _, x := range n.commands() {
@@ -478,5 +486,37 @@ func TestTheMarksOfTheSidesGoWithTheRole(t *testing.T) {
 	n.set("query", queryOf(0, quietSide(5000), quietSide(5000)))
 	if err := look(); !errors.Is(err, ErrNoAudio) {
 		t.Fatalf("an old mark was compared with: %v", err)
+	}
+}
+
+// A node that becomes active has its relay write every session, those it loaded from the other node too ("cli active"), and a relay that started again loads its own
+// and writes them the same way: that a session was written says nothing of who made it. It was made here when it is younger than the run of the relay, and than the
+// time this node has been the active one.
+func TestASessionThatWasOnlyLoadedIsNotAskedForASubscription(t *testing.T) {
+	at := func(sec int64) func() time.Time { return func() time.Time { return time.Unix(sec, 0) } }
+	zero := func() time.Time { return time.Time{} }
+	for name, c := range map[string]struct {
+		statistics string
+		since      func() time.Time
+		want       string
+	}{
+		"made here":                                  {statistics: runsFor(100), since: at(920), want: "subscribe request"},
+		"loaded by a relay that started again":       {statistics: runsFor(10), since: at(920), want: "create"},
+		"from before this node became the active":    {statistics: runsFor(100), since: at(960), want: "create"},
+		"just when this node became the active":      {statistics: runsFor(100), since: at(948), want: "create"},
+		"since when this node is active: not known":  {statistics: runsFor(100), since: zero, want: "create"},
+		"the relay does not tell since when it runs": {statistics: refusal("no"), since: at(920), want: "create"},
+	} {
+		n := newNG(t, map[string]string{"query": queryOf(5, sideOf("PCMU/8000"), sideOf("PCMU/8000")), "statistics": c.statistics, "unsubscribe": "d6:result2:oke",
+			"subscribe request": benc(m{"result": "ok", "sdp": plainOffer, "to-tag": "sub"}),
+			"create":            benc(m{"result": "ok", "sdp": "v=0\r\nc=IN IP4 192.0.2.1\r\nm=audio 20000 RTP/AVP 0\r\na=sendrecv\r\na=rtcp:20001\r\n"})})
+		s := &Subscriber{Client: &relay.Client{Addr: n.addr}, Pair: true, Fresh: func(string) bool { return true }, Since: c.since, now: at(1000)}
+		if _, err := s.Subscribe(context.Background(), "c", []string{"ft", "tt"}); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		made := slices.DeleteFunc(n.commands(), func(x string) bool { return x == "query" })
+		if len(made) == 0 || made[0] != c.want {
+			t.Errorf("%s: the relay was sent %v, want %s first", name, made, c.want)
+		}
 	}
 }

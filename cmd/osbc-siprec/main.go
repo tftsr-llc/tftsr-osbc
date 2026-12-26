@@ -128,7 +128,7 @@ func realMain(ctx context.Context, args []string, _, stderr io.Writer) int {
 	}()
 	// the calls the configuration marks for recording (record on a routing rule or a trunk) are started from the signalling service's list of them
 	watcher := &siprec.Watcher{Svc: svc, Pending: lookup.Pending, Find: lookup.FindContext, Logf: logger.Printf, Standby: media.HasLeft}
-	media.Fresh, media.Codecs = watcher.Fresh, lookup.Codecs
+	media.Fresh, media.Since, media.Codecs = watcher.Fresh, watcher.ActiveSince, lookup.Codecs
 	go func() {
 		defer rounds.Stop()
 		for {

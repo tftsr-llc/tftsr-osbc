@@ -703,3 +703,30 @@ func TestASilentLookDoesNotClearACallThatIsNotRecorded(t *testing.T) {
 		}
 	}
 }
+
+// The watcher tells since when this node has served the calls: from the first whole list after it became active.
+func TestTheWatcherTellsSinceWhenTheNodeIsActive(t *testing.T) {
+	r := newWatchRig()
+	standby := false
+	r.w.Standby = func() bool { return standby }
+	if got := r.w.ActiveSince(); !got.IsZero() {
+		t.Fatalf("before the first list: %v", got)
+	}
+	r.w.Tick(context.Background())
+	first := r.now
+	r.now = r.now.Add(time.Minute)
+	r.w.Tick(context.Background())
+	if got := r.w.ActiveSince(); !got.Equal(first) {
+		t.Fatalf("%v, want %v", got, first)
+	}
+	standby = true
+	r.w.Tick(context.Background())
+	if got := r.w.ActiveSince(); !got.IsZero() {
+		t.Fatalf("on the standby: %v", got)
+	}
+	standby, r.now = false, r.now.Add(time.Minute)
+	r.w.Tick(context.Background())
+	if got := r.w.ActiveSince(); !got.Equal(r.now) {
+		t.Fatalf("active again: %v, want %v", got, r.now)
+	}
+}

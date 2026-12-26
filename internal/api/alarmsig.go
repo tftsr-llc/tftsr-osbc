@@ -44,7 +44,7 @@ const (
 
 // signallingIDs are the alarms decided from the published status. They are managed only while that status is current: when it is not, what
 // they say is not known, and an alarm that was raised stays until a current status says it is over.
-var signallingIDs = []string{"signalling.down", "signalling.restarting", "media.relay.down", "media.relay.crashed", "emergency.refused", "invite.refused", "invite.ratelimited", "signalling.counters.unknown", "signalling.status.unknown", "signalling.memory.high", "signalling.memory.critical", "media.ports.high", "media.ports.critical", "media.reaper.stalled", "tls.cert.expiring", "tls.cert.expired", "tls.cert.notyet", "tls.cert.unreadable", "tls.cert.pair", "lost.unreachable", "lost.default_routing", "lost.unmapped_uri", "capture.feed_unreachable", "capture.feed_dropping", "msrp.text.declined"}
+var signallingIDs = []string{"signalling.down", "signalling.restarting", "media.relay.down", "media.relay.crashed", "emergency.refused", "invite.refused", "invite.ratelimited", "signalling.counters.unknown", "signalling.status.unknown", "signalling.memory.high", "signalling.memory.critical", "media.ports.high", "media.ports.critical", "media.reaper.stalled", "media.sessions.stuck", "media.sessions.unproven", "tls.cert.expiring", "tls.cert.expired", "tls.cert.notyet", "tls.cert.unreadable", "tls.cert.pair", "lost.unreachable", "lost.default_routing", "lost.unmapped_uri", "capture.feed_unreachable", "capture.feed_dropping", "msrp.text.declined", "calls.long", "calls.ringing.long", "calls.emergency.overlimit"}
 
 // The use of the relay's ports from which the alarms are raised.
 const (
@@ -57,6 +57,7 @@ const (
 
 	certStartGrace      = 2 * time.Minute     // a certificate that starts this far ahead or less is valid: the issuer's clock and this one differ a little
 	certWarnBefore      = 30 * 24 * time.Hour // a certificate that ends within this is an alarm
+	stuckHold           = 3 * time.Minute     // the state of the reaper is seen between two of its runs, which are a minute apart
 	dialogsStalledAfter = 5 * time.Minute     // no listing of the dialogs for this long is an alarm
 )
 
@@ -81,6 +82,32 @@ var (
 	lostUnmappedOutcomes = []string{"unmapped-uri"}
 	lostIDs              = []string{"lost.unreachable", "lost.default_routing", "lost.unmapped_uri"}
 )
+
+// overCounters count the emergency calls let in over a trunk's limit of calls or the license's number of calls.
+var overCounters = []string{"cac_exceeded_emergency", "license_exceeded_emergency"}
+
+// longDetail names the long calls, as many as fit (their Call-IDs: what `calls end` takes).
+func longDetail(ids []string) string {
+	d := fmt.Sprintf("%d calls older than max_call_seconds, not ended:", len(ids))
+	for _, id := range ids {
+		if len(d)+len(id)+1 > 500 {
+			return d + " ..."
+		}
+		d += " " + id
+	}
+	return d
+}
+
+// ringingDetail says how many calls have rung for long, and from where (the addresses `calls end` takes).
+func ringingDetail(r []sigstatus.Ringing) string {
+	total, parts := 0, []string{}
+	for _, s := range r {
+		total += s.Calls
+		parts = append(parts, fmt.Sprintf("%d from %s", s.Calls, s.Source))
+	}
+	d := fmt.Sprintf("%d calls have rung for more than %d minutes (see calls list): %s", total, int(sigstatus.RingingLongAge.Minutes()), strings.Join(parts, ", "))
+	return d[:min(len(d), 500)]
+}
 
 // textCounters are the calls carried with their audio and without the text they offered.
 var textCounters = []string{"text_declined"}
@@ -160,6 +187,7 @@ type sigTracker struct {
 	capDown     run    // capture feeds that went down
 	capDrop     run    // capture feeds that drop copies
 	textDecl    run    // calls carried without their text
+	over        run    // emergency calls let in over a trunk's limit of calls
 	lostRoute   run    // calls that went to the default trunk because LoST could not answer
 	lostUnmap   run    // mappings that name no configured trunk
 	lostBad     int    // consecutive polls on which the sidecar was unreachable
@@ -173,6 +201,7 @@ type sigTracker struct {
 	shmemLevel  int                  // 0: no alarm, 1: high, 2: critical (and high)
 	portsLevel  int                  // 0: no alarm, 1: high, 2: critical (and high)
 	listedAt    time.Time            // when the dialogs were last listed, or when this was first asked (the first listing is awaited from then)
+	stuckAt     time.Time            // when the reaper last said that released sessions are still in the relay
 	seeded      bool
 }
 
@@ -197,6 +226,8 @@ func (t *sigTracker) seed(now time.Time, active []alarm.Alarm) {
 		case "lost.unreachable":
 			t.lostSeen, t.lostRaised, t.lostWhy = true, true, a.Detail
 			t.lostBad, t.lostGood = lostPolls, 0
+		case "calls.emergency.overlimit":
+			t.over.at, t.over.since, t.over.names = now, now, namesOf(a.Detail)
 		case "msrp.text.declined":
 			t.textDecl.at, t.textDecl.since, t.textDecl.names = now, now, namesOf(a.Detail)
 		case "capture.feed_unreachable":
@@ -281,7 +312,7 @@ func (t *sigTracker) conditions(now time.Time, st sigstatus.Status, err error, t
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	managed = []string{"signalling.down", "signalling.restarting", "media.relay.down", "media.relay.crashed", "signalling.status.unknown", "signalling.counters.unknown", "emergency.refused", "invite.refused", "invite.ratelimited", "capture.feed_unreachable", "capture.feed_dropping", "msrp.text.declined"}
+	managed = []string{"signalling.down", "signalling.restarting", "media.relay.down", "media.relay.crashed", "signalling.status.unknown", "signalling.counters.unknown", "calls.emergency.overlimit", "emergency.refused", "invite.refused", "invite.ratelimited", "capture.feed_unreachable", "capture.feed_dropping", "msrp.text.declined"}
 	if !st.Kamailio.Present || !st.Kamailio.Active {
 		conds = append(conds, alarm.Condition{ID: "signalling.down", Detail: "state " + st.Kamailio.State})
 	}
@@ -311,8 +342,21 @@ func (t *sigTracker) conditions(now time.Time, st sigstatus.Status, err error, t
 		t.shmemLevel = 0
 	}
 	if !st.Relay.Present { // a host with no relay has no ports to watch: the alarms end
-		managed = append(managed, "media.ports.high", "media.ports.critical", "media.reaper.stalled")
+		managed = append(managed, "media.ports.high", "media.ports.critical", "media.reaper.stalled", "media.sessions.stuck", "media.sessions.unproven")
+		t.stuckAt = time.Time{}
 		t.portsLevel = 0
+	}
+	if st.Relay.Present {
+		managed = append(managed, "media.sessions.stuck", "media.sessions.unproven")
+		if st.ReaperKept {
+			conds = append(conds, alarm.Condition{ID: "media.sessions.unproven", Detail: "the media relay has quiet sessions without a dialog whose calls nothing proves to be ended: they stay"})
+		}
+		if st.ReaperStuck {
+			t.stuckAt = now
+		}
+		if !t.stuckAt.IsZero() && now.Sub(t.stuckAt) < stuckHold {
+			conds = append(conds, alarm.Condition{ID: "media.sessions.stuck", Detail: "the media relay said that it released sessions, and still has them with their ports"})
+		}
 	}
 	// The listing of the dialogs is what keeps the reaper from releasing the sessions of live calls: when it stops, nothing is reaped and the ports
 	// fill. It is looked for only while there is a relay and the signalling service runs (which lists nothing when it does not).
@@ -443,6 +487,7 @@ func (t *sigTracker) conditions(now time.Time, st sigstatus.Status, err error, t
 		t.noteRefusals(now, st)
 		t.noteCapture(now, st.Counters)
 		t.textDecl.note(now, textCounters, st.Counters, textDeclinedHold)
+		t.over.note(now, overCounters, st.Counters, emergencyHold)
 	}
 	if !t.emergAt.IsZero() && now.Sub(t.emergAt) < emergencyHold {
 		conds = append(conds, alarm.Condition{ID: "emergency.refused", Detail: t.emergDetail + " (" + t.emergAt.UTC().Format("15:04:05Z") + ")"})
@@ -452,6 +497,20 @@ func (t *sigTracker) conditions(now time.Time, st sigstatus.Status, err error, t
 	conds = append(conds, t.captureConds(now)...)
 	t.textDecl.label = "calls carried without their text"
 	conds = append(conds, t.textDecl.cond("msrp.text.declined", now, textDeclinedHold)...)
+	t.over.label = "emergency calls over a limit"
+	conds = append(conds, t.over.cond("calls.emergency.overlimit", now, emergencyHold)...)
+	if st.LongCalls != nil { // not known: the alarm stays as it was
+		managed = append(managed, "calls.long")
+		if ids := *st.LongCalls; len(ids) > 0 {
+			conds = append(conds, alarm.Condition{ID: "calls.long", Detail: longDetail(ids)})
+		}
+	}
+	if st.RingingLong != nil {
+		managed = append(managed, "calls.ringing.long")
+		if r := *st.RingingLong; len(r) > 0 {
+			conds = append(conds, alarm.Condition{ID: "calls.ringing.long", Detail: ringingDetail(r)})
+		}
+	}
 	lc, lm := t.lost(now, st)
 	conds, managed = append(conds, lc...), append(managed, lm...)
 	if st.TLSKnown || len(tlsTrunks) == 0 {

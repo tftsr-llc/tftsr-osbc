@@ -55,6 +55,33 @@ func forced(s *sbc) ForcedSBC {
 	return ForcedSBC{ToolLists: tool, Kamcmd: s.kamcmd, Probe: s.probeAsync, ProbeFor: s.probeAsyncFor, WaitFor: s.waitFor, Slots: s.callSlots, RPC: s.rpc}
 }
 
+// OrphanPair is two nodes of a pair that share their calls, as the test of the removal of orphaned calls needs them (package render_test).
+type OrphanPair struct {
+	ProbeA     func(scenario string) func() string
+	LoseA      func() // the signalling service of the first node dies
+	RPCA, RPCB binrpc.RPC
+	KamcmdA    func(args ...string) string
+	// WaitB waits until the second node holds what ok accepts: dialogs that have not ended, call entries, license places
+	WaitB func(what string, ok func(dialogs, slots, licensed int) bool)
+}
+
+// StartOrphanPair starts the two, with 911 as an emergency number.
+func StartOrphanPair(t *testing.T) OrphanPair {
+	a, b := startPairWith(t, func(c *config.Config) { c.Emergency = &config.Emergency{Numbers: []string{"911"}} })
+	return OrphanPair{ProbeA: a.probeAsync, LoseA: a.killKamailio, RPCA: a.rpc, RPCB: b.rpc, KamcmdA: a.kamcmd, WaitB: func(what string, ok func(int, int, int) bool) {
+		t.Helper()
+		wait(t, 30*time.Second, what, func() bool {
+			live := 0
+			for _, state := range b.dialogStates() {
+				if state != "5" {
+					live++
+				}
+			}
+			return ok(live, b.callSlots(), b.profileSize("licensed"))
+		})
+	}}
+}
+
 // ctlPipes holds, per container, the one connection to its control socket that the test's commands go over: starting a process in the
 // container for each would take longer than the command.
 var ctlPipes sync.Map

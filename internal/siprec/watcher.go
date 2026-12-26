@@ -43,6 +43,7 @@ type Watcher struct {
 	// listed is whether the list was read since the node became active. The calls of the first list may have been taken over from the other node, and are kept in
 	// inherited (with the time) also when a list that is short for a moment does not have them.
 	listed    bool
+	listedAt  time.Time // when the first whole list was read (ActiveSince)
 	inherited map[string]time.Time
 	asked     map[string]Request // calls that nothing marks, whose recording (asked for by hand) was broken off
 	repeats   []time.Time        // the repeated tries of the last minute that failed or are under way
@@ -129,6 +130,16 @@ func (w *Watcher) Fresh(callID string) bool {
 	return w.listed && !old && w.state[callID] != nil
 }
 
+// ActiveSince is since when this node has served the calls, as far as the watcher knows: from its first whole list. Zero is not known.
+func (w *Watcher) ActiveSince() time.Time {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !w.listed {
+		return time.Time{}
+	}
+	return w.listedAt
+}
+
 // NotRecorded is how many calls are up and to be recorded, and are not since every try so far failed or the recording lost its audio, and how many of them are emergency calls.
 func (w *Watcher) NotRecorded() (calls, emergency int) {
 	w.mu.Lock()
@@ -190,6 +201,7 @@ func (w *Watcher) inherit(ids []Pending, whole bool) {
 		w.inherited[p.CallID] = now
 	}
 	w.listed = whole // the calls that did not fit in the list would be taken for new ones
+	w.listedAt = now
 }
 
 // maxPending bounds the list a Tick takes: a table that large is not one of calls.
