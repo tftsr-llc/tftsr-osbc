@@ -97,7 +97,7 @@ func TestOnlyAnAdministratorReleasesASessionAfterThePhrase(t *testing.T) {
 	post := func(token, id, phrase string) resp {
 		mark := seen[id]
 		if mark == "" {
-			mark = "1-0"
+			mark = "1"
 		}
 		return r.do("POST", "/v1/media/sessions/release", token, map[string]any{"call_id": id, "confirm": phrase, "seen": mark})
 	}
@@ -131,7 +131,8 @@ func TestOnlyAnAdministratorReleasesASessionAfterThePhrase(t *testing.T) {
 	if len(r.sbc.released) != 0 {
 		t.Fatalf("%v", r.sbc.released)
 	}
-	if res := post(admin, "lost@h", relay.ConfirmRelease); res.status != 200 {
+	r.sbc.releasedAt = time.Date(2026, 11, 29, 11, 59, 58, 0, time.UTC)
+	if res := post(admin, "lost@h", relay.ConfirmRelease); res.status != 200 || !strings.Contains(string(res.body), `"last_packet_at":"2026-11-29T11:59:58Z"`) {
 		t.Fatal(res.status, string(res.body))
 	}
 	if res := post(admin, "sos@h", relay.ConfirmReleaseEmergency); res.status != 200 {
@@ -146,7 +147,7 @@ func TestOnlyAnAdministratorReleasesASessionAfterThePhrase(t *testing.T) {
 		}
 	}
 	text := r.auditText()
-	for _, want := range []string{"media.sessions.release", "lost@h", "sos@h", `"emergency":"true"`, `"ports":"30000,30001"`, relay.ConfirmReleaseEmergency} {
+	for _, want := range []string{"media.sessions.release", "lost@h", "sos@h", `"emergency":"true"`, `"ports":"30000,30001"`, `"last_packet_at_release":"2026-11-29T11:59:58Z"`, relay.ConfirmReleaseEmergency} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the audit log lacks %q", want)
 		}
@@ -172,11 +173,11 @@ func TestARefusedReleaseIsRecordedWithWhatWasAsked(t *testing.T) {
 	r := newHeldRig(t)
 	admin := r.login("alice")
 	r.callsErr = errors.New("unreadable")
-	if res := r.do("POST", "/v1/media/sessions/release", admin, map[string]any{"call_id": "lost@h", "confirm": relay.ConfirmRelease, "seen": "1700000000-7"}); res.status != 503 {
+	if res := r.do("POST", "/v1/media/sessions/release", admin, map[string]any{"call_id": "lost@h", "confirm": relay.ConfirmRelease, "seen": "1700000007"}); res.status != 503 {
 		t.Fatal(res.status)
 	}
 	text := r.auditText()
-	for _, want := range []string{"lost@h", relay.ConfirmRelease, "1700000000-7"} {
+	for _, want := range []string{"lost@h", relay.ConfirmRelease, "1700000007"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the audit log lacks %q: %s", want, text)
 		}

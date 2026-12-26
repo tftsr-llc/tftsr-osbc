@@ -33,7 +33,7 @@ func (s *Shell) sessionLines(h api.HeldSessionInfo) {
 		kind = "  EMERGENCY (911)"
 	}
 	if h.QuietSeconds != nil {
-		packet = (time.Duration(*h.QuietSeconds) * time.Second).String() + " ago"
+		packet = (time.Duration(*h.QuietSeconds) * time.Second).String() + " ago (as listed)"
 	}
 	s.outf("%s%s\n    made %s ago, last packet %s, ports %s\n", safe(h.CallID), kind, time.Duration(h.AgeSeconds)*time.Second, packet, strings.Join(ports, ","))
 }
@@ -108,6 +108,10 @@ func (s *Shell) mediaRelease(ctx context.Context, args []string, _ string) error
 	if err := s.Client.Do(ctx, "POST", "/v1/media/sessions/release", api.ReleaseSessionRequest{CallID: h.CallID, Confirm: line, Seen: h.Seen}, &out, nil); err != nil {
 		return err
 	}
-	s.outf("released %s\n", safe(out.Released))
+	last := "never"
+	if out.LastPacketAt != nil {
+		last = max(time.Since(*out.LastPacketAt), 0).Truncate(time.Second).String() + " ago"
+	}
+	s.outf("released %s; last packet at the release: %s\n", safe(out.Released), last)
 	return nil
 }

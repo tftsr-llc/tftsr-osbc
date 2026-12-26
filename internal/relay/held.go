@@ -70,36 +70,22 @@ type HeldList struct {
 // NoMarkWarning is said wherever a session is shown or released: the label is set on calls that the SBC knew to be 911 calls, and only on those.
 const NoMarkWarning = "No emergency mark on a session does not prove that its call is not a 911 call."
 
-// SeenMark names a session as a person was shown it: when the relay made it and when its last packet had come (0: none), in Unix seconds. A release
-// asks for it, so that what is released is what was looked at.
-func SeenMark(created, lastPacket time.Time) string {
-	sec := func(t time.Time) int64 {
-		if t.IsZero() {
-			return 0
-		}
-		return t.Unix()
-	}
-	return fmt.Sprintf("%d-%d", sec(created), sec(lastPacket))
-}
+// SeenMark names a session as a person was shown it: when the relay made it, in Unix seconds. A release asks for it, so that another session that
+// has taken the same Call-ID meanwhile is not released. Media that flows does not refuse a release: the person is told that it cuts it.
+func SeenMark(created time.Time) string { return strconv.FormatInt(created.Unix(), 10) }
 
-var seenRe = regexp.MustCompile(`^([0-9]{1,12})-([0-9]{1,12})$`)
+var seenRe = regexp.MustCompile(`^[0-9]{1,12}$`)
 
 // ValidSeen says whether mark has the form of a SeenMark.
 func ValidSeen(mark string) bool { return seenRe.MatchString(mark) }
 
-// asShown refuses a session that is not the one of the mark, or that has had a packet since.
+// asShown refuses a session that is not the one of the mark.
 func asShown(s Session, mark string) error {
-	m := seenRe.FindStringSubmatch(mark)
-	if m == nil {
+	if !ValidSeen(mark) {
 		return Refuse("say which session you were shown (its seen mark, in media sessions), nothing was released")
 	}
-	created, _ := strconv.ParseInt(m[1], 10, 64)
-	packet, _ := strconv.ParseInt(m[2], 10, 64)
-	if s.Created.Unix() != created {
+	if SeenMark(s.Created) != mark {
 		return Refuse("this is not the session that was shown (it was made at another time): look at media sessions again, nothing was released")
-	}
-	if !s.LastPacket.IsZero() && s.LastPacket.Unix() > packet {
-		return Refuse("a media packet has come since the session was shown, so it may be in use: look at media sessions again, nothing was released")
 	}
 	return nil
 }
@@ -207,8 +193,8 @@ func Refuse(format string, a ...any) error { return notReleased{fmt.Sprintf(form
 // Release releases the one session a person chose and confirmed, which cuts its audio if it is in use. It is refused for a session whose call the
 // signalling service holds a dialog of (dialogs, looked at again just before the release; `calls end` is for that), when the dialogs or the session
 // cannot be read, on the standby of a pair, without the phrase for what the session is, and when the session is not the one the person was shown (seen, a
-// SeenMark) or has had a packet since. A packet or a new call with the same Call-ID between the last look and the release is not seen. It returns the
-// session as it was.
+// SeenMark). A new call with the same Call-ID between the last look and the release is not seen. It returns the session as it was just before the
+// release.
 func Release(ctx context.Context, rl Relay, dialogs func(context.Context) (map[string]bool, error), callID, phrase, seen string) (Session, error) {
 	if phrase != ConfirmRelease && phrase != ConfirmReleaseEmergency {
 		return Session{}, Refuse("this cuts the audio of the session if it is still in use: confirm with %q (an emergency session: %q)", ConfirmRelease, ConfirmReleaseEmergency)

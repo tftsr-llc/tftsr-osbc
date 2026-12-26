@@ -17,7 +17,7 @@ import (
 
 var (
 	shownCreated = time.Unix(1_700_000_000, 0)
-	shown        = relay.SeenMark(shownCreated, time.Time{})
+	shown        = relay.SeenMark(shownCreated)
 )
 
 func relayMadeAt(at time.Time) func() (relay.Relay, error) {
@@ -48,7 +48,7 @@ func (r *releaseRelay) Query(_ context.Context, id string) (relay.Session, error
 	if !r.made.IsZero() {
 		return relay.Session{Created: r.made, Emergency: sos}, nil
 	}
-	return relay.Session{Created: shownCreated, Emergency: sos}, nil
+	return relay.Session{Created: shownCreated, LastPacket: shownCreated.Add(time.Minute), Emergency: sos}, nil
 }
 
 func (r *releaseRelay) Delete(_ context.Context, id string) error {
@@ -83,10 +83,10 @@ func publish(t *testing.T, r *rig, at time.Time) {
 
 func TestOneRelaySessionIsReleasedByAPerson(t *testing.T) {
 	r, rl := releaseRig(t)
-	if err := r.h.ReleaseSession("lost@x", relay.ConfirmRelease, shown); err != nil {
+	if _, err := r.h.ReleaseSession("lost@x", relay.ConfirmRelease, shown); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.h.ReleaseSession("sos@x", relay.ConfirmReleaseEmergency, shown); err != nil {
+	if _, err := r.h.ReleaseSession("sos@x", relay.ConfirmReleaseEmergency, shown); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(rl.deleted, []string{"lost@x", "sos@x"}) {
@@ -115,7 +115,7 @@ func TestAReleaseThatTheHelperRefuses(t *testing.T) {
 		if c.change != nil {
 			c.change(r, t)
 		}
-		err := r.h.ReleaseSession(c.id, c.phrase, shown)
+		_, err := r.h.ReleaseSession(c.id, c.phrase, shown)
 		if !errors.Is(err, applyspool.ErrRefused) || !strings.Contains(err.Error(), c.says) || len(rl.deleted) != 0 {
 			t.Errorf("%s: %v %v", name, err, rl.deleted)
 		}
@@ -126,7 +126,7 @@ func TestTheActiveNodeOfAPairReleases(t *testing.T) {
 	r, rl := releaseRig(t)
 	r.pair(t)
 	r.haStatus(t, "active", time.Second)
-	if err := r.h.ReleaseSession("lost@x", relay.ConfirmRelease, shown); err != nil || len(rl.deleted) != 1 {
+	if _, err := r.h.ReleaseSession("lost@x", relay.ConfirmRelease, shown); err != nil || len(rl.deleted) != 1 {
 		t.Fatal(err, rl.deleted)
 	}
 }

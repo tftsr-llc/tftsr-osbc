@@ -73,7 +73,7 @@ func TestAnAdministratorQuiescesFromTheCommandLine(t *testing.T) {
 	}
 }
 
-func (h *helper) ReleaseSession(id, confirm, seen string) error {
+func (h *helper) ReleaseSession(id, confirm, seen string) (time.Time, error) {
 	h.released = append(h.released, id+" "+confirm+" "+seen)
-	return nil
+	return time.Now().Add(-5 * time.Second), nil
 }

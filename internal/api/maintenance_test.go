@@ -21,6 +21,7 @@ import (
 type fakeSBC struct {
 	released   []string
 	releaseErr error
+	releasedAt time.Time
 	rec        maint.Record
 	recErr     error
 	st         sigstatus.Status
@@ -386,7 +387,7 @@ func TestAnAdministratorEndsOneCall(t *testing.T) {
 	}
 }
 
-func (f *fakeSBC) ReleaseSession(id, confirm, seen string) error {
+func (f *fakeSBC) ReleaseSession(id, confirm, seen string) (time.Time, error) {
 	f.released = append(f.released, id+" "+confirm+" "+seen)
-	return f.releaseErr
+	return f.releasedAt, f.releaseErr
 }

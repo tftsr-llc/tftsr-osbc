@@ -48,13 +48,15 @@ type ReleaseSessionRequest struct {
 	CallID string `json:"call_id"`
 	// Confirm is "CUT THE AUDIO IF IN USE", and for the session of an emergency call "CUT THE 911 AUDIO IF IN USE".
 	Confirm string `json:"confirm"`
-	// Seen is the seen of the session in the list. The release is refused when the session is not that one any more or has had a packet since.
+	// Seen is the seen of the session in the list. The release is refused when the session of that Call-ID is not that one any more.
 	Seen string `json:"seen"`
 }
 
 // ReleaseSessionResponse names the session that was released.
 type ReleaseSessionResponse struct {
 	Released string `json:"released"`
+	// LastPacketAt is when its last media packet had come, as the relay said just before the release (absent: none ever did).
+	LastPacketAt *time.Time `json:"last_packet_at,omitempty"`
 }
 
 const releaseWarning = "A release cuts the audio of the session if it is still in use. The SBC does not know whether it is: that is why it keeps the session. " + relay.NoMarkWarning
@@ -107,7 +109,7 @@ func (s *Server) mediaSessionList(*Call) (any, error) {
 	out := HeldSessionsResponse{ListedAt: l.Time.UTC(), Total: l.Total, NotJudged: l.NotJudged, Sessions: make([]HeldSessionInfo, 0, len(l.Sessions)),
 		Confirmation: relay.ConfirmRelease, EmergencyCall: relay.ConfirmReleaseEmergency, Warning: releaseWarning}
 	for _, h := range l.Sessions {
-		i := HeldSessionInfo{CallID: h.CallID, Emergency: h.Emergency, CreatedAt: h.Created.UTC(), AgeSeconds: seconds(h.Created), LastPacketAt: at(h.LastPacket), LastSignalAt: at(h.LastSignal), Ports: append([]int{}, h.Ports...), Seen: relay.SeenMark(h.Created, h.LastPacket)}
+		i := HeldSessionInfo{CallID: h.CallID, Emergency: h.Emergency, CreatedAt: h.Created.UTC(), AgeSeconds: seconds(h.Created), LastPacketAt: at(h.LastPacket), LastSignalAt: at(h.LastSignal), Ports: append([]int{}, h.Ports...), Seen: relay.SeenMark(h.Created)}
 		if i.LastPacketAt != nil {
 			q := seconds(h.LastPacket)
 			i.QuietSeconds = &q
@@ -168,8 +170,20 @@ func (s *Server) mediaSessionRelease(c *Call) (any, error) {
 		c.Note("last_packet_at", h.LastPacket.UTC().Format(time.RFC3339))
 	}
 	c.Note("ports", strings.Join(ports[:min(len(ports), 16)], ","))
-	if _, err := s.maintain(c, m, func() error { return m.Helper.ReleaseSession(id, req.Confirm, req.Seen) }); err != nil {
+	var last time.Time
+	if _, err := s.maintain(c, m, func() (err error) {
+		last, err = m.Helper.ReleaseSession(id, req.Confirm, req.Seen)
+		return err
+	}); err != nil {
 		return nil, err
 	}
-	return ReleaseSessionResponse{Released: id}, nil
+	res := ReleaseSessionResponse{Released: id}
+	if last.IsZero() {
+		c.Note("last_packet_at_release", "never")
+	} else {
+		at := last.UTC()
+		res.LastPacketAt = &at
+		c.Note("last_packet_at_release", at.Format(time.RFC3339))
+	}
+	return res, nil
 }

@@ -82,8 +82,16 @@ func (j journal) EndCall(callID string) error {
 	return j.done("end call "+strconv.Quote(callID), j.Helper.EndCall(callID))
 }
 
-func (j journal) ReleaseSession(callID, confirm, seen string) error {
-	return j.done("release the relay session "+strconv.Quote(callID), j.Helper.ReleaseSession(callID, confirm, seen))
+func (j journal) ReleaseSession(callID, confirm, seen string) (time.Time, error) {
+	last, err := j.Helper.ReleaseSession(callID, confirm, seen)
+	if err == nil { // the console reads this line into its record
+		at := "never"
+		if !last.IsZero() {
+			at = last.UTC().Format(time.RFC3339)
+		}
+		_, _ = fmt.Fprintln(j.out, "osbc-maint: last packet at the release:", at)
+	}
+	return last, j.done("release the relay session "+strconv.Quote(callID), err)
 }
 
 // relayOf opens the media relay's control port, which its own configuration names (and which must be on the loopback).
@@ -99,7 +107,7 @@ func relayOf(root string) func() (relay.Relay, error) {
 }
 
 // sessions prints the list of the sessions of the media relay that stay (relay.HeldList), for a person.
-func sessions(stdout, stderr io.Writer, path string, now time.Time) int {
+func sessions(stdout, stderr io.Writer, path string, now time.Time, open func() (relay.Relay, error)) int {
 	l, err := relay.ReadHeld(path, now)
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "osbc-maint: there is no current list of the sessions that stay (is osbc-reaper.timer running, and are the calls listed?):", err)
@@ -109,9 +117,25 @@ func sessions(stdout, stderr io.Writer, path string, now time.Time) int {
 		if t.IsZero() {
 			return "never"
 		}
-		return now.Sub(t).Truncate(time.Minute).String() + " ago"
+		return max(now.Sub(t), 0).Truncate(time.Second).String() + " ago"
+	}
+	// the list is up to a minute old: the last packet is asked of the relay now, where it answers in time
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	rl, err := open()
+	if err != nil {
+		rl = nil
+	} else if c, ok := rl.(io.Closer); ok {
+		defer func() { _ = c.Close() }()
 	}
 	for _, s := range l.Sessions {
+		listed := " (as listed)"
+		if rl != nil && ctx.Err() == nil {
+			// only the same session: another one may have taken the Call-ID
+			if cur, err := rl.Query(ctx, s.CallID); err == nil && relay.SeenMark(cur.Created) == relay.SeenMark(s.Created) {
+				s.LastPacket, listed = cur.LastPacket, ""
+			}
+		}
 		ports := make([]string, len(s.Ports))
 		for i, p := range s.Ports {
 			ports[i] = strconv.Itoa(p)
@@ -120,7 +144,7 @@ func sessions(stdout, stderr io.Writer, path string, now time.Time) int {
 		if s.Emergency {
 			kind = "  EMERGENCY (911)"
 		}
-		_, _ = fmt.Fprintf(stdout, "%s%s\n    made %s, last packet %s, last signalling %s, ports %s\n    to release: media release %s %s\n", s.CallID, kind, ago(s.Created), ago(s.LastPacket), ago(s.LastSignal), strings.Join(ports, ","), s.CallID, relay.SeenMark(s.Created, s.LastPacket))
+		_, _ = fmt.Fprintf(stdout, "%s%s\n    made %s, last packet %s%s, last signalling %s, ports %s\n    to release: media release %s %s\n", s.CallID, kind, ago(s.Created), ago(s.LastPacket), listed, ago(s.LastSignal), strings.Join(ports, ","), s.CallID, relay.SeenMark(s.Created))
 	}
 	_, _ = fmt.Fprintf(stdout, "%d sessions without a dialog that stay, %d listed; %d the relay could not be asked about.\n", l.Total, len(l.Sessions), l.NotJudged)
 	_, _ = fmt.Fprintln(stdout, relay.NoMarkWarning)
@@ -189,9 +213,9 @@ func run(args []string, stdout, stderr io.Writer, runner sigstatus.Run) int {
 			return 1
 		}
 		if args[0] == "sessions" {
-			return sessions(stdout, stderr, filepath.Join(*root, relay.HeldFile), time.Now())
+			return sessions(stdout, stderr, filepath.Join(*root, relay.HeldFile), time.Now(), relayOf(*root))
 		}
-		if helper(*root, *stateDir).ReleaseSession(id, confirm, seen) != nil { // the journal line says why
+		if _, err := helper(*root, *stateDir).ReleaseSession(id, confirm, seen); err != nil { // the journal line says why
 			return 1
 		}
 		return 0

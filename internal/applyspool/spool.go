@@ -132,7 +132,7 @@ type Maintainer interface {
 	Force() error
 	EndCall(callID string) error
 	EndSource(addr string) error
-	ReleaseSession(callID, confirm, seen string) error
+	ReleaseSession(callID, confirm, seen string) (time.Time, error)
 }
 
 // ErrRefused marks an operation the helper will not do on this host (rather than one that failed).
@@ -163,6 +163,8 @@ type Result struct {
 	NotLicensed bool `json:"not_licensed,omitempty"`
 	// Refused is set for ErrRefused (409, not 500).
 	Refused bool `json:"refused,omitempty"`
+	// LastPacket is when the last media packet of a released relay session had come, in Unix seconds (0: never).
+	LastPacket int64 `json:"last_packet,omitempty"`
 	// JournalRestartFailed is set when the configuration is live but journald did not take a new log retention (the audit record of the change says so).
 	JournalRestartFailed bool `json:"journal_restart_failed,omitempty"`
 }
@@ -254,27 +256,33 @@ func (c *Client) ConfirmNetwork(tag string) error {
 }
 
 func (c *Client) do(req Request, timeout, poll time.Duration) error {
+	_, err := c.exchange(req, timeout, poll)
+	return err
+}
+
+// exchange is do, with the helper's answer.
+func (c *Client) exchange(req Request, timeout, poll time.Duration) (Result, error) {
 	id, err := newID()
 	if err != nil {
-		return fmt.Errorf("applyspool: %w", err)
+		return Result{}, fmt.Errorf("applyspool: %w", err)
 	}
 	req.ID = id
 	body, err := json.Marshal(req)
 	if err != nil {
-		return fmt.Errorf("applyspool: %w", err)
+		return Result{}, fmt.Errorf("applyspool: %w", err)
 	}
 	if len(body) > MaxRequest {
-		return fmt.Errorf("applyspool: the configuration is too large to apply (%d bytes)", len(body))
+		return Result{}, fmt.Errorf("applyspool: the configuration is too large to apply (%d bytes)", len(body))
 	}
 	root, err := os.OpenRoot(c.Dir)
 	if err != nil {
-		return fmt.Errorf("applyspool: the spool: %w", err)
+		return Result{}, fmt.Errorf("applyspool: the spool: %w", err)
 	}
 	defer func() { _ = root.Close() }()
 	tmp := ".req-" + id
 	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o640) // the helper reads it through the group
 	if err != nil {
-		return fmt.Errorf("applyspool: %w", err)
+		return Result{}, fmt.Errorf("applyspool: %w", err)
 	}
 	if err = f.Chmod(0o640); err == nil { // whatever the umask of the service: the helper reads it through the group
 		_, err = f.Write(body)
@@ -290,31 +298,31 @@ func (c *Client) do(req Request, timeout, poll time.Duration) error {
 	}
 	if err != nil {
 		_ = root.Remove(tmp)
-		return fmt.Errorf("applyspool: %w", err)
+		return Result{}, fmt.Errorf("applyspool: %w", err)
 	}
 	name := resultPrefix + id + ".json"
 	deadline := time.Now().Add(timeout)
 	for {
 		res, ok, err := readResult(root, name, id)
 		if err != nil {
-			return err
+			return Result{}, err
 		}
 		if ok {
 			_ = root.Remove(name)
 			c.journalFailed.Store(res.OK && res.JournalRestartFailed)
 			if !res.OK {
 				if res.NotLicensed {
-					return &notLicensedError{text: res.Error}
+					return res, &notLicensedError{text: res.Error}
 				}
 				if res.Refused {
-					return &refusedError{text: res.Error}
+					return res, &refusedError{text: res.Error}
 				}
-				return errors.New(res.Error)
+				return res, errors.New(res.Error)
 			}
-			return nil
+			return res, nil
 		}
 		if time.Now().After(deadline) {
-			return &TimeoutError{After: timeout, Taken: !withdraw(root, id)}
+			return Result{}, &TimeoutError{After: timeout, Taken: !withdraw(root, id)}
 		}
 		time.Sleep(poll)
 	}
@@ -335,14 +343,23 @@ func (c *Client) Force() error { return c.short(Request{Op: OpForce}) }
 func (c *Client) EndSource(addr string) error { return c.short(Request{Op: OpEndSource, Tag: addr}) }
 
 // ReleaseSession asks the helper to release this session of the media relay, with what the person typed.
-func (c *Client) ReleaseSession(callID, confirm, seen string) error {
-	return c.short(Request{Op: OpRelease, Tag: callID, Confirm: confirm, Seen: seen})
+func (c *Client) ReleaseSession(callID, confirm, seen string) (time.Time, error) {
+	res, err := c.shortResult(Request{Op: OpRelease, Tag: callID, Confirm: confirm, Seen: seen})
+	if err != nil || res.LastPacket <= 0 {
+		return time.Time{}, err
+	}
+	return time.Unix(res.LastPacket, 0), nil
 }
 
 // EndCall asks the helper to end the calls with this Call-ID.
 func (c *Client) EndCall(callID string) error { return c.short(Request{Op: OpEndCall, Tag: callID}) }
 
 func (c *Client) short(req Request) error {
+	_, err := c.shortResult(req)
+	return err
+}
+
+func (c *Client) shortResult(req Request) (Result, error) {
 	timeout, poll := c.Timeout, c.Poll
 	if timeout <= 0 {
 		timeout = MaintTimeout
@@ -350,7 +367,7 @@ func (c *Client) short(req Request) error {
 	if poll <= 0 {
 		poll = 100 * time.Millisecond
 	}
-	return c.do(req, timeout, poll)
+	return c.exchange(req, timeout, poll)
 }
 
 // Check says whether the spool directory is one the service can use safely: a real directory of the user the service runs as, closed to others.
@@ -527,7 +544,10 @@ func handleMaintenance(root *os.Root, ap Applier, req Request) (Result, error) {
 	case req.Op == OpForce:
 		err = m.Force()
 	case req.Op == OpRelease:
-		err = m.ReleaseSession(req.Tag, req.Confirm, req.Seen)
+		var last time.Time
+		if last, err = m.ReleaseSession(req.Tag, req.Confirm, req.Seen); err == nil && !last.IsZero() {
+			res.LastPacket = last.Unix()
+		}
 	case req.Op == OpEndCall:
 		err = m.EndCall(req.Tag)
 	case req.Op == OpEndSource:

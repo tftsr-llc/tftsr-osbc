@@ -31,7 +31,7 @@ func TestASessionIsListedAndReleasedAtATerminalAfterThePhrase(t *testing.T) {
 	e.user("alice", auth.RoleAdmin)
 	s, out, _ := e.loggedIn("alice")
 	run(t, s, "media sessions")
-	for _, want := range []string{"lost@h", "3h0m", "1m30s", "30000,30001", "sos@h", "EMERGENCY", "never", "does not prove that its call is not"} {
+	for _, want := range []string{"lost@h", "3h0m", "1m30s", "30000,30001", "sos@h", "EMERGENCY", "never", "as listed", "does not prove that its call is not"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("%q is not shown:\n%s", want, out)
 		}
@@ -63,6 +63,9 @@ func TestASessionIsListedAndReleasedAtATerminalAfterThePhrase(t *testing.T) {
 				t.Errorf("%s: %q is not said:\n%s", c.id, want, out)
 			}
 		}
+	}
+	if !strings.Contains(out.String(), "released sos@h") || !strings.Contains(out.String(), "last packet at the release: 5s") {
+		t.Errorf("what was cut is not said:\n%s", out)
 	}
 	if len(h.released) != 2 {
 		t.Fatalf("%q", h.released)

@@ -191,30 +191,24 @@ func TestAReleaseIsRefused(t *testing.T) {
 	}
 }
 
-func seenOf(s Session) string { return SeenMark(s.Created, s.LastPacket) }
+func seenOf(s Session) string { return SeenMark(s.Created) }
 
-// What is released is what the person was shown: not another session under the same Call-ID, and not one that has had a packet since.
-func TestAReleaseIsOfTheSessionAsItWasShown(t *testing.T) {
+// What is released is the session the person was shown, not another one under the same Call-ID. Audio that still flows does not refuse it: the person
+// was told that the release cuts it. The session that comes back is as it was just before the release, for the audit log.
+func TestAReleaseIsOfTheSessionThatWasShown(t *testing.T) {
 	was := session(9*time.Hour, 9*time.Hour, time.Hour)
-	never := Session{Created: ago(time.Hour)}
-	for name, c := range map[string]struct {
-		seen string
-		now  Session
-		says string
-	}{
-		"nothing shown":                  {"", was, "media sessions"},
-		"not a mark":                     {"yesterday", was, "media sessions"},
-		"another session, the same name": {seenOf(was), session(time.Minute, time.Minute, time.Hour), "not the session"},
-		"a packet since":                 {seenOf(was), session(9*time.Hour, 9*time.Hour, time.Second), "packet"},
-		"a first packet since":           {seenOf(never), Session{Created: never.Created, LastPacket: now}, "packet"},
+	for name, c := range map[string]struct{ seen, says string }{
+		"nothing shown":                  {"", "media sessions"},
+		"not a mark":                     {"yesterday", "media sessions"},
+		"another session, the same name": {SeenMark(ago(time.Minute)), "not the session"},
 	} {
 		l := newReleaseLab()
-		l.f.calls["a"] = c.now
+		l.f.calls["a"] = was
 		if _, err := Release(context.Background(), l.f, l.listing, "a", ConfirmRelease, c.seen); err == nil || !strings.Contains(err.Error(), c.says) || len(l.f.deleted) != 0 {
 			t.Errorf("%s: %v %v", name, err, l.f.deleted)
 		}
 	}
-	// a packet between the first look and the release counts too
+	// audio that flows, also begun between the first look and the release
 	l := newReleaseLab()
 	l.f.calls["a"] = was
 	listing := func(ctx context.Context) (map[string]bool, error) {
@@ -223,7 +217,8 @@ func TestAReleaseIsOfTheSessionAsItWasShown(t *testing.T) {
 		}
 		return l.listing(ctx)
 	}
-	if _, err := Release(context.Background(), l.f, listing, "a", ConfirmRelease, seenOf(was)); err == nil || len(l.f.deleted) != 0 {
-		t.Errorf("%v %v", err, l.f.deleted)
+	s, err := Release(context.Background(), l.f, listing, "a", ConfirmRelease, seenOf(was))
+	if err != nil || len(l.f.deleted) != 1 || !s.LastPacket.Equal(ago(0)) {
+		t.Errorf("%v %v %s", err, l.f.deleted, s.LastPacket)
 	}
 }

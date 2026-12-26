@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -442,13 +443,22 @@ func quiesce(ctx context.Context, j *job) error {
 	return nil
 }
 
+var lastPacketRe = regexp.MustCompile(`last packet at the release: (never|[0-9TZ:-]{20})`)
+
 // mediaRelease releases one session of the media relay with the phrase that a person typed; osbc-maint makes every check.
 func mediaRelease(ctx context.Context, j *job) error {
 	if j.secret != relay.ConfirmRelease && j.secret != relay.ConfirmReleaseEmergency {
 		return errors.New("that is not the phrase: nothing was released")
 	}
 	j.found("confirmed", j.secret)
-	return j.run(ctx, "osbc-maint", "release-session", "-call-id", j.args["call-id"], "-confirm", j.secret, "-seen", j.args["seen"])
+	said := capped{w: &bytes.Buffer{}, left: 64 << 10}
+	err := j.Run(ctx, Proc{Prog: "osbc-maint", Args: []string{"release-session", "-call-id", j.args["call-id"], "-confirm", j.secret, "-seen", j.args["seen"]},
+		Out: io.MultiWriter(j.out, &said), Actor: j.who.plain, Limit: time.Minute})
+	// what the helper says the session's last packet was goes into the record
+	if m := lastPacketRe.FindStringSubmatch(said.w.(*bytes.Buffer).String()); m != nil {
+		j.found("last_packet_at_release", m[1])
+	}
+	return err
 }
 
 func (e *Env) haNode() (ha.NodeStatus, bool, error) {
