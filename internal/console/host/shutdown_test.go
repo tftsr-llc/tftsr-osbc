@@ -27,11 +27,11 @@ func TestRestartAndPoweroffWaitForTheCallsFirst(t *testing.T) {
 		m := newMachine(t)
 		m.callsUp(t, 3)
 		out, code := m.line(t, command)
-		if code != exitOK || m.commands() != "osbc-maint shutdown-wait; systemctl --no-block "+want {
+		if code != exitOK || m.commands() != "systemctl is-system-running; osbc-maint shutdown-wait; systemctl is-system-running; systemctl --no-block "+want {
 			t.Fatalf("%s: %d %q %s", command, code, m.commands(), out)
 		}
 		m.mu.Lock()
-		limit := m.procs[0].Limit
+		limit := m.procs[1].Limit
 		m.mu.Unlock()
 		if limit <= 3600e9 {
 			t.Errorf("the wait would be ended after %s", limit)
@@ -44,7 +44,7 @@ func TestAnywayDoesNotWait(t *testing.T) {
 	m := newMachine(t)
 	m.callsUp(t, 3)
 	out, code := m.ask(t, console.Request{Words: []string{"poweroff", "anyway"}, Confirmed: true, Phrase: "3 CALLS LOSE THEIR AUDIO", Source: "console tty1"})
-	if code != exitOK || m.commands() != "osbc-maint shutdown-force; systemctl --no-block poweroff" {
+	if code != exitOK || m.commands() != "osbc-maint shutdown-force; systemctl is-system-running; systemctl --no-block poweroff" {
 		t.Fatalf("%d %q %s", code, m.commands(), out)
 	}
 }
@@ -58,17 +58,17 @@ func TestAShutdownThatDoesNotComeTakesCallsAgain(t *testing.T) {
 		}
 		return "", nil
 	}
-	if out, code := m.line(t, "poweroff"); code == exitOK || m.commands() != "osbc-maint shutdown-wait" {
+	if out, code := m.line(t, "poweroff"); code == exitOK || m.commands() != "systemctl is-system-running; osbc-maint shutdown-wait" {
 		t.Fatalf("%d %q %s", code, m.commands(), out)
 	}
 	m = newMachine(t)
 	m.say = func(p Proc) (string, error) {
-		if p.Prog == "systemctl" {
+		if p.Prog == "systemctl" && p.Args[0] == "--no-block" {
 			return "", errors.New("exit status 1")
 		}
 		return "", nil
 	}
-	if out, code := m.line(t, "restart"); code == exitOK || m.commands() != "osbc-maint shutdown-wait; systemctl --no-block reboot; osbc-maint shutdown-abort" {
+	if out, code := m.line(t, "restart"); code == exitOK || m.commands() != "systemctl is-system-running; osbc-maint shutdown-wait; systemctl is-system-running; systemctl --no-block reboot; osbc-maint shutdown-abort" {
 		t.Fatalf("%d %q %s", code, m.commands(), out)
 	}
 }
@@ -84,7 +84,7 @@ func TestAForcedWaitDoesNotAskForItsOwnShutdown(t *testing.T) {
 		}
 		return "", nil
 	}
-	if out, code := m.line(t, "restart"); code != exitOK || m.commands() != "osbc-maint shutdown-wait" {
+	if out, code := m.line(t, "restart"); code != exitOK || m.commands() != "systemctl is-system-running; osbc-maint shutdown-wait" {
 		t.Fatalf("%d %q %s", code, m.commands(), out)
 	}
 }
@@ -117,6 +117,33 @@ func TestTheRecordSaysHowTheWaitEnded(t *testing.T) {
 		ev := m.events[len(m.events)-1]
 		if ev.Detail["outcome"] != string(outcome) || ev.Detail["calls_left"] != "2" {
 			t.Errorf("%s: %+v", outcome, ev.Detail)
+		}
+	}
+}
+
+// While systemd stops the system it refuses another shutdown ("destructive transaction"): nothing is asked of it, and nothing is taken back.
+func TestWhileTheSystemGoesDownNothingElseIsAskedOfSystemd(t *testing.T) {
+	stopping := func(p Proc) (string, error) {
+		if p.Prog != "systemctl" {
+			return "", nil
+		}
+		if p.Args[0] == "is-system-running" {
+			return "stopping\n", errors.New("exit status 1")
+		}
+		return "", errors.New("Transaction is destructive")
+	}
+	for command, want := range map[string]string{
+		"restart":         "systemctl is-system-running",
+		"poweroff":        "systemctl is-system-running",
+		"restart anyway":  "osbc-maint shutdown-force; systemctl is-system-running",
+		"poweroff anyway": "osbc-maint shutdown-force; systemctl is-system-running",
+	} {
+		m := newMachine(t)
+		m.callsUp(t, 3)
+		m.say = stopping
+		out, code := m.ask(t, console.Request{Words: strings.Fields(command), Confirmed: true, Phrase: "3 CALLS LOSE THEIR AUDIO", Source: "console tty1"})
+		if code != exitOK || m.commands() != want || !strings.Contains(out, "going down already") {
+			t.Errorf("%s: %d %q %s", command, code, m.commands(), out)
 		}
 	}
 }

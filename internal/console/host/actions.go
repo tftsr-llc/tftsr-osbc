@@ -166,11 +166,23 @@ func init() {
 // forced form (anyway) says not to wait, to this command and to a wait that runs already.
 func shutdownHost(how string) func(context.Context, *job) error {
 	return func(ctx context.Context, j *job) error {
+		// While systemd stops the system it refuses another shutdown, and the one under way waits for the calls itself (osbc-quiesce.service).
+		goingDown := func() bool {
+			s, _ := j.output(ctx, "systemctl", "is-system-running") // it fails for every answer but "running"
+			if strings.TrimSpace(s) != "stopping" {
+				return false
+			}
+			j.say("the system is going down already: nothing more is asked of it (restart anyway or poweroff anyway ends its wait for the calls)")
+			return true
+		}
 		if j.args["anyway"] != "" {
 			if err := j.run(ctx, "osbc-maint", "shutdown-force"); err != nil {
 				j.say("the wait is not switched off: %v", err) // the person said to go on: the shutdown is asked for all the same
 			}
 		} else {
+			if goingDown() {
+				return nil
+			}
 			start := j.Now()
 			err := j.Run(ctx, Proc{Prog: "osbc-maint", Args: []string{"shutdown-wait"}, Out: j.out, Actor: j.who.plain, Limit: shutdown.MaxWait + 10*time.Minute})
 			if r, ok := shutdown.ResultSince(j.Root, start); ok { // for the record of this command
@@ -184,6 +196,9 @@ func shutdownHost(how string) func(context.Context, *job) error {
 				j.say("another command ended the wait: what it asked for is done, restart or poweroff")
 				return nil
 			}
+		}
+		if goingDown() {
+			return nil
 		}
 		if err := j.run(ctx, "systemctl", "--no-block", how); err != nil {
 			if aerr := j.run(ctx, "osbc-maint", "shutdown-abort"); aerr != nil {

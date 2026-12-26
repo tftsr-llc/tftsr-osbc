@@ -138,9 +138,6 @@ func TestOnlyAWaitThatRunsAndIsNotQueuedIsCancelled(t *testing.T) {
 	if code, said := cancel("stopping"); code == 0 || !strings.Contains(said, "cannot be cancelled") {
 		t.Errorf("%d %q", code, said)
 	}
-	if code, said := cancel("running"); code != 0 {
-		t.Errorf("%d %q", code, said)
-	}
 }
 
 // Calls that a killed wait left refused are taken again, but never while the system goes down.
@@ -181,5 +178,84 @@ func TestAResumeThatAPersonAsksForTellsTheWait(t *testing.T) {
 	run([]string{"resume", "-root", root, "-state-dir", t.TempDir()}, &out, &errs, (&host{system: "running"}).run) // whether it can tell the service is not the point
 	if !shutdown.CancelledSince(root, start) {
 		t.Errorf("the wait is not told: %s %s", out.String(), errs.String())
+	}
+}
+
+// The shutdown that could not be asked for because one is under way is not one that does not come.
+func TestAnAbortDoesNothingWhileTheSystemGoesDown(t *testing.T) {
+	old := geteuid
+	geteuid = func() int { return 0 }
+	defer func() { geteuid = old }()
+	root := t.TempDir()
+	dir := filepath.Join(root, "run/osbc-shutdown")
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"force", "passed", "refusing"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("2026-01-01T00:00:00Z\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := &host{system: "stopping"}
+	var out, errs bytes.Buffer
+	if code := run([]string{"shutdown-abort", "-root", root}, &out, &errs, h.run); code != 0 || !strings.Contains(out.String(), "going down") {
+		t.Fatalf("%d %q %q", code, out.String(), errs.String())
+	}
+	if len(h.cmds) != 1 {
+		t.Errorf("the signalling service was told something: %q", h.cmds)
+	}
+	for _, name := range []string{"force", "passed", "refusing"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// "cancelled" is said when the wait has said so, not when it was only asked.
+func TestACancelIsReportedOnceTheWaitHasEnded(t *testing.T) {
+	old, patience := geteuid, cancelPatience
+	geteuid, cancelPatience = func() int { return 0 }, 2*time.Second
+	defer func() { geteuid, cancelPatience = old, patience }()
+	for _, c := range []struct {
+		outcome, refusing string
+		done              bool
+		says              string
+	}{
+		{"cancelled", "", true, "cancelled"},
+		{"cancelled", "x", false, "may still be refused"},
+		{"limit", "", false, "too late"},
+		{"", "", false, "has not answered"},
+	} {
+		root := t.TempDir()
+		dir := filepath.Join(root, "run/osbc-shutdown")
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		put := func(name, content string) {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+				t.Error(err)
+			}
+		}
+		put("status.json", `{"time":"`+time.Now().UTC().Format(time.RFC3339Nano)+`"}`)
+		if c.refusing != "" {
+			put("refusing", c.refusing)
+		}
+		done := make(chan struct{})
+		go func() { // the wait
+			defer close(done)
+			for i := 0; c.outcome != "" && i < 200; i++ {
+				if _, err := os.Stat(filepath.Join(dir, "cancel")); err == nil {
+					put("result.json", `{"time":"`+time.Now().UTC().Format(time.RFC3339Nano)+`","outcome":"`+c.outcome+`","calls":1}`)
+					return
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}()
+		var out, errs bytes.Buffer
+		code := run([]string{"shutdown-cancel", "-root", root}, &out, &errs, (&host{system: "running"}).run)
+		<-done
+		if (code == 0) != c.done || !strings.Contains(out.String()+errs.String(), c.says) {
+			t.Errorf("%+v: %d %q %q", c, code, out.String(), errs.String())
+		}
 	}
 }

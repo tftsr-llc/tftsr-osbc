@@ -320,7 +320,7 @@ func TestAShutdownThatDidNotComeIsForgotten(t *testing.T) {
 	if r, _ := m.wait(t, time.Minute); r.Outcome != Forced {
 		t.Fatalf("%+v", r)
 	}
-	if err := Forget(m.env.Root); err != nil {
+	if err := m.env.TakeBack(); err != nil {
 		t.Fatal(err)
 	}
 	if r, _ := m.wait(t, time.Minute); r.Outcome != Limit {
@@ -450,5 +450,58 @@ func TestAPassedWaitDoesNotCountForLong(t *testing.T) {
 	m.now = m.now.Add(2 * time.Minute)
 	if r, _ := m.wait(t, time.Minute); r.Outcome != Limit {
 		t.Fatalf("%+v", r)
+	}
+}
+
+// A wait that is killed right after it has refused calls has left the note that they are to be taken back.
+func TestTheRefusalIsNotedBeforeItIsAsked(t *testing.T) {
+	m := newSBC(t, 1)
+	noted := false
+	m.env.Refuse = func() error {
+		_, err := os.Stat(filepath.Join(m.env.Root, refusingFile))
+		noted = err == nil
+		return errors.New("the service does not confirm")
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	allowed := false
+	m.env.Allow = func() error { allowed = true; return nil }
+	m.each = func(time.Duration) { stop() }
+	m.env.Wait(ctx, time.Minute)
+	if !noted {
+		t.Error("asked before it was noted")
+	}
+	if !allowed { // a refusal that was not confirmed may be in force all the same
+		t.Error("not taken back")
+	}
+}
+
+// A clock that was set back does not keep a refusal for ever.
+func TestAClockThatWasSetBackStillTidies(t *testing.T) {
+	m := newSBC(t, 1)
+	m.wait(t, time.Minute)
+	m.now = m.now.Add(-time.Hour)
+	if done, err := m.env.Tidy(); err != nil || !done {
+		t.Fatalf("%v %v", done, err)
+	}
+}
+
+// A shutdown that was asked for and did not come: calls are taken again, and a failure to do so is retried later.
+func TestTakingBackKeepsTheNoteWhenItFails(t *testing.T) {
+	m := newSBC(t, 1)
+	m.wait(t, time.Minute)
+	allow := m.env.Allow
+	m.env.Allow = func() error { return errors.New("no") }
+	if err := m.env.TakeBack(); err == nil {
+		t.Fatal("no error")
+	}
+	if _, err := os.Stat(filepath.Join(m.env.Root, refusingFile)); err != nil {
+		t.Error("the note is gone")
+	}
+	m.env.Allow = allow
+	if err := m.env.TakeBack(); err != nil || m.refused {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(m.env.Root, refusingFile)); err == nil {
+		t.Error("the note stays")
 	}
 }

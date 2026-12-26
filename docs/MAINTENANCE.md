@@ -150,7 +150,9 @@ The limit of the wait is `timers.shutdown_wait_seconds` ([CONFIG.md](CONFIG.md))
 
 **The second, forced command.** `restart anyway` or `poweroff anyway` in the console ends a wait that runs and waits for nothing itself. When calls would be cut it asks for the phrase that names them. Give it from a second login, or after leaving the first.
 
-**Cancel.** `restart cancel` or `poweroff cancel` ends a wait that was started in the console: nothing goes down and new calls are taken again. `maintenance resume` does the same. A shutdown asked from outside (power button, hypervisor, `systemctl`) is queued by systemd and cannot be cancelled: `maintenance resume` then takes new calls until the machine goes down, and the wait does not refuse them again.
+**Cancel.** `restart cancel` or `poweroff cancel` ends a wait that was started in the console: nothing goes down and new calls are taken again. `maintenance resume` does the same. A shutdown asked from outside (power button, hypervisor, `systemctl`) is queued by systemd and cannot be cancelled: `maintenance resume` then takes new calls until the machine goes down, and the wait does not refuse them again. The cancel command reports success only once the wait has ended and calls are taken again.
+
+**While the system is already going down** the console asks systemd for nothing more: `restart` and `poweroff` say so, and the `anyway` forms only end the wait. A shutdown that is under way is never changed into the other kind.
 
 **What is left behind is tidied.** A wait that was killed, or a shutdown that systemd did not carry out, would leave new calls refused. With no wait running for two minutes on a system that runs on, `osbc-shutdown-tidy.timer` takes them again. On a pair, the active node refuses only after no standby has been there for 5 seconds: one status that cannot be read refuses nothing.
 

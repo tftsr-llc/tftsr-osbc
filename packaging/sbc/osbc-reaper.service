@@ -7,7 +7,9 @@
 
 [Unit]
 Description=OSBC release of media relay sessions that have no dialog
-After=rtpengine.service
+# it runs while a shutdown waits for calls too: sessions of calls that are gone would hold the wait to its limit
+DefaultDependencies=no
+After=rtpengine.service sysinit.target basic.target
 
 [Service]
 Type=oneshot

@@ -66,8 +66,31 @@ func TestTheRefusalOfAShutdownTakesTheLock(t *testing.T) {
 	if err := r.h.ShutdownRefuse(); err == nil || r.svc.running != "" {
 		t.Fatalf("%v %q", err, r.svc.running)
 	}
+	// no quiesce is recorded: taking calls cannot undo anybody's resume, and goes on without the lock
 	r.svc.running = "503"
 	if err := r.h.ShutdownAllow(); err != nil || r.svc.running != "" {
 		t.Fatalf("%v %q", err, r.svc.running)
+	}
+	// a quiesce is recorded: whoever holds the lock may be ending it, and it must not be told again after that
+	if err := r.h.writeRecord(Record{Code: 503, Since: r.now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.h.ShutdownAllow(); err == nil || r.svc.running != "" {
+		t.Fatalf("%v %q", err, r.svc.running)
+	}
+}
+
+// What the service refuses with is looked at under the lock: a resume that ends at that moment is seen.
+func TestTheRefusalLooksAtTheServiceUnderTheLock(t *testing.T) {
+	r := newRig(t)
+	r.h.LockWait = 10 * time.Millisecond
+	r.svc.running = "480"
+	unlock, err := deploy.LockPair(r.root, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	if err := r.h.ShutdownRefuse(); err == nil {
+		t.Fatal("decided without the lock that nothing is to be done")
 	}
 }

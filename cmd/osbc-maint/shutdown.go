@@ -28,6 +28,31 @@ import (
 // The wait before a shutdown or a reboot (internal/shutdown). The console runs "shutdown-wait" before it asks systemd; osbc-quiesce.service runs
 // "shutdown-wait -stopping" when the system goes down for whatever else asked for it: the power button, the hypervisor, the upgrade.
 
+// cancelPatience is how long shutdown-cancel waits for the wait to say that it has ended.
+var cancelPatience = 30 * time.Second
+
+// cancelWait cancels the wait that runs and reports what came of it.
+func cancelWait(root string) error {
+	asked := time.Now()
+	if err := shutdown.Cancel(root, asked); err != nil {
+		return err
+	}
+	for {
+		r, ok := shutdown.ResultSince(root, asked)
+		switch {
+		case ok && r.Outcome != shutdown.Cancelled:
+			return fmt.Errorf("too late: the wait had ended (%s), and the shutdown goes on", r.Outcome)
+		case ok && shutdown.Refusing(root):
+			return errors.New("the wait is cancelled, but new calls may still be refused (maintenance resume takes them again)")
+		case ok:
+			return nil
+		case time.Since(asked) >= cancelPatience:
+			return errors.New("the wait has not answered: see show status, and maintenance resume takes new calls again")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
 // runShutdown is shutdown-wait, shutdown-force, shutdown-abort, shutdown-cancel and shutdown-tidy.
 func runShutdown(args []string, stdout, stderr io.Writer, runner sigstatus.Run, h func(root string) *maint.Helper) int {
 	fs := flag.NewFlagSet("osbc-maint "+args[0], flag.ContinueOnError)
@@ -71,7 +96,7 @@ func runShutdown(args []string, stdout, stderr io.Writer, runner sigstatus.Run, 
 		case !waiting:
 			_, _ = fmt.Fprintln(stderr, "osbc-maint: no shutdown is waiting: there is nothing to cancel")
 		default:
-			if err := shutdown.Cancel(*root, time.Now()); err != nil {
+			if err := cancelWait(*root); err != nil {
 				_, _ = fmt.Fprintln(stderr, "osbc-maint:", err)
 				return 1
 			}
@@ -95,8 +120,12 @@ func runShutdown(args []string, stdout, stderr io.Writer, runner sigstatus.Run, 
 		return 0
 	}
 	if args[0] == "shutdown-abort" { // the shutdown that was waited for did not come
-		helper := h(*root)
-		if err := errors.Join(shutdown.Forget(*root), helper.ShutdownAllow()); err != nil {
+		// systemd refuses another shutdown while one is under way: that one comes, and the node must not take calls on the way down
+		if system() == "stopping" {
+			_, _ = fmt.Fprintln(stdout, "the system is going down already: nothing is taken back")
+			return 0
+		}
+		if err := (shutdown.Env{Root: *root, Now: time.Now, Allow: h(*root).ShutdownAllow}).TakeBack(); err != nil {
 			_, _ = fmt.Fprintln(stderr, "osbc-maint:", err)
 			return 1
 		}

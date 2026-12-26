@@ -97,7 +97,7 @@ func TestAPersonCanWatchAndForceWhileItWaits(t *testing.T) {
 // shutdown is: what must work while the wait goes on has none.
 func TestWhatMustWorkDuringTheWaitIsNotQueuedToStop(t *testing.T) {
 	for _, f := range []string{"../sbc/osbc-console.socket", "../sbc/osbc-console@.service", "../sbc/osbc-sigstatus.timer", "../sbc/osbc-sigstatus.service",
-		"../sbc/osbc-maint.path", "../sbc/osbc-maint.service"} {
+		"../sbc/osbc-maint.path", "../sbc/osbc-maint.service", "../sbc/osbc-reaper.timer", "../sbc/osbc-reaper.service"} {
 		wantLines(t, f, "DefaultDependencies=no")
 		if after := words(t, f, "After"); !after["sysinit.target"] {
 			t.Errorf("%s is not after sysinit.target", f)
@@ -112,7 +112,7 @@ func TestWhatMustWorkDuringTheWaitIsNotQueuedToStop(t *testing.T) {
 		}
 	}
 	after := words(t, "../sbc/osbc-quiesce.service", "After")
-	for _, u := range []string{"osbc-maint.path", "osbc-sigstatus.timer"} {
+	for _, u := range []string{"osbc-maint.path", "osbc-sigstatus.timer", "osbc-reaper.timer"} {
 		if !after[u] {
 			t.Errorf("%s would be stopped while calls are waited for", u)
 		}
@@ -121,7 +121,7 @@ func TestWhatMustWorkDuringTheWaitIsNotQueuedToStop(t *testing.T) {
 
 func TestARefusalThatIsLeftIsTidiedByATimer(t *testing.T) {
 	wantLines(t, "../sbc/osbc-shutdown-tidy.service", "Type=oneshot", "ExecStart=/usr/sbin/osbc-maint shutdown-tidy", "ConditionPathExists=/run/osbc-shutdown/refusing")
-	wantLines(t, "../sbc/osbc-shutdown-tidy.timer", "OnUnitActiveSec=1min", "WantedBy=timers.target")
+	wantLines(t, "../sbc/osbc-shutdown-tidy.timer", "OnCalendar=minutely", "WantedBy=timers.target")
 	list := readFile(t, "../osbc/files.list")
 	for _, f := range []string{"osbc-shutdown-tidy.service", "osbc-shutdown-tidy.timer"} {
 		if !strings.Contains(list, "packaging/sbc/"+f+" /usr/lib/systemd/system/"+f) {

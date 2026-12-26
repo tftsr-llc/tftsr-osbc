@@ -118,6 +118,7 @@ func (e Env) Wait(ctx context.Context, limit time.Duration) Result {
 		since, until = s.Since, s.Until
 	}
 	var (
+		marked          bool // the refusal is noted, and may be in force: it was asked
 		refusing        bool
 		refusedAt, said time.Time
 		zeros, last     = 0, -2
@@ -127,19 +128,20 @@ func (e Env) Wait(ctx context.Context, limit time.Duration) Result {
 	)
 	end := func(o Outcome, calls int) Result {
 		_ = os.Remove(filepath.Join(e.Root, statusFile))
-		if b, err := json.Marshal(ended{e.Now().UTC(), o, calls}); err == nil {
-			if err := writeFile(e.Root, resultFile, b); err != nil {
-				e.Say("%v", err)
-			}
-		}
 		if o == Aborted || o == Cancelled {
-			if refusing {
+			if marked {
 				if err := e.allow(); err != nil {
 					e.Say("new calls may still be refused: %v (maintenance resume takes them again)", err)
 				}
 			}
 		} else if err := writeTime(e.Root, passedFile, e.Now()); err != nil {
 			e.Say("%v", err)
+		}
+		// written last: whoever reads how the wait ended finds the calls taken again, or the note that they are not
+		if b, err := json.Marshal(ended{e.Now().UTC(), o, calls}); err == nil {
+			if err := writeFile(e.Root, resultFile, b); err != nil {
+				e.Say("%v", err)
+			}
 		}
 		return Result{o, calls}
 	}
@@ -159,8 +161,8 @@ func (e Env) Wait(ctx context.Context, limit time.Duration) Result {
 				return end(Cancelled, calls)
 			}
 			resumed = true
-			if refusing && e.allow() == nil {
-				refusing = false
+			if marked && e.allow() == nil {
+				refusing, marked = false, false
 			}
 			e.Say("new calls are taken again, as a person asked; the shutdown is queued and still comes, after the calls that are up or at the limit")
 		}
@@ -172,9 +174,9 @@ func (e Env) Wait(ctx context.Context, limit time.Duration) Result {
 		}
 		var what string
 		if takes {
-			if refusing { // the standby is back: it takes the new calls with the role, or this node does until then
+			if marked { // the standby is back: it takes the new calls with the role, or this node does until then
 				if err := e.allow(); err == nil {
-					refusing = false
+					refusing, marked = false, false
 				}
 			}
 			loss := ha.HandoverAudioLoss(true, node, calls)
@@ -188,21 +190,23 @@ func (e Env) Wait(ctx context.Context, limit time.Duration) Result {
 			zeros = 0
 			what = "waiting: the pair does not say that a standby is there"
 		} else {
-			if resumed {
-				// nothing is refused any more
-			} else if err := e.Refuse(); err != nil {
-				if err.Error() != lastErr {
-					lastErr = err.Error()
-					e.Say("new calls are not refused yet: %v", err)
+			if !resumed {
+				// noted first: a wait that is killed between the two leaves a refusal that Tidy takes back
+				if err := writeTime(e.Root, refusingFile, now); err != nil {
+					if err.Error() != lastErr {
+						lastErr = err.Error()
+						e.Say("%v", err)
+					}
 				}
-			} else if !refusing {
-				refusing, refusedAt = true, now
-				e.Say("new calls are refused, emergency (911) calls included: the other side takes another route")
-			}
-			if refusing {
-				if err := writeTime(e.Root, refusingFile, now); err != nil && err.Error() != lastErr {
-					lastErr = err.Error()
-					e.Say("%v", err)
+				marked = true
+				if err := e.Refuse(); err != nil {
+					if err.Error() != lastErr {
+						lastErr = err.Error()
+						e.Say("new calls are not refused yet: %v", err)
+					}
+				} else if !refusing {
+					refusing, refusedAt = true, now
+					e.Say("new calls are refused, emergency (911) calls included: the other side takes another route")
 				}
 			}
 			if calls == 0 && !media && (refusing || resumed) {
@@ -286,8 +290,8 @@ func remove(root string, names ...string) error {
 // Tidy takes back a refusal that nobody waits for: the wait was killed, or systemd did not carry out the shutdown that followed it. It is called only while the
 // system runs. It says whether it did.
 func (e Env) Tidy() (bool, error) {
-	at, ok := readTime(e.Root, refusingFile)
-	if !ok || e.Now().Sub(at) < leftFor {
+	// (within looks both ways: a clock that was set back does not keep a refusal for ever)
+	if _, ok := readTime(e.Root, refusingFile); !ok || e.within(refusingFile, leftFor) {
 		return false, nil
 	}
 	if _, running := ReadStatus(e.Root, e.Now()); running {
@@ -333,8 +337,17 @@ func ResultSince(root string, since time.Time) (Result, bool) {
 	return Result{v.Outcome, v.Calls}, true
 }
 
-// Forget takes back a force, a wait that ended and the note of a refusal: the shutdown they were for does not come.
-func Forget(root string) error { return remove(root, forceFile, passedFile, refusingFile) }
+// TakeBack is for a shutdown that was asked for and does not come: a force and a wait that ended count no more, and calls are taken again. The note of the refusal
+// stays when that fails, so that Tidy tries again.
+func (e Env) TakeBack() error {
+	return errors.Join(remove(e.Root, forceFile, passedFile), e.allow())
+}
+
+// Refusing says whether the note of a refusal is there.
+func Refusing(root string) bool {
+	_, err := os.Lstat(filepath.Join(root, refusingFile))
+	return err == nil
+}
 
 // ReadStatus is the status of a wait that runs now.
 func ReadStatus(root string, now time.Time) (Status, bool) {
