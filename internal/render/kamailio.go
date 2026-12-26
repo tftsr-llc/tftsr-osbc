@@ -184,6 +184,10 @@ loadmodule "kex.so"
 loadmodule "corex.so"
 loadmodule "tm.so"
 loadmodule "tmx.so"
+{{- if and .Fork (not .Capture)}}
+# usleep, for route[FORK_LATE_RING] (the capture feed loads it too)
+loadmodule "cfgutils.so"
+{{- end}}
 loadmodule "sl.so"
 loadmodule "rr.so"
 loadmodule "pv.so"
@@ -308,6 +312,7 @@ modparam("htable", "htable", "msrpans=>size=8;autoexpire=60;")
 {{- if .Fork}}
 modparam("htable", "htable", "forkwin=>size=8;autoexpire={{.PreSlot}};")
 modparam("htable", "htable", "forkbye=>size=8;autoexpire={{.PreSlot}};")
+modparam("htable", "htable", "forklate=>size=8;autoexpire={{.PreSlot}};initval=0;")
 {{- end}}
 modparam("htable", "htable", "calls=>size=14;autoexpire={{.SlotAfter}};{{if .DMQ}}dmqreplicate=1;{{end}}")
 {{.CallHead}}
@@ -3043,10 +3048,32 @@ reply_route {
 		}
 		drop;
 	}
+{{- if .Fork}}
+	if (status =~ "^1" && $rm == "INVITE") {
+		route(FORK_LATE_RING);
+	}
+{{- end}}
 	if (!t_check_trans()) {
 		route(LATE_REPLY);
 	}
 }
+{{- if .Fork}}
+
+# route[FORK_LATE_RING]: a provisional reply of another branch that arrives as a forked call is answered. The worker that relays the answer sends it before tm
+# has noted which branches are to be cancelled. A branch heard from in that moment for the first time would be thrown away, and never sent a CANCEL (tm takes
+# it for one that said nothing, at the caller's ACK too): its telephone would ring on. So the reply is looked at only a moment later, when tm has noted it
+# and sends the CANCEL itself; a reply already being handled by tm then has the CANCEL sent by the worker with the answer. It waits only in the second or two
+# after the answer, and a few times in a call, so that no trunk can hold the workers.
+route[FORK_LATE_RING] {
+	$var(fkk) = $(ci{s.md5});
+	$var(fkw) = "" + $sht(forkwin=>$var(fkk));
+	if ($var(fkw) != "" && $(var(fkw){s.select,0,|}) != $tt && $(var(fkw){s.select,1,|}) == $cs && $Ts - $(var(fkw){s.select,2,|}{s.int}) <= 1) {
+		if ($shtinc(forklate=>$var(fkk)) <= 8) {
+			usleep("100000");
+		}
+	}
+}
+{{- end}}
 
 route[LATE_REPLY] {
 {{- if .Fork}}
@@ -3522,7 +3549,7 @@ onreply_route[MEDIA_REPLY] {
 route[FORK_ELECT] {
 	$var(fkloser) = 0;
 	$var(fkk) = $(var(fkci){s.md5});
-	$var(fkv2) = $tt + "|" + $cs;
+	$var(fkv2) = $tt + "|" + $cs + "|" + $Ts;
 	sht_lock("forkwin=>$var(fkk)");
 	if ($sht(forkwin=>$var(fkk)) == $null) {
 		$sht(forkwin=>$var(fkk)) = $var(fkv2);

@@ -40,6 +40,17 @@ func TestAParallelRuleMarksTheCallAndNamesTheOthers(t *testing.T) {
 	}
 }
 
+// usleep comes from cfgutils, which the capture feed loads too: Kamailio does not start when a module is loaded twice.
+func TestAForkLoadsTheModuleThatWaitsOnce(t *testing.T) {
+	captured := forked()
+	captured.Capture = &config.Capture{Feeds: []config.CaptureFeed{{Name: "ops", Type: config.CaptureTypeHEP, Address: "capture.example.com:9060", Transport: config.CaptureUDP, InsecurePlaintext: true, SIP: true, CaptureID: 2001}}}
+	for name, c := range map[string]config.Config{"fork": forked(), "fork and capture": captured} {
+		if n := strings.Count(mustRender(t, c)["kamailio.cfg"], `loadmodule "cfgutils.so"`); n != 1 {
+			t.Errorf("%s: cfgutils is loaded %d times", name, n)
+		}
+	}
+}
+
 // An emergency call never takes a parallel rule: the rule cannot name an emergency number, so it carries the test for it.
 func TestAParallelRuleNeverTakesAnEmergencyCall(t *testing.T) {
 	body := routeBody(t, mustRender(t, forked()), "DISPATCH")
