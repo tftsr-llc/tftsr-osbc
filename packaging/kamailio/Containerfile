@@ -28,11 +28,17 @@ COPY rpms/install.sh /tmp/osbc-rpms/install.sh
 RUN --mount=type=bind,from=rpms,target=/snap RPMS_STRICT="${RPMS_STRICT}" sh /tmp/osbc-rpms/install.sh kamailio-tm-build && rm -rf /tmp/osbc-rpms
 COPY kamailio/kamailio-6.1.5-tm-late-provisional.patch kamailio/kamailio-6.1.5-tm-wait-match.patch /tmp/patches/
 # The make build with the settings of the released packages (TLS through hooks, SCTP, raw sockets, memory debugging): Kamailio compares the version and the
-# compile flags of a module with its own and refuses one that differs, which the last stage tries.
+# compile flags of a module with its own and refuses one that differs, which the last stage tries. The released packages are
+# CMake builds: they name the system "Linux" where this build says "linux", and lock with futexes without defining
+# FAST_LOCK. Both are set to match theirs.
 RUN set -eux; \
     cd /build; \
     patch -p1 -F0 --no-backup-if-mismatch -i /tmp/patches/kamailio-6.1.5-tm-late-provisional.patch; \
     patch -p1 -F0 --no-backup-if-mismatch -i /tmp/patches/kamailio-6.1.5-tm-wait-match.patch; \
+    sed -i "s/-DOS_QUOTED='\"\$(OS)\"'/-DOS_QUOTED='\"Linux\"'/" src/Makefile.defs; \
+    grep -qF -- "-DOS_QUOTED='\"Linux\"'" src/Makefile.defs; \
+    sed -i "s/C_DEFS+= -DFAST_LOCK -DADAPTIVE_WAIT -DADAPTIVE_WAIT_LOOPS=1024/C_DEFS+=/" src/Makefile.defs; \
+    ! grep -qF -- "-DFAST_LOCK -DADAPTIVE_WAIT " src/Makefile.defs; \
     make -C src cfg include_modules=tm TLS_HOOKS=1 SCTP=1 RAW_SOCKS=yes MEMDBG=1 \
         CC_EXTRA_OPTS="-O2 -fstack-protector-strong -fstack-clash-protection -fcf-protection -D_FORTIFY_SOURCE=2" LD_EXTRA_OPTS="-Wl,-z,relro -Wl,-z,now"; \
     make -C src -j2 modules modules=modules/tm; \
@@ -59,6 +65,6 @@ RUN --mount=type=bind,from=rpms,target=/snap set -eux; \
 # The patched tm module, beside the package's own (which stays as it came): the generated configuration loads this one by its path. Kamailio must take it.
 COPY --from=tm /out/tm.so /usr/lib64/osbc/kamailio/tm.so
 RUN set -eux; \
-    printf 'listen=udp:127.0.0.1:5060\nloadmodule "/usr/lib64/osbc/kamailio/tm.so"\nrequest_route {\n}\n' > /tmp/tm.cfg; \
+    printf 'listen=udp:127.0.0.1:5060\nloadmodule "/usr/lib64/osbc/kamailio/tm.so"\nrequest_route {\n drop;\n}\n' > /tmp/tm.cfg; \
     kamailio -c -f /tmp/tm.cfg; \
     rm /tmp/tm.cfg
