@@ -32,6 +32,9 @@ func TestThePackageHoldsEveryFileOfTheSBC(t *testing.T) {
 		if bin, ok := strings.CutPrefix(f.Source, "bin/"); ok {
 			p = filepath.Join(root, "cmd", bin)
 		}
+		if f.Source == "kamailio/tm.so" { // built from Kamailio's source by the Kamailio image
+			p = filepath.Join(root, "packaging/kamailio/Containerfile")
+		}
 		if _, err := os.Stat(p); err != nil {
 			t.Errorf("%s: %v", f.Source, err)
 		}

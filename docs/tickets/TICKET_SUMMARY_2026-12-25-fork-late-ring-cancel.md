@@ -17,3 +17,5 @@ With a parallel rule, a trunk that sent its first reply (no `100` before it) jus
 ## Testing Needed
 - Full `make integration` and CI.
 - Left open: a narrow window (the reply and the answer handled at the same instant) is closed by timing, not by proof; a fix inside `tm` (record a late provisional reply) would close it.
+
+Superseded: the wait is removed, `tm` is patched instead ([ticket](TICKET_SUMMARY_2026-12-25-tm-late-provisional.md)).

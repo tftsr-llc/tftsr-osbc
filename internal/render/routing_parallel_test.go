@@ -40,13 +40,18 @@ func TestAParallelRuleMarksTheCallAndNamesTheOthers(t *testing.T) {
 	}
 }
 
-// usleep comes from cfgutils, which the capture feed loads too: Kamailio does not start when a module is loaded twice.
-func TestAForkLoadsTheModuleThatWaitsOnce(t *testing.T) {
-	captured := forked()
-	captured.Capture = &config.Capture{Feeds: []config.CaptureFeed{{Name: "ops", Type: config.CaptureTypeHEP, Address: "capture.example.com:9060", Transport: config.CaptureUDP, InsecurePlaintext: true, SIP: true, CaptureID: 2001}}}
-	for name, c := range map[string]config.Config{"fork": forked(), "fork and capture": captured} {
-		if n := strings.Count(mustRender(t, c)["kamailio.cfg"], `loadmodule "cfgutils.so"`); n != 1 {
-			t.Errorf("%s: cfgutils is loaded %d times", name, n)
+// The tm module of the SBC is the patched one (packaging/kamailio): a first provisional reply of a branch that arrives as another answers is recorded by it and the
+// branch is cancelled, so nothing in the script makes a reply wait.
+func TestAForkUsesThePatchedTransactionModuleAndNeverWaits(t *testing.T) {
+	for name, c := range map[string]config.Config{"fork": forked(), "no fork": base()} {
+		cfg := mustRender(t, c)["kamailio.cfg"]
+		if !strings.Contains(cfg, "\nloadmodule \"/usr/lib64/osbc/kamailio/tm.so\"\n") || strings.Contains(cfg, `loadmodule "tm.so"`) {
+			t.Errorf("%s: the patched tm module is not the one loaded", name)
+		}
+		for _, no := range []string{"FORK_LATE_RING", "forklate", "usleep", "cfgutils"} {
+			if strings.Contains(cfg, no) {
+				t.Errorf("%s: the configuration still has %s", name, no)
+			}
 		}
 	}
 }

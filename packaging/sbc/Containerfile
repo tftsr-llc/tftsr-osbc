@@ -94,6 +94,8 @@ COPY docs/OSBC-ALARM-MIB.txt docs/OSBC-STATUS-MIB.txt /build/tree/docs/
 COPY packaging/sbc /build/tree/packaging/sbc
 COPY packaging/osbc /build/tree/packaging/osbc
 COPY --from=tools /out /build/tree/bin
+# the patched tm module of the Kamailio image goes into the package, so that an upgrade brings it with the configuration that loads it
+RUN install -D -m 0755 /usr/lib64/osbc/kamailio/tm.so /build/tree/kamailio/tm.so
 # The package of a test build has 0.test in its name. It is older than the package of the release with the same version, and newer than that of the version before.
 # The same sources give the same package, byte for byte: the dates in it are the release's and not the build's. The package on the ISO must be the one that is
 # installed in the image, and the two can come of two builds.

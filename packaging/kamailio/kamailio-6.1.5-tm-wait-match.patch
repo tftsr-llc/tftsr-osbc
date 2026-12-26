@@ -1,0 +1,43 @@
+Local change to Kamailio 6.1.5, module tm (GPL-2.0-or-later, same licence as the module). Not an upstream commit. It goes on top of kamailio-6.1.5-tm-late-provisional.patch.
+
+Reply matching read the branch flag F_RB_CANCELED first and asked whether the transaction is on wait afterwards, without the reply lock. The process that handles the 2xx sets
+the flag first and puts the transaction on wait afterwards, so a process interrupted between the two reads could see "not cancelled" and then "on wait", and skip the first
+provisional reply of a branch that was to be cancelled. The two are now read in the other order.
+
+diff --git a/src/modules/tm/t_lookup.c b/src/modules/tm/t_lookup.c
+index 8ae030e35f..a353f43385 100644
+--- a/src/modules/tm/t_lookup.c
++++ b/src/modules/tm/t_lookup.c
+@@ -1364,6 +1364,7 @@ int t_reply_matching(struct sip_msg *p_msg, int *p_branch)
+ 	short is_cancel;
+ 	short is_local_cancel;
+ 	short is_cinv_rpl; /* 1xx or negative final reply to a canceled INVITE */
++	int on_wait;
+ 
+ 	/* make compiler warnings happy */
+ 	loopi = 0;
+@@ -1470,6 +1471,14 @@ int t_reply_matching(struct sip_msg *p_msg, int *p_branch)
+ 		if(unlikely(branch_id >= p_cell->nr_of_outgoings))
+ 			continue;
+ 
++		/* Read before the branch flags below. F_RB_CANCELED is set before the
++		 * transaction is put on wait, so a transaction seen on wait here cannot
++		 * be missing the flag when it is read; in the other order, a 2xx handled
++		 * by another process in between would get this reply skipped and the
++		 * branch never canceled. */
++		on_wait = t_on_wait(p_cell);
++		membar_read();
++
+ 		is_local_cancel = is_cancel && is_invite(p_cell)
+ 						  && p_cell->uac[branch_id].local_cancel.buffer_len;
+ 		is_cinv_rpl =
+@@ -1513,8 +1522,7 @@ int t_reply_matching(struct sip_msg *p_msg, int *p_branch)
+ 			 * deferred branch CANCEL or ACK its negative final response, can
+ 			 * arrive after the INVITE is in WAIT. */
+ 			if(unlikely((p_cell->flags & T_IN_AGONY)
+-						|| (t_on_wait(p_cell) && !is_local_cancel
+-								&& !is_cinv_rpl))) {
++						|| (on_wait && !is_local_cancel && !is_cinv_rpl))) {
+ 				LM_INFO("skipping late reply match for transaction already in "
+ 						"terminated phase: T=%p wait=%d flags=0x%x\n",
+ 						p_cell, t_on_wait(p_cell), p_cell->flags);
