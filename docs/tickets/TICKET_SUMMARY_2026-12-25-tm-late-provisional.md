@@ -30,8 +30,7 @@ The owner decided to patch `tm` of Kamailio 6.1.5. Upstream has a fix (commit `9
 - Done on 2026-12-25: image build with the public source image; all forking integration tests once; the whole parallel test 48 times in a row without a failure
   (before the fix it failed 2 of 12).
 - Done on 2026-12-26: the integration packages of `make integration`, run on the fixed patch with the public source image: all pass.
-- The owner pushes the Kamailio source image and writes its digest (docs/BUILD-INPUTS.md section 3). Until then the Gitea checks are red, by design.
-  For a local run before that: `make kamailio-src-public-image` and `make integration KAMAILIO_SRC_IMAGE_USED=osbc-kamailio-src-public:dev`.
+- Done on 2026-12-26: the Kamailio source image is in Harbor, verified against a fresh clone, and its digest is pinned.
 - Security review: approved, no finding above Low. Fixed: a build check in the Containerfile that could never fail. A live test of a caller's CANCEL crossing
   the winner's 200 is suggested and not written.
 - Not covered: a branch whose only first reply the script refuses (dropped, so not recorded), a branch that first replies after `tm` has freed the call
