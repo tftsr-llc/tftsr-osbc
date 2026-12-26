@@ -136,3 +136,27 @@ func TestEveryFileThatAPatchChangesSaysSoWithADate(t *testing.T) {
 		}
 	}
 }
+
+// A build step runs under set -e, which ignores the failure of a command negated with "!": a check written that way stops the build only if it happens to be
+// the last command of its step, and silently stops doing so when a command is added after it.
+func TestNoCheckOfAnImageBuildIsNegated(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join(root, "packaging", "*", "Containerfile*"))
+	named, err2 := filepath.Glob(filepath.Join(root, "packaging", "*", "*.Containerfile"))
+	if err != nil || err2 != nil || len(files) < 2 || len(named) == 0 {
+		t.Fatalf("Containerfiles not found: %v %v %v %v", files, named, err, err2)
+	}
+	files = append(files, named...)
+	// "!" as a command of its own: at the start of a line or a RUN, or after ";" or "&&"; not the condition of an if or while
+	negated := regexp.MustCompile(`(?:^\s*(?:RUN\s+(?:set -\w+;\s*)?)?|;\s*|&&\s*)! .*$`)
+	for _, f := range files {
+		rel, _ := filepath.Rel(root, f)
+		for _, line := range strings.Split(read(t, rel), "\n") {
+			if l := strings.TrimSpace(line); strings.HasPrefix(l, "if ") || strings.HasPrefix(l, "elif ") || strings.HasPrefix(l, "while ") {
+				continue
+			}
+			if negated.MatchString(line) {
+				t.Errorf("%s: write this check as \"if ...; then exit 1; fi\": %s", rel, strings.TrimSpace(line))
+			}
+		}
+	}
+}

@@ -161,11 +161,11 @@ RUN timeout -k 5 5 true && test -x /usr/sbin/osbc-dns
 # What the package put in place is as it says: every file, mode and owner; and the configuration folders of the service users are root's.
 RUN set -eu; \
     rpm -V osbc; \
-    ! find /etc/kamailio /etc/valkey \( -user kamailio -o -user valkey \) | grep .; \
+    if find /etc/kamailio /etc/valkey \( -user kamailio -o -user valkey \) | grep .; then echo "a service user owns configuration" >&2; exit 1; fi; \
     [ "$(stat -c '%U:%G %a' /etc/kamailio /etc/valkey | tr '\n' ' ')" = "root:root 755 root:valkey 750 " ]; \
     cmp /usr/share/osbc/chrony.conf /etc/chrony.conf; \
     for u in $(grep -v '^#' /usr/share/osbc/units-enabled); do systemctl is-enabled --quiet "$u" || { echo "$u is not enabled" >&2; exit 1; }; done; \
-    ! systemctl is-enabled --quiet osbc-api.service
+    if systemctl is-enabled --quiet osbc-api.service; then echo "osbc-api.service is enabled" >&2; exit 1; fi
 
 # What build this is, for what is made of the image: a disk or a medium with the name of a release is made of a release alone.
 ARG OSBC_RELEASE=

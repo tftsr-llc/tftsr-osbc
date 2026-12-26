@@ -37,10 +37,13 @@ RUN set -eux; \
     patch -p1 -F0 --no-backup-if-mismatch -i /tmp/patches/kamailio-6.1.5-tm-wait-match.patch; \
     sed -i "s/-DOS_QUOTED='\"\$(OS)\"'/-DOS_QUOTED='\"Linux\"'/" src/Makefile.defs; \
     grep -qF -- "-DOS_QUOTED='\"Linux\"'" src/Makefile.defs; \
+    grep -qF -- "C_DEFS+= -DFAST_LOCK -DADAPTIVE_WAIT -DADAPTIVE_WAIT_LOOPS=1024" src/Makefile.defs; \
     sed -i "s/C_DEFS+= -DFAST_LOCK -DADAPTIVE_WAIT -DADAPTIVE_WAIT_LOOPS=1024/C_DEFS+=/" src/Makefile.defs; \
-    ! grep -qF -- "-DFAST_LOCK -DADAPTIVE_WAIT " src/Makefile.defs; \
+    if grep -qF -- "C_DEFS+= -DFAST_LOCK" src/Makefile.defs; then echo "FAST_LOCK is still set in Makefile.defs" >&2; exit 1; fi; \
     make -C src cfg include_modules=tm TLS_HOOKS=1 SCTP=1 RAW_SOCKS=yes MEMDBG=1 \
         CC_EXTRA_OPTS="-O2 -fstack-protector-strong -fstack-clash-protection -fcf-protection -D_FORTIFY_SOURCE=2" LD_EXTRA_OPTS="-Wl,-z,relro -Wl,-z,now"; \
+    grep -q -- "-DUSE_FUTEX" src/config.mak; \
+    if grep -q -- "-DFAST_LOCK" src/config.mak; then echo "FAST_LOCK is set in the build settings" >&2; exit 1; fi; \
     make -C src -j2 modules modules=modules/tm; \
     install -D -m 0755 src/modules/tm/tm.so /out/tm.so; \
     strip --strip-unneeded /out/tm.so; \
