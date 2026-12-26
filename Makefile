@@ -10,7 +10,7 @@ ROCKY_IMAGE := harbor.tftsr.com/osbc-build/rockylinux:9@sha256:03303863808e9cd79
 # section 7. A digest of zeros is a snapshot the owner has not pushed yet (digest=PENDING in the .digest file): `make rpms-check` says so before anything is built.
 RPMS_IMAGE := harbor.tftsr.com/osbc-build/osbc-rpms@sha256:a4229e7eee3739cc3aaf9adab3550f5efe958bf033d4995042427ef604541d3c
 RTPENGINE_SRC_IMAGE := harbor.tftsr.com/osbc-build/osbc-rtpengine-src@sha256:788126e53d7731cc50f9212c43d7d46edd93ea1a9cf0bf990c1e390c88d1560f
-KAMAILIO_SRC_IMAGE := harbor.tftsr.com/osbc-build/osbc-kamailio-src@sha256:0000000000000000000000000000000000000000000000000000000000000000
+KAMAILIO_SRC_IMAGE := harbor.tftsr.com/osbc-build/osbc-kamailio-src@sha256:d7b48a851795ded779b77be186ed066ec7a17b0a57c735298adaffd21d2b08aa
 # x86_64 only (owner decision 2026-12-11): the snapshot holds x86_64 and noarch RPMs.
 PLATFORM_ARG := --platform linux/amd64
 ifeq ($(BUILD_INPUTS),public)
