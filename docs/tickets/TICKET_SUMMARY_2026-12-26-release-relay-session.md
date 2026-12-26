@@ -18,7 +18,7 @@ Under the rule that no call is ever dropped unless a person ends it or a BYE arr
 
 - `osbc-reaper` publishes the sessions no run releases (`/run/osbc-reaper/held.json`): unproven ones, emergency ones, and ones whose times do not agree. Nothing on a standby.
 - API `GET /v1/media/sessions` (`maintenance.read`) and `POST /v1/media/sessions/release` (`maintenance.manage`, audited).
-- `osbc-cli`: `media sessions`, `media release CALL-ID`. Console: the same two commands.
+- `osbc-cli`: `media sessions`, `media release CALL-ID`. Console: `media sessions`, `media release CALL-ID SEEN`.
 - The release is made by the root helper `osbc-maint` (spool operation `release-session`), which asks the signalling service for its dialogs before and just before the delete, requires the session to be in the current list, and refuses on the standby of a pair or when the relay holds sessions of the other node.
 - `osbc-maint.service` now reaches the loopback (it had no network at all). That reaches everything that listens on 127.0.0.1, not only the relay. `osbc-reaper.service` has a runtime directory.
 - Review fixes of the release: the label also on a 911 call admitted by the guarantee only; the warning that no mark does not prove the call is not 911; the `seen` mark (the creation time); `osbc-maint.service` in no group of the relay, to 127.0.0.1 only and able to listen on nothing; audit text made to match.
@@ -30,7 +30,9 @@ Not built: a page in the web interface; a release on a relay on another host. A 
 
 ## Testing Needed
 
-- Unit tests, vet and lint are run (see the commit). Integration tests were not run; none were added.
+- Unit tests, vet and lint are run (see the commit).
+- Integration tests against the real relay are written (`internal/render/release_session_integration_test.go`) and vetted, but have NOT been run: `go test -tags integration -count=1 -run '^(TestAPersonReleasesExactlyTheRelaySessionThatWasSeen|TestTheSessionOfA911CallIsShownAsSuchAndNeedsItsOwnPhrase)$' ./internal/render/` (after `make sbc-image`). They drive the root helper the console runs, not the API or `osbc-cli`.
+- The seen mark is the creation time in whole seconds: a session replaced within the same second is not told from the one shown.
 - A second look of the security reviewer at the fixes.
 - On a lab SBC: restart the signalling service with a call up, wait a minute, `media sessions`, release it with audio flowing, hear it stop and see the ports freed; try it for a 911 call; try a session with a call (refused).
 - On a lab SBC: `osbc-maint.service` starts with its new sandbox, reaches the relay, and `maintenance quiesce` / `resume` and `calls end` still work; `osbc-reaper.service` writes the list and the console and API read it.

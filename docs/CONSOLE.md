@@ -171,7 +171,7 @@ A change that takes effect whole or not at all: a configuration, a backup, a cer
 | A change of the network cut the connection | over SSH: a change that nobody confirms (`config confirm`) is taken back after nine minutes, so try the earlier address again after ten. On the screen of the machine: `network revert` while the change waits, or `config versions` and `config rollback N`, or `network set-address LINK ADDRESS/LENGTH gateway ADDRESS` |
 | Nobody knows the password of an administrator | `user list`, `user reset NAME` |
 | New calls are refused | `maintenance status`, `maintenance resume` |
-| `media.ports.high` or `media.sessions.unproven`: media sessions without a call hold ports | `media sessions`, `media release CALL-ID` ([MAINTENANCE.md](MAINTENANCE.md#releasing-a-media-session-without-a-call)) |
+| `media.ports.high` or `media.sessions.unproven`: media sessions without a call hold ports | `media sessions`, `media release CALL-ID SEEN` ([MAINTENANCE.md](MAINTENANCE.md#releasing-a-media-session-without-a-call)) |
 | A trunk does not answer | `net ping`, `net sip-check trunk NAME`, `net port-check HOST PORT`, `net capture LINK host ADDRESS` |
 | An upgrade was interrupted | `upgrade status`, `upgrade recover` |
 | An alarm is active | `show alarms`; [ALARMS.md](ALARMS.md) says what each one means |
