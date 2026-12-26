@@ -448,7 +448,7 @@ func mediaRelease(ctx context.Context, j *job) error {
 		return errors.New("that is not the phrase: nothing was released")
 	}
 	j.found("confirmed", j.secret)
-	return j.run(ctx, "osbc-maint", "release-session", "-call-id", j.args["call-id"], "-confirm", j.secret)
+	return j.run(ctx, "osbc-maint", "release-session", "-call-id", j.args["call-id"], "-confirm", j.secret, "-seen", j.args["seen"])
 }
 
 func (e *Env) haNode() (ha.NodeStatus, bool, error) {

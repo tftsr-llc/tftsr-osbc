@@ -15,9 +15,21 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 )
 
+var (
+	shownCreated = time.Unix(1_700_000_000, 0)
+	shown        = relay.SeenMark(shownCreated, time.Time{})
+)
+
+func relayMadeAt(at time.Time) func() (relay.Relay, error) {
+	return func() (relay.Relay, error) {
+		return &releaseRelay{sessions: map[string]bool{"lost@x": false}, made: at}, nil
+	}
+}
+
 type releaseRelay struct {
 	sessions map[string]bool // Call-ID: of an emergency call
 	deleted  []string
+	made     time.Time
 }
 
 func (r *releaseRelay) List(context.Context) ([]string, error) {
@@ -33,7 +45,10 @@ func (r *releaseRelay) Query(_ context.Context, id string) (relay.Session, error
 	if !ok {
 		return relay.Session{}, errors.New("Unknown call-id")
 	}
-	return relay.Session{Created: time.Now().Add(-time.Hour), Emergency: sos}, nil
+	if !r.made.IsZero() {
+		return relay.Session{Created: r.made, Emergency: sos}, nil
+	}
+	return relay.Session{Created: shownCreated, Emergency: sos}, nil
 }
 
 func (r *releaseRelay) Delete(_ context.Context, id string) error {
@@ -59,7 +74,7 @@ func releaseRig(t *testing.T) (*rig, *releaseRelay) {
 
 func publish(t *testing.T, r *rig, at time.Time) {
 	t.Helper()
-	old := r.h.Now().Add(-time.Hour)
+	old := shownCreated
 	if err := relay.PublishHeld(r.h.HeldFile, relay.HeldList{Time: at, Sessions: []relay.HeldSession{
 		{CallID: "lost@x", Created: old}, {CallID: "sos@x", Created: old, Emergency: true}, {CallID: "held@x", Created: old}}}); err != nil {
 		t.Fatal(err)
@@ -68,10 +83,10 @@ func publish(t *testing.T, r *rig, at time.Time) {
 
 func TestOneRelaySessionIsReleasedByAPerson(t *testing.T) {
 	r, rl := releaseRig(t)
-	if err := r.h.ReleaseSession("lost@x", relay.ConfirmRelease); err != nil {
+	if err := r.h.ReleaseSession("lost@x", relay.ConfirmRelease, shown); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.h.ReleaseSession("sos@x", relay.ConfirmReleaseEmergency); err != nil {
+	if err := r.h.ReleaseSession("sos@x", relay.ConfirmReleaseEmergency, shown); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(rl.deleted, []string{"lost@x", "sos@x"}) {
@@ -94,12 +109,13 @@ func TestAReleaseThatTheHelperRefuses(t *testing.T) {
 		"a role that is not known":     {"lost@x", relay.ConfirmRelease, func(r *rig, t *testing.T) { r.pair(t) }, "active"},
 		"no dialog listing":            {"lost@x", relay.ConfirmRelease, func(r *rig, _ *testing.T) { r.h.RPC = deadRPC }, "nothing was released"},
 		"a Call-ID that is none":       {"a b", relay.ConfirmRelease, nil, "Call-ID"},
+		"a session made anew":          {"lost@x", relay.ConfirmRelease, func(r *rig, _ *testing.T) { r.h.Relay = relayMadeAt(shownCreated.Add(time.Minute)) }, "not the session"},
 	} {
 		r, rl := releaseRig(t)
 		if c.change != nil {
 			c.change(r, t)
 		}
-		err := r.h.ReleaseSession(c.id, c.phrase)
+		err := r.h.ReleaseSession(c.id, c.phrase, shown)
 		if !errors.Is(err, applyspool.ErrRefused) || !strings.Contains(err.Error(), c.says) || len(rl.deleted) != 0 {
 			t.Errorf("%s: %v %v", name, err, rl.deleted)
 		}
@@ -110,7 +126,7 @@ func TestTheActiveNodeOfAPairReleases(t *testing.T) {
 	r, rl := releaseRig(t)
 	r.pair(t)
 	r.haStatus(t, "active", time.Second)
-	if err := r.h.ReleaseSession("lost@x", relay.ConfirmRelease); err != nil || len(rl.deleted) != 1 {
+	if err := r.h.ReleaseSession("lost@x", relay.ConfirmRelease, shown); err != nil || len(rl.deleted) != 1 {
 		t.Fatal(err, rl.deleted)
 	}
 }

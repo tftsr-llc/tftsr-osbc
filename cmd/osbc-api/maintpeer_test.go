@@ -113,4 +113,4 @@ func TestTheActiveNodeAsksThroughTheSocketOfTheHAServiceAndOnlyAsItsUser(t *test
 	}
 }
 
-func (f *fakeHelper) ReleaseSession(string, string) error { return errors.New("never") }
+func (f *fakeHelper) ReleaseSession(string, string, string) error { return errors.New("never") }

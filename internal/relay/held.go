@@ -11,7 +11,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -63,6 +65,43 @@ type HeldList struct {
 	Total     int           `json:"total"`
 	NotJudged int           `json:"not_judged,omitempty"`
 	Sessions  []HeldSession `json:"sessions"`
+}
+
+// NoMarkWarning is said wherever a session is shown or released: the label is set on calls that the SBC knew to be 911 calls, and only on those.
+const NoMarkWarning = "No emergency mark on a session does not prove that its call is not a 911 call."
+
+// SeenMark names a session as a person was shown it: when the relay made it and when its last packet had come (0: none), in Unix seconds. A release
+// asks for it, so that what is released is what was looked at.
+func SeenMark(created, lastPacket time.Time) string {
+	sec := func(t time.Time) int64 {
+		if t.IsZero() {
+			return 0
+		}
+		return t.Unix()
+	}
+	return fmt.Sprintf("%d-%d", sec(created), sec(lastPacket))
+}
+
+var seenRe = regexp.MustCompile(`^([0-9]{1,12})-([0-9]{1,12})$`)
+
+// ValidSeen says whether mark has the form of a SeenMark.
+func ValidSeen(mark string) bool { return seenRe.MatchString(mark) }
+
+// asShown refuses a session that is not the one of the mark, or that has had a packet since.
+func asShown(s Session, mark string) error {
+	m := seenRe.FindStringSubmatch(mark)
+	if m == nil {
+		return Refuse("say which session you were shown (its seen mark, in media sessions), nothing was released")
+	}
+	created, _ := strconv.ParseInt(m[1], 10, 64)
+	packet, _ := strconv.ParseInt(m[2], 10, 64)
+	if s.Created.Unix() != created {
+		return Refuse("this is not the session that was shown (it was made at another time): look at media sessions again, nothing was released")
+	}
+	if !s.LastPacket.IsZero() && s.LastPacket.Unix() > packet {
+		return Refuse("a media packet has come since the session was shown, so it may be in use: look at media sessions again, nothing was released")
+	}
+	return nil
 }
 
 // Find gives the session with this Call-ID.
@@ -167,8 +206,10 @@ func Refuse(format string, a ...any) error { return notReleased{fmt.Sprintf(form
 
 // Release releases the one session a person chose and confirmed, which cuts its audio if it is in use. It is refused for a session whose call the
 // signalling service holds a dialog of (dialogs, looked at again just before the release; `calls end` is for that), when the dialogs or the session
-// cannot be read, on the standby of a pair, and without the phrase for what the session is. It returns the session as it was.
-func Release(ctx context.Context, rl Relay, dialogs func(context.Context) (map[string]bool, error), callID, phrase string) (Session, error) {
+// cannot be read, on the standby of a pair, without the phrase for what the session is, and when the session is not the one the person was shown (seen, a
+// SeenMark) or has had a packet since. A packet or a new call with the same Call-ID between the last look and the release is not seen. It returns the
+// session as it was.
+func Release(ctx context.Context, rl Relay, dialogs func(context.Context) (map[string]bool, error), callID, phrase, seen string) (Session, error) {
 	if phrase != ConfirmRelease && phrase != ConfirmReleaseEmergency {
 		return Session{}, Refuse("this cuts the audio of the session if it is still in use: confirm with %q (an emergency session: %q)", ConfirmRelease, ConfirmReleaseEmergency)
 	}
@@ -188,17 +229,28 @@ func Release(ctx context.Context, rl Relay, dialogs func(context.Context) (map[s
 	if foreign, err := rl.Foreign(ctx); err != nil || foreign > 0 {
 		return Session{}, Refuse("the media relay holds sessions of the other node of the pair, or does not say: release on the active node, nothing was released")
 	}
-	s, err := rl.Query(ctx, callID)
-	if err != nil {
-		return Session{}, Refuse("the media relay does not give this session, so nothing was released: %v", err)
+	// the session is asked about before and after the second look at the dialogs: the last answer is just before the release
+	look := func() (Session, error) {
+		s, err := rl.Query(ctx, callID)
+		if err != nil {
+			return Session{}, Refuse("the media relay does not give this session, so nothing was released: %v", err)
+		}
+		switch {
+		case s.Emergency && phrase != ConfirmReleaseEmergency:
+			return Session{}, Refuse("%s Nothing was released. To release it all the same, confirm with %q", EmergencyWarning, ConfirmReleaseEmergency)
+		case !s.Emergency && phrase != ConfirmRelease:
+			return Session{}, Refuse("this session is not of an emergency call: confirm with %q, nothing was released", ConfirmRelease)
+		}
+		return s, asShown(s, seen)
 	}
-	switch {
-	case s.Emergency && phrase != ConfirmReleaseEmergency:
-		return Session{}, Refuse("%s Nothing was released. To release it all the same, confirm with %q", EmergencyWarning, ConfirmReleaseEmergency)
-	case !s.Emergency && phrase != ConfirmRelease:
-		return Session{}, Refuse("this session is not of an emergency call: confirm with %q, nothing was released", ConfirmRelease)
+	if _, err := look(); err != nil {
+		return Session{}, err
 	}
 	if err := noDialog(); err != nil { // a call may have been set up in the moment since the first look
+		return Session{}, err
+	}
+	s, err := look()
+	if err != nil {
 		return Session{}, err
 	}
 	if err := rl.Delete(ctx, callID); err != nil {

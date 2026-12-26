@@ -297,6 +297,12 @@ var kinds = map[string]kind{
 	"index":    number(1, 100),
 	"hours":    number(1, int(support.MaxWindow/time.Hour)),
 	"call-id":  match(`^[!-~]{1,255}$`, "the Call-ID of a call"),
+	"seen": {help: "the seen mark of the session, as media sessions shows it", check: func(s string) (string, error) {
+		if !relay.ValidSeen(s) {
+			return "", errors.New("the seen mark of the session, as media sessions shows it")
+		}
+		return s, nil
+	}},
 	"session": {help: "the Call-ID of a session", check: func(s string) (string, error) {
 		if !relay.ValidCallID(s) {
 			return "", errors.New("the Call-ID of a session")

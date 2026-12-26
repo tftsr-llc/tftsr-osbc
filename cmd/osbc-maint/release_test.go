@@ -35,14 +35,14 @@ func TestRootListsTheSessionsThatStayAndAReleaseIsChecked(t *testing.T) {
 	if code := run([]string{"sessions", "-root", root}, &out, &errs, stopped); code != 0 {
 		t.Fatal(code, errs.String())
 	}
-	for _, want := range []string{"a@h", "3h0m", "2h0m", "30000,30001", "sos@h", "EMERGENCY", "never", "1 "} {
+	for _, want := range []string{"a@h", "3h0m", "2h0m", "30000,30001", "sos@h", "EMERGENCY", "never", "1 ", "media release a@h ", "does not prove that its call is not"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("%q is not shown:\n%s", want, out.String())
 		}
 	}
 	errs.Reset()
 	out.Reset()
-	if code := run([]string{"release-session", "-call-id", "sos@h", "-confirm", relay.ConfirmRelease, "-root", root}, &out, &errs, stopped); code != 1 || !strings.Contains(out.String(), "EMERGENCY") {
+	if code := run([]string{"release-session", "-call-id", "sos@h", "-confirm", relay.ConfirmRelease, "-seen", "1-0", "-root", root}, &out, &errs, stopped); code != 1 || !strings.Contains(out.String(), "EMERGENCY") {
 		t.Error(code, out.String(), errs.String())
 	}
 	for _, args := range [][]string{{"release-session", "-root", root}, {"sessions", "extra"}} {

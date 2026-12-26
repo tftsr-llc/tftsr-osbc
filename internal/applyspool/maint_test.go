@@ -27,8 +27,8 @@ func (m *maintaining) EndSource(a string) error {
 	return m.err
 }
 
-func (m *maintaining) ReleaseSession(id, confirm string) error {
-	m.ids = append(m.ids, "release "+id+" "+confirm)
+func (m *maintaining) ReleaseSession(id, confirm, seen string) error {
+	m.ids = append(m.ids, "release "+id+" "+confirm+" "+seen)
 	return m.err
 }
 
@@ -129,10 +129,10 @@ func TestASessionIsReleasedThroughTheSpool(t *testing.T) {
 	defer cancel()
 	runHelper(ctx, t, dir, ap)
 	c := &Client{Dir: dir, Timeout: time.Minute, Poll: 5 * time.Millisecond}
-	if err := c.ReleaseSession("a@198.51.100.1", "CUT IT"); err != nil {
+	if err := c.ReleaseSession("a@198.51.100.1", "CUT IT", "17-0"); err != nil {
 		t.Fatal(err)
 	}
-	if len(ap.ids) != 1 || ap.ids[0] != "release a@198.51.100.1 CUT IT" {
+	if len(ap.ids) != 1 || ap.ids[0] != "release a@198.51.100.1 CUT IT 17-0" {
 		t.Errorf("%q", ap.ids)
 	}
 }

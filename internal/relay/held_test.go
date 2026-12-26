@@ -145,7 +145,7 @@ func newReleaseLab() *releaseLab {
 func TestAPersonReleasesOneSession(t *testing.T) {
 	for id, phrase := range map[string]string{"a": ConfirmRelease, "sos": ConfirmReleaseEmergency} {
 		l := newReleaseLab()
-		s, err := Release(context.Background(), l.f, l.listing, id, phrase)
+		s, err := Release(context.Background(), l.f, l.listing, id, phrase, seenOf(l.f.calls[id]))
 		if err != nil || !slices.Equal(l.f.deleted, []string{id}) || s.Created.IsZero() {
 			t.Fatal(id, err, l.f.deleted)
 		}
@@ -181,12 +181,49 @@ func TestAReleaseIsRefused(t *testing.T) {
 		if c.change != nil {
 			c.change(l)
 		}
-		_, err := Release(context.Background(), l.f, l.listing, c.id, c.phrase)
+		_, err := Release(context.Background(), l.f, l.listing, c.id, c.phrase, seenOf(l.f.calls[c.id]))
 		if err == nil || !strings.Contains(err.Error(), c.says) {
 			t.Errorf("%s: %v", name, err)
 		}
 		if len(l.f.deleted) != 0 && !l.f.deaf {
 			t.Errorf("%s: deleted %v", name, l.f.deleted)
 		}
+	}
+}
+
+func seenOf(s Session) string { return SeenMark(s.Created, s.LastPacket) }
+
+// What is released is what the person was shown: not another session under the same Call-ID, and not one that has had a packet since.
+func TestAReleaseIsOfTheSessionAsItWasShown(t *testing.T) {
+	was := session(9*time.Hour, 9*time.Hour, time.Hour)
+	never := Session{Created: ago(time.Hour)}
+	for name, c := range map[string]struct {
+		seen string
+		now  Session
+		says string
+	}{
+		"nothing shown":                  {"", was, "media sessions"},
+		"not a mark":                     {"yesterday", was, "media sessions"},
+		"another session, the same name": {seenOf(was), session(time.Minute, time.Minute, time.Hour), "not the session"},
+		"a packet since":                 {seenOf(was), session(9*time.Hour, 9*time.Hour, time.Second), "packet"},
+		"a first packet since":           {seenOf(never), Session{Created: never.Created, LastPacket: now}, "packet"},
+	} {
+		l := newReleaseLab()
+		l.f.calls["a"] = c.now
+		if _, err := Release(context.Background(), l.f, l.listing, "a", ConfirmRelease, c.seen); err == nil || !strings.Contains(err.Error(), c.says) || len(l.f.deleted) != 0 {
+			t.Errorf("%s: %v %v", name, err, l.f.deleted)
+		}
+	}
+	// a packet between the first look and the release counts too
+	l := newReleaseLab()
+	l.f.calls["a"] = was
+	listing := func(ctx context.Context) (map[string]bool, error) {
+		if l.looks > 0 {
+			l.f.calls["a"] = session(9*time.Hour, 9*time.Hour, 0)
+		}
+		return l.listing(ctx)
+	}
+	if _, err := Release(context.Background(), l.f, listing, "a", ConfirmRelease, seenOf(was)); err == nil || len(l.f.deleted) != 0 {
+		t.Errorf("%v %v", err, l.f.deleted)
 	}
 }

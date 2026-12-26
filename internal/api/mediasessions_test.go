@@ -3,6 +3,7 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -73,13 +74,32 @@ func TestEveryRoleSeesTheSessionsThatStayWithWhatIsNeededToJudge(t *testing.T) {
 	if res := r.do("GET", "/v1/media/sessions", admin, nil); res.status != 503 {
 		t.Error("a list that is stale:", res.status)
 	}
+	r.heldErr = nil
+	res := r.do("GET", "/v1/media/sessions", admin, nil)
+	for _, want := range []string{`"seen":"`, "does not prove that its call is not"} {
+		if !strings.Contains(string(res.body), want) {
+			t.Errorf("%s is not there: %s", want, res.body)
+		}
+	}
 }
 
 func TestOnlyAnAdministratorReleasesASessionAfterThePhrase(t *testing.T) {
 	r := newHeldRig(t)
 	admin := r.login("alice")
+	seen := map[string]string{}
+	var listed HeldSessionsResponse
+	if err := json.Unmarshal(r.do("GET", "/v1/media/sessions", admin, nil).body, &listed); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range listed.Sessions {
+		seen[s.CallID] = s.Seen
+	}
 	post := func(token, id, phrase string) resp {
-		return r.do("POST", "/v1/media/sessions/release", token, map[string]any{"call_id": id, "confirm": phrase})
+		mark := seen[id]
+		if mark == "" {
+			mark = "1-0"
+		}
+		return r.do("POST", "/v1/media/sessions/release", token, map[string]any{"call_id": id, "confirm": phrase, "seen": mark})
 	}
 	for _, who := range []string{"oscar", "vera", "ada"} {
 		if res := post(r.login(who), "lost@h", relay.ConfirmRelease); res.status != 403 {
@@ -117,8 +137,13 @@ func TestOnlyAnAdministratorReleasesASessionAfterThePhrase(t *testing.T) {
 	if res := post(admin, "sos@h", relay.ConfirmReleaseEmergency); res.status != 200 {
 		t.Fatal(res.status, string(res.body))
 	}
-	if len(r.sbc.released) != 2 || r.sbc.released[0] != "lost@h "+relay.ConfirmRelease {
+	if len(r.sbc.released) != 2 || r.sbc.released[0] != "lost@h "+relay.ConfirmRelease+" "+seen["lost@h"] {
 		t.Errorf("%q", r.sbc.released)
+	}
+	for _, mark := range []any{nil, "", "soon"} {
+		if res := r.do("POST", "/v1/media/sessions/release", admin, map[string]any{"call_id": "lost@h", "confirm": relay.ConfirmRelease, "seen": mark}); res.status != 422 || !strings.Contains(string(res.body), "seen") {
+			t.Error(mark, res.status, string(res.body))
+		}
 	}
 	text := r.auditText()
 	for _, want := range []string{"media.sessions.release", "lost@h", "sos@h", `"emergency":"true"`, `"ports":"30000,30001"`, relay.ConfirmReleaseEmergency} {
@@ -140,4 +165,20 @@ func (e refusedBy) Is(target error) bool { return target == applyspool.ErrRefuse
 
 func recordOf(f *fakeSBC) func() (maint.Record, error) {
 	return func() (maint.Record, error) { return f.rec, f.recErr }
+}
+
+// Every attempt is recorded with the session, the phrase and what the person was shown, the refused ones too (docs/MAINTENANCE.md).
+func TestARefusedReleaseIsRecordedWithWhatWasAsked(t *testing.T) {
+	r := newHeldRig(t)
+	admin := r.login("alice")
+	r.callsErr = errors.New("unreadable")
+	if res := r.do("POST", "/v1/media/sessions/release", admin, map[string]any{"call_id": "lost@h", "confirm": relay.ConfirmRelease, "seen": "1700000000-7"}); res.status != 503 {
+		t.Fatal(res.status)
+	}
+	text := r.auditText()
+	for _, want := range []string{"lost@h", relay.ConfirmRelease, "1700000000-7"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the audit log lacks %q: %s", want, text)
+		}
+	}
 }

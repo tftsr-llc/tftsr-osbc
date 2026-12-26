@@ -50,6 +50,7 @@ func (s *Shell) mediaSessions(ctx context.Context, args []string, _ string) erro
 		s.sessionLines(h)
 	}
 	s.outf("%d sessions without a dialog that stay, %d listed; %d the relay could not be asked about.\n", res.Total, len(res.Sessions), res.NotJudged)
+	s.outln(relay.NoMarkWarning)
 	return nil
 }
 
@@ -79,6 +80,8 @@ func (s *Shell) mediaRelease(ctx context.Context, args []string, _ string) error
 	if h.Emergency {
 		phrase = relay.ConfirmReleaseEmergency
 		s.outln(relay.EmergencyWarning)
+	} else {
+		s.outln(relay.NoMarkWarning)
 	}
 	s.distrust()
 	if s.Editor != nil { // as for confirm: only what is typed now answers
@@ -102,7 +105,7 @@ func (s *Shell) mediaRelease(ctx context.Context, args []string, _ string) error
 		return errors.New("cancelled")
 	}
 	var out api.ReleaseSessionResponse
-	if err := s.Client.Do(ctx, "POST", "/v1/media/sessions/release", api.ReleaseSessionRequest{CallID: h.CallID, Confirm: line}, &out, nil); err != nil {
+	if err := s.Client.Do(ctx, "POST", "/v1/media/sessions/release", api.ReleaseSessionRequest{CallID: h.CallID, Confirm: line, Seen: h.Seen}, &out, nil); err != nil {
 		return err
 	}
 	s.outf("released %s\n", safe(out.Released))

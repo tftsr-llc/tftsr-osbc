@@ -73,7 +73,7 @@ func TestAnAdministratorQuiescesFromTheCommandLine(t *testing.T) {
 	}
 }
 
-func (h *helper) ReleaseSession(id, confirm string) error {
-	h.released = append(h.released, id+" "+confirm)
+func (h *helper) ReleaseSession(id, confirm, seen string) error {
+	h.released = append(h.released, id+" "+confirm+" "+seen)
 	return nil
 }

@@ -98,8 +98,8 @@ var Table = []*Command{
 	{Name: "maintenance resume", Help: "take calls again", Perm: auth.PermMaintenance},
 
 	{Name: "media sessions", Help: "the sessions of the media relay without a call that stay, with their age, last packet and ports", Perm: anyone},
-	{Name: "media release", Params: ps(p("call-id", "session")), Help: "release one of them (media sessions lists them), which cuts its audio if it is in use; a session of a call is ended with calls end instead", Perm: auth.PermMaintenance, Asks: AskRelease,
-		Warning: "THE AUDIO OF THIS SESSION IS CUT if it is still in use. If media sessions says EMERGENCY, a 911 caller and the dispatcher may stop hearing each other."},
+	{Name: "media release", Params: ps(p("call-id", "session"), p("seen", "seen")), Help: "release one of them (media sessions lists them, with its SEEN mark), which cuts its audio if it is in use; a session of a call is ended with calls end instead", Perm: auth.PermMaintenance, Asks: AskRelease,
+		Warning: "THE AUDIO OF THIS SESSION IS CUT if it is still in use. If media sessions says EMERGENCY, a 911 caller and the dispatcher may stop hearing each other. No EMERGENCY mark does not prove that the call is not a 911 call."},
 
 	{Name: "upgrade status", Help: "the release that runs, and what the last upgrade did", Perm: auth.PermStatusRead},
 	{Name: "upgrade verify usb", Help: "check the release on the USB medium or disc; changes nothing", Perm: auth.PermUpgrade},

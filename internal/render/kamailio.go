@@ -2777,8 +2777,9 @@ route[RELAY] {
 	}
 {{- end}}
 	# The relay session of an emergency call carries a label, so that what releases sessions that no dialog holds (osbc-reaper) never releases one:
-	# an emergency call is not released by the network for being quiet.
-	if ($dlg_var(emergency) == "1") {
+	# an emergency call is not released by the network for being quiet. Both marks count: that of the emergency class, and that of a dialled 911 that
+	# only the guarantee admitted (every 911 call of an SBC with no emergency section). No label does not prove that a call is not a 911 call.
+	if ($dlg_var(emergency) == "1" || $dlg_var(g911) == "1") {
 		$var(rtpflags) = $var(rtpflags) + " label=osbc-emergency";
 	}
 	# tm builds the CANCEL it sends from the INVITE and never forwards the body of a CANCEL that matches an
@@ -3420,7 +3421,7 @@ onreply_route[MEDIA_REPLY] {
 				if ($dlg_var(cplain) == "1") {
 					$var(rf) = $var(rf) + " transport-protocol=RTP/AVP";
 				}
-				if ($dlg_var(emergency) == "1") {
+				if ($dlg_var(emergency) == "1" || $dlg_var(g911) == "1") {
 					$var(rf) = $var(rf) + " label=osbc-emergency";
 				}
 {{- if .Multi}}

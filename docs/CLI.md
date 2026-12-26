@@ -55,7 +55,7 @@ osbc# login alice                (asks for the password without showing it)
 | `token create NAME ROLE HOURS`, `token revoke ID` | API tokens | `users.manage` |
 | `support list` / `support show` | what an encrypted support bundle holds / the one of this node, with its SHA-256 ([SUPPORT-BUNDLE.md](SUPPORT-BUNDLE.md)) | `support.manage` |
 | `media sessions` | the sessions of the media relay without a call that stay ([MAINTENANCE.md](MAINTENANCE.md#releasing-a-media-session-without-a-call)) | `maintenance.read` |
-| `media release CALL-ID` | release one, which cuts its audio if it is in use; at a terminal, after the phrase; typed in full | `maintenance.manage` |
+| `media release CALL-ID` | release one, which cuts its audio if it is in use; at a terminal, after the phrase; typed in full; refused when a packet has come since the line it showed | `maintenance.manage` |
 | `support make [HOURS] [call-id ID] [note TEXT]` | make one (the last 2 hours unless `HOURS` says otherwise, at most 168) and wait for it | `support.manage` |
 | `support download [FILE]` / `support delete` | write it to a **new** file of mode 0600 and compare its SHA-256 / delete it | `support.manage` |
 | `password` | change your own password (the session is renewed) | any |

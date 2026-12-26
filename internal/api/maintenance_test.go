@@ -386,7 +386,7 @@ func TestAnAdministratorEndsOneCall(t *testing.T) {
 	}
 }
 
-func (f *fakeSBC) ReleaseSession(id, confirm string) error {
-	f.released = append(f.released, id+" "+confirm)
+func (f *fakeSBC) ReleaseSession(id, confirm, seen string) error {
+	f.released = append(f.released, id+" "+confirm+" "+seen)
 	return f.releaseErr
 }

@@ -100,21 +100,25 @@ A ringing call that has no transaction (a copy of the other node's ringing call,
 
 ## Releasing a media session without a call
 
-A session of the media relay whose call has no dialog, and that nothing proves to be ended, holds its ports until the relay is restarted, which ends the audio of every call. `osbc-reaper` does not release it (the rule: no call is dropped but by a person or a BYE); a person can, one at a time. These are: sessions made before the signalling service was started or before the node became the active one, sessions of emergency calls, and sessions whose times do not agree. `media.sessions.unproven`, `media.ports.high` and `media.ports.critical` point here.
+A session of the media relay whose call has no dialog, and that nothing proves to be ended, holds its ports until the relay is restarted, which ends the audio of every call. `osbc-reaper` does not release it (the rule: no call is dropped but by a person or a BYE); a person can, one at a time. These are: sessions made before the signalling service was started or before the node became the active one, sessions labelled as of an emergency call (a marked emergency call of the emergency class, or a dialled 911 that the guarantee admitted), and sessions whose times do not agree. `media.sessions.unproven`, `media.ports.high` and `media.ports.critical` point here.
 
 | Where | List | Release one |
 |---|---|---|
 | `osbc-cli` | `media sessions` | `media release CALL-ID` (at a terminal; asks for the phrase) |
-| Console of the SBC | `media sessions` | `media release CALL-ID` (warns, then asks for the phrase) |
-| API, scripts | `GET /v1/media/sessions` (`api media sessions list`) | `POST /v1/media/sessions/release` with `call_id` and `confirm` (`api media sessions release {...}`) |
+| Console of the SBC | `media sessions` | `media release CALL-ID SEEN` (warns, then asks for the phrase) |
+| API, scripts | `GET /v1/media/sessions` (`api media sessions list`) | `POST /v1/media/sessions/release` with `call_id`, `confirm` and `seen` (`api media sessions release {...}`) |
 
-Every role sees the list. Releasing needs `maintenance.manage` (administrator), as `calls end` does, and is in the audit log with the Call-ID, the phrase, whether the session is of an emergency call, when it was made, its last packet and its ports.
+Every role sees the list. Releasing needs `maintenance.manage` (administrator), as `calls end` does, and is in the audit log. A release through the API or `osbc-cli`, refused attempts too, is recorded with the Call-ID, the phrase (when it is one of the two) and the `seen` mark; whether the session is of an emergency call, when it was made, its last packet and its ports are added when the request came as far as finding it in the list. The console records the command line (Call-ID and `seen` mark), and the phrase when it is one of the two.
 
-The list has, for each session, the Call-ID, how long ago the relay made it, when its last media packet came, its ports and whether it is labelled as an emergency (911) call. Judge from these. A recent packet means somebody is sending audio. A long quiet does not prove that the call is over (a call on hold, a silent open line). Nothing is chosen for you and there is no release of several at once.
+The list has, for each session, the Call-ID, how long ago the relay made it, when its last media packet came, its ports and whether it is labelled as an emergency (911) call. Judge from these. **No emergency mark does not prove that the call is not a 911 call**: the label is set only on calls that the SBC knew to be one when the session was made, so a call to 911 by another number or name, a call-back from a 911 centre that carries no emergency mark, or a marked call from a source that may not mark, has none. A recent packet means somebody is sending audio. A long quiet does not prove that the call is over (a call on hold, a silent open line). Nothing is chosen for you and there is no release of several at once.
 
 **The phrase.** `CUT THE AUDIO IF IN USE`; for the session of an emergency call `CUT THE 911 AUDIO IF IN USE`, after a warning of its own. The wrong one releases nothing.
 
-**Refused** (nothing is released): a session whose call the SBC holds a dialog of (end it with `calls end`; the signalling service is asked again just before the release); a session that is not in the list; a list older than five minutes; a listing of the dialogs that cannot be read; the standby of a pair, or a node whose role is not known; a relay that holds sessions of the other node or does not answer.
+**What you saw is what is released.** Each listed session has a `seen` mark (when the relay made it and when its last packet had come). The release asks for it: `osbc-cli` sends the mark of the lines it showed you, the console takes it as the second word, a script copies it from the list. So a session whose audio is flowing now is usually refused, because a packet has come since the list was made (the list is up to a minute old).
+
+**What is not covered.** The signalling service and the relay are asked just before the release, not in one step with it. A new call with the same Call-ID, or a packet on the session, between that last look and the release is not seen.
+
+**Refused** (nothing is released): a session made at another time than the mark says; a session that has had a packet since the mark; a session whose call the SBC holds a dialog of (end it with `calls end`; the signalling service is asked again just before the release); a session that is not in the list; a list older than five minutes; a listing of the dialogs that cannot be read; the standby of a pair, or a node whose role is not known; a relay that holds sessions of the other node or does not answer.
 
 The list is made by `osbc-reaper` every minute (`/run/osbc-reaper/held.json`, at most the 5000 oldest; the count of all is shown, and sessions that the relay could not be asked about are only counted). The release is made by the root helper `osbc-maint`, which reaches the relay on the loopback for it. A relay on another host is neither listed nor released. The web interface has no page for this yet.
 

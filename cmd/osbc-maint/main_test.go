@@ -152,9 +152,9 @@ func TestTheImageShipsTheHelper(t *testing.T) {
 	unit := shipped(t, "osbc-maint.service")
 	for _, want := range []string{
 		"ExecStart=/usr/sbin/osbc-maint run -spool /var/spool/osbc-maint -owner osbc\n",
-		"SupplementaryGroups=osbc kamailio ngcp-rtpengine\n",                                // the spool, the control socket, the relay's configuration
+		"SupplementaryGroups=osbc kamailio\n",                                               // the spool and the control socket
 		"ReadWritePaths=-/etc/kamailio/dbtext /var/spool/osbc-maint -/var/lib/osbc-maint\n", // a resume must start even if one is gone
-		"IPAddressAllow=localhost\n", "RestrictNetworkInterfaces=lo\n",                      // the loopback, for the relay, and no other network
+		"IPAddressAllow=127.0.0.1\n", "RestrictNetworkInterfaces=lo\n",                      // 127.0.0.1, for the relay, and no other network
 		"CapabilityBoundingSet=\n", "NoNewPrivileges=yes\n", "IPAddressDeny=any\n", "ProtectSystem=strict\n", "RestrictAddressFamilies=AF_UNIX AF_INET\n",
 	} {
 		if !strings.Contains(unit, want) {

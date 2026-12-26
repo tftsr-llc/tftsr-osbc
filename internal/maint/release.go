@@ -24,8 +24,8 @@ const releaseBudget = 20 * time.Second
 // ReleaseSession releases one relay session that has no dialog, because a person asks and typed the phrase (internal/relay, held.go): its audio is cut
 // if it is in use, and it is the only way to free its ports without a restart of the relay. The session must be in the list of those the reaper does not
 // release by itself; the signalling service is asked now whether it holds a dialog of the call; a node of a pair must be the active one. Whatever
-// cannot be read refuses the release.
-func (h *Helper) ReleaseSession(callID, phrase string) error {
+// cannot be read refuses the release, and so does a session that is not as the person saw it (seen, a relay.SeenMark).
+func (h *Helper) ReleaseSession(callID, phrase, seen string) error {
 	if !relay.ValidCallID(callID) {
 		return refusal{"that is no Call-ID"}
 	}
@@ -59,7 +59,7 @@ func (h *Helper) ReleaseSession(callID, phrase string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), releaseBudget)
 	defer cancel()
-	_, err = relay.Release(ctx, rl, h.dialogIDs, callID, phrase)
+	_, err = relay.Release(ctx, rl, h.dialogIDs, callID, phrase, seen)
 	if errors.Is(err, relay.ErrNotReleased) {
 		return refusal{strings.TrimPrefix(err.Error(), "relay: ")}
 	}

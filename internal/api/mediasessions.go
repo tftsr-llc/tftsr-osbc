@@ -27,6 +27,8 @@ type HeldSessionInfo struct {
 	QuietSeconds *int64     `json:"quiet_seconds,omitempty"`
 	LastSignalAt *time.Time `json:"last_signal_at,omitempty"`
 	Ports        []int      `json:"ports"`
+	// Seen is what a release of it asks for: the session as it was listed.
+	Seen string `json:"seen"`
 }
 
 // HeldSessionsResponse is the list, the oldest first, as of ListedAt (it is made every minute). Total counts them all, listed or not; NotJudged the
@@ -46,6 +48,8 @@ type ReleaseSessionRequest struct {
 	CallID string `json:"call_id"`
 	// Confirm is "CUT THE AUDIO IF IN USE", and for the session of an emergency call "CUT THE 911 AUDIO IF IN USE".
 	Confirm string `json:"confirm"`
+	// Seen is the seen of the session in the list. The release is refused when the session is not that one any more or has had a packet since.
+	Seen string `json:"seen"`
 }
 
 // ReleaseSessionResponse names the session that was released.
@@ -53,7 +57,7 @@ type ReleaseSessionResponse struct {
 	Released string `json:"released"`
 }
 
-const releaseWarning = "A release cuts the audio of the session if it is still in use. The SBC does not know whether it is: that is why it keeps the session."
+const releaseWarning = "A release cuts the audio of the session if it is still in use. The SBC does not know whether it is: that is why it keeps the session. " + relay.NoMarkWarning
 
 func (s *Server) mediaSessionRoutes() []Route {
 	return []Route{
@@ -103,7 +107,7 @@ func (s *Server) mediaSessionList(*Call) (any, error) {
 	out := HeldSessionsResponse{ListedAt: l.Time.UTC(), Total: l.Total, NotJudged: l.NotJudged, Sessions: make([]HeldSessionInfo, 0, len(l.Sessions)),
 		Confirmation: relay.ConfirmRelease, EmergencyCall: relay.ConfirmReleaseEmergency, Warning: releaseWarning}
 	for _, h := range l.Sessions {
-		i := HeldSessionInfo{CallID: h.CallID, Emergency: h.Emergency, CreatedAt: h.Created.UTC(), AgeSeconds: seconds(h.Created), LastPacketAt: at(h.LastPacket), LastSignalAt: at(h.LastSignal), Ports: append([]int{}, h.Ports...)}
+		i := HeldSessionInfo{CallID: h.CallID, Emergency: h.Emergency, CreatedAt: h.Created.UTC(), AgeSeconds: seconds(h.Created), LastPacketAt: at(h.LastPacket), LastSignalAt: at(h.LastSignal), Ports: append([]int{}, h.Ports...), Seen: relay.SeenMark(h.Created, h.LastPacket)}
 		if i.LastPacketAt != nil {
 			q := seconds(h.LastPacket)
 			i.QuietSeconds = &q
@@ -124,8 +128,18 @@ func (s *Server) mediaSessionRelease(c *Call) (any, error) {
 		return nil, errf(http.StatusUnprocessableEntity, "invalid", "call_id must be a Call-ID: 1 to 1024 printable characters with no space")
 	}
 	c.Target(id)
+	// recorded for every attempt, the refused ones too; only what has the expected form is copied into the log
+	if req.Confirm == relay.ConfirmRelease || req.Confirm == relay.ConfirmReleaseEmergency {
+		c.Note("confirmed", req.Confirm)
+	}
+	if relay.ValidSeen(req.Seen) {
+		c.Note("seen", req.Seen)
+	}
 	if req.Confirm != relay.ConfirmRelease && req.Confirm != relay.ConfirmReleaseEmergency {
 		return nil, errf(http.StatusUnprocessableEntity, "invalid", "this cuts the audio of the session if it is still in use: confirm must be %q, for the session of an emergency call %q", relay.ConfirmRelease, relay.ConfirmReleaseEmergency)
+	}
+	if !relay.ValidSeen(req.Seen) {
+		return nil, errf(http.StatusUnprocessableEntity, "invalid", "seen must be the seen of the session in the list: it says what you were shown")
 	}
 	l, calls, err := s.heldSessions()
 	if err != nil {
@@ -148,14 +162,13 @@ func (s *Server) mediaSessionRelease(c *Call) (any, error) {
 	for i, p := range h.Ports {
 		ports[i] = strconv.Itoa(p)
 	}
-	c.Note("confirmed", req.Confirm)
 	c.Note("emergency", strconv.FormatBool(h.Emergency))
 	c.Note("made_at", h.Created.UTC().Format(time.RFC3339))
 	if !h.LastPacket.IsZero() {
 		c.Note("last_packet_at", h.LastPacket.UTC().Format(time.RFC3339))
 	}
 	c.Note("ports", strings.Join(ports[:min(len(ports), 16)], ","))
-	if _, err := s.maintain(c, m, func() error { return m.Helper.ReleaseSession(id, req.Confirm) }); err != nil {
+	if _, err := s.maintain(c, m, func() error { return m.Helper.ReleaseSession(id, req.Confirm, req.Seen) }); err != nil {
 		return nil, err
 	}
 	return ReleaseSessionResponse{Released: id}, nil

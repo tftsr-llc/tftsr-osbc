@@ -82,8 +82,8 @@ func (j journal) EndCall(callID string) error {
 	return j.done("end call "+strconv.Quote(callID), j.Helper.EndCall(callID))
 }
 
-func (j journal) ReleaseSession(callID, confirm string) error {
-	return j.done("release the relay session "+strconv.Quote(callID), j.Helper.ReleaseSession(callID, confirm))
+func (j journal) ReleaseSession(callID, confirm, seen string) error {
+	return j.done("release the relay session "+strconv.Quote(callID), j.Helper.ReleaseSession(callID, confirm, seen))
 }
 
 // relayOf opens the media relay's control port, which its own configuration names (and which must be on the loopback).
@@ -120,9 +120,10 @@ func sessions(stdout, stderr io.Writer, path string, now time.Time) int {
 		if s.Emergency {
 			kind = "  EMERGENCY (911)"
 		}
-		_, _ = fmt.Fprintf(stdout, "%s%s\n    made %s, last packet %s, last signalling %s, ports %s\n", s.CallID, kind, ago(s.Created), ago(s.LastPacket), ago(s.LastSignal), strings.Join(ports, ","))
+		_, _ = fmt.Fprintf(stdout, "%s%s\n    made %s, last packet %s, last signalling %s, ports %s\n    to release: media release %s %s\n", s.CallID, kind, ago(s.Created), ago(s.LastPacket), ago(s.LastSignal), strings.Join(ports, ","), s.CallID, relay.SeenMark(s.Created, s.LastPacket))
 	}
 	_, _ = fmt.Fprintf(stdout, "%d sessions without a dialog that stay, %d listed; %d the relay could not be asked about.\n", l.Total, len(l.Sessions), l.NotJudged)
+	_, _ = fmt.Fprintln(stdout, relay.NoMarkWarning)
 	return 0
 }
 
@@ -134,7 +135,7 @@ func run(args []string, stdout, stderr io.Writer, runner sigstatus.Run) int {
 		out(stderr, "       osbc-maint resume [-root DIR] [-state-dir DIR]   (as root: take calls again without the management service)")
 		out(stderr, "       osbc-maint quiesce [-code 480|503] [-root DIR] [-state-dir DIR]   (as root: refuse new calls)")
 		out(stderr, "       osbc-maint sessions [-root DIR]   (as root: the relay sessions without a dialog that stay)")
-		out(stderr, "       osbc-maint release-session -call-id ID -confirm PHRASE [-root DIR] [-state-dir DIR]   (as root: release one; cuts its audio if in use)")
+		out(stderr, "       osbc-maint release-session -call-id ID -confirm PHRASE -seen MARK [-root DIR] [-state-dir DIR]   (as root: release one; cuts its audio if in use)")
 		return 2
 	}
 	helper := func(root, stateDir string) journal {
@@ -174,10 +175,11 @@ func run(args []string, stdout, stderr io.Writer, runner sigstatus.Run) int {
 		fs.SetOutput(stderr)
 		root := fs.String("root", "/", "the directory the state is kept under")
 		stateDir := fs.String("state-dir", maint.DefaultStateDir, "where the helper records what was asked")
-		var id, confirm string
+		var id, confirm, seen string
 		if args[0] == "release-session" {
 			fs.StringVar(&id, "call-id", "", "the session")
 			fs.StringVar(&confirm, "confirm", "", "the phrase that says that its audio is cut if it is in use")
+			fs.StringVar(&seen, "seen", "", "the mark of the session as it was listed (sessions)")
 		}
 		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || (args[0] == "release-session" && id == "") {
 			return usage()
@@ -189,7 +191,7 @@ func run(args []string, stdout, stderr io.Writer, runner sigstatus.Run) int {
 		if args[0] == "sessions" {
 			return sessions(stdout, stderr, filepath.Join(*root, relay.HeldFile), time.Now())
 		}
-		if helper(*root, *stateDir).ReleaseSession(id, confirm) != nil { // the journal line says why
+		if helper(*root, *stateDir).ReleaseSession(id, confirm, seen) != nil { // the journal line says why
 			return 1
 		}
 		return 0
