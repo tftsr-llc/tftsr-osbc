@@ -147,10 +147,14 @@ func cpsCheck(c config.Config, t config.Trunk) string {
 	var b strings.Builder
 	b.WriteString("\t\tif ($var(retx) != 1) {\n")
 	in := "\t\t\t\t"
+	spared := ""
+	if referPSAP(c) {
+		spared = " && !isflagset(8)" // a 911 center's transfer call
+	}
 	if c.Emergency != nil {
-		b.WriteString("\t\t\tif (!isflagset(2) && !isflagset(5)) {\n")
+		b.WriteString("\t\t\tif (!isflagset(2) && !isflagset(5)" + spared + ") {\n")
 	} else {
-		b.WriteString("\t\t\tif (!isflagset(5)) {\n") // a call to an emergency number takes no token
+		b.WriteString("\t\t\tif (!isflagset(5)" + spared + ") {\n") // a call to an emergency number takes no token
 	}
 	w := func(format string, args ...any) { fmt.Fprintf(&b, in+format+"\n", args...) }
 	w(`sht_lock("%s");`, tok)

@@ -330,6 +330,9 @@ modparam("htable", "htable", "recc=>size=14;autoexpire={{.SlotAfter}};{{if .DMQ}
 {{- end}}
 # Flood counters: one entry per source and second, gone after 3 s. Bans: one entry per unknown source that
 # exceeded its limit, gone after {{.Ban}} s. Neither table can hold a trusted source's ban.
+{{- if .Refer}}
+{{.ReferHead}}
+{{- end}}
 modparam("htable", "htable", "cxl=>size=8;autoexpire=10;")
 modparam("htable", "htable", "cxld=>size=6;autoexpire=60;")
 {{- if .DMQ}}
@@ -576,6 +579,10 @@ route[FLOOD] {
 	if (!is_method("INVITE")) {
 		return;
 	}
+{{- if .Refer}}
+	# a transfer call that is expected (docs/design/refer.md), before anything can refuse it
+	route(XFER_TAKE);
+{{- end}}
 	if (t_lookup_request() > 0) {
 		return;
 	}
@@ -598,6 +605,17 @@ route[FLOOD] {
 	route(STAT_INC);
 	# A call to an emergency number (911, emergency.numbers) from a trusted source: $var(g911) = 1 (docs/EMERGENCY.md, "A call to 911 is always routed").
 	route(GUARANTEE);
+{{- if .PSAP}}
+	# The call of a 911 center's transfer of an emergency call: known, once, so it is spared the limits below as an emergency call is.
+	# One that dials an emergency number is counted, logged and marked like any call to it.
+	if (isflagset(8) && $var(g911) != 1) {
+		# what route[EMERGENCY] would have set, and is read later: nothing is left of the message before
+		$var(emerg) = {{if .Emergency}}1{{else}}0{{end}};
+		$var(strong) = 0;
+		$var(eid) = $si;
+		return;
+	}
+{{- end}}
 {{- if .Emergency}}
 	# An emergency call (a marker from an eligible address) has its own cap and spends neither the per-source nor
 	# the global counter below, so a surge of emergency calls cannot starve normal ones, nor the reverse.
@@ -1381,7 +1399,7 @@ request_route {
 		if ($hdr(Route) != $null) {
 			# Only the methods a call needs are relayed. REFER, NOTIFY, MESSAGE,
 			# SUBSCRIBE and the like are refused until they are handled on purpose.
-			if (!is_method("INVITE|ACK|BYE|CANCEL|UPDATE|PRACK|INFO|OPTIONS")) {
+			if (!is_method("INVITE|ACK|BYE|CANCEL|UPDATE|PRACK|INFO|OPTIONS{{if .Refer}}|REFER|NOTIFY{{end}}")) {
 				route(STRANGER);
 				sl_send_reply("405", "Method Not Allowed");
 				exit;
@@ -1405,6 +1423,11 @@ request_route {
 			route(UP_LOAD);
 {{- end}}
 			route(INDIALOG_PEER);
+{{- if .Refer}}
+			if (is_method("REFER|NOTIFY")) {
+				route(REFER_GATE);
+			}
+{{- end}}
 			if (!loose_route()) {
 				sl_send_reply("404", "Not Here");
 				exit;
@@ -1422,6 +1445,11 @@ request_route {
 			}
 			# Whatever Route headers remain were written by the sender.
 			remove_hf("Route");
+{{- if .Refer}}
+			if (is_method("REFER|NOTIFY")) {
+				route(REFER_REWRITE);
+			}
+{{- end}}
 {{- if .Topology}}
 			$var(topoin) = 1;
 {{- end}}
@@ -1660,9 +1688,14 @@ request_route {
 	$dlg_var(ckey) = $var(ckey);
 	$dlg_var(init_cseq) = $cs;
 	# A call to 911, or with an emergency marker, or a PSAP's call back.
-	if (isflagset(2) || isflagset(4) || isflagset(5) || ($hdrc(Priority) > 0 && $(hdr(Priority)[0]{s.tolower}{s.trim}) == "psap-callback")) {
+	if (isflagset(2) || isflagset(4) || isflagset(5) || ($hdrc(Priority) > 0 && $(hdr(Priority)[0]{s.tolower}{s.trim}) == "psap-callback"){{if .PSAP}} || isflagset(8){{end}}) {
 		$dlg_var(urgent) = "1";
 	}
+{{- if .PSAP}}
+	if (isflagset(8)) {
+		$dlg_var(xemg) = "1";
+	}
+{{- end}}
 	# A dialled emergency number that only the guarantee admitted (no emergency section, or a source that may not mark calls) is not of the emergency class,
 	# but its description is cut and counted like an emergency call's: refusing it would refuse a 911 call (docs/SDP-LIMITS.md).
 	if (isflagset(5)) {
@@ -4149,6 +4182,9 @@ event_route[dialog:start] {
 	$shtex(calls=>$dlg_var(ckey)) = {{.SlotAfter}};
 	$dlg_var(answered) = "1";
 	route(UP_KEEP);
+{{- if .Refer}}
+	route(XDLG_KEEP);
+{{- end}}
 	# for the list of calls: when it was answered, its trunk, its Call-ID
 	$sht(live=>$dlg_var(ckey)) = "" + $TS + "|" + $dlg_var(trunk_id) + "|" + $dlg(callid);
 	route(PEER_NAMES);
@@ -4454,6 +4490,9 @@ event_route[dialog:end] {
 {{- end}}
 	$sht(calls=>$dlg_var(ckey)) = $null;
 	$sht(up=>$dlg_var(ckey)) = $null;
+{{- if .Refer}}
+	$sht(xdlg=>$dlg_var(ckey)) = $null;
+{{- end}}
 	$sht(age=>$dlg_var(ckey)) = $null;
 	$sht(longc=>$dlg_var(ckey)) = $null;
 	$sht(live=>$dlg_var(ckey)) = $null;
@@ -4566,6 +4605,10 @@ event_route[dialog:failed] {
 {{.CDRRoutes}}
 {{- end}}
 
+{{- if .Refer}}
+{{.ReferRoutes}}
+{{- end}}
+
 include_file "routes.cfg"
 `))
 
@@ -4575,6 +4618,9 @@ type mainData struct {
 	DMQHost, DMQPeerHost      string // as written in a URI: an IPv6 address in brackets
 	DMQPeerAddr, DMQLocalAddr string // plain addresses, for the comparison with the source and the receiving address
 	DMQPort                   int
+	Refer                     bool   // a trunk passes transfers on (docs/design/refer.md)
+	ReferRoutes, ReferHead    string // its routes and tables
+	PSAP                      bool   // and one of them is a 911 center
 	// Emergency turns on the emergency class (config.Emergency is set and licensed).
 	Emergency                                    bool
 	EmergencyMax                                 int
@@ -4820,6 +4866,10 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	d.LicenseOver, d.SmallCap = ent.EmergencyOverCap(), license.FreeSessions
 	d.LicenseCap, d.CapProfiles = ent.SessionCap(), strings.TrimSuffix(licenseProfile+";"+d.CapProfiles, ";")
 	d.BlockRedirects = blockRedirects(c)
+	if d.Refer = referOn(c); d.Refer {
+		d.ReferRoutes = referRoutes(c, d.GuaranteeNumbers)
+		d.ReferHead, d.PSAP = referHead(d.SlotAfter, d.DMQ), referPSAP(c)
+	}
 	d.DispatcherList = DispatcherListPath
 	d.Routes, d.RoutesDir, d.RoutesTable = len(c.Routes) > 0, RoutesDBDir, RoutesDBTable
 	d.MaintTable, d.DrainAnswers = MaintenanceDBTable, drainAnswers()
@@ -5003,6 +5053,27 @@ func routes(c config.Config) string {
 			used[n] = true
 		}
 		b.WriteString("\t}\n")
+	}
+	if referOn(c) {
+		// an attended transfer's call goes to the trunk of the call it replaces (route[XFER_TAKE]), which any trunk can be
+		if len(rs)+len(plan.Rules) == 0 && c.LoST == nil {
+			b.WriteString("\t$var(rt) = \"\";\n")
+		}
+		b.WriteString("\tif ($avp(xrt) != $null) {\n\t\t$var(rt) = $avp(xrt);\n")
+		if listFailover(c) {
+			// to that trunk only: none of the destinations of a rule its number matched follows
+			b.WriteString("\t\t$var(rset) = \"\";\n")
+			for i := 1; i <= routeSlots; i++ {
+				fmt.Fprintf(&b, "\t\t$var(rn%d) = \"\";\n", i)
+			}
+		}
+		if forkOn(c) {
+			b.WriteString("\t\t$var(fork) = 0;\n")
+		}
+		b.WriteString("\t}\n")
+		for _, t := range c.Trunks {
+			used[t.Name] = true
+		}
 	}
 	for _, t := range sortedTrunks(c) {
 		if !used[t.Name] {
@@ -5289,7 +5360,11 @@ func trunkBlock(c config.Config, t config.Trunk) string {
 	fmt.Fprintf(&b, "\tif ($var(rt) =~ \"^%s$\") {\n", t.Name) // a pattern, not ==: the value is a name, and == turns it into a number
 	if overflowTrunk(c, t) {
 		// A call routed by location that goes here may be handed to the default trunk later, when this one fails after the INVITE was sent.
-		b.WriteString("\t\tif ($var(lostcall) == 1) {\n\t\t\t$var(lovf) = 1;\n\t\t}\n")
+		stays := ""
+		if referOn(c) {
+			stays = " && $avp(xrt) == $null" // a call that replaces one stays on its trunk
+		}
+		fmt.Fprintf(&b, "\t\tif ($var(lostcall) == 1%s) {\n\t\t\t$var(lovf) = 1;\n\t\t}\n", stays)
 	}
 	// The trunk must see its own address in the Request-URI, not the SBC's.
 	b.WriteString(numberCall(c, t.Name))
