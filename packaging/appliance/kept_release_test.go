@@ -7,9 +7,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/upgrade"
 )
 
 // An upgrade is refused without a verified copy of the release that runs (docs/UPGRADE.md). The installer of the ISO puts it on its disks; the disk of the qcow2
@@ -25,7 +28,8 @@ case "$1 $2" in
 esac
 `
 
-var keptPackages = []string{"osbc", "ngcp-rtpengine", "ngcp-rtpengine-kmod-src", "kamailio", "kamailio-tls", "kamailio-http_client"}
+// what a release of this tree holds: the product's packages and the libraries of its media relay
+var keptPackages = slices.Concat(upgrade.Packages, upgrade.Libraries)
 
 func keptSystem(t *testing.T) string {
 	t.Helper()
@@ -105,11 +109,31 @@ func TestADiskWithoutAGoodKeptReleaseFails(t *testing.T) {
 		return func(root string) error { return os.Chmod(filepath.Join(root, p), m) }
 	}
 	for name, spoil := range map[string]func(string) error{
-		"nothing kept":          remove(prev),
-		"no manifest":           remove(prev + "/manifest.json"),
-		"no signature":          remove(prev + "/manifest.json.sig"),
-		"no key":                remove("etc/osbc/upgrade-keys/release.pub"),
-		"a package missing":     remove(prev + "/repo/kamailio.rpm"),
+		"nothing kept":      remove(prev),
+		"no manifest":       remove(prev + "/manifest.json"),
+		"no signature":      remove(prev + "/manifest.json.sig"),
+		"no key":            remove("etc/osbc/upgrade-keys/release.pub"),
+		"a package missing": remove(prev + "/repo/kamailio.rpm"),
+		"a library missing": remove(prev + "/repo/spandsp.rpm"),
+		"the six of a release before transcoding": func(root string) error {
+			for _, n := range upgrade.Libraries {
+				if err := os.Remove(filepath.Join(root, prev, "repo", n+".rpm")); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+		"one package twice and another not at all": func(root string) error {
+			return os.WriteFile(filepath.Join(root, prev, "repo/spandsp.rpm"), []byte("osbc abc\n"), 0o600)
+		},
+		"a package of the system": func(root string) error {
+			for _, p := range []string{"installed/bash", prev + "/repo/bash.rpm"} {
+				if err := os.WriteFile(filepath.Join(root, p), []byte("bash abc\n"), 0o600); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
 		"no packages":           remove(prev + "/repo"),
 		"version not readable":  remove("installed/version"),
 		"an open folder":        mode(prev, 0o755),

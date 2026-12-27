@@ -432,6 +432,8 @@ check "/var/lib/dbus/machine-id is absent or a link" dbus_id_is_link
 # An upgrade is refused without a verified copy of the release that runs, so a disk without one could never be upgraded. The build keeps it (build.sh) as the
 # installer of the ISO does; the signature was checked there. Asked of a written disk only: the image that goes on the ISO has none, its installer makes it.
 kept_owner=0
+kept_packages="osbc kamailio kamailio-http_client kamailio-tls ngcp-rtpengine ngcp-rtpengine-kmod-src
+    osbc-ffmpeg-libs spandsp bcg729 libtiff libjpeg-turbo libwebp jbigkit-libs"
 # not a link, the trusted user's, and nobody else can write it
 kept_trusted() { [ ! -L "$1" ] && [ -n "$(find "$1" -prune -user "$kept_owner" ! -perm -020 ! -perm -002 2>/dev/null)" ]; }
 # and nobody else can read or enter it
@@ -451,15 +453,16 @@ kept_release() {
     # a disk of a release (the packages of a test build are 0.test) keeps no test medium
     release=$(rpm --root "$root" -q --qf '%{RELEASE}' osbc) || return 1
     [ "$release" = 0.test ] || ! grep -q '"test"[[:space:]]*:[[:space:]]*true' "$prev/manifest.json" || return 1
-    # the six packages of the product, each the very one that is installed
-    count=0
+    # the packages of the product and the libraries of its media relay (internal/upgrade: a test compares the lists), each once and the very one that is installed
+    kept=
     for f in "$prev"/repo/*.rpm; do
         kept_private "$f" || return 1
         want=$(rpm -qp --nosignature --qf '%{NAME} %{SHA256HEADER}' "$f") || return 1
         [ "$(rpm --root "$root" -q --qf '%{NAME} %{SHA256HEADER}' "${want%% *}")" = "$want" ] || return 1
-        count=$((count + 1))
+        kept="$kept ${want%% *}"
     done
-    [ "$count" -eq 6 ]
+    # shellcheck disable=SC2086 # one word for each name
+    [ "$(printf '%s\n' $kept | LC_ALL=C sort)" = "$(printf '%s\n' $kept_packages | LC_ALL=C sort)" ]
 }
 # ---- end of the kept release ----
 
