@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -289,6 +290,7 @@ func (n *Node) settingsAlarm(now time.Time, p Peer) string {
 // node then hands the role over, by the rules and with the refusals of a switchover, and starts again once its peer has it. done says that the node runs on those
 // settings. Any goroutine may call it.
 func (n *Node) ApplySettings(sum string) (done bool, err error) {
+	left := n.leftovers()
 	now := n.Now()
 	p, epoch := n.Peers.Peer(now), n.peerEpoch()
 	n.mu.Lock()
@@ -320,7 +322,7 @@ func (n *Node) ApplySettings(sum string) (done bool, err error) {
 	n.setHeld = false
 	// The count of calls is as old as its last publication: it decides only where the standby cannot say, never against one that names calls it lacks.
 	m, _ := n.media(Active)
-	if err := n.mediaHolds(""); err != nil && (m.State == MediaIncomplete || !n.idle()) { // new settings are never a reason to cut audio: it waits until the standby has it all, or a person says so
+	if err := n.mediaHolds("", left); err != nil && (m.State == MediaIncomplete || left != (relay.Leftovers{}) || !n.idle()) { // new settings are never a reason to cut audio: it waits until the standby has it all, or a person says so
 		why := fmt.Errorf("%w (console: ha switchover anyway; web page: Maintenance, Pair switchover)", err)
 		n.setHeld, n.setWhy = true, why.Error()
 		return false, why

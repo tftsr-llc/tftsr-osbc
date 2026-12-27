@@ -127,6 +127,24 @@ func (c closers) Close() error {
 	return first
 }
 
+// relayLeftovers asks the media relay of this node about sessions without a call record that carry audio. The service has no way to the signalling
+// service, so the dialogs are the published listing: up to half a minute old, and every session counts as one without when it cannot be read.
+func relayLeftovers(ctx context.Context, addr, dialogsFile string, now time.Time) relay.Leftovers {
+	c := &relay.Client{Addr: addr, TCP: true}
+	defer func() { _ = c.Close() }()
+	return relay.CountLeftoversListed(ctx, c, func(context.Context) (map[string]bool, time.Time, error) {
+		d, err := sigstatus.ReadDialogs(dialogsFile, now)
+		if err != nil {
+			return nil, time.Time{}, err
+		}
+		held := make(map[string]bool, len(d.CallIDs))
+		for _, id := range d.CallIDs {
+			held[id] = true
+		}
+		return held, d.Time, nil
+	}, now)
+}
+
 // Assemble makes the service of a node from its runtime: the tracker (key and epoch), the two heartbeat sockets, the holder of the virtual addresses, the fencer
 // and the node. The sockets are the closer's to close, after the service has ended. A socket that cannot be bound closes the ones that were.
 func Assemble(rt Runtime, w Wiring) (*Service, io.Closer, error) {
@@ -196,6 +214,9 @@ func Assemble(rt Runtime, w Wiring) (*Service, io.Closer, error) {
 		if why := off.Why(); why != "" {
 			w.Logf("osbc-ha: the note that node %d was confirmed powered off does not count: %s", n.PeerID, why)
 		}
+	}
+	n.Leftovers = func(ctx context.Context) relay.Leftovers {
+		return relayLeftovers(ctx, rt.MediaRelayAddr(), sigstatus.DialogsFile, time.Now())
 	}
 	report := reporter(w.Logf, w.Now)
 	r := &Runner{

@@ -103,3 +103,22 @@ func TestTheQueryAnswerSaysWhetherTheLastPacketIsKnown(t *testing.T) {
 		}
 	}
 }
+
+// A listing that was published a while ago does not have the calls set up since: a session younger than it is such a call, not a leftover.
+func TestASessionYoungerThanThePublishedListingIsNotALeftover(t *testing.T) {
+	younger := Session{Created: ago(10 * time.Second), LastPacket: ago(time.Second), PacketKnown: true}
+	older := Session{Created: ago(time.Hour), LastPacket: ago(time.Second), PacketKnown: true}
+	f := &fakeRelay{calls: map[string]Session{"new": younger, "left": older}}
+	listed := func(err error) func(context.Context) (map[string]bool, time.Time, error) {
+		return func(context.Context) (map[string]bool, time.Time, error) {
+			return map[string]bool{}, ago(30 * time.Second), err
+		}
+	}
+	if got := CountLeftoversListed(context.Background(), f, listed(nil), ago(0)); got != (Leftovers{Sessions: 1}) {
+		t.Errorf("%+v", got)
+	}
+	// a listing that cannot be read says nothing of when
+	if got := CountLeftoversListed(context.Background(), f, listed(errors.New("stale")), ago(0)); got != (Leftovers{Sessions: 2}) {
+		t.Errorf("unread: %+v", got)
+	}
+}
