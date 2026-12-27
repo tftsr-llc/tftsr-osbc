@@ -3,7 +3,7 @@
 # behind (internal/relay, cmd/osbc-reaper). It does nothing without a fresh listing of the dialogs, which osbc-sigstatus publishes.
 #
 # It is a user of its own with no group: the listing is a file anyone can read, and the relay's control socket is on the loopback. The relay's protocol has
-# no authentication, so this is the only thing it may do with it: ask, and release sessions.
+# no authentication, so this is the only thing it may do with it: ask, and release sessions. What it cannot release by itself it lists for a person.
 
 [Unit]
 Description=OSBC release of media relay sessions that have no dialog
@@ -20,6 +20,11 @@ TimeoutStartSec=60
 SuccessExitStatus=4
 ExecStart=/usr/sbin/osbc-reaper
 UMask=0077
+# the list of the sessions that no run releases, for a person (media sessions; readable by everyone, as the listing of the dialogs is). Kept between
+# the runs, and stale five minutes after the last one.
+RuntimeDirectory=osbc-reaper
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
 
 CapabilityBoundingSet=
 AmbientCapabilities=

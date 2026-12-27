@@ -397,7 +397,7 @@ var noSecrets = map[string]string{
 	"/etc/osbc-firewall": "rules made of the configuration, which holds no secret", "/etc/osbc-journal": "a number of days", "/etc/osbc-license": "the license file is signed, not secret; it is not in a bundle",
 	"/run/osbc": "the installer's medium, not on an SBC", "/run/osbc-installer": "the installer's lock, not on an SBC", "/run/osbc-crl": "the state of public lists", "/run/osbc-crl-installed": "the state of public lists",
 	"/run/osbc-dialog": "a socket", "/run/osbc-ha": "the published state", "/run/osbc-ha-sync": "sockets", "/run/osbc-i3log": "the published state", "/run/osbc-license": "the published state, without the key",
-	"/run/osbc-msrp": "the published state", "/run/osbc-replica": "a socket", "/run/osbc-sigstatus": "the published state", "/run/osbc-siprec": "the published state", "/run/osbc-trace": "a socket",
+	"/run/osbc-msrp": "the published state", "/run/osbc-reaper": "the list of the media sessions that stay: Call-IDs, ports and times", "/run/osbc-replica": "a socket", "/run/osbc-sigstatus": "the published state", "/run/osbc-siprec": "the published state", "/run/osbc-trace": "a socket",
 	"/run/osbc-upgrade": "the mounted medium of a release", "/run/osbc-snmp": "the state the agent answers with", "/run/osbc-snmp-agent": "the published state", "/run/osbc-support": "an empty folder: the helper works",
 	"/var/lib/osbc-dns":   "the last known addresses of the host names of the configuration",
 	"/var/lib/osbc-apply": "the times of the last apply and load, and the hash of the file of the SNMP agent; not in a bundle", "/var/lib/osbc-cdr": "call records", "/var/lib/osbc-crl": "public lists", "/var/lib/osbc-crl-sources": "addresses and public certificates",

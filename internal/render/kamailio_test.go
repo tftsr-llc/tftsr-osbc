@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -1479,10 +1480,31 @@ func TestTheControlSocketReplyIsLargeEnoughForTheListingOfADialogTable(t *testin
 	}
 }
 
+// The session of a call to 911 is labelled whether the emergency section marked it or only the guarantee admitted it (every 911 call of an SBC with no
+// emergency section): in the request route and in the reply of a late-offer call, which are the two places that make a session.
 func TestTheRelaySessionOfAnEmergencyCallCarriesTheLabelTheReaperLooksFor(t *testing.T) {
-	k := mustRender(t, base())["kamailio.cfg"]
-	if strings.Count(k, `" label=`+relay.EmergencyLabel+`"`) != 2 {
-		t.Error("the relay flags of an emergency call have no label, in the request route and in the reply of a late-offer call")
+	withSection, err := KamailioFor(emergencyConfig(), nenaLicense())
+	if err != nil {
+		t.Fatal(err)
+	}
+	labelled := regexp.MustCompile(`if \(\$dlg_var\(emergency\) == "1" \|\| \$dlg_var\(g911\) == "1"\) \{\s*\$var\((rtpflags|rf)\) = \$var\((?:rtpflags|rf)\) \+ " label=` + relay.EmergencyLabel + `";`)
+	for name, k := range map[string]string{"no emergency section": mustRender(t, base())["kamailio.cfg"], "an emergency section": withSection["kamailio.cfg"]} {
+		var got []string
+		for _, m := range labelled.FindAllStringSubmatch(k, -1) {
+			got = append(got, m[1])
+		}
+		if !slices.Equal(got, []string{"rtpflags", "rf"}) || strings.Count(k, "label="+relay.EmergencyLabel) != 2 {
+			t.Errorf("%s: the label is set on %v", name, got)
+		}
+		// every place that hands the relay a body does so with flags that carry the label (the other one releases, at a BYE)
+		sites := regexp.MustCompile(`rtpengine_manage\("([^"]*)"\)`).FindAllStringSubmatch(k, -1)
+		var flags []string
+		for _, s := range sites {
+			flags = append(flags, s[1])
+		}
+		if !slices.Equal(flags, []string{"$var(rtpflags)", "replace-origin ICE=remove", "$var(rf)"}) {
+			t.Errorf("%s: a new place makes relay sessions, label it too: %q", name, flags)
+		}
 	}
 }
 
