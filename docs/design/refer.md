@@ -186,6 +186,25 @@ The recognised call:
 
 If it is not recognised (later than 60 seconds, another source address, a far end that rewrote the number), it is an ordinary new call.
 
+### Transfers and the call limits
+
+Owner rule of 2026-12-27: a 911 transfer goes over a license or trunk limit only when it is both a `REFER` and a FIPS code; without both, the limit
+holds. The SBC knows a FIPS code only from the 911 center's `transfer_codes` (for example `48XXX` for the county codes of one state). The limits are
+the license's number of calls and `max_calls`; a `REFER` is a request inside a call and is asked about neither.
+
+| Path | New call through the SBC | Can a call limit refuse it |
+|---|---|---|
+| `REFER` with a FIPS code from the 911 center, performed by the peer (the default) | no | no: no call slot is needed |
+| `REFER` with another target from the 911 center, performed by the peer | no | no; a call the far side places afterwards is an ordinary new call |
+| the same `REFER` with `refer_to: "sbc"`, code listed in `transfer_codes` | yes | no under a paid license and at `max_calls`; the free tier and a trial stay hard |
+| the same, code not listed | yes | yes |
+| the same, to 911 or one of `emergency.numbers` | yes | no, as any call to that number (a call to 911 is always routed) |
+| attended transfer (`Replaces`) | yes | yes (unless it dials an emergency number) |
+| `INVITE` to a FIPS code with no `REFER` | yes | yes, unless the code is itself a configured emergency number |
+| `REFER` with a FIPS code from a trunk that is no 911 center | with `sbc`, yes | yes; on an emergency call the `REFER` itself is `403` |
+
+A recognised transfer call may use a trunk's emergency reserve, which is part of `max_calls`, and is not counted against the rate limits.
+
 ### HA takeover
 
 The emergency mark is set before the first `INVITE` is relayed, so it is copied to the peer with the dialog. Permission comes from configuration and

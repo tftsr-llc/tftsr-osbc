@@ -229,3 +229,39 @@ func TestReferIsPassedWithSeveralListenersAndWithTheTopologyHidden(t *testing.T)
 		}
 	}
 }
+
+// Owner rule (2026-12-27): a 911 transfer goes over a limit only when it is both a REFER and a FIPS code of the 911 center's transfer_codes.
+// The trunk takes one call and the transferred call holds it: before the REFER the code is refused, after it one call to the code goes over
+// (when the code is listed and the SBC performs the transfer), and the next is refused again. When the ESInet performs the transfer (the
+// default) the REFER is passed at the full trunk and no call through the SBC is let over.
+func TestATransferGoesOverATrunksCapOnlyWithAReferAndAFIPSCode(t *testing.T) {
+	for name, tc := range map[string]struct {
+		dialled, psap bool
+		referTo       string
+		codes         []string
+		probe, want   string
+	}{
+		"REFER and a listed code, the SBC performs it": {true, true, config.ReferToSBC, []string{"48XXX"}, "limit-fips", "before=503 first=up second=503"},
+		"REFER and a code that is not listed":          {true, true, config.ReferToSBC, nil, "limit-fips", "before=503 first=503 second=503"},
+		"the ESInet performs it":                       {true, true, "", []string{"48XXX"}, "limit-fips", "before=503 first=503 second=503"},
+		"a REFER from a trunk that is no 911 center":   {false, false, "", nil, "limit-plain", "before=503 first=503 second=503"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := startSBCConfig(t, func(c *config.Config) {
+				referPassTrunk(c)
+				c.Trunks[0].PSAP, c.Trunks[0].ReferTo, c.Trunks[0].TransferCodes = tc.psap, tc.referTo, tc.codes
+				c.Trunks[0].MaxCalls = 1
+				c.Routes = append(c.Routes, config.Route{Name: "fips", Prefix: "48201", Trunk: "carrier-a"})
+				if tc.dialled {
+					c.Routes = append(c.Routes, config.Route{Name: "psap", Prefix: "911", Trunk: "carrier-a"})
+				}
+			}, nil)
+			got := s.probe("refer:" + tc.probe)
+			for _, w := range []string{"refer_reached=true", tc.want, "call_up=true"} {
+				if !strings.Contains(got, w) {
+					t.Errorf("%q does not hold: %q", w, got)
+				}
+			}
+		})
+	}
+}
