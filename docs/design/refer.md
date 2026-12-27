@@ -223,7 +223,7 @@ ends would break), and the dialog module's `dlg_refer`/`dlg_bridge` only make an
 
 This is a large slice and an owner decision about putting a back-to-back agent in the path.
 
-## Open questions
+## Answered questions (owner, 2026-12-27)
 
-1. Attended transfer always points at the SBC, which holds the replaced call. Does any PSAP transfer by `Replaces` toward the ESInet?
-2. In `sbc` mode an attended transfer of an emergency call cannot go over a limit (the number in it is not a destination). Accept that?
+1. No attended transfer toward the ESInet is needed: the ESInet holds a call only until the PSAP answers it. A call goes back to the ESInet only by a `REFER` with a FIPS code.
+2. A 911 transfer goes over a license or trunk limit only when it is both a `REFER` and a FIPS code; without both, the limit holds.

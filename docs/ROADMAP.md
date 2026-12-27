@@ -24,14 +24,24 @@ A branch named below is not merged; what it holds has not been reviewed for this
 - [ ] **3. The license chain.** `main` verifies licenses with the **development** key (`internal/license/vendor.pub`, [LICENSING.md](LICENSING.md)), so a license of the production license server is refused and no paid feature (911 and HA included) can be used under one. On `feat/release-keys` and `feat/release-keys-console`: the root-to-issuer key chain, revocation, installing a license file, clock rules. Still open with License v2 ([LICENSE-V2.md](LICENSE-V2.md)): apply without restart (diff first, previous key kept), sub-issuers with a quota, the attestation record, the license check of the upgrade tool, the grace banners in GUI and CLI. Needs an integration run. 
 - [ ] **4. The qcow2 disk keeps no release**, so it refuses every upgrade. PR #306: a test disk passed the appliance check; the upgrade and the forced way back from that disk have to pass before the merge.
 - [ ] **5. Release trust.** The RPMs, the relay's included, are not signed (`feat/rpm-signing`; the Kamailio repository is already pinned with `gpgcheck` and `repo_gpgcheck`). The release public key and the support public key are not in `main`: `internal/support/support.pub` is the **test** key and a release build refuses it (the real key lives in Vault). Then `gpgcheck=1` with a key already on the host, never one from the medium, and the repository metadata checked to point only inside the tree ([UPGRADE.md](UPGRADE.md#not-built-yet)). The product's own IANA enterprise number (68265) is in.
-- [ ] **6. Transcoding can be named in a license and is not built.** Nothing may be offered for sale until it works. PR #307 only builds the relay with it (its own audio-only FFmpeg): no trunk setting asks for it, the license field is not enforced (`feat/transcoding-license`), and the spoken "no audio path" message is not wired (design on the #307 branch, `docs/design/transcoding.md`). Owner decisions: build it; 911 rescue only when opted in; if the message cannot be played, end the call anyway and alarm (refused media on an answered call). Follow-ups from its reviews: a leftover library with a newer soname can block a later upgrade, and the spec requires `VERSION-RELEASE` without the epoch.
+- [ ] **6. Transcoding can be named in a license and is not built.** It stays an add-on (owner, 2026-12-27) and must be usable before any payment link exists. PR #307 only builds the relay with it (its own audio-only FFmpeg): no trunk setting asks for it, the license field is not enforced (`feat/transcoding-license`), and the spoken "no audio path" message is not wired (design on the #307 branch, `docs/design/transcoding.md`). Owner decisions: build it; 911 rescue only when opted in; if the message cannot be played, end the call anyway and alarm (refused media on an answered call). Follow-ups from its reviews: a leftover library with a newer soname can block a later upgrade, and the spec requires `VERSION-RELEASE` without the epoch.
 - [ ] **7. The GPL obligations before any image is published** ([THIRD_PARTY_LICENSES.md](../THIRD_PARTY_LICENSES.md)): a mirror of the corresponding source (our Kamailio patch and specs included), a `WRITTEN-OFFER` file in the image, a check of the license texts. Release downloads are public by the owner's decision, so this comes first.
-- [ ] **8. The release itself** (owner decisions, 2026-12-24):
+- [ ] **8. WebRTC gateway** (owner, 2026-12-27: build it; it stays an add-on and must be usable before any payment link exists). Design first.
+- [ ] **9. The release itself** (owner decisions, 2026-12-24):
   - One release build gives the signed ISO **and** the qcow2, same version (`feat/release-images`).
   - A run of the installer on a physical server.
   - Both lab nodes reinstalled from the User's Manual, followed word for word, then released.
   - The **User's Manual** (`docs/users-manual`, not merged and behind `main`; it is not merged until that install has been done). See [The User's Manual](#the-users-manual).
   - `make release-check` passes, and the image build takes `OSBC_VERSION`, `OSBC_RELEASE_DATE` (from the release tag) and `OSBC_RELEASE=1`.
+- [ ] **10. REFER and the call limit** (owner, 2026-12-27): a 911 transfer may go over the limit only when it is both a `REFER` and a FIPS code; without both, the limit holds. The ESInet holds a call only until the PSAP answers; a call goes back to it only by such a `REFER`, so no attended transfer (`Replaces`) toward the ESInet is needed. Check the code against this and test it.
+
+## Go-live gate (the last step)
+
+OSBC goes live only after everything above is done **and** then:
+
+- [ ] A full code audit and feature review of the whole product, done with Claude Fable (owner, 2026-12-27). Every finding is fixed or decided by the owner before go-live.
+- [ ] Payment links are created only after that (no payment links until the product is 100%).
+
 
 ## Needs the owner's decision
 
@@ -104,7 +114,7 @@ A branch named below is not merged; what it holds has not been reviewed for this
 - [ ] SRTP, left over from the review: `media_security: off` does not stop a trunk's re-INVITE from offering SRTP; the caller leg's SDES keys sit in shared memory (visible to `kamcmd dlg.list`); no probe that plain RTP from a trunk to a refused `required` stream reaches nobody; weak suites on the caller leg.
 - [ ] The kernel forwarding module (a build per kernel); media is forwarded in userspace.
 - [ ] Early media and 182 with several early dialogs; session timers on behalf of peers (non-emergency); group sets across PSAP sites; emergency SIP DSCP (media DSCP EF is set); VLAN priority and per-link MTU with `udp_mtu_try_proto`.
-- [ ] WebRTC gateway (listed as planned in [LICENSING.md](LICENSING.md)); clustering (the same); an ELIN callback table for enterprise MLTS customers.
+- [ ] Clustering (listed as planned in [LICENSING.md](LICENSING.md)); an ELIN callback table for enterprise MLTS customers.
 
 ### TLS
 
