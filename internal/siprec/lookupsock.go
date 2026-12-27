@@ -22,17 +22,20 @@ type lookupQuestion struct {
 	CallID string `json:"call_id,omitempty"`
 	// Pending asks for the Call-IDs the configuration marked for recording (and no call_id).
 	Pending bool `json:"pending,omitempty"`
+	// Codecs asks for the codecs kept for the call, and not for the dialog.
+	Codecs bool `json:"codecs,omitempty"`
 }
 
 type lookupAnswer struct {
-	Request *Request  `json:"request,omitempty"`
-	Error   string    `json:"error,omitempty"`
-	NoCall  bool      `json:"no_call,omitempty"`
-	Pending []Pending `json:"pending,omitempty"`
+	Request *Request    `json:"request,omitempty"`
+	Error   string      `json:"error,omitempty"`
+	NoCall  bool        `json:"no_call,omitempty"`
+	Pending []Pending   `json:"pending,omitempty"`
+	Codecs  *CallCodecs `json:"codecs,omitempty"`
 }
 
 const (
-	maxQuestion  = 1024
+	maxQuestion  = 8 << 10 // a Call-ID of 1024 bytes, each of which JSON may write as six, and the words around it
 	lookupWindow = 5 * time.Second
 	// maxLookups is how many questions are asked of the signalling service at once: its control workers are few and others need them.
 	maxLookups = 8
@@ -80,7 +83,7 @@ func answer(c net.Conn, rpc binrpc.RPC) {
 	}
 	var out lookupAnswer
 	if q.Pending {
-		if q.CallID != "" {
+		if q.CallID != "" || q.Codecs {
 			return // one question or the other, not both
 		}
 		ids, err := PendingCalls(rpc)
@@ -88,6 +91,15 @@ func answer(c net.Conn, rpc binrpc.RPC) {
 			out = lookupAnswer{Error: err.Error()}
 		} else {
 			out = lookupAnswer{Pending: ids}
+		}
+		_ = json.NewEncoder(c).Encode(out)
+		return
+	}
+	if q.Codecs {
+		if kept, err := CodecsOf(rpc, q.CallID); err != nil {
+			out.Error = err.Error()
+		} else {
+			out.Codecs = &kept
 		}
 		_ = json.NewEncoder(c).Encode(out)
 		return
@@ -109,6 +121,28 @@ type LookupClient struct {
 	Path string
 }
 
+// ask puts one question to the helper and reads an answer of at most limit bytes.
+func (lc LookupClient) ask(ctx context.Context, q lookupQuestion, limit int64) (lookupAnswer, error) {
+	ctx, cancel := context.WithTimeout(ctx, lookupWindow)
+	defer cancel()
+	c, err := (&net.Dialer{}).DialContext(ctx, "unix", lc.Path)
+	if err != nil {
+		return lookupAnswer{}, errors.New("siprec: the lookup helper cannot be reached")
+	}
+	defer func() { _ = c.Close() }()
+	_ = c.SetDeadline(time.Now().Add(lookupWindow))
+	enc := json.NewEncoder(c)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(q); err != nil {
+		return lookupAnswer{}, err
+	}
+	var a lookupAnswer
+	if err := json.NewDecoder(io.LimitReader(c, limit)).Decode(&a); err != nil {
+		return lookupAnswer{}, errors.New("siprec: the lookup helper gave no answer")
+	}
+	return a, nil
+}
+
 // Find asks for a call.
 func (lc LookupClient) Find(callID string) (Request, error) {
 	return lc.FindContext(context.Background(), callID)
@@ -119,20 +153,9 @@ func (lc LookupClient) FindContext(ctx context.Context, callID string) (Request,
 	if !callIDOK(callID) {
 		return Request{}, errors.New("siprec: the Call-ID is empty, too long or has characters it cannot")
 	}
-	ctx, cancel := context.WithTimeout(ctx, lookupWindow)
-	defer cancel()
-	c, err := (&net.Dialer{}).DialContext(ctx, "unix", lc.Path)
+	a, err := lc.ask(ctx, lookupQuestion{CallID: callID}, 64<<10)
 	if err != nil {
-		return Request{}, errors.New("siprec: the lookup helper cannot be reached")
-	}
-	defer func() { _ = c.Close() }()
-	_ = c.SetDeadline(time.Now().Add(lookupWindow))
-	if err := json.NewEncoder(c).Encode(lookupQuestion{CallID: callID}); err != nil {
 		return Request{}, err
-	}
-	var a lookupAnswer
-	if err := json.NewDecoder(io.LimitReader(c, 64<<10)).Decode(&a); err != nil {
-		return Request{}, errors.New("siprec: the lookup helper gave no answer")
 	}
 	switch {
 	case a.NoCall:
@@ -147,20 +170,9 @@ func (lc LookupClient) FindContext(ctx context.Context, callID string) (Request,
 
 // Pending asks for the Call-IDs of the answered calls the configuration marked for recording.
 func (lc LookupClient) Pending(ctx context.Context) ([]Pending, error) {
-	ctx, cancel := context.WithTimeout(ctx, lookupWindow)
-	defer cancel()
-	c, err := (&net.Dialer{}).DialContext(ctx, "unix", lc.Path)
+	a, err := lc.ask(ctx, lookupQuestion{Pending: true}, 4<<20)
 	if err != nil {
-		return nil, errors.New("siprec: the lookup helper cannot be reached")
-	}
-	defer func() { _ = c.Close() }()
-	_ = c.SetDeadline(time.Now().Add(lookupWindow))
-	if err := json.NewEncoder(c).Encode(lookupQuestion{Pending: true}); err != nil {
 		return nil, err
-	}
-	var a lookupAnswer
-	if err := json.NewDecoder(io.LimitReader(c, 4<<20)).Decode(&a); err != nil {
-		return nil, errors.New("siprec: the lookup helper gave no answer")
 	}
 	if a.Error != "" {
 		return nil, errors.New(a.Error)

@@ -5,6 +5,7 @@ package siprec
 import (
 	"context"
 	"net"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,10 +16,11 @@ import (
 
 // ng is a relay's control socket that records what it is asked and answers from a table (the answer is the bencoded text, after the cookie).
 type ng struct {
-	mu   sync.Mutex
-	seen []string
-	rep  map[string]string
-	addr string
+	hooks map[string]func(string)
+	mu    sync.Mutex
+	seen  []string
+	rep   map[string]string
+	addr  string
 }
 
 func (n *ng) requests() []string {
@@ -51,7 +53,20 @@ func newNG(t *testing.T, rep map[string]string) *ng {
 					out = r
 				}
 			}
+			var hook func(string)
+			for cmd, h := range n.hooks {
+				if strings.Contains(req, "7:command"+itoaLen(cmd)+":"+cmd) {
+					hook = h
+				}
+			}
 			n.mu.Unlock()
+			if hook != nil {
+				hook(req) // before the answer: what it changes holds for the next request
+			}
+			if m := legTagIn.FindStringSubmatch(req); m != nil {
+				// the relay names the leg as it was asked to
+				out = strings.Replace(out, "6:to-tag3:sub", "6:to-tag"+m[1]+":"+m[2], 1)
+			}
 			if out == "" {
 				out = "d6:result5:error12:error-reason7:unknowne"
 			}
@@ -60,6 +75,18 @@ func newNG(t *testing.T, rep map[string]string) *ng {
 	}()
 	return n
 }
+
+// on has a function run for each request of a command.
+func (n *ng) on(cmd string, fn func(req string)) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.hooks == nil {
+		n.hooks = map[string]func(string){}
+	}
+	n.hooks[cmd] = fn
+}
+
+var legTagIn = regexp.MustCompile(`6:to-tag(\d+):(osbcrec-[sc]-[0-9a-f]{8}-[0-9a-f]{16}(?:-[12])?)`)
 
 func itoaLen(s string) string { return strconv.Itoa(len(s)) }
 
@@ -70,7 +97,7 @@ func TestSubscribeAsksForBothDirectionsAndReturnsTheSDP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sub.SDP != "v=0 offered" || sub.Tag != "sub" {
+	if sub.SDP != "v=0 offered" || !strings.HasPrefix(sub.Tag, "osbcrec-s-") {
 		t.Fatalf("%+v", sub)
 	}
 	req := n.requests()[0]
@@ -89,6 +116,9 @@ func TestAnswerAndUnsubscribeNameTheSubscription(t *testing.T) {
 	}
 	if err := s.Unsubscribe(context.Background(), "call-1", "sub"); err != nil {
 		t.Fatal(err)
+	}
+	if !strings.Contains(n.requests()[0], "5:flagsl10:asymmetrice") {
+		t.Fatalf("the relay is not told to keep to the address of the answer: %s", n.requests()[0])
 	}
 	if len(n.requests()) != 2 || !strings.Contains(n.requests()[0], "to-tag3:sub") || !strings.Contains(n.requests()[1], "to-tag3:sub") {
 		t.Fatalf("%v", n.requests())

@@ -324,6 +324,9 @@ modparam("htable", "htable", "ocspbad=>size=8;")
 # The answered calls a rule or a trunk marked for recording, by the hash of the Call-ID; the recording service lists them (osbc-dialog) and records them.
 # On a pair the list is copied to the other node, whose recording service waits as the standby and records them when its node takes over.
 modparam("htable", "htable", "recq=>size=14;autoexpire={{.SlotAfter}};{{if .DMQ}}dmqreplicate=1;{{end}}")
+# The codecs each side of such a call declared ("<hash>|c" the caller, "<hash>|t" the trunk): the media relay of a node that takes the call over does not know their
+# numbers, and its recording service asks for them. (A variable of the dialog would not do: the copy of a dialog has none of those set at the answer.)
+modparam("htable", "htable", "recc=>size=14;autoexpire={{.SlotAfter}};{{if .DMQ}}dmqreplicate=1;{{end}}")
 {{- end}}
 # Flood counters: one entry per source and second, gone after 3 s. Bans: one entry per unknown source that
 # exceeded its limit, gone after {{.Ban}} s. Neither table can hold a trusted source's ban.
@@ -1973,6 +1976,61 @@ route[TEXT_COUNT] {
 	}
 }
 
+{{- if .Record}}
+# route[REC_KEEP]: a description of the side $var(msgfrom) was carried: the codecs of a call that is recorded are kept, in the dialog until the call is answered and
+# then in the list. A call that nothing records leaves here at once. What a re-INVITE or an UPDATE offers counts when a 2xx has accepted it, and not when it is refused:
+# it waits with the transaction ($avp(rco)).
+route[REC_KEEP] {
+	if ($dlg_var(rec) != "1") {
+		return;
+	}
+	# a late provisional reply of another branch says nothing of a call that is up
+	if ($var(msgrpl) == 1 && status =~ "^1" && $sht(recq=>$dlg_var(ckey)) != $null) {
+		return;
+	}
+	$var(rcl) = "";
+	jsdt_run("osbc_rec_codecs");
+	if ($var(msgrpl) != 1 && has_totag() && is_method("INVITE|UPDATE")) {
+		$avp(rco) = $var(msgfrom) + $var(rcl);
+		return;
+	}
+	if ($var(msgrpl) == 1 && status =~ "^2" && $avp(rco) != $null) {
+		$var(rcm) = $var(rcl);
+		$var(rcs) = $var(msgfrom);
+		$var(msgfrom) = $(avp(rco){s.substr,0,1});
+		$var(rcl) = "";
+		if ($(avp(rco){s.len}) > 1) {
+			$var(rcl) = "" + $(avp(rco){s.substr,1,0});
+		}
+		$avp(rco) = $null;
+		route(REC_SET);
+		$var(msgfrom) = $var(rcs);
+		$var(rcl) = $var(rcm);
+	}
+	route(REC_SET);
+}
+
+# route[REC_SET]: the codecs $var(rcl) (none: empty) are those of the side $var(msgfrom).
+route[REC_SET] {
+	if ($var(msgfrom) == "c") {
+		if ($var(rcl) == "") {
+			$dlg_var(rcc) = $null;
+		} else {
+			$dlg_var(rcc) = $var(rcl);
+		}
+	} else {
+		if ($var(rcl) == "") {
+			$dlg_var(rct) = $null;
+		} else {
+			$dlg_var(rct) = $var(rcl);
+		}
+	}
+	if ($sht(recq=>$dlg_var(ckey)) != $null) {
+		$sht(recc=>$dlg_var(ckey)|$var(msgfrom)) = $var(rcl);
+	}
+}
+
+{{- end}}
 # route[MSG_KEEP]: a description of the side $var(msgfrom) ("c" the caller, "t" the trunk) was carried: the places its message streams had ($var(msgat),
 # none: empty) are that side's from now on. A description that is refused, or dropped, changes nothing.
 route[MSG_KEEP] {
@@ -2919,6 +2977,9 @@ route[RELAY] {
 			}
 			$var(msgrpl) = 0;
 			route(MSG_KEEP);
+{{- if .Record}}
+			route(REC_KEEP);
+{{- end}}
 			if ($var(msgfrom) == "c") {
 				$var(msgat) = "" + $dlg_var(msg_t);
 			} else {
@@ -3468,6 +3529,9 @@ onreply_route[MEDIA_REPLY] {
 				}
 				$var(msgrpl) = 1;
 				route(MSG_KEEP);
+{{- if .Record}}
+				route(REC_KEEP);
+{{- end}}
 				if ($var(msgfrom) == "t") {
 					$var(msgat) = "" + $dlg_var(msg_c);
 				} else {
@@ -4095,6 +4159,13 @@ event_route[dialog:start] {
 	# an answered call a rule marked for recording is listed for the recording service, which starts the recording (the list is only what the configuration marked). The value is the dialog's own Call-ID and From-tag:
 	# the Call-ID of this 200 is the peer's to choose.
 	if ($dlg_var(rec) == "1" && $dlg_var(endcall) != "1") {
+		# the codecs first: who sees the call in the list finds them
+		if ($dlg_var(rcc) != $null) {
+			$sht(recc=>$dlg_var(ckey)|c) = $dlg_var(rcc);
+		}
+		if ($dlg_var(rct) != $null) {
+			$sht(recc=>$dlg_var(ckey)|t) = $dlg_var(rct);
+		}
 		$sht(recq=>$dlg_var(ckey)) = $dlg(from_tag) + " " + $dlg(callid);
 	}
 {{- end}}
@@ -4335,6 +4406,8 @@ event_route[tm:local-request] {
 {{- end}}
 {{- if .Record}}
 		$sht(recq=>$var(ckey)) = $null;
+		$sht(recc=>$var(ckey)|c) = $null;
+		$sht(recc=>$var(ckey)|t) = $null;
 {{- end}}
 {{- if .I3ElementID}}
 		route(I3_END_LOCAL);
@@ -4356,6 +4429,8 @@ event_route[dialog:end] {
 {{- end}}
 {{- if .Record}}
 	$sht(recq=>$dlg_var(ckey)) = $null;
+	$sht(recc=>$dlg_var(ckey)|c) = $null;
+	$sht(recc=>$dlg_var(ckey)|t) = $null;
 {{- end}}
 {{- if .I3ElementID}}
 	route(I3_END);

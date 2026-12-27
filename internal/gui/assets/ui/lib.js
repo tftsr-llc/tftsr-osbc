@@ -1088,6 +1088,12 @@ export function recordingsWhy(alarms, calls) {
   return `${calls} calls are up but none is recorded: no recording server answered (alarm siprec.no_server). Check that the recording servers in the SIPREC section are reachable from this node.`;
 }
 
+// What is wrong with the sound of a recording that stands: the call uses a codec that no recording server took. '' when nothing is known to be.
+export function recordingSound(rec) {
+  const codec = isObj(rec) ? plain(rec.unheard_codec, 64) : '';
+  return codec ? `may have no sound: the call uses the codec ${codec}, which the recording server did not take` : '';
+}
+
 export function recordingsPlace(ha) {
   if (!isObj(ha) || ha.configured !== true || roleWord(ha.role) !== 'STANDBY') return null;
   const other = otherName(ha);

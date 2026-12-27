@@ -44,6 +44,27 @@ type Group struct {
 // Start opens the recording of a session. A call that is not an emergency call needs at least one recording and gets an error without one. An emergency
 // call is never held up by the recording: when no server answers, it goes on with no recording, and the alarm says so (fail open).
 func (g Group) Start(ctx context.Context, s Session, emergency bool) ([]Recording, error) {
+	out, err := g.start(ctx, s)
+	if emergency && goesOn(err) {
+		g.unrecorded(s.CallID, err)
+		return nil, nil
+	}
+	return out, err
+}
+
+// goesOn says whether an emergency call with this error goes on with no recording, and the alarm says so: not when there is nothing to record.
+func goesOn(err error) bool {
+	return !nothingToRecord(err) && (errors.Is(err, ErrNoServer) || ofTheRelay(err))
+}
+
+func (g Group) unrecorded(callID string, why error) {
+	if g.Alarm != nil {
+		g.Alarm(fmt.Sprintf("emergency call %s goes on without a recording: %v", callID, why))
+	}
+}
+
+// start opens the recording of a session.
+func (g Group) start(ctx context.Context, s Session) ([]Recording, error) {
 	want := 1
 	switch g.Mode {
 	case ModeActiveStandby:
@@ -67,6 +88,9 @@ func (g Group) Start(ctx context.Context, s Session, emergency bool) ([]Recordin
 		r, err := g.Dialer.Start(ctx, srv, s)
 		if err != nil {
 			last = err
+			if ofTheRelay(err) {
+				break
+			}
 			continue
 		}
 		out = append(out, r)
@@ -74,11 +98,8 @@ func (g Group) Start(ctx context.Context, s Session, emergency bool) ([]Recordin
 	if len(out) > 0 {
 		return out, nil
 	}
-	if emergency {
-		if g.Alarm != nil {
-			g.Alarm(fmt.Sprintf("emergency call %s goes on without a recording: %v", s.CallID, last))
-		}
-		return nil, nil
+	if ofTheRelay(last) {
+		return nil, last
 	}
 	return nil, fmt.Errorf("%w: %w", ErrNoServer, last)
 }

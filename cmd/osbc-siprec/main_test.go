@@ -111,4 +111,8 @@ func TestTheServiceServesItsControlAndStopsWhenAsked(t *testing.T) {
 	if _, err := os.Stat(status); err != nil {
 		t.Fatalf("no status file: %v", err)
 	}
+	st, err := siprec.ReadStatus(status, time.Now())
+	if err != nil || st.Stats.PortsMax != 24576 || st.Stats.Ports != 0 {
+		t.Fatalf("%+v %v: recording may hold half of the relay's ports", st, err)
+	}
 }

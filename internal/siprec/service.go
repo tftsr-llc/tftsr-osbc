@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -37,6 +38,10 @@ type Status struct {
 	Servers   []string  `json:"servers"`
 	Since     time.Time `json:"since"`
 	Emergency bool      `json:"emergency,omitempty"`
+	// UnheardCodec is the codec the call uses when no recording server took it (Service.CheckHeard): the recording stands, and may have no sound.
+	UnheardCodec string `json:"unheard_codec,omitempty"`
+
+	why error // of an emergency call that goes on with no recording: why
 }
 
 // ErrLimit is returned when the most recordings of calls that are not emergency calls stand.
@@ -50,6 +55,10 @@ type Service struct {
 	Group Group
 	// Max is the most recordings of calls that are not emergency calls (0: no limit).
 	Max int
+	// Ports bounds the media ports recording takes. Nil is no bound.
+	Ports *PortBudget
+	// Logf writes to the journal what is no alarm by itself. Nil writes nothing.
+	Logf func(format string, args ...any)
 
 	mu    sync.Mutex
 	recs  map[string]*entry
@@ -66,6 +75,19 @@ type Stats struct {
 	Unrecorded int64 `json:"unrecorded"`
 	Ended      int64 `json:"ended"`
 	Active     int   `json:"active"`
+	// NotRecorded is the calls that are up and to be recorded, and are not: every try so far failed, or the recording lost its audio (Watcher.NotRecorded); NotRecordedEmergency is how many of them
+	// are emergency calls.
+	NotRecorded          int `json:"not_recorded"`
+	NotRecordedEmergency int `json:"not_recorded_emergency"`
+	// Unheard is the recordings that stand of calls that use a codec no recording server took (Service.CheckHeard).
+	Unheard          int `json:"unheard"`
+	UnheardEmergency int `json:"unheard_emergency"`
+	// Ports is the media ports that recording holds and PortsMax the most it may; PortsFull says that it may take no more now.
+	Ports     int  `json:"ports"`
+	PortsMax  int  `json:"ports_max"`
+	PortsFull bool `json:"ports_full"`
+	// PortsUnknown says that the ports in use cannot be counted: a quarter of them is then not kept free for calls.
+	PortsUnknown bool `json:"ports_unknown"`
 }
 
 // Stats gives the counters.
@@ -74,10 +96,21 @@ func (s *Service) Stats() Stats {
 	defer s.mu.Unlock()
 	st := s.stats
 	st.Active = len(s.recs)
+	st.Ports, st.PortsMax, st.PortsFull = s.Ports.Held(), s.Ports.Max(), s.Ports.Room(true) != nil
+	st.PortsUnknown = s.Ports.Unknown()
+	for _, e := range s.recs {
+		if e.status.UnheardCodec != "" {
+			st.Unheard++
+			if e.status.Emergency {
+				st.UnheardEmergency++
+			}
+		}
+	}
 	return st
 }
 
 type entry struct {
+	req    Request
 	status Status
 	recs   []Recording
 	ready  chan struct{} // closed when the dial has finished
@@ -126,12 +159,7 @@ func (s *Service) Start(ctx context.Context, r Request) (Status, error) {
 	if bad != nil {
 		if r.Emergency && callIDOK(r.CallID) {
 			// an emergency call is not held up by what the recording cannot carry: it goes on, and the alarm says it has none
-			s.mu.Lock()
-			s.stats.Unrecorded++
-			s.mu.Unlock()
-			if s.Group.Alarm != nil {
-				s.Group.Alarm(fmt.Sprintf("emergency call %s goes on without a recording: %v", r.CallID, bad))
-			}
+			s.unrecorded(r.CallID, bad)
 			return Status{CallID: r.CallID, Since: time.Now().UTC(), Emergency: true}, nil
 		}
 		return Status{}, bad
@@ -173,7 +201,7 @@ func (s *Service) Start(ctx context.Context, r Request) (Status, error) {
 			return Status{}, fmt.Errorf("%w: %d recordings stand", ErrLimit, s.Max)
 		}
 	}
-	e := &entry{ready: make(chan struct{}), gone: make(chan struct{}), status: Status{CallID: r.CallID, Since: time.Now().UTC(), Emergency: r.Emergency}}
+	e := &entry{req: r, ready: make(chan struct{}), gone: make(chan struct{}), status: Status{CallID: r.CallID, Since: time.Now().UTC(), Emergency: r.Emergency}}
 	s.recs[r.CallID] = e
 	s.mu.Unlock()
 
@@ -184,14 +212,25 @@ func (s *Service) Start(ctx context.Context, r Request) (Status, error) {
 	sess := Session{ID: uuid(), CallID: r.CallID, FromTag: r.FromTag, ToTag: r.ToTag, Start: e.status.Since, NENACall: r.NENACall, Incident: r.Incident,
 		Participants: []Participant{{ID: "p1", AOR: r.Caller}, {ID: "p2", AOR: callee}},
 		Streams:      []Stream{{ID: "s1", Label: "1", Sender: "p1"}, {ID: "s2", Label: "2", Sender: "p2"}}}
-	recs, err := s.Group.Start(ctx, sess, r.Emergency)
+	var recs []Recording
+	err := s.Ports.Room(r.Emergency)
+	if err == nil {
+		recs, err = s.Group.start(ctx, sess)
+	}
+	if r.Emergency && goesOn(err) {
+		// an emergency call is never held up by the recording (fail open)
+		s.Group.unrecorded(r.CallID, err)
+		e.status.why, err = err, nil
+	}
 	s.mu.Lock()
 	if err != nil {
 		if s.recs[r.CallID] == e { // not the entry of a newer request for the same call
 			delete(s.recs, r.CallID)
 			close(e.gone)
 		}
-		s.stats.Refused++
+		if !nothingToRecord(err) {
+			s.stats.Refused++
+		}
 		s.mu.Unlock()
 		close(e.ready)
 		return Status{}, err
@@ -217,6 +256,14 @@ func (s *Service) Start(ctx context.Context, r Request) (Status, error) {
 	return st, nil
 }
 
+// unrecorded counts an emergency call that goes on with no recording, and has the alarm say why.
+func (s *Service) unrecorded(callID string, why error) {
+	s.mu.Lock()
+	s.stats.Unrecorded++
+	s.mu.Unlock()
+	s.Group.unrecorded(callID, why)
+}
+
 // watch notes that a recording server ended its session: the recording is no longer one, and an alarm says so.
 func (s *Service) watch(e *entry, rc Recording, lost <-chan struct{}) {
 	select {
@@ -229,31 +276,35 @@ func (s *Service) watch(e *entry, rc Recording, lost <-chan struct{}) {
 		s.mu.Unlock()
 		return
 	}
-	for i, x := range e.recs {
-		if x == rc {
-			e.recs = append(e.recs[:i:i], e.recs[i+1:]...)
-			break
-		}
+	if !slices.Contains(e.recs, rc) {
+		s.mu.Unlock()
+		return // its copy was broken, and it was taken away for that
 	}
-	servers := e.status.Servers[:0:0]
-	for _, x := range e.recs {
-		servers = append(servers, x.Server())
-	}
-	e.status.Servers = servers
-	none := len(e.recs) == 0
-	if none {
-		e.status.Recording = false
-		if e.status.Emergency {
-			s.stats.Unrecorded++
-		} else {
-			s.stats.Refused++
-		}
-	}
+	none := s.without(e, rc)
 	callID, emergency := e.status.CallID, e.status.Emergency
 	s.mu.Unlock()
 	if none && s.Group.Alarm != nil && emergency {
 		s.Group.Alarm(fmt.Sprintf("emergency call %s is no longer recorded: the recording server %s ended the session", callID, rc.Server()))
 	}
+}
+
+// without takes one recording off an entry, and says whether none is left: the call is then counted as one that is not recorded. The caller holds s.mu.
+func (s *Service) without(e *entry, rc Recording) bool {
+	e.recs = slices.DeleteFunc(slices.Clone(e.recs), func(x Recording) bool { return x == rc })
+	e.status.Servers = []string{}
+	for _, x := range e.recs {
+		e.status.Servers = append(e.status.Servers, x.Server())
+	}
+	if len(e.recs) > 0 {
+		return false
+	}
+	e.status.Recording, e.status.UnheardCodec = false, ""
+	if e.status.Emergency {
+		s.stats.Unrecorded++
+	} else {
+		s.stats.Refused++
+	}
+	return true
 }
 
 // Stop ends the recording of a call.
@@ -306,6 +357,13 @@ func (s *Service) Active() []Status {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CallID < out[j].CallID })
 	return out
+}
+
+// has says whether a call is recorded, or its recording is being started.
+func (s *Service) has(callID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.recs[callID] != nil
 }
 
 // Hold remembers that an administrator ended the recording of a call: the watcher does not start it again while the call stands (until Release).

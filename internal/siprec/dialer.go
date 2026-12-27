@@ -37,6 +37,8 @@ type UDPDialer struct {
 	URI func(server string) string
 	// Timeout bounds the wait for the final answer (default 8 s).
 	Timeout time.Duration
+	// Logf writes to the journal. Nil writes nothing.
+	Logf func(format string, args ...any)
 }
 
 func token(n int) string {
@@ -243,7 +245,7 @@ func (d *UDPDialer) Start(ctx context.Context, server string, s Session) (Record
 		return fail(err)
 	}
 	ok = true
-	r := &udpRecording{server: server, pc: pc, dst: dst, dlg: dlg, media: d.Media, callID: s.CallID, tag: sub.Tag, lost: make(chan struct{}), watching: make(chan struct{})}
+	r := &udpRecording{server: server, pc: pc, dst: dst, dlg: dlg, media: d.Media, logf: d.Logf, callID: s.CallID, tag: sub.Tag, lost: make(chan struct{}), watching: make(chan struct{})}
 	_ = pc.SetReadDeadline(time.Time{}) // before the reader starts: End's deadline must come after it
 	go r.watch()                        //nolint:gosec,contextcheck // the reader outlives the context of Start: it ends with the recording
 	return r, nil
@@ -321,6 +323,8 @@ type udpRecording struct {
 	media    Media
 	callID   string
 	tag      string
+	logf     func(format string, args ...any)
+	refused  sync.Once // the first request that was refused is in the journal
 	once     sync.Once
 	err      error
 	lost     chan struct{}
@@ -363,6 +367,7 @@ func (r *udpRecording) watch() {
 		case "BYE", "OPTIONS":
 		default:
 			code = "488 Not Acceptable Here"
+			r.refused.Do(func() { sayRefused(r.logf, method, r.server, r.callID) })
 		}
 		resp := "SIP/2.0 " + code + "\r\n"
 		for _, name := range []string{"Via", "From", "To", "Call-ID", "CSeq"} {
@@ -380,6 +385,14 @@ func (r *udpRecording) watch() {
 			cancel()
 			return
 		}
+	}
+}
+
+// sayRefused writes that a request of the recording server was refused: one that wants its media elsewhere goes on getting it where its first answer said, and
+// nothing else tells that it gets none.
+func sayRefused(logf func(format string, args ...any), method, server, callID string) {
+	if logf != nil {
+		logf("the recording server %s sent %s in the recording of the call %s: refused (488), the media goes where its first answer said; if it has moved, the call is no longer recorded", server, clean(method), callID)
 	}
 }
 
@@ -416,14 +429,43 @@ func (r *udpRecording) End() error {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
 		_ = r.media.Unsubscribe(ctx, r.callID, r.tag)
+		pc := r.pc
+		if hasLeft(r.media) {
+			// the address the session was made from is the other node's now: nothing can be sent from it, and no answer comes to it
+			if pc, r.dlg.Via, r.err = ownSocket(r.dst); r.err != nil {
+				return
+			}
+			defer func() { _ = pc.Close() }()
+		}
 		bye, err := r.dlg.Bye(2)
 		if err != nil {
 			r.err = err
 			return
 		}
-		if _, err := exchange(ctx, r.pc, r.dst, bye, r.dlg.CallID, "BYE"); err != nil {
+		if _, err := exchange(ctx, pc, r.dst, bye, r.dlg.CallID, "BYE"); err != nil {
 			r.err = err
 		}
 	})
 	return r.err
+}
+
+// hasLeft says whether the node has given its role up (Subscriber.Left).
+func hasLeft(m Media) bool {
+	l, ok := m.(interface{ HasLeft() bool })
+	return ok && l.HasLeft()
+}
+
+// ownSocket opens a socket at the address the host itself has towards dst.
+func ownSocket(dst *net.UDPAddr) (net.PacketConn, string, error) {
+	c, err := net.DialUDP("udp", nil, dst)
+	if err != nil {
+		return nil, "", err
+	}
+	la, _ := c.LocalAddr().(*net.UDPAddr)
+	_ = c.Close()
+	pc, err := net.ListenUDP("udp", &net.UDPAddr{IP: la.IP, Zone: la.Zone})
+	if err != nil {
+		return nil, "", err
+	}
+	return pc, pc.LocalAddr().String(), nil
 }
