@@ -266,7 +266,7 @@ func TestTheReplacingCallCannotLeaveTheReplacedCallsTrunk(t *testing.T) {
 func TestAReplacingCallMayOnlyReplaceAndARetryIsStillExpected(t *testing.T) {
 	r := scriptPart(t, mustRender(t, psapBase())["kamailio.cfg"], "route[XFER_TAKE]")
 	wantIn(t, "take", r,
-		`if ($hdr(Replaces) != $null && $sht(xdlg=>$(hdr(Replaces){s.select,0,;}{s.trim}{s.md5})) != $null) {`,
+		`if ($var(xsos) == 0 && $hdr(Replaces) != $null && $sht(xdlg=>$(hdr(Replaces){s.select,0,;}{s.trim}{s.md5})) != $null) {`,
 		`$var(xr) = "t|" + $(ci{s.md5}) + $(ft{s.md5}) + "|" + $var(xk);`,
 		`$(cs{s.int}) > $(var(xo){s.select,0,/}{s.int}) && $(var(xo){s.select,1,/}{s.int}) < 3`,
 	)
@@ -305,4 +305,31 @@ func TestA911CentreTransfersOnlyACallThatIsAnswered(t *testing.T) {
 func TestTheReplacingCallIsNotHandedToTheDefaultTrunk(t *testing.T) {
 	_, routes := overflowFiles(t, func(c *config.Config) { c.Trunks[0].Refer = config.ReferPass })
 	wantIn(t, "routes", routes, "if ($var(lostcall) == 1 && $avp(xrt) == $null) {\n\t\t\t$var(lovf) = 1;")
+}
+
+// With several listeners one address on two links is two sides: each is noted on its own link, and the caller is told apart by the link it came in on.
+func TestOneAddressOnTwoLinksIsTwoSides(t *testing.T) {
+	c := psapBase()
+	c.Listen.Addresses = []string{"198.51.100.10"}
+	c.Trunks = []config.Trunk{c.Trunks[0], {Name: "other", Host: "203.0.113.5", Port: 5060, Transport: "udp", LocalAddress: "198.51.100.10"}}
+	c.Routes = c.Routes[:1]
+	keep := scriptPart(t, mustRender(t, c)["kamailio.cfg"], "route[XFER_KEEP]")
+	for name, link := range map[string]string{"carrier-a": "192.0.2.10", "other": "198.51.100.10"} {
+		wantIn(t, "keep", keep, "if ($dlg_var(caller_ip) == \"203.0.113.5\" && $dlg_var(cri) == \""+link+"\") {\n\t\t\t$var(xside) = \"g:"+name+
+			"\";\n\t\t\t$sht(xfer=>p|203.0.113.5@"+link+"|$var(xkey)) = $var(xside);\n\t\t}")
+	}
+}
+
+// The SBC makes no call to an emergency destination refusable: it gets no Require header, whatever its Replaces names.
+func TestAnEmergencyDestinationIsNeverGivenARequire(t *testing.T) {
+	r := scriptPart(t, mustRender(t, psapBase())["kamailio.cfg"], "route[XFER_TAKE]")
+	wantIn(t, "take", r,
+		"route(GUARANTEE);",
+		`if ($var(g911) == 1 || $(ru{s.tolower}) =~ "^urn:service:sos([.][a-z0-9_.-]+)?(;.*)?$") {`,
+		"if ($var(xsos) == 0 && $hdr(Replaces) != $null && $sht(xdlg=>",
+		"if ($var(xsos) == 0 && $hdr(Replaces) != $null && $var(xheld) == 0) {",
+	)
+	if n := strings.Count(r, "Require: replaces"); n != 2 {
+		t.Errorf("%d places add the header", n)
+	}
 }

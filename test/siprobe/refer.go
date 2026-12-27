@@ -10,7 +10,7 @@ import (
 
 // refer is a call the trunk (the callee, a PBX) answers and then transfers: it sends a REFER, the caller reports progress with a NOTIFY, and the call is
 // hung up. kind picks the headers of the REFER (and for "emergency" marks the call, for "notify-nul" spoils the NOTIFY's Event). The result says what each side got;
-// "replay" is a 911 call transferred back through the SBC, followed by the transfer call and a second INVITE that shares only its branch; "expiry" is the same with a second REFER 4 s after the first, and the two INVITEs 4 s after that. "fips" is a 911 call (the caller is the ESInet, the trunk the PSAP) transferred with a code the ESInet looks up. "attended" holds a second call with the trunk and transfers the first onto it (Replaces); the caller then places the transfer call. "attended-list" is "attended" where the trunk says nothing to the transfer call and a spare destination listens on port 5091. "attended-retry" is "attended" where the trunk challenges the transfer call (401), the caller sends it again, and another call that replaces the same one follows. A leak is the address of the network behind the trunk (10.1.2.3) anywhere in the REFER the caller got.
+// "replay" is a 911 call transferred back through the SBC, followed by the transfer call and a second INVITE that shares only its branch; "expiry" is the same with a second REFER 4 s after the first, and the two INVITEs 4 s after that. "fips" is a 911 call (the caller is the ESInet, the trunk the PSAP) transferred with a code the ESInet looks up. "attended" holds a second call with the trunk and transfers the first onto it (Replaces); the caller then places the transfer call. "attended-list" is "attended" where the trunk says nothing to the transfer call and a spare destination listens on port 5091. "attended-retry" is "attended" where the trunk challenges the transfer call (401), the caller sends it again, and another call that replaces the same one follows, then one that dials 911 and names it too. A leak is the address of the network behind the trunk (10.1.2.3) anywhere in the REFER the caller got.
 func (e *env) refer(kind string) string {
 	mark := func(m string) string { return m }
 	if kind == "emergency" {
@@ -100,12 +100,13 @@ func (e *env) refer(kind string) string {
 			e.caller.recvMatching(3*time.Second, isStatus("401"))
 			const replaces = "Replaces: rf2@probe;to-tag=frf2;from-tag=ttrf2\r\n"
 			other := &call{id: "rf5", fromTag: "frf5", ip: e.ip}
+			sos := &call{id: "rf6", fromTag: "frf6", ip: e.ip}
 			for _, next := range []struct {
-				name string
-				c    *call
-				cseq int
-			}{{"retry", t, 2}, {"other", other, 1}} {
-				e.caller.send(sbcPort, next.c.request("INVITE", fmt.Sprintf("sip:15559990000@%s:%d", e.ip, sbcPort), "", next.cseq, nil, replaces))
+				name, number string
+				c            *call
+				cseq         int
+			}{{"retry", "15559990000", t, 2}, {"other", "15559990000", other, 1}, {"sos", "911", sos, 1}} {
+				e.caller.send(sbcPort, next.c.request("INVITE", fmt.Sprintf("sip:%s@%s:%d", next.number, e.ip, sbcPort), "", next.cseq, nil, replaces))
 				again := e.trunk.recvMatching(3*time.Second, func(m string) bool { return isRequest("INVITE")(m) && strings.Contains(m, next.c.id+"@probe") })
 				res += fmt.Sprintf(" %[1]s_reached=%[2]v %[1]s_require=%[3]s", next.name, again != "", strings.Join(headers(again, "Require"), "|"))
 				if again != "" {

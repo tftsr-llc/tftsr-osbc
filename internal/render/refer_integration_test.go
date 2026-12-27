@@ -114,11 +114,15 @@ func TestTheReplacingCallDoesNotFollowARulesList(t *testing.T) {
 	}
 }
 
-// A transfer call that is challenged and sent again is still the transfer call, and another INVITE that replaces the same call may only replace.
+// A transfer call that is challenged and sent again is still the transfer call, and another INVITE that replaces the same call may only replace. A call to 911 is never
+// made refusable that way.
 func TestARetriedTransferCallMayStillOnlyReplace(t *testing.T) {
-	got := startSBCConfig(t, referPassTrunk, nil).probe("refer:attended-retry")
+	got := startSBCConfig(t, func(c *config.Config) {
+		referPassTrunk(c)
+		c.Routes = append(c.Routes, config.Route{Name: "sos", Prefix: "911", Trunk: "carrier-a"})
+	}, nil).probe("refer:attended-retry")
 	for _, w := range []string{
-		"transfer_reached=true", "retry_reached=true retry_require=replaces", "other_reached=true other_require=replaces", "call_up=true",
+		"transfer_reached=true", "retry_reached=true retry_require=replaces", "other_reached=true other_require=replaces", "sos_reached=true sos_require= ", "call_up=true",
 	} {
 		if !strings.Contains(got, w) {
 			t.Errorf("%q does not hold: %q", w, got)

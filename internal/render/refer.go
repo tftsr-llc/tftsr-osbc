@@ -560,8 +560,9 @@ route[REFER_REPLACED] {
 	return b.String()
 }
 
-// sideGroups puts the trunks that share an address together: they are one side of a transfer. The result is the group's name for each trunk with an address.
-func sideGroups(c config.Config) map[string]string {
+// sideGroups puts the trunks that share an address together: they are one side of a transfer. address is what a trunk's address is known as (with its link,
+// where that tells sides apart). The result is the group's name for each trunk with an address.
+func sideGroups(c config.Config, address func(config.Trunk, string) string) map[string]string {
 	of := map[string]string{} // address to group
 	group := map[string]string{}
 	for _, t := range sortedTrunks(c) {
@@ -571,7 +572,7 @@ func sideGroups(c config.Config) map[string]string {
 		}
 		name := t.Name
 		for _, ip := range src {
-			if g, ok := of[ip]; ok && g != name {
+			if g, ok := of[address(t, ip)]; ok && g != name {
 				old := name
 				name = g
 				for k, v := range group {
@@ -588,7 +589,7 @@ func sideGroups(c config.Config) map[string]string {
 		}
 		group[t.Name] = name
 		for _, ip := range src {
-			of[ip] = name
+			of[address(t, ip)] = name
 		}
 	}
 	return group
@@ -599,7 +600,6 @@ func sideGroups(c config.Config) map[string]string {
 // ends on its own a minute after its REFER. The tokens of a side and number are one entry, "c|<side>|<key>": a list "<end>/<value>;...;." with the oldest
 // first and a "." at the end. The entry's own expiry is renewed by every write, so it is the times in it that count.
 func referTokens(c config.Config) string {
-	group := sideGroups(c)
 	// With several listeners an address is known on its link only. Not with the topology hidden: the Refer-To then names the one mask address, and which
 	// listener the transfer call comes in on is not this side's link to tell.
 	byLink := len(c.Listen.All()) > 1 && c.TopologyHiding == nil
@@ -609,16 +609,20 @@ func referTokens(c config.Config) string {
 		}
 		return ""
 	}
-	addresses := map[string][]string{}
-	keys := map[string][]string{} // the same, as the expected call is noted under
+	address := func(t config.Trunk, ip string) string { return ip + at(t.Local(c.Listen)) }
+	group := sideGroups(c, address)
+	keys := map[string][]string{}    // what the expected call of a side is noted under
+	callers := map[string][]string{} // the tests that say a call's caller is on that side
 	for _, t := range sortedTrunks(c) {
 		for _, ip := range sourcesOf(t) {
 			g := group[t.Name]
-			if !slices.Contains(addresses[g], ip) {
-				addresses[g] = append(addresses[g], ip)
-			}
-			if k := ip + at(t.Local(c.Listen)); !slices.Contains(keys[g], k) {
+			if k := address(t, ip); !slices.Contains(keys[g], k) {
 				keys[g] = append(keys[g], k)
+				test := fmt.Sprintf("$dlg_var(caller_ip) == \"%s\"", ip)
+				if byLink {
+					test += fmt.Sprintf(" && $dlg_var(cri) == \"%s\"", t.Local(c.Listen))
+				}
+				callers[g] = append(callers[g], test)
 			}
 		}
 	}
@@ -632,10 +636,13 @@ func referTokens(c config.Config) string {
 		b.WriteString("\t\t}\n")
 	}
 	b.WriteString("\tif ($var(rc) == 0) {\n\t\t$var(xside) = \"a:\" + $dlg_var(caller_ip);\n\t\t$sht(xfer=>p|$dlg_var(caller_ip)" + at("$dlg_var(cri)") + "|$var(xkey)) = $var(xside);\n")
-	for _, g := range slices.Sorted(maps.Keys(addresses)) {
-		tests := make([]string, len(addresses[g]))
-		for i, ip := range addresses[g] {
-			tests[i] = fmt.Sprintf("$dlg_var(caller_ip) == \"%s\"", ip)
+	for _, g := range slices.Sorted(maps.Keys(callers)) {
+		tests := callers[g]
+		if byLink && len(tests) > 1 {
+			tests = make([]string, len(callers[g]))
+			for i, test := range callers[g] {
+				tests[i] = "(" + test + ")"
+			}
 		}
 		side(strings.Join(tests, " || "), g)
 	}
@@ -685,9 +692,15 @@ route[XFER_PRUNE] {
 # branch and sender) gets the answer its first copy got. So do up to three further tries of the same call (Call-ID, From tag and sender, a higher CSeq), as
 # after an authentication challenge; nothing else does.
 route[XFER_TAKE] {
-	# a call that replaces one this SBC holds may only replace (RFC 3891), expected or not (late, another address): it never becomes a new call to a number
+	# a call that replaces one this SBC holds may only replace (RFC 3891), expected or not (late, another address): it never becomes a new call to a number.
+	# Not one to an emergency destination: the SBC makes no such call refusable.
+	$var(xsos) = 0;
+	route(GUARANTEE);
+	if ($var(g911) == 1 || $(ru{s.tolower}) =~ "^urn:service:sos([.][a-z0-9_.-]+)?(;.*)?$") {
+		$var(xsos) = 1;
+	}
 	$var(xheld) = 0;
-	if ($hdr(Replaces) != $null && $sht(xdlg=>$(hdr(Replaces){s.select,0,;}{s.trim}{s.md5})) != $null) {
+	if ($var(xsos) == 0 && $hdr(Replaces) != $null && $sht(xdlg=>$(hdr(Replaces){s.select,0,;}{s.trim}{s.md5})) != $null) {
 		$var(xheld) = 1;
 		append_hf("Require: replaces\r\n");
 	}
@@ -749,7 +762,7 @@ route[XFER_TAKE] {
 		$avp(xrt) = $var(xto);
 	}
 	# an expected call whose replaced call has ended meanwhile: it replaces or fails all the same
-	if ($hdr(Replaces) != $null && $var(xheld) == 0) {
+	if ($var(xsos) == 0 && $hdr(Replaces) != $null && $var(xheld) == 0) {
 		append_hf("Require: replaces\r\n");
 	}
 	if ($(var(xv){s.select,0,|}) == "1") {

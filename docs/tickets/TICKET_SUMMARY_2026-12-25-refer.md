@@ -42,6 +42,8 @@ Design: [REFER](../design/refer.md).
 - With several listeners (and no `topology_hiding`) an expected call is known by its listener as well as its source address.
 - A call that dials an emergency number is counted, logged and marked like any other, also when it was an expected transfer call.
 - A 911 center transfers an emergency call only once it is answered.
+- With several listeners, one address on two listeners is two sides of a transfer.
+- A call to an emergency destination never gets `Require: replaces`.
 
 ### Security review
 

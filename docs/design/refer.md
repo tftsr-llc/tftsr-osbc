@@ -143,7 +143,8 @@ and alone (no parallel ringing, no list of further destinations, no hand-over to
 it (RFC 3891) and it never becomes a new call to a number the sender chose. The same header is added to every new `INVITE` of a trusted source whose
 `Replaces` names a call the SBC holds, expected or not (later than 60 seconds, another address): such a call is never refused by the SBC for it, but it
 is routed by its number, so it succeeds only on the trunk that holds the replaced call. An `INVITE` whose `Replaces` names a call that has ended and is
-not expected is left as sent. The other limits are those of a new call. The replaced call is ended by
+not expected is left as sent. **An `INVITE` to an emergency destination (911, `emergency.numbers`, `urn:service:sos`) never gets the header**: the
+SBC makes no such call refusable. The other limits are those of a new call. The replaced call is ended by
 the far end's own `BYE`, never by the SBC.
 
 An emergency call may be named as the replaced call only by a PSAP.
@@ -168,7 +169,7 @@ earlier one), however many addresses that side has; a repeat of that one request
 tag, `CSeq`, branch and Via sender) is given the same answer, and so are up to three further tries of the same call (same `Call-ID`, From tag and
 source address, a higher `CSeq`), as after an authentication challenge; no other `INVITE` is (table `xfer`, replicated). With several listeners and no
 `topology_hiding`, the listener the `INVITE` comes in on has to be that side's too (with `topology_hiding` the `Refer-To` names one address, so only
-the source address is compared). Nothing the `INVITE`
+the source address is compared). Two trunks with one address on two listeners are then two sides. Nothing the `INVITE`
 says about itself counts, so it cannot be forged: it needs the source address of that trunk, a PSAP's `REFER` on a verified emergency, and the
 number. "Verified" means the original call dialled an emergency number, was routed by LoST, or carried a marker from a source allowed to mark; a
 marker anyone can write gives no priority.
