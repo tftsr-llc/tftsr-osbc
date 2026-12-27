@@ -8,7 +8,9 @@ An upgrade waits while it cannot be known whether the media relay carries audio,
 - The risks are shown in plain words and accepted by typing `CUT ANY 911 AUDIO AND UPGRADE`, in the console, the web interface and the root command.
 - The refusal of a normal upgrade for this reason says that the forced path exists and how to use it.
 - Force passes over only that it is not known whether the relay carries audio; counted calls and sessions seen with recent audio are waited for as before.
-- The acceptance is on record with who and from where.
+- The acceptance is on record with who and from where, also in the system journal.
+- Audio that the relay once reported is not forgotten when it stops answering; force passes only after 30 s without an answer.
+- A forced request of the web interface older than 5 minutes is refused.
 
 ## Work Implemented
 - `osbc-upgrade apply -force [-accept PHRASE]`; the hint on a refusal for an unknown relay.

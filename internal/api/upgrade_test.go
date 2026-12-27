@@ -235,7 +235,7 @@ func TestAForcedUpgradeFromTheWebNeedsTheRisksAccepted(t *testing.T) {
 		t.Fatalf("%d %s %+v", r.status, r.body, e)
 	}
 	b, err := os.ReadFile(filepath.Join(dir, upgradeweb.RequestFile)) //nolint:gosec // a test
-	if err != nil || !strings.Contains(string(b), upgrade.ForcePhrase) {
+	if err != nil || !strings.Contains(string(b), upgrade.ForcePhrase) || !strings.Contains(string(b), `"force_by":"alice"`) || !strings.Contains(string(b), `"force_from":`) {
 		t.Fatalf("%v %s", err, b)
 	}
 }

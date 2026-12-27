@@ -81,15 +81,20 @@ A relay that is running and answers nothing holds every normal upgrade, also the
 - Restarting the media relay cuts whatever audio it carries, 911 calls included.
 - New calls, 911 included, are refused while the upgrade runs.
 - Calls that are counted as up, and sessions of the media relay known to have recent audio, are still waited for.
+- If you also chose to end the calls that are left after the wait, they are ENDED then, 911 calls included.
 - When it ends, and also if the upgrade does not complete, check that the SBC and its audio work: make a test call.
 
-**What force passes over: only that it is not known whether the relay carries audio.** Counted calls are waited for, and dropped only with `-drop-calls`, as always. A number of calls that the signalling service cannot give stops the upgrade, forced or not. Sessions seen with recent audio are waited for, also when the count of the others was cut short; they are not dropped while the whole count is not known. The checks of the medium, of the kept release and of the node are the same.
+**What force passes over: only that it is not known whether the relay carries audio**, and only after the relay has said nothing for 30 seconds without a break (also with a shorter `-drain-wait`). Counted calls are waited for, and ended only with `-drop-calls`, as always. A number of calls that the signalling service cannot give stops the upgrade, forced or not. Sessions seen with recent audio are waited for, also when the count of the others was cut short; they are not dropped while the whole count is not known.
+
+**Audio that was seen is not forgotten.** When the relay once said that sessions had audio (911 ones too) and then stops saying, the run goes on waiting for them until a complete answer says otherwise. If none comes (after 3 minutes, or at the end of the wait) the upgrade stops, forced or not, nothing is changed and the refusal says so. A new forced upgrade starts clean: it does not know of those sessions, so if the relay still says nothing it goes on and can cut their audio. The checks of the medium, of the kept release and of the node are the same.
 
 **On a pair** force changes nothing. The active node is refused as always. The standby is upgraded without asking its relay, forced or not, because it carries no audio. With a hung relay on the active node, hand the role to a healthy standby first (`ha switchover`; it cannot ask the hung relay, so it asks for `ha switchover anyway` and its phrase), then upgrade the node that is standby.
 
 **After the accept.** The later steps do not ask the relay. It is restarted by systemd, which kills a process that does not stop in time. The health check does not ask it either, so "the upgrade is done" does not say that audio works: make the test call. A relay process that the kernel cannot kill fails the restart, and the way back with it; the node then stays quiesced until the SBC is restarted and recovers ([MAINTENANCE.md](MAINTENANCE.md#shutdown-and-reboot)).
 
-**Record.** Console: the audit record of the command has `forced`, `force_confirmed`, the person and where from. Web: the record of `image.install` has the same. Root shell: the journal has `osbc-upgrade: upgrade-forced-accepted by="..." from="..."`. When force took effect the journal has `upgrade-forced-past-unknown-audio`.
+**Record.** Console: the audit record of the command has `forced`, `force_confirmed`, the person and where from. Web: the record of `image.install` has the same. Every forced run also writes to the system journal, as `osbc-upgrade` (never the phrase): `upgrade-forced-accepted by="..." from="..."` when it starts, and `upgrade-forced-past-unknown-audio` when force took effect. The console and the web interface say who and from where; in a root shell they are taken from `SUDO_USER` and `SSH_CONNECTION` (`from="unknown"` at a local screen). `show logs upgrade` in the console shows the lines of runs from the web interface; those of other runs are in the journal under the unit that ran them. A line that the journal does not take is said in the output and does not stop the run.
+
+A forced request of the web interface (and of `upgrade apply upload anyway`) that was not taken up within 5 minutes is refused: a request left over from before the host went down does not run at a later boot.
 
 A normal upgrade that stops for this reason says that the forced one exists and how to choose it.
 

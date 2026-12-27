@@ -5,6 +5,8 @@ package main
 import (
 	"bytes"
 	"errors"
+	"net"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -23,7 +25,7 @@ func TestAForcedUpgradeGoesOnWhenItIsNotKnownWhetherTheRelayCarriesAudio(t *test
 	if err := newEnv(o).Drain(); err != nil {
 		t.Fatal(err)
 	}
-	if took := r.now.Sub(start); took > 10*time.Second {
+	if took := r.now.Sub(start); took > forcedUnknownWait+15*time.Second {
 		t.Errorf("after %s", took)
 	}
 	if !strings.Contains(r.out.String(), "upgrade-forced-past-unknown-audio") || strings.Contains(r.out.String(), "upgrade-dropping-calls") {
@@ -159,5 +161,154 @@ func TestARefusalForAnUnknownRelaySaysHowToForce(t *testing.T) {
 	}
 	if got := runApply(t, "", nil); strings.Contains(got.out, "-force") {
 		t.Errorf("offered for another reason: %s", got.out)
+	}
+}
+
+// sequence answers one look after another; the last answer stays.
+func sequence(answers ...relay.Leftovers) func() relay.Leftovers {
+	n := 0
+	return func() relay.Leftovers {
+		a := answers[min(n, len(answers)-1)]
+		n++
+		return a
+	}
+}
+
+// Audio that was seen is not forgotten when the relay stops saying: only a complete answer takes its place.
+func TestAudioThatWasSeenIsNotForgottenWhenTheRelayStopsSaying(t *testing.T) {
+	gone := relay.Leftovers{Sessions: -1}
+	for name, c := range map[string]struct {
+		answers []relay.Leftovers
+		want    string // "": the drain ends well
+	}{
+		"a complete count, then nothing":      {answers: []relay.Leftovers{{Sessions: 3, Emergency: 1}, gone}, want: "3 sessions of the media relay without a call record had audio when it last could say (1 of them marked 911)"},
+		"a count cut short, then nothing":     {answers: []relay.Leftovers{{Sessions: -1, Known: 2}, gone}, want: "2 sessions"},
+		"a later count cut shorter":           {answers: []relay.Leftovers{{Sessions: 3}, {Sessions: -1, Known: 1}, gone}, want: "3 sessions"},
+		"nothing, then audio, then nothing":   {answers: []relay.Leftovers{gone, gone, {Sessions: 2}, gone}, want: "2 sessions"},
+		"a complete answer says they ended":   {answers: []relay.Leftovers{{Sessions: 3}, {}}},
+		"and after a time of not saying":      {answers: []relay.Leftovers{{Sessions: 3}, gone, gone, {}}},
+		"a complete count with fewer of them": {answers: []relay.Leftovers{{Sessions: 3}, {Sessions: 1}, gone}, want: "1 sessions"},
+	} {
+		for _, force := range []bool{true, false} {
+			for _, wait := range []time.Duration{time.Minute, 30 * time.Minute} {
+				r := newEnvRig(t)
+				start := r.now
+				o := r.options(true)
+				o.Force, o.DrainWait, o.Leftovers = force, wait, sequence(c.answers...)
+				err := newEnv(o).Drain()
+				switch {
+				case c.want == "":
+					if err != nil {
+						t.Errorf("%s (force %v, %s): %v", name, force, wait, err)
+					}
+				case err == nil || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), "has not said since that they ended") || !errors.Is(err, upgrade.ErrAudioSeen) || errors.Is(err, upgrade.ErrRelayUnknown):
+					t.Errorf("%s (force %v, %s): %v %s", name, force, wait, err, r.out.String())
+				case r.now.Sub(start) > unknownWait+time.Minute:
+					t.Errorf("%s: the node refused calls for %s", name, r.now.Sub(start))
+				}
+				if strings.Contains(r.out.String(), "upgrade-dropping-calls") || strings.Contains(r.out.String(), "forced-past") {
+					t.Errorf("%s (force %v, %s): %s", name, force, wait, r.out.String())
+				}
+			}
+		}
+	}
+}
+
+// Force passes over a relay only when it has gone on saying nothing for a while, however short the wait for the calls is.
+func TestForceWaitsForTheRelayToStayUnknown(t *testing.T) {
+	for _, wait := range []time.Duration{0, time.Second, 30 * time.Minute} {
+		r := newEnvRig(t)
+		start := r.now
+		o := r.options(false)
+		o.Force, o.DrainWait = true, wait
+		o.Leftovers = func() relay.Leftovers { return relay.Leftovers{Sessions: -1} }
+		if err := newEnv(o).Drain(); err != nil {
+			t.Fatalf("%s: %v", wait, err)
+		}
+		if took := r.now.Sub(start); took < forcedUnknownWait || took > forcedUnknownWait+15*time.Second {
+			t.Errorf("%s: after %s", wait, took)
+		}
+	}
+	// an answer within that time is taken as it is
+	r := newEnvRig(t)
+	o := r.options(false)
+	o.Force, o.DrainWait = true, 0
+	gone := relay.Leftovers{Sessions: -1}
+	o.Leftovers = sequence(gone, gone, gone, relay.Leftovers{Sessions: 2})
+	if err := newEnv(o).Drain(); err == nil || !strings.Contains(err.Error(), "2 sessions") {
+		t.Errorf("%v %s", err, r.out.String())
+	}
+}
+
+// What a forced upgrade did is written to the system journal, not only to the output, which nothing may keep.
+func TestTheForcedUpgradeIsWrittenToTheJournal(t *testing.T) {
+	r := newEnvRig(t)
+	var journal []string
+	o := r.options(false)
+	o.Force = true
+	o.Journal = func(line string) error { journal = append(journal, line); return nil }
+	o.Leftovers = func() relay.Leftovers { return relay.Leftovers{Sessions: -1} }
+	env := newEnv(o)
+	env.Audit("upgrade-forced-accepted", "by=ada", "from=192.0.2.7")
+	if err := env.Drain(); err != nil {
+		t.Fatal(err)
+	}
+	env.Audit("upgrade-start")
+	want := []string{`osbc-upgrade: upgrade-forced-accepted by="ada" from="192.0.2.7"`, "osbc-upgrade: upgrade-forced-past-unknown-audio"}
+	if !slices.Equal(journal, want) {
+		t.Errorf("%q", journal)
+	}
+	o.Journal = func(string) error { return errors.New("no socket") }
+	r.out.Reset()
+	newEnv(o).Audit("upgrade-forced-accepted")
+	if !strings.Contains(r.out.String(), "did not reach the system journal") {
+		t.Error(r.out.String())
+	}
+}
+
+func TestALineOfTheJournalGoesToTheSystemLog(t *testing.T) {
+	t.Chdir(t.TempDir()) // the path of a socket is short
+	c, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: "log", Net: "unixgram"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	if err := journalTo("log")("osbc-upgrade: upgrade-forced-accepted by=\"ada\""); err != nil {
+		t.Fatal(err)
+	}
+	b := make([]byte, 512)
+	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	n, err := c.Read(b)
+	if err != nil || string(b[:n]) != "<85>osbc-upgrade: upgrade-forced-accepted by=\"ada\"" {
+		t.Errorf("%v %q", err, b[:n])
+	}
+}
+
+// The helper of the web interface says for whom it runs; without that the environment does.
+func TestWhoAcceptedAndFromWhereAreTakenFromTheCaller(t *testing.T) {
+	got := runApply(t, "", nil, "-force", "-accept", upgrade.ForcePhrase, "-by", "alice", "-from", "198.51.100.9")
+	if got.auditedForce != "by=alice from=198.51.100.9" {
+		t.Errorf("%+v", got)
+	}
+	if got := runApply(t, "", nil, "-by", "alice"); got.code != 2 || got.envMade {
+		t.Errorf("%+v", got)
+	}
+	t.Setenv("SUDO_USER", "ada")
+	t.Setenv("SSH_CONNECTION", "")
+	t.Setenv("OSBC_SOURCE", "console tty1")
+	if got := strings.Join(asker(), " "); got != "by=ada from=console tty1" {
+		t.Error(got)
+	}
+}
+
+// What audio was seen is said in plain words, with what a new forced run would do.
+func TestARefusalForAudioThatWasSeenSaysWhatANewForcedRunDoes(t *testing.T) {
+	for _, extra := range [][]string{nil, {"-force", "-accept", upgrade.ForcePhrase}} {
+		got := runApply(t, "", upgrade.AudioSeen(errors.New("3 sessions had audio")), extra...)
+		for _, want := range []string{"Nothing was changed", "A new forced upgrade does not know of those sessions", "can cut their audio"} {
+			if !strings.Contains(got.out, want) {
+				t.Errorf("%v: no %q in %s", extra, want, got.out)
+			}
+		}
 	}
 }

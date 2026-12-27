@@ -252,12 +252,12 @@ func (s *Server) upgradeApply(c *Call) (any, error) {
 			return nil, errf(http.StatusConflict, "console_change_waits", "nothing was changed: %s", why)
 		}
 	}
-	accepted := ""
+	accepted, by, from := "", "", ""
 	if req.Force {
 		if req.ConfirmForce != upgrade.ForcePhrase { // what was typed is not recorded: it can be anything
 			return nil, errf(http.StatusConflict, "force_not_accepted", "nothing was done. %s\nTo go on, confirm with %q", upgrade.ForceRisks(), upgrade.ForcePhrase)
 		}
-		accepted = upgrade.ForcePhrase
+		accepted, by, from = upgrade.ForcePhrase, c.P.Name, c.Source
 		c.Note("forced", "true")
 		c.Note("force_confirmed", accepted)
 	}
@@ -265,7 +265,7 @@ func (s *Server) upgradeApply(c *Call) (any, error) {
 	if req.DropCalls {
 		c.Note("drop_calls", "true")
 	}
-	id, err := st.Ask(upgradeweb.Request{Op: upgradeweb.OpApply, SHA256: req.SHA256, DrainWaitSeconds: req.DrainWaitSeconds, DropCalls: req.DropCalls, ForceAccepted: accepted})
+	id, err := st.Ask(upgradeweb.Request{Op: upgradeweb.OpApply, SHA256: req.SHA256, DrainWaitSeconds: req.DrainWaitSeconds, DropCalls: req.DropCalls, ForceAccepted: accepted, ForceBy: by, ForceFrom: from})
 	if err != nil {
 		return nil, s.upgradeError(err)
 	}

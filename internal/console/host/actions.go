@@ -654,6 +654,9 @@ func (j *job) accepted() string {
 	return ""
 }
 
+// sourceEnv tells a program where the login came from, for its record.
+func (j *job) sourceEnv() []string { return []string{"OSBC_SOURCE=" + j.source} }
+
 func upgradeArgs(op, dir, accepted string) []string {
 	args := []string{op, "-iso", dir}
 	if op == "apply" {
@@ -672,7 +675,7 @@ func upgradeUSB(op string) func(context.Context, *job) error {
 			return err
 		}
 		return j.withMedium(ctx, dev, true, func(dir string) error {
-			return j.Run(ctx, Proc{Prog: "osbc-upgrade", Args: upgradeArgs(op, dir, j.accepted()), Out: j.out, Actor: j.who.plain, Limit: longRun})
+			return j.Run(ctx, Proc{Prog: "osbc-upgrade", Args: upgradeArgs(op, dir, j.accepted()), Env: j.sourceEnv(), Out: j.out, Actor: j.who.plain, Limit: longRun})
 		})
 	}
 }
@@ -689,7 +692,7 @@ func asAPIUpgrade(op, accepted string) []string {
 func upgradeUpload(op string) func(context.Context, *job) error {
 	return func(ctx context.Context, j *job) error {
 		var id strings.Builder
-		if err := j.Run(ctx, Proc{Prog: "helper", Args: asAPIUpgrade(op, j.accepted()), Out: &id, User: "osbc", Limit: time.Minute}); err != nil {
+		if err := j.Run(ctx, Proc{Prog: "helper", Args: asAPIUpgrade(op, j.accepted()), Env: j.sourceEnv(), Actor: j.who.plain, Out: &id, User: "osbc", Limit: time.Minute}); err != nil {
 			return errors.New(strings.TrimSpace(id.String()))
 		}
 		want := strings.TrimSpace(id.String())

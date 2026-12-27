@@ -3,7 +3,7 @@
 // Command osbc-upgrade upgrades this SBC from a mounted ISO (docs/UPGRADE.md); the SBC never fetches software.
 //
 //	osbc-upgrade verify  -iso DIR [-keys DIR]                            checks the medium and says whether it may upgrade this host; changes nothing
-//	osbc-upgrade apply   -iso DIR [-keys DIR] [-state-dir DIR] [-drain-wait 10m] [-drop-calls] [-force [-accept PHRASE]]   (root)
+//	osbc-upgrade apply   -iso DIR [-keys DIR] [-state-dir DIR] [-drain-wait 10m] [-drop-calls] [-force [-accept PHRASE] [-by NAME] [-from ADDRESS]]   (root)
 //	             -force: go on although it is not known whether the media relay carries audio; the risks are shown and their phrase is typed or given with -accept
 //	             -test-medium with either: take a test medium on a host that runs a release
 //	osbc-upgrade recover [-keys DIR] [-state-dir DIR]                    finishes or undoes an upgrade that did not end (root)
@@ -19,6 +19,7 @@ import (
 	"os/signal"
 	"os/user"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -71,6 +72,9 @@ func asker() []string {
 	if f := strings.Fields(os.Getenv("SSH_CONNECTION")); len(f) > 0 {
 		from = f[0]
 	}
+	if v := os.Getenv("OSBC_SOURCE"); v != "" { // the console says where its login came from
+		from = v
+	}
 	return []string{"by=" + by, "from=" + from}
 }
 
@@ -78,7 +82,7 @@ func realEnv(stateDir string, drainWait time.Duration, dropCalls, force bool) up
 	return newEnv(options{
 		Root: "/", StageRoot: stateDir, ConfigDir: defaultConfig, DrainWait: drainWait, DropCalls: dropCalls, Force: force,
 		Run: upgrade.ExecRun(programs, os.Stderr), RunInput: upgrade.ExecRunInput(programs, os.Stderr), RPC: binrpc.Socket(strings.TrimPrefix(sigstatus.ControlSocket, "unix:"), 5*time.Second),
-		HAOwner: haOwner, Now: time.Now, Sleep: time.Sleep, Out: os.Stdout,
+		HAOwner: haOwner, Now: time.Now, Sleep: time.Sleep, Out: os.Stdout, Journal: journalTo("/dev/log"),
 	})
 }
 
@@ -95,7 +99,7 @@ func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, thisHost())) }
 
 func run(args []string, stdout, stderr io.Writer, h host) int {
 	usage := func() int {
-		_, _ = fmt.Fprintln(stderr, "usage: osbc-upgrade verify -iso DIR [-keys DIR] [-test-medium] | apply -iso DIR [-keys DIR] [-state-dir DIR] [-drain-wait 10m] [-drop-calls] [-force [-accept PHRASE]] [-test-medium] | recover [-keys DIR] [-state-dir DIR] | repair [-keys DIR] [-state-dir DIR]")
+		_, _ = fmt.Fprintln(stderr, "usage: osbc-upgrade verify -iso DIR [-keys DIR] [-test-medium] | apply -iso DIR [-keys DIR] [-state-dir DIR] [-drain-wait 10m] [-drop-calls] [-force [-accept PHRASE] [-by NAME] [-from ADDRESS]] [-test-medium] | recover [-keys DIR] [-state-dir DIR] | repair [-keys DIR] [-state-dir DIR]")
 		return 2
 	}
 	if len(args) == 0 {
@@ -107,7 +111,7 @@ func run(args []string, stdout, stderr io.Writer, h host) int {
 	var iso, keyDir, stateDir string
 	var wait time.Duration
 	var drop, wantTest, force bool
-	var accept string
+	var accept, by, from string
 	keys := fs.String("keys", DefaultKeys, "the folder of the public keys this host trusts")
 	switch verb {
 	case "verify":
@@ -119,6 +123,8 @@ func run(args []string, stdout, stderr io.Writer, h host) int {
 		fs.BoolVar(&drop, "drop-calls", false, "end the calls that are left when the wait is over (without it the upgrade stops)")
 		fs.BoolVar(&force, "force", false, "go on although it is not known whether the media relay carries audio, once the risks are accepted")
 		fs.StringVar(&accept, "accept", "", "the phrase that accepts the risks of -force (without it the phrase is asked for)")
+		fs.StringVar(&by, "by", "", "for the record of -force: who accepted the risks (the helper of the web interface says it)")
+		fs.StringVar(&from, "from", "", "for the record of -force: the address they came from")
 	case "recover", "repair":
 		fs.StringVar(&stateDir, "state-dir", DefaultStateDir, "the state folder")
 	default:
@@ -127,7 +133,7 @@ func run(args []string, stdout, stderr io.Writer, h host) int {
 	if verb == "verify" || verb == "apply" {
 		fs.BoolVar(&wantTest, "test-medium", false, "take a test medium on a host that runs a release: it can carry the keys of development")
 	}
-	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || (verb != "recover" && verb != "repair" && iso == "") || wait < 0 || wait > maxDrainWait || (accept != "" && !force) {
+	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || (verb != "recover" && verb != "repair" && iso == "") || wait < 0 || wait > maxDrainWait || (accept+by+from != "" && !force) {
 		return usage()
 	}
 	keyDir = *keys
@@ -153,13 +159,16 @@ func run(args []string, stdout, stderr io.Writer, h host) int {
 		goOnAlone()
 		env := h.applyEnv(stateDir, wait, drop, force, wantTest)
 		if force {
-			env.Audit("upgrade-forced-accepted", h.who()...)
+			env.Audit("upgrade-forced-accepted", h.record(by, from)...)
 			defer func() {
 				_, _ = fmt.Fprintln(stdout, "this was a forced upgrade: check that the SBC and its audio work (make a test call)")
 			}()
 		}
 		if err := upgrade.Apply(iso, trusted, h.version, h.arch, env); err != nil {
 			_, _ = fmt.Fprintln(stderr, "osbc-upgrade:", err)
+			if errors.Is(err, upgrade.ErrAudioSeen) {
+				_, _ = fmt.Fprintln(stderr, seenHint)
+			}
 			if !force && errors.Is(err, upgrade.ErrRelayUnknown) {
 				_, _ = fmt.Fprintln(stderr, forceHint)
 			}
@@ -223,6 +232,28 @@ You are shown the risks and must accept them by typing a phrase. To choose it:
   console:       upgrade apply usb anyway   (an uploaded release: upgrade apply upload anyway)
   web interface: page Upgrade, box "Forced upgrade"
   root shell:    osbc-upgrade apply -iso DIR -force`
+
+// seenHint is added to the refusal of an upgrade for sessions that had audio and were not heard of again.
+const seenHint = `Nothing was changed. Those sessions are waited for, also by a forced upgrade.
+A new forced upgrade does not know of those sessions: if the media relay still says nothing then, it goes on
+and can cut their audio, 911 calls included. A session not marked 911 can be of a 911 call too.`
+
+// record is who asked and from where: what the caller of this program said, else what the environment says.
+func (h host) record(by, from string) []string {
+	var out []string
+	if h.who != nil {
+		out = h.who()
+	}
+	for i, v := range []string{by, from} {
+		if v == "" {
+			continue
+		}
+		key := []string{"by=", "from="}[i]
+		out = slices.DeleteFunc(out, func(s string) bool { return strings.HasPrefix(s, key) })
+		out = slices.Insert(out, min(i, len(out)), key+v)
+	}
+	return out
+}
 
 // accepted shows the risks of a forced upgrade and says whether their phrase was given, or typed when it was not.
 func (h host) accepted(given string, stdout io.Writer) bool {

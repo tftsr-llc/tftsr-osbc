@@ -91,11 +91,23 @@ type Request struct {
 	DropCalls        bool `json:"drop_calls,omitempty"`
 	// ForceAccepted is the phrase that a person typed to force an apply (upgrade.ForcePhrase); empty: not forced.
 	ForceAccepted string `json:"force_accepted,omitempty"`
+	// ForceBy and ForceFrom are who forced it and from where, for the journal (the record that counts is the audit log's).
+	ForceBy   string `json:"force_by,omitempty"`
+	ForceFrom string `json:"force_from,omitempty"`
 }
+
+// maxWho bounds ForceBy and ForceFrom.
+const maxWho = 64
+
+// maxForceAge is how old a forced request may be when it is taken up: one that waited longer (the host went down first) is not what the person accepted.
+const maxForceAge = 5 * time.Minute
 
 // forceOK says whether the force of a request is one that is taken: none, or an apply with its phrase.
 func (r Request) forceOK() bool {
-	return r.ForceAccepted == "" || r.Op == OpApply && r.ForceAccepted == upgrade.ForcePhrase
+	if len(r.ForceBy) > maxWho || len(r.ForceFrom) > maxWho {
+		return false
+	}
+	return r.ForceAccepted == "" && r.ForceBy == "" && r.ForceFrom == "" || r.Op == OpApply && r.ForceAccepted == upgrade.ForcePhrase
 }
 
 // Status is what the helper says of the last request, for people to read.
@@ -321,6 +333,7 @@ func (s *Stager) Ask(r Request) (string, error) {
 	if r.DrainWaitSeconds < 0 || r.DrainWaitSeconds > MaxDrainWait {
 		return "", fmt.Errorf("upgradeweb: the wait for calls is 0 to %d seconds", MaxDrainWait)
 	}
+	r.ForceBy, r.ForceFrom = upgrade.CleanLine(r.ForceBy, maxWho), upgrade.CleanLine(r.ForceFrom, maxWho)
 	if !r.forceOK() {
 		return "", errors.New("upgradeweb: an upgrade is forced only with its phrase")
 	}
@@ -530,6 +543,14 @@ func Handle(dir string, env Env) error {
 		st.State, st.Detail, st.Ended, st.Output = state, clip(detail), &ended, tailLines(out)
 		_ = writeStatus(root, st)
 	}
+	// the request keeps the time it was written when it is taken up
+	if req.ForceAccepted != "" {
+		fi, err := root.Lstat(taken)
+		if err != nil || now().Sub(fi.ModTime()).Abs() > maxForceAge {
+			finish(StateFailed, "the forced upgrade was asked for too long ago, or the clock was changed since: nothing was done; ask for it again", "")
+			return nil
+		}
+	}
 	copyPath, err := takeCopy(root, env, req.SHA256)
 	if err != nil {
 		finish(StateFailed, err.Error(), "")
@@ -551,6 +572,12 @@ func Handle(dir string, env Env) error {
 		}
 		if req.ForceAccepted != "" {
 			args = append(args, "-force", "-accept", req.ForceAccepted)
+			if req.ForceBy != "" {
+				args = append(args, "-by", req.ForceBy)
+			}
+			if req.ForceFrom != "" {
+				args = append(args, "-from", req.ForceFrom)
+			}
 		}
 	}
 	out, err := env.Run(args)

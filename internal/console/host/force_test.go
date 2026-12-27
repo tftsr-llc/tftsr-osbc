@@ -81,7 +81,7 @@ func TestAForcedUpgradeOfTheUploadedImageTellsTheHelper(t *testing.T) {
 		}
 		m.ask(t, console.Request{Words: strings.Fields(line), Confirmed: true, Phrase: said, Source: "console tty1"})
 		ran := m.ran("helper")
-		if len(ran) != 1 || !slices.Equal(ran[0].Args, want) {
+		if len(ran) != 1 || !slices.Equal(ran[0].Args, want) || !slices.Contains(ran[0].Env, "OSBC_SOURCE=console tty1") || ran[0].Actor == "" {
 			t.Errorf("forced %v: %+v", forced, ran)
 		}
 	}

@@ -20,6 +20,7 @@ var ForceRiskLines = []string{
 	"- Restarting the media relay cuts whatever audio it carries, 911 calls included.",
 	"- New calls, 911 included, are refused while the upgrade runs.",
 	"- Calls that are counted as up, and sessions of the media relay known to have recent audio, are still waited for.",
+	"- If you also chose to end the calls that are left after the wait, they are ENDED then, 911 calls included.",
 	"- When it ends, and also if the upgrade does not complete, check that the SBC and its audio work: make a test call.",
 }
 
@@ -37,3 +38,13 @@ func (relayUnknown) Is(target error) bool { return target == ErrRelayUnknown }
 
 // RelayUnknown marks err as such a refusal and leaves its words as they are.
 func RelayUnknown(err error) error { return relayUnknown{err} }
+
+// ErrAudioSeen is matched by the refusal of an upgrade for sessions that had audio when the relay last said, and that it has not said since they ended.
+var ErrAudioSeen = errors.New("upgrade: the media relay had sessions with audio and has not said since that they ended")
+
+type audioSeen struct{ error }
+
+func (audioSeen) Is(target error) bool { return target == ErrAudioSeen }
+
+// AudioSeen marks err as such a refusal and leaves its words as they are.
+func AudioSeen(err error) error { return audioSeen{err} }

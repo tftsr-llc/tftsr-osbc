@@ -393,6 +393,7 @@ func TestHelperRefusesAnImageOverTheCapOrWithoutRoomForTheCopy(t *testing.T) {
 func TestHelperPassesAForcedUpgradeWithTheTypedPhraseOnly(t *testing.T) {
 	d := newSpool(t)
 	f, _ := newFake(t)
+	f.env.Now = time.Now
 	stage(t, d, []byte("img"), "apply", func(r *Request) { r.ForceAccepted = upgrade.ForcePhrase })
 	if err := Handle(d, f.env); err != nil {
 		t.Fatal(err)
@@ -414,6 +415,56 @@ func TestHelperPassesAForcedUpgradeWithTheTypedPhraseOnly(t *testing.T) {
 		}
 		if _, err := (&Stager{Dir: d}).Ask(Request{Op: op, SHA256: m.SHA256, ForceAccepted: said}); err == nil {
 			t.Errorf("%s with %q was taken", op, said)
+		}
+	}
+}
+
+// The helper says to osbc-upgrade who accepted the risks and from where.
+func TestHelperSaysWhoForcedTheUpgrade(t *testing.T) {
+	d := newSpool(t)
+	f, _ := newFake(t)
+	f.env.Now = time.Now
+	stage(t, d, []byte("img"), "apply", func(r *Request) {
+		r.ForceAccepted, r.ForceBy, r.ForceFrom = upgrade.ForcePhrase, "alice", "198.51.100.9"
+	})
+	if err := Handle(d, f.env); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"apply", "-iso", f.env.MountPoint, "-force", "-accept", upgrade.ForcePhrase, "-by", "alice", "-from", "198.51.100.9"}
+	if len(f.ran) != 1 || !slices.Equal(f.ran[0], want) {
+		t.Errorf("ran %q", f.ran)
+	}
+}
+
+// A forced request that was not taken up at once (the host went down first) is not carried out at a later boot.
+func TestAForcedRequestThatIsOldIsRefused(t *testing.T) {
+	for name, c := range map[string]struct {
+		age    time.Duration
+		forced bool
+		runs   bool
+	}{
+		"new":                        {age: time.Minute, forced: true, runs: true},
+		"old":                        {age: 6 * time.Minute, forced: true},
+		"of a clock that was behind": {age: -6 * time.Minute, forced: true},
+		"old and not forced":         {age: 24 * time.Hour, runs: true},
+	} {
+		d := newSpool(t)
+		f, _ := newFake(t)
+		stage(t, d, []byte("img"), "apply", func(r *Request) {
+			if c.forced {
+				r.ForceAccepted = upgrade.ForcePhrase
+			}
+		})
+		made := f.env.Now().Add(-c.age)
+		if err := os.Chtimes(filepath.Join(d, RequestFile), made, made); err != nil {
+			t.Fatal(err)
+		}
+		if err := Handle(d, f.env); err != nil {
+			t.Fatal(err)
+		}
+		st := status(t, d)
+		if (len(f.ran) == 1) != c.runs || !c.runs && (st.State != StateFailed || !strings.Contains(st.Detail, "ask for it again")) {
+			t.Errorf("%s: ran %v, %+v", name, f.ran, st)
 		}
 	}
 }

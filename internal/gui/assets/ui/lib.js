@@ -1222,6 +1222,7 @@ export const FORCE_UPGRADE_RISKS = [
   '- Restarting the media relay cuts whatever audio it carries, 911 calls included.',
   '- New calls, 911 included, are refused while the upgrade runs.',
   '- Calls that are counted as up, and sessions of the media relay known to have recent audio, are still waited for.',
+  '- If you also chose to end the calls that are left after the wait, they are ENDED then, 911 calls included.',
   '- When it ends, and also if the upgrade does not complete, check that the SBC and its audio work: make a test call.',
 ];
 
