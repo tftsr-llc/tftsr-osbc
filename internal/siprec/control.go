@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
@@ -24,6 +25,12 @@ type Control struct {
 	EndCopies func(ctx context.Context, callID string, tags []string) (int, error)
 	// Role is told whether the node is the standby of a pair (PUT /v1/role); nil on a node that is not one of a pair.
 	Role *Role
+	// after is time.After; a test sets it.
+	after func(time.Duration) <-chan time.Time
+
+	mu sync.Mutex
+	// waiting is the requests to record that wait for their second look, each with its call: an end by hand closes its channel.
+	waiting map[chan struct{}]string
 }
 
 // StartLimit is the longest a request to record a call waits for the recording servers (one is tried after another).
@@ -74,6 +81,7 @@ func (c *Control) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		// an administrator's end is kept: a call a rule marks is not recorded again while it stands
 		c.Svc.Hold(id)
+		c.endWaits(id) // before Stop: see lookAgain
 		err := c.Svc.Stop(r.Context(), id)
 		n, cerr := c.endCopies(r.Context(), id)
 		switch {
@@ -136,7 +144,13 @@ func (c *Control) start(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), StartLimit)
 	defer cancel()
 	st, err := c.Svc.Start(ctx, req)
+	if errors.Is(err, errCannotTell) {
+		st, err = c.lookAgain(ctx, in.CallID, err)
+	}
 	switch {
+	case errors.Is(err, ErrNoCall): // it ended while the request waited
+		fail(w, http.StatusNotFound, "no_call", err.Error())
+		return
 	case errors.Is(err, ErrLimit):
 		fail(w, http.StatusTooManyRequests, "limit", err.Error())
 		return
@@ -157,6 +171,67 @@ func (c *Control) start(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, st)
+}
+
+// lookAgain starts the recording once more, lookApart after a first look that could not tell audio from the packets counted before (Subscriber.hears). The wait is
+// part of the request's time (StartLimit), and nothing is held while it lasts. A request that is given up, or an end by hand, leaves the first answer: an end that
+// comes later than the last look here finds the recording and ends it, because DELETE closes the channel before it stops.
+func (c *Control) lookAgain(ctx context.Context, callID string, first error) (Status, error) {
+	ended := make(chan struct{})
+	c.mu.Lock()
+	if c.waiting == nil {
+		c.waiting = map[chan struct{}]string{}
+	}
+	c.waiting[ended] = callID
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		delete(c.waiting, ended)
+		c.mu.Unlock()
+	}()
+	after := c.after
+	if after == nil {
+		after = time.After
+	}
+	select {
+	case <-after(lookApart):
+	case <-ended:
+	case <-ctx.Done():
+	}
+	if isClosed(ended) || ctx.Err() != nil {
+		return Status{}, first
+	}
+	req, err := c.Find(callID)
+	if err != nil {
+		return Status{}, err
+	}
+	st, err := c.Svc.Start(ctx, req)
+	if err == nil && isClosed(ended) {
+		_ = c.Svc.Stop(ctx, callID)
+		return Status{}, first
+	}
+	return st, err
+}
+
+func isClosed(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
+}
+
+// endWaits tells the requests that wait to record a call that its recording was ended by hand.
+func (c *Control) endWaits(callID string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for ch, id := range c.waiting {
+		if id == callID {
+			close(ch)
+			delete(c.waiting, ch)
+		}
+	}
 }
 
 type roleJSON struct {
