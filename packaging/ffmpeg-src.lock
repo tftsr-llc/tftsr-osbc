@@ -1,0 +1,5 @@
+# The FFmpeg source image (docs/BUILD-INPUTS.md section 7): the release tarball and its upstream signature, as published. Written by
+# scripts/build-input-images.sh ffmpeg-src after it checked the signature against packaging/ffmpeg-key; do not edit by hand.
+version=7.1.6
+sha256=d1406dea139dba8b99409d78222272fe25fe30cc5dad7e11c70874f45e4ed17f
+signed_by=FCF986EA15E6E293A5644F10B4322F04D67658D8

@@ -68,6 +68,7 @@ func TestTheGiteaIntegrationJobIsManualAndNeverRequired(t *testing.T) {
 		"password: ${{ secrets.HARBOR_PULL_PASSWORD }}",
 		"sh scripts/ci-fetch-inputs.sh rpms",
 		"sh scripts/ci-fetch-inputs.sh rtpengine-src",
+		"sh scripts/ci-fetch-inputs.sh ffmpeg-src",
 		"OSBC_REQUIRE_DIGESTS: \"1\"",
 		"make integration BUILD_INPUTS=harbor",
 	} {

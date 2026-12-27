@@ -6,10 +6,11 @@ BUILD_INPUTS ?= harbor
 # Keep equal to the ARG defaults of the Containerfiles (a hygiene test checks it).
 GO_IMAGE := harbor.tftsr.com/osbc-build/golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb
 ROCKY_IMAGE := harbor.tftsr.com/osbc-build/rockylinux:9@sha256:03303863808e9cd79f0c58c833db3e5f9cde9f2abe16804a267b05dc54af86e4
-# The RPM snapshot every image installs from (packaging/rpms.digest) and the source images of RTPEngine and of Kamailio's tm module (packaging/*-src.digest), docs/BUILD-INPUTS.md
-# section 7. A digest of zeros is a snapshot the owner has not pushed yet (digest=PENDING in the .digest file): `make rpms-check` says so before anything is built.
-RPMS_IMAGE := harbor.tftsr.com/osbc-build/osbc-rpms@sha256:a4229e7eee3739cc3aaf9adab3550f5efe958bf033d4995042427ef604541d3c
+# The RPM snapshot every image installs from (packaging/rpms.digest) and the source images of RTPEngine, FFmpeg and Kamailio's tm module (packaging/*-src.digest),
+# docs/BUILD-INPUTS.md section 7. A digest of zeros is a snapshot the owner has not pushed yet (digest=PENDING in the .digest file): `make rpms-check` says so before anything is built.
+RPMS_IMAGE := harbor.tftsr.com/osbc-build/osbc-rpms@sha256:9736f00ae3007fb750cc8a58f78ec0151964e14100cfd9476daaaafa23fe7066
 RTPENGINE_SRC_IMAGE := harbor.tftsr.com/osbc-build/osbc-rtpengine-src@sha256:788126e53d7731cc50f9212c43d7d46edd93ea1a9cf0bf990c1e390c88d1560f
+FFMPEG_SRC_IMAGE := harbor.tftsr.com/osbc-build/osbc-ffmpeg-src@sha256:12697f8e347e64f4029f8b07ddc55a37b641d7fdb57a00a02309d36ea367a004
 KAMAILIO_SRC_IMAGE := harbor.tftsr.com/osbc-build/osbc-kamailio-src@sha256:d7b48a851795ded779b77be186ed066ec7a17b0a57c735298adaffd21d2b08aa
 # x86_64 only (owner decision 2026-12-11): the snapshot holds x86_64 and noarch RPMs.
 PLATFORM_ARG := --platform linux/amd64
@@ -21,6 +22,7 @@ MODULES_ARG := --build-arg MODULES_SOURCE=proxy
 # but the versions are whatever the repositories hold today, and the lock is not compared). Builds use the network.
 RPMS_IMAGE_USED := osbc-rpms-public:dev
 RTPENGINE_SRC_IMAGE_USED := osbc-rtpengine-src-public:dev
+FFMPEG_SRC_IMAGE_USED := osbc-ffmpeg-src-public:dev
 KAMAILIO_SRC_IMAGE_USED := osbc-kamailio-src-public:dev
 RPMS_ARGS := --build-arg RPMS_STRICT=0
 NETWORK_ARG :=
@@ -30,6 +32,7 @@ ROCKY_IMAGE_USED := $(ROCKY_IMAGE)
 MODULES_ARG :=
 RPMS_IMAGE_USED := $(RPMS_IMAGE)
 RTPENGINE_SRC_IMAGE_USED := $(RTPENGINE_SRC_IMAGE)
+FFMPEG_SRC_IMAGE_USED := $(FFMPEG_SRC_IMAGE)
 KAMAILIO_SRC_IMAGE_USED := $(KAMAILIO_SRC_IMAGE)
 RPMS_ARGS :=
 # the installs read the mounted snapshot only: nothing in an image build needs a network (the Go modules are the Harbor image's vendor tree)
@@ -59,12 +62,12 @@ lint:
 vulncheck:
 	$(GOVULNCHECK) -mode=source ./...
 
-.PHONY: iso kamailio-image rtpengine-rpm sbc-image appliance-image integration integration-external bom release-check rpms-check rpms-public-image rtpengine-src-public-image kamailio-src-public-image
+.PHONY: iso kamailio-image rtpengine-rpm sbc-image appliance-image integration integration-external bom release-check rpms-check rpms-public-image rtpengine-src-public-image ffmpeg-src-public-image kamailio-src-public-image
 
-# Stops a strict build, with the commands to run, while the owner has not pushed the snapshot or the source image (digest=PENDING).
+# Stops a strict build, with the commands to run, while the owner has not pushed the snapshot or a source image (digest=PENDING).
 rpms-check:
-	@if [ "$(BUILD_INPUTS)" = harbor ] && grep -q '^digest=PENDING' packaging/rpms.digest packaging/rtpengine-src.digest; then \
-		echo "packaging/rpms.digest or packaging/rtpengine-src.digest says digest=PENDING: the owner has to build and push the images and write their digests there (docs/BUILD-INPUTS.md section 3)" >&2; exit 1; fi
+	@if [ "$(BUILD_INPUTS)" = harbor ] && grep -q '^digest=PENDING' packaging/rpms.digest packaging/rtpengine-src.digest packaging/ffmpeg-src.digest; then \
+		echo "packaging/rpms.digest, packaging/rtpengine-src.digest or packaging/ffmpeg-src.digest says digest=PENDING: the owner has to build and push the images and write their digests there (docs/BUILD-INPUTS.md section 3)" >&2; exit 1; fi
 	@if [ "$(BUILD_INPUTS)" = harbor ] && [ "$(KAMAILIO_SRC_IMAGE_USED)" = "$(KAMAILIO_SRC_IMAGE)" ] && grep -q '^digest=PENDING' packaging/kamailio-src.digest; then \
 		echo "packaging/kamailio-src.digest says digest=PENDING: the owner has to build and push the image and write its digest there (docs/BUILD-INPUTS.md section 3)" >&2; exit 1; fi
 
@@ -75,11 +78,14 @@ rpms-public-image:
 rtpengine-src-public-image:
 	docker build -q $(PLATFORM_ARG) -t osbc-rtpengine-src-public:dev --build-arg ROCKY_IMAGE=$(ROCKY_IMAGE_USED) -f packaging/rpms/public-rtpengine-src.Containerfile packaging
 
+ffmpeg-src-public-image:
+	docker build -q $(PLATFORM_ARG) -t osbc-ffmpeg-src-public:dev --build-arg ROCKY_IMAGE=$(ROCKY_IMAGE_USED) -f packaging/rpms/public-ffmpeg-src.Containerfile packaging
+
 kamailio-src-public-image:
 	docker build -q $(PLATFORM_ARG) -t osbc-kamailio-src-public:dev --build-arg ROCKY_IMAGE=$(ROCKY_IMAGE_USED) -f packaging/rpms/public-kamailio-src.Containerfile packaging
 
 ifeq ($(BUILD_INPUTS),public)
-PREREQ_IMAGES := rpms-public-image rtpengine-src-public-image kamailio-src-public-image
+PREREQ_IMAGES := rpms-public-image rtpengine-src-public-image ffmpeg-src-public-image kamailio-src-public-image
 else
 PREREQ_IMAGES := rpms-check
 endif
@@ -94,7 +100,7 @@ RTPENGINE_VERSION := 26.3.1.5
 # Builds the RPM when the pinned version is not in packaging/rtpengine/out, and when the files that go into it (the packaged configuration, the hardening
 # drop-in, the spec) are not the ones it was built from: a stale RPM would put an old rtpengine.conf into every image.
 rtpengine-rpm: $(PREREQ_IMAGES)
-	@sh packaging/rtpengine/rpm-current.sh $(RTPENGINE_VERSION) || { sh packaging/rtpengine/build.sh $(PLATFORM_ARG) $(NETWORK_ARG) --build-arg ROCKY_IMAGE=$(ROCKY_IMAGE_USED) --build-arg RPMS_IMAGE=$(RPMS_IMAGE_USED) --build-arg RTPENGINE_SRC_IMAGE=$(RTPENGINE_SRC_IMAGE_USED) $(RPMS_ARGS) && sh packaging/rtpengine/rpm-current.sh record; }
+	@sh packaging/rtpengine/rpm-current.sh $(RTPENGINE_VERSION) || { sh packaging/rtpengine/build.sh $(PLATFORM_ARG) $(NETWORK_ARG) --build-arg ROCKY_IMAGE=$(ROCKY_IMAGE_USED) --build-arg RPMS_IMAGE=$(RPMS_IMAGE_USED) --build-arg RTPENGINE_SRC_IMAGE=$(RTPENGINE_SRC_IMAGE_USED) --build-arg FFMPEG_SRC_IMAGE=$(FFMPEG_SRC_IMAGE_USED) $(RPMS_ARGS) && sh packaging/rtpengine/rpm-current.sh record; }
 
 # A medium that is signed with a key in a file is a test medium. Every other build with a version, or for the release key in Vault, is a release, and is refused here,
 # before anything is built, while it would carry a key of development (packaging/release-keys.sh; the Containerfile asks again).
