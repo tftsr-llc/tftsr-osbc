@@ -4,6 +4,7 @@ package ha
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -112,7 +113,7 @@ func TestNewSettingsWaitForSessionsWithoutACallRecord(t *testing.T) {
 func TestTheServiceAsksItsOwnRelayAboutSessionsWithoutACallRecord(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if got := relayLeftovers(ctx, "127.0.0.1:1", t.TempDir()+"/none", time.Now()); got != (relay.Leftovers{Sessions: -1}) {
+	if got := relayLeftovers(ctx, "127.0.0.1:1", t.TempDir()+"/none", time.Now(), func(...string) ([]byte, error) { return nil, errors.New("no systemd") }); got != (relay.Leftovers{Sessions: -1}) {
 		t.Errorf("%+v", got)
 	}
 }

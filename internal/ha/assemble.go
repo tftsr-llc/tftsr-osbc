@@ -9,6 +9,9 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"os/exec"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -127,22 +130,50 @@ func (c closers) Close() error {
 	return first
 }
 
-// relayLeftovers asks the media relay of this node about sessions without a call record that carry audio. The service has no way to the signalling
-// service, so the dialogs are the published listing: up to half a minute old, and every session counts as one without when it cannot be read.
-func relayLeftovers(ctx context.Context, addr, dialogsFile string, now time.Time) relay.Leftovers {
+// relayLeftovers asks the media relay of this node about sessions without a call record that carry audio; show is `systemctl` with these arguments. A
+// relay whose unit is down carries none (as sigstatus.LeftoverAudio). The service has no way to the signalling service, so the dialogs are the published
+// listing (publishedDialogs), and every session counts as one without when that cannot be taken.
+func relayLeftovers(ctx context.Context, addr, dialogsFile string, now time.Time, show func(args ...string) ([]byte, error)) relay.Leftovers {
+	out, err := show("show", "rtpengine", "-p", "ActiveState")
+	if state := strings.TrimSpace(string(out)); err == nil && (state == "ActiveState=inactive" || state == "ActiveState=failed") {
+		return relay.Leftovers{}
+	}
 	c := &relay.Client{Addr: addr, TCP: true}
 	defer func() { _ = c.Close() }()
 	return relay.CountLeftoversListed(ctx, c, func(context.Context) (map[string]bool, time.Time, error) {
-		d, err := sigstatus.ReadDialogs(dialogsFile, now)
-		if err != nil {
-			return nil, time.Time{}, err
-		}
-		held := make(map[string]bool, len(d.CallIDs))
-		for _, id := range d.CallIDs {
-			held[id] = true
-		}
-		return held, d.Time, nil
+		return publishedDialogs(dialogsFile, now, show)
 	}, now)
+}
+
+// publishedDialogs is the listing of the dialogs that is published every 30 s and accepted up to sigstatus.MaxDialogsAge (90 s) old, with when it was
+// made. It is taken only while the signalling service that made it still runs: after a restart it names dialogs that are gone.
+func publishedDialogs(path string, now time.Time, show func(args ...string) ([]byte, error)) (map[string]bool, time.Time, error) {
+	d, err := sigstatus.ReadDialogs(path, now)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	out, err := show("show", "kamailio", "--timestamp=unix", "-p", "ActiveState", "-p", "ActiveEnterTimestamp")
+	if err != nil {
+		return nil, time.Time{}, fmt.Errorf("ha: it is not known whether the signalling service runs: %w", err)
+	}
+	state, since := "", int64(0)
+	for _, line := range strings.Split(string(out), "\n") {
+		switch k, v, _ := strings.Cut(strings.TrimSpace(line), "="); k {
+		case "ActiveState":
+			state = v
+		case "ActiveEnterTimestamp":
+			since, _ = strconv.ParseInt(strings.TrimPrefix(v, "@"), 10, 64)
+		}
+	}
+	// the start is given in whole seconds: one in the second of the listing may have come after it
+	if (state != "active" && state != "reloading") || since <= 0 || since >= d.Time.Unix() {
+		return nil, time.Time{}, errors.New("ha: the signalling service is not the one that made the listing of the dialogs")
+	}
+	held := make(map[string]bool, len(d.CallIDs))
+	for _, id := range d.CallIDs {
+		held[id] = true
+	}
+	return held, d.Time, nil
 }
 
 // Assemble makes the service of a node from its runtime: the tracker (key and epoch), the two heartbeat sockets, the holder of the virtual addresses, the fencer
@@ -216,7 +247,9 @@ func Assemble(rt Runtime, w Wiring) (*Service, io.Closer, error) {
 		}
 	}
 	n.Leftovers = func(ctx context.Context) relay.Leftovers {
-		return relayLeftovers(ctx, rt.MediaRelayAddr(), sigstatus.DialogsFile, time.Now())
+		return relayLeftovers(ctx, rt.MediaRelayAddr(), sigstatus.DialogsFile, time.Now(), func(args ...string) ([]byte, error) {
+			return exec.CommandContext(ctx, "systemctl", args...).Output() //nolint:gosec // fixed arguments
+		})
 	}
 	report := reporter(w.Logf, w.Now)
 	r := &Runner{
