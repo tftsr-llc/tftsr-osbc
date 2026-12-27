@@ -496,7 +496,7 @@ func TestTheDialerFollowsTheTransportOfTheConfiguration(t *testing.T) {
 
 func mustDialer(t *testing.T, c ServiceConfig, m Media) Dialer {
 	t.Helper()
-	d, err := NewDialer(c, m)
+	d, err := NewDialer(c, m, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

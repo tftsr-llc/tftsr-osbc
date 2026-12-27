@@ -7,46 +7,16 @@ package siprec
 import (
 	"context"
 	"net"
-	"os/exec"
 	"regexp"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
-	"github.com/tftsr-llc/tftsr-osbc/internal/testimage"
 )
 
 // The recording client against the media relay of the image (subscribe request, subscribe answer, unsubscribe) and a recording server that is a UDP socket
 // of the test: a copy of each direction of a call's media must arrive at it, and none after the recording is ended.
-
-func startRelay(t *testing.T) *relay.Client {
-	t.Helper()
-	if runtime.GOOS != "linux" {
-		t.Skip("the test speaks to the relay on the loopback address of the Docker host, which is another machine here: run it on Linux")
-	}
-	image := testimage.Need(t)
-	name := "osbc-siprec-live-" + strconv.FormatInt(time.Now().UnixNano(), 10)
-	out, err := exec.CommandContext(context.Background(), "docker", "run", "-d", "--rm", "--network", "host", "--name", name, image, //nolint:gosec // a test
-		"rtpengine", "--foreground", "--log-stderr", "--table=-1", "--interface=127.0.0.1", "--listen-ng=127.0.0.1:22222", "--port-min=41000", "--port-max=41100").CombinedOutput()
-	if err != nil {
-		t.Fatalf("the relay did not start: %v\n%s", err, out)
-	}
-	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", name).Run() }) //nolint:gosec,noctx // cleanup after the test's context
-	c := &relay.Client{Addr: "127.0.0.1:22222"}
-	for i := 0; i < 100; i++ {
-		if _, err := c.Do(context.Background(), map[string]any{"command": "list", "limit": int64(1)}); err == nil {
-			return c
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	logs, _ := exec.CommandContext(context.Background(), "docker", "logs", name).CombinedOutput() //nolint:gosec // a test
-	t.Fatalf("the relay does not answer:\n%s", logs)
-	return nil
-}
 
 func udp(t *testing.T) *net.UDPConn {
 	t.Helper()
@@ -88,8 +58,21 @@ func rtp(seq int, payload byte) []byte {
 	return p
 }
 
-// recorderServer answers a recording INVITE with the two media sockets of the test, and remembers the INVITE it was given.
+// recorderServer answers a recording INVITE with the two media sockets of the test, and remembers the INVITE it was given. A datagram "REINVITE <SDP>" makes it
+// send a re-INVITE with that SDP to who sent it the last INVITE; the answer comes in the list of the INVITEs.
 func recorderServer(t *testing.T, media1, media2 *net.UDPConn) (addr string, invites func() []string) {
+	t.Helper()
+	return recorderTaking(t, media1, media2, "")
+}
+
+// recorderTaking is recorderServer with the formats the server takes ("0 8"). Empty: the first that is offered.
+func recorderTaking(t *testing.T, media1, media2 *net.UDPConn, formats string) (addr string, invites func() []string) {
+	t.Helper()
+	return recorderAnswering(t, media1, media2, formats, nil)
+}
+
+// recorderAnswering is recorderTaking with a change of the SDP it answers with (nil: none).
+func recorderAnswering(t *testing.T, media1, media2 *net.UDPConn, formats string, change func(sdp string) string) (addr string, invites func() []string) {
 	t.Helper()
 	pc := udp(t)
 	var (
@@ -100,14 +83,26 @@ func recorderServer(t *testing.T, media1, media2 *net.UDPConn) (addr string, inv
 	go func() {
 		defer close(done)
 		buf := make([]byte, 65536)
+		var client *net.UDPAddr
+		session := ""
 		for {
 			n, from, err := pc.ReadFromUDP(buf)
 			if err != nil {
 				return
 			}
 			msg := string(buf[:n])
-			method, _, _ := strings.Cut(msg, " ")
-			if method == "ACK" {
+			method, rest, _ := strings.Cut(msg, " ")
+			switch method {
+			case "ACK":
+				continue
+			case "REINVITE":
+				_, _ = pc.WriteToUDP([]byte("INVITE sip:siprec@127.0.0.1 SIP/2.0\r\nVia: SIP/2.0/UDP "+pc.LocalAddr().String()+";branch=z9hG4bKre\r\nFrom: <sip:rec@127.0.0.1>;tag=rec1\r\nTo: <sip:siprec@127.0.0.1>;tag=x\r\n"+
+					session+"\r\nCSeq: 77 INVITE\r\nContent-Type: application/sdp\r\nContent-Length: "+strconv.Itoa(len(rest))+"\r\n\r\n"+rest), client)
+				continue
+			case "SIP/2.0":
+				mu.Lock()
+				got = append(got, msg)
+				mu.Unlock()
 				continue
 			}
 			hdr := func(name string) string {
@@ -119,13 +114,28 @@ func recorderServer(t *testing.T, media1, media2 *net.UDPConn) (addr string, inv
 				return ""
 			}
 			to, body := hdr("To"), ""
+			if method == "BYE" {
+				mu.Lock()
+				got = append(got, msg)
+				mu.Unlock()
+			}
 			if method == "INVITE" {
 				mu.Lock()
 				got = append(got, msg)
 				mu.Unlock()
+				client, session = from, hdr("Call-ID")
+				format := "0" // the first the offer has
+				if _, m, ok := strings.Cut(msg, "\r\nm=audio "); formats != "" {
+					format = formats
+				} else if ok {
+					format = strings.Fields(m)[2]
+				}
 				body = "v=0\r\no=- 2 2 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\n" +
-					"m=audio " + strconv.Itoa(port(media1)) + " RTP/AVP 0\r\na=recvonly\r\na=label:1\r\n" +
-					"m=audio " + strconv.Itoa(port(media2)) + " RTP/AVP 0\r\na=recvonly\r\na=label:2\r\n"
+					"m=audio " + strconv.Itoa(port(media1)) + " RTP/AVP " + format + "\r\na=recvonly\r\na=label:1\r\n" +
+					"m=audio " + strconv.Itoa(port(media2)) + " RTP/AVP " + format + "\r\na=recvonly\r\na=label:2\r\n"
+				if change != nil {
+					body = change(body)
+				}
 			}
 			if !strings.Contains(to, "tag=") {
 				to += ";tag=rec1"
@@ -161,7 +171,10 @@ func expect(t *testing.T, c *net.UDPConn, want byte, within time.Duration) bool 
 }
 
 func TestACopyOfEachDirectionOfACallReachesTheRecordingServerAndStopsWhenItEnds(t *testing.T) {
-	ng := startRelay(t)
+	if !rig(t) {
+		return
+	}
+	ng, _, _ := node(t, 0)
 	ctx := context.Background()
 	caller, callee := udp(t), udp(t)
 	rec1, rec2 := udp(t), udp(t)

@@ -2980,10 +2980,18 @@ func main() {
 		fmt.Println("RESULT " + e.tlsMedia(parts[1], parts[2], parts[3], after))
 		return
 	}
-	if rest, ok := strings.CutPrefix(os.Args[2], "codec-call:"); ok { // codec-call:OFFER:ANSWER, see codec.go
+	if rest, ok := strings.CutPrefix(strings.TrimPrefix(os.Args[2], "hold-"), "codec-call:"); ok { // codec-call:OFFER:ANSWER, see codec.go
 		offer, rest, _ := strings.Cut(rest, ":")
 		answer, reinvite, _ := strings.Cut(rest, ":")
-		fmt.Println("RESULT " + e.codecCall(offer, answer, reinvite))
+		fmt.Println("RESULT " + e.codecCall(offer, answer, reinvite, strings.HasPrefix(os.Args[2], "hold-")))
+		return
+	}
+	if rest, ok := strings.CutPrefix(os.Args[2], "record-call:"); ok { // record-call:OFFER:ANSWER:TAKES, see record.go
+		p := strings.Split(rest, ":")
+		if len(p) != 3 {
+			os.Exit(2)
+		}
+		fmt.Println("RESULT " + e.recordCall(p[0], p[1], p[2]))
 		return
 	}
 	if count, ok := strings.CutPrefix(os.Args[2], "hold-many:"); ok {
