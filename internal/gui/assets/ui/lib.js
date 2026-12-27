@@ -1214,6 +1214,24 @@ export const APPLY_PHRASE = 'UPGRADE THIS NODE';
 export const APPLY_DROP_PHRASE = 'UPGRADE THIS NODE AND END CALLS';
 export const applyPhrase = dropCalls => (dropCalls ? APPLY_DROP_PHRASE : APPLY_PHRASE);
 
+// A forced upgrade: what the person reads and types (the same as internal/upgrade/force.go).
+export const FORCE_UPGRADE_PHRASE = 'CUT ANY 911 AUDIO AND UPGRADE';
+export const FORCE_UPGRADE_RISKS = [
+  'FORCED UPGRADE. Read these risks before you accept them:',
+  '- It cannot be known whether calls, including 911 calls, have audio right now: the media relay does not say.',
+  '- Restarting the media relay cuts whatever audio it carries, 911 calls included.',
+  '- New calls, 911 included, are refused while the upgrade runs.',
+  '- Calls that are counted as up, and sessions of the media relay known to have recent audio, are still waited for.',
+  '- If you also chose to end the calls that are left after the wait, they are ENDED then, 911 calls included.',
+  '- When it ends, and also if the upgrade does not complete, check that the SBC and its audio work: make a test call.',
+];
+
+// What the page sends to start an upgrade. forcePhrase: what was typed for a forced one, or null when it was not chosen.
+export function applyBody(sha256, confirm, minutes, dropCalls, forcePhrase) {
+  const body = { sha256, confirm, drain_wait_seconds: minutes * 60, drop_calls: dropCalls };
+  return forcePhrase === null ? body : { ...body, force: true, confirm_force: forcePhrase };
+}
+
 // What the helper last did, in words.
 export function upgradeStatusText(st) {
   if (!st || typeof st !== 'object') return 'The state of the upgrade is not known.';

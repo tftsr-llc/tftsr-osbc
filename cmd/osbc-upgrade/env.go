@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -54,6 +55,10 @@ type options struct {
 	ConfigDir string
 	DrainWait time.Duration
 	DropCalls bool // end the calls that are left when the wait is over; without it the upgrade stops
+	// Force goes on although it is not known whether the media relay carries audio: a person accepted the risks (upgrade.ForcePhrase)
+	Force bool
+	// Journal writes a line to the system journal; nil: the events of a forced upgrade are only printed
+	Journal func(line string) error
 	// Leftovers asks about sessions of the media relay without a call record that carry audio; nil: the relay of this host is asked
 	Leftovers func() relay.Leftovers
 	Run       upgrade.Run
@@ -70,6 +75,26 @@ var errStopped = errors.New("the upgrade was stopped")
 // unknownWait is how long the drain goes on with no call up and no answer about sessions without a call record: the node refuses every call, 911
 // included, all that while.
 const unknownWait = 3 * time.Minute
+
+// forcedUnknownWait is how long the relay has to go on saying nothing before a forced upgrade passes over it: a slow answer or two are not enough.
+const forcedUnknownWait = 30 * time.Second
+
+// journalTo writes lines to the system log at the socket path, which on the SBC is the journal (authpriv, notice).
+func journalTo(path string) func(string) error {
+	return func(line string) error {
+		d := net.Dialer{Timeout: time.Second}
+		c, err := d.DialContext(context.Background(), "unixgram", path)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = c.Close() }()
+		if err := c.SetDeadline(time.Now().Add(time.Second)); err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(c, "<85>%s", line)
+		return err
+	}
+}
 
 // newEnv makes the Env of a real host out of the pieces of options.
 func newEnv(o options) upgrade.Env {
@@ -111,7 +136,14 @@ func newEnv(o options) upgrade.Env {
 	}
 	env.Resume = helper.Resume
 	env.Audit = func(event string, kv ...string) {
-		_, _ = fmt.Fprintln(o.Out, auditLine(event, kv))
+		line := auditLine(event, kv)
+		_, _ = fmt.Fprintln(o.Out, line)
+		// nothing keeps the output of a run from the console or the web interface: what was forced is written where it stays
+		if strings.HasPrefix(event, "upgrade-forced") && o.Journal != nil {
+			if err := o.Journal(line); err != nil {
+				_, _ = fmt.Fprintln(o.Out, "osbc-upgrade: the record of the forced upgrade did not reach the system journal: "+upgrade.CleanLine(err.Error(), 200))
+			}
+		}
 	}
 	env.Drain = func() error {
 		// the standby carries no call: those it lists are the active node's, and go on there. It is quiesced by now, so it does not take over.
@@ -135,6 +167,21 @@ func newEnv(o options) upgrade.Env {
 		// A session of the media relay without a call record is in no count: the restart of the relay would cut it too, so it is waited for while it carries
 		// audio, and whenever that is not known
 		var unknownSince time.Time
+		passed := false // a forced upgrade goes on past a relay that says nothing
+		// the sessions with audio when the relay last said, and those of them marked 911: only a complete answer takes their place
+		var seen, sos int
+		ask := func() relay.Leftovers {
+			l := leftovers()
+			if l.Sessions >= 0 {
+				seen, sos = l.Sessions, l.Emergency
+			} else {
+				seen, sos = max(seen, l.Known), max(sos, l.Emergency)
+			}
+			return l
+		}
+		audio := func() error {
+			return upgrade.AudioSeen(fmt.Errorf("upgrade: %d sessions of the media relay without a call record had audio when it last could say (%d of them marked 911), and it has not said since that they ended", seen, sos))
+		}
 		count := func() (int, error) {
 			select {
 			case <-stop:
@@ -147,17 +194,39 @@ func newEnv(o options) upgrade.Env {
 				unknownSince = time.Time{}
 				return n, err
 			}
-			if left = leftovers(); left.Sessions >= 0 {
+			left = ask()
+			if o.Force && !passed {
+				for since := o.Now(); left.Sessions < 0 && seen == 0; left = ask() {
+					if o.Now().Sub(since) >= forcedUnknownWait {
+						passed = true
+						env.Audit("upgrade-forced-past-unknown-audio")
+						break
+					}
+					select {
+					case <-stop:
+						return 0, errStopped
+					default:
+					}
+					o.Sleep(5 * time.Second)
+				}
+			}
+			if left.Sessions >= 0 {
 				unknownSince = time.Time{}
 				return left.Sessions, nil
+			}
+			if passed && seen == 0 {
+				return 0, nil
 			}
 			if unknownSince.IsZero() {
 				unknownSince = o.Now()
 			}
 			if o.Now().Sub(unknownSince) >= unknownWait {
-				return 0, fmt.Errorf("no call is up, and it has not been known for %d minutes whether sessions of the media relay without a call record carry audio: the upgrade gives up rather than go on refusing calls", int(unknownWait/time.Minute))
+				if seen > 0 {
+					return 0, audio()
+				}
+				return 0, upgrade.RelayUnknown(fmt.Errorf("no call is up, and it has not been known for %d minutes whether sessions of the media relay without a call record carry audio: the upgrade gives up rather than go on refusing calls", int(unknownWait/time.Minute)))
 			}
-			return 1, nil
+			return max(seen, 1), nil
 		}
 		err := upgrade.DrainCalls(count, o.Now, o.Sleep, o.DrainWait)
 		if err == nil || !errors.Is(err, upgrade.ErrCalls) {
@@ -167,10 +236,15 @@ func newEnv(o options) upgrade.Env {
 			default:
 			}
 		}
-		if err != nil && !errors.Is(err, upgrade.ErrCalls) && !errors.Is(err, errStopped) {
+		if errors.Is(err, upgrade.ErrAudioSeen) {
+			err = audio() // without the words of a count that failed: the calls were counted
+		}
+		if err != nil && !errors.Is(err, upgrade.ErrCalls) && !errors.Is(err, upgrade.ErrAudioSeen) && !errors.Is(err, errStopped) {
 			switch {
+			case left.Sessions < 0 && seen > 0:
+				err = audio()
 			case left.Sessions < 0:
-				err = errors.New("upgrade: it is not known whether sessions of the media relay without a call record carry audio")
+				err = upgrade.RelayUnknown(errors.New("upgrade: it is not known whether sessions of the media relay without a call record carry audio"))
 			case left.Sessions > 0:
 				err = fmt.Errorf("upgrade: %d sessions of the media relay without a call record still carry audio", left.Sessions)
 			}

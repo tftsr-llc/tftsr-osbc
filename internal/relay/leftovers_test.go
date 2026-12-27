@@ -122,3 +122,31 @@ func TestASessionYoungerThanThePublishedListingIsNotALeftover(t *testing.T) {
 		t.Errorf("unread: %+v", got)
 	}
 }
+
+// A count that is cut short still says how many sessions it saw with audio: a forced upgrade waits for those.
+func TestACountThatIsCutShortKeepsWhatItSaw(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	rl := &cutRelay{fakeRelay: &fakeRelay{}, cancel: cancel}
+	got := CountLeftovers(ctx, rl, func(context.Context) (map[string]bool, error) { return nil, nil }, time.Unix(1_800_000_000, 0))
+	if got != (Leftovers{Sessions: -1, Known: 1}) {
+		t.Fatalf("%+v", got)
+	}
+}
+
+// cutRelay has three sessions; the time is over after the first was asked about.
+type cutRelay struct {
+	*fakeRelay
+	cancel  func()
+	queries int
+}
+
+func (c *cutRelay) List(context.Context) ([]string, error) { return []string{"a", "b", "c"}, nil }
+
+func (c *cutRelay) Query(context.Context, string) (Session, error) {
+	c.queries++
+	if c.queries > 1 {
+		c.cancel()
+	}
+	return Session{}, nil
+}

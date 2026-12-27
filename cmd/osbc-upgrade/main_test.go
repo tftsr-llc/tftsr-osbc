@@ -91,7 +91,7 @@ func TestATestMediumIsNamedAndNotForARelease(t *testing.T) {
 		var got envAsked
 		h := fakeHost("2.0.0", 0, &got)
 		h.test = c.test
-		if h.applyEnv("/s", 0, false, c.asked).TakeTest != c.want {
+		if h.applyEnv("/s", 0, false, false, c.asked).TakeTest != c.want {
 			t.Errorf("%+v", c)
 		}
 	}
@@ -125,7 +125,7 @@ func uid() uint32 { return uint32(os.Getuid()) } //nolint:gosec // a user id fit
 
 // fakeEnv is a host whose lock is refused: Apply and Recover end at once, and the test sees what was asked of the host.
 func fakeHost(current string, euid int, got *envAsked) host {
-	return host{version: current, arch: "x86_64", euid: euid, newEnv: func(stateDir string, drainWait time.Duration, drop bool) upgrade.Env {
+	return host{version: current, arch: "x86_64", euid: euid, newEnv: func(stateDir string, drainWait time.Duration, drop, _ bool) upgrade.Env {
 		*got = envAsked{stateDir, drainWait, drop}
 		return upgrade.Env{StageRoot: stateDir, Lock: func() (func(), error) { return nil, errors.New("another upgrade is running") }, Audit: func(string, ...string) {}}
 	}}

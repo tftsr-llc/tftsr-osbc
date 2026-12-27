@@ -5,7 +5,7 @@ import { h, table } from './dom.js';
 import { overviewBox } from './overview.js';
 import { consoleFilesPanel } from './files.js';
 import { refreshNow } from './pair.js';
-import { activeAlarms, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, upgradeReadiness, UPGRADE_STEPS, QUIESCE_CODES, FORCE_PHRASE, validCallId, maintenanceText, plain, listOf, errorText, formatTime, switchoverPlan, switchoverProgress, switchoverPhrase, takeoverPlan, takeoverProgress, takeoverFailedAt, TAKEOVER_PHRASE, quiesceHelp, peerQuiescePlan, recordingsPlace, recordingSound, recordingsWhy, audioPhrase } from './lib.js';
+import { activeAlarms, bytesToBase64, chunkRanges, applyPhrase, applyBody, FORCE_UPGRADE_PHRASE, FORCE_UPGRADE_RISKS, upgradeStatusText, formatBytes, validSha256, upgradeReadiness, UPGRADE_STEPS, QUIESCE_CODES, FORCE_PHRASE, validCallId, maintenanceText, plain, listOf, errorText, formatTime, switchoverPlan, switchoverProgress, switchoverPhrase, takeoverPlan, takeoverProgress, takeoverFailedAt, TAKEOVER_PHRASE, quiesceHelp, peerQuiescePlan, recordingsPlace, recordingSound, recordingsWhy, audioPhrase } from './lib.js';
 import { askAudio } from './config.js';
 
 const notice = (kind, text) => h('p', { class: kind, role: kind === 'error' ? 'alert' : 'status' }, text);
@@ -454,7 +454,14 @@ function installSection(ctx, initial, rd) {
     const phrase = h('input', { type: 'text', id: 'ph', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Type the words to confirm' });
     const go = h('button', { type: 'button', class: 'danger', disabled: true }, 'Upgrade this node');
     const want = () => applyPhrase(drop.checked);
-    const sync = () => { go.disabled = busyUpload || phrase.value !== want(); };
+    const force = h('input', { type: 'checkbox', id: 'fu' });
+    const forcePhrase = h('input', { type: 'text', id: 'fp', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Type the words that accept the risks of a forced upgrade' });
+    const risks = h('div', { class: 'notice error' }, FORCE_UPGRADE_RISKS.map(l => h('p', null, l)),
+      h('div', { class: 'field' }, h('label', { for: 'fp' }, 'To accept these risks, type ', h('code', null, FORCE_UPGRADE_PHRASE)), forcePhrase));
+    risks.hidden = true; // until the box is ticked
+    const sync = () => { go.disabled = busyUpload || phrase.value !== want() || (force.checked && forcePhrase.value !== FORCE_UPGRADE_PHRASE); };
+    forcePhrase.addEventListener('input', sync);
+    force.addEventListener('change', () => { risks.hidden = !force.checked; forcePhrase.value = ''; sync(); });
     phrase.addEventListener('input', sync);
     drop.addEventListener('change', sync);
     const hint = h('code', null, want());
@@ -469,7 +476,7 @@ function installSection(ctx, initial, rd) {
       const minutes = Number(wait.value.trim());
       if (!Number.isInteger(minutes) || minutes < 0 || minutes > 1440) { msg.replaceChildren(notice('error', 'The wait for calls is a whole number of minutes, 0 to 1440.')); return; }
       go.disabled = true;
-      const body = { sha256: cur.medium.sha256, confirm: phrase.value, drain_wait_seconds: minutes * 60, drop_calls: drop.checked };
+      const body = applyBody(cur.medium.sha256, phrase.value, minutes, drop.checked, force.checked ? forcePhrase.value : null);
       const r = await call('/v1/upgrade/apply', body);
       if (r.status === 200) { started(); return; }
       go.disabled = false;
@@ -481,6 +488,8 @@ function installSection(ctx, initial, rd) {
       rd.ready ? null : h('p', null, 'What stands in the way (above) is not checked again here: read it before you go on.'),
       h('div', { class: 'field' }, h('label', { for: 'dw' }, 'Wait this many minutes for calls to end (0 to 1440)'), wait),
       h('div', { class: 'field check' }, drop, h('label', { for: 'dc' }, 'End the calls that are left when the wait is over (EMERGENCY CALLS TOO)')),
+      h('div', { class: 'field check' }, force, h('label', { for: 'fu' }, 'Forced upgrade: go on when it cannot be known whether the media relay carries audio')),
+      risks,
       h('div', { class: 'field' }, h('label', { for: 'ph' }, 'Type ', hint, ' to confirm'), phrase), go);
   };
 

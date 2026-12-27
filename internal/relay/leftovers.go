@@ -20,6 +20,8 @@ const RecentAudio = 2 * time.Minute
 type Leftovers struct {
 	Sessions  int `json:"sessions"`
 	Emergency int `json:"emergency,omitempty"`
+	// Known is set when Sessions is -1: how many sessions with audio were counted before the count was cut short. A forced upgrade waits for these.
+	Known int `json:"known,omitempty"`
 }
 
 // CountLeftovers asks the relay about every session that has no dialog. A session counts when its last packet came less than RecentAudio before now,
@@ -56,7 +58,7 @@ func CountLeftoversListed(ctx context.Context, rl Relay, listing func(context.Co
 		}
 		s, err := query(ctx, rl, id)
 		if ctx.Err() != nil {
-			return Leftovers{Sessions: -1, Emergency: l.Emergency}
+			return Leftovers{Sessions: -1, Emergency: l.Emergency, Known: l.Sessions}
 		}
 		if err != nil {
 			failed = append(failed, id)
@@ -79,7 +81,7 @@ func CountLeftoversListed(ctx context.Context, rl Relay, listing func(context.Co
 	// one that ended between the list and the question is gone
 	still, err := rl.List(ctx)
 	if err != nil {
-		return Leftovers{Sessions: -1, Emergency: l.Emergency}
+		return Leftovers{Sessions: -1, Emergency: l.Emergency, Known: l.Sessions}
 	}
 	for _, id := range failed {
 		if slices.Contains(still, id) {

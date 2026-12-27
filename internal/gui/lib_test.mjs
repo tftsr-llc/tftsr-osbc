@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { recordingSound, accountsNotice, addsAPair, configWarnings, sshKeyProblem, commitWarning, takeoverPlan, takeoverProgress, takeoverFailedAt, TAKEOVER_PHRASE, freezeNote, LIFT_PHRASE, traceLadder, traceProblem, traceStatus, traceLeftOut, cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl, schemaKey, fileField, uploadTarget, uploadedText, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState, peerStateLevel, pairStrip, nodeLines, pairEvents, quiesceStatus, ageText, listedPath, fenceKeys, pruneFence, FENCE_METHODS, hostIdentity, switchoverPlan, switchoverProgress, quiesceHelp, recordingsPlace, recordingsWhy, tokenise, fuzzyScore, buildIndex, search, pathToTarget, deepestPresent, SEARCH_MAX, bmcNetworkRead, referenceField, referenceNames, referenceOptions, peerQuiescePlan, cdrCause, CDR_CAUSES, cdrDirection, cdrDuration, cdrKnown, cdrQuery, cdrExportName, cdrTrunkOf, cursorPush, cursorPop, cdrRows, cdrNote, CDR_RANGES, supportRequest, supportBusy, supportStatus, supportRefused, supportNode, supportNotes, mediaRow, switchoverPhrase, audioPhrase } from './assets/ui/lib.js';
+import { applyBody, FORCE_UPGRADE_PHRASE, FORCE_UPGRADE_RISKS, recordingSound, accountsNotice, addsAPair, configWarnings, sshKeyProblem, commitWarning, takeoverPlan, takeoverProgress, takeoverFailedAt, TAKEOVER_PHRASE, freezeNote, LIFT_PHRASE, traceLadder, traceProblem, traceStatus, traceLeftOut, cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl, schemaKey, fileField, uploadTarget, uploadedText, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState, peerStateLevel, pairStrip, nodeLines, pairEvents, quiesceStatus, ageText, listedPath, fenceKeys, pruneFence, FENCE_METHODS, hostIdentity, switchoverPlan, switchoverProgress, quiesceHelp, recordingsPlace, recordingsWhy, tokenise, fuzzyScore, buildIndex, search, pathToTarget, deepestPresent, SEARCH_MAX, bmcNetworkRead, referenceField, referenceNames, referenceOptions, peerQuiescePlan, cdrCause, CDR_CAUSES, cdrDirection, cdrDuration, cdrKnown, cdrQuery, cdrExportName, cdrTrunkOf, cursorPush, cursorPop, cdrRows, cdrNote, CDR_RANGES, supportRequest, supportBusy, supportStatus, supportRefused, supportNode, supportNotes, mediaRow, switchoverPhrase, audioPhrase } from './assets/ui/lib.js';
 import { niceTicks, scaleLinear, yDomain, linePath, downsample, nearestIndex, formatValue, timeTicks, timeLabel, seriesStats, cleanHistory, seriesStyle, markerPath, HISTORY_RANGES, pickRange, chartMode, HISTORY_UNITS, demoNotice, demoLineX, demoLabelX, DEMO_LABEL, measuredOnly } from './assets/ui/lib.js';
 import { grafanaOrigin, grafanaBase, grafanaFrameUrl, grafanaTheme, cleanDashboards, pickDashboard, scrapeJob, hostForScrape, METRICS_TABS, GRAFANA_SETUP, grafanaSameOrigin, frameSrcOk } from './assets/ui/lib.js';
 
@@ -2126,4 +2126,35 @@ test('a commit or a rollback that would cut live audio names the phrase that all
   assert.equal(audioPhrase(body('audio_at_risk', 'nothing was done: 3 calls lose their audio. To go on all the same, confirm with "3 CALLS LOSE THEIR AUDIO"')), '3 CALLS LOSE THEIR AUDIO');
   assert.equal(audioPhrase(body('audio_at_risk', 'a 911 session carries audio. To go on all the same, confirm with "CUT THE 911 AUDIO IF IN USE"')), 'CUT THE 911 AUDIO IF IN USE');
   for (const b of [null, {}, body('refused', 'confirm with "3 CALLS LOSE THEIR AUDIO"'), body('audio_at_risk', 'confirm with "ANYTHING"')]) assert.equal(audioPhrase(b), null);
+});
+
+test('a forced upgrade is asked for only when chosen, with its own words', () => {
+  const plainBody = applyBody('aa', 'UPGRADE THIS NODE', 5, false, null);
+  assert.deepEqual(plainBody, { sha256: 'aa', confirm: 'UPGRADE THIS NODE', drain_wait_seconds: 300, drop_calls: false });
+  assert.deepEqual(applyBody('aa', 'UPGRADE THIS NODE', 5, false, FORCE_UPGRADE_PHRASE), { ...plainBody, force: true, confirm_force: FORCE_UPGRADE_PHRASE });
+  assert.match(FORCE_UPGRADE_RISKS.join(' '), /911/);
+});
+
+test('the upgrade page shows the risks of a forced upgrade only when it is chosen', async () => {
+  const page = smallPage();
+  const before = { Node: globalThis.Node, document: globalThis.document };
+  Object.assign(globalThis, { Node: page.Node, document: page.document });
+  try {
+    const { upgradeView } = await import('./assets/ui/ops.js');
+    const sha = 'a'.repeat(64);
+    let shown;
+    const ctx = {
+      state: { epoch: 1, me: { permissions: ['upgrade.manage'] } },
+      api: async (method, path) => ({ status: 200, body: path === '/v1/upgrade' ? { status: { state: 'verified', sha256: sha }, medium: { sha256: sha, size: 1 }, max_size: 1, chunk_size: 1 } : {} }),
+      shell: (name, body) => { shown = page.document.createElement('main'); shown.append(...body); },
+    };
+    await upgradeView(ctx);
+    const text = shown.textContent;
+    assert.match(text, /Forced upgrade/);
+    for (const line of FORCE_UPGRADE_RISKS) assert.ok(text.includes(line), line);
+    const risks = shown.all().find(n => n.tag === 'div' && n.kids.length && n.textContent.startsWith(FORCE_UPGRADE_RISKS[0]));
+    assert.equal(risks.hidden, true);
+  } finally {
+    Object.assign(globalThis, before);
+  }
 });

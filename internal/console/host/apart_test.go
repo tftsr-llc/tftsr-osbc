@@ -25,11 +25,11 @@ type passing struct {
 }
 
 var (
-	always  = passing{true, true, true}    // it changes nothing that can go back, or it is what ends the change
-	apart   = passing{false, true, true}   // it has nothing to do with the files of a change
-	upgrade = passing{false, true, true}   // it brings another release, which may be what the change needs to go back; more in TestAnUpgradeWithADamagedJournal
-	repair  = passing{false, true, false}  // another configuration ends the change
-	refused = passing{false, false, false} // it has files that the change has too
+	always    = passing{true, true, true}    // it changes nothing that can go back, or it is what ends the change
+	apart     = passing{false, true, true}   // it has nothing to do with the files of a change
+	upgrading = passing{false, true, true}   // it brings another release, which may be what the change needs to go back; more in TestAnUpgradeWithADamagedJournal
+	repair    = passing{false, true, false}  // another configuration ends the change
+	refused   = passing{false, false, false} // it has files that the change has too
 )
 
 var passes = map[string]passing{
@@ -41,7 +41,7 @@ var passes = map[string]passing{
 	"service restart": always, "maintenance status": always, "maintenance quiesce": always, "maintenance resume": always,
 	"media sessions": always, "media release": always,
 
-	"upgrade status": always, "upgrade verify usb": apart, "upgrade verify upload": apart, "upgrade recover": apart, "upgrade apply usb": upgrade, "upgrade apply upload": upgrade,
+	"upgrade status": always, "upgrade verify usb": apart, "upgrade verify upload": apart, "upgrade recover": apart, "upgrade apply usb": upgrading, "upgrade apply upload": upgrading,
 
 	"license show": always, "license host-id": always, "license install paste": refused, "license install usb": refused,
 

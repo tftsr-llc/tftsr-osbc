@@ -241,7 +241,8 @@ func TestACallWhoseEndWasNotCopiedStaysOnTheStandbyUntilAPersonEndsIt(t *testing
 		}
 	})
 	b.endAllDialogs()
-	wait(t, 30*time.Second, "a person ended the leftover", func() bool {
+	// The node sends the BYEs itself and keeps the call until one is answered, or for 30 s (fr_timer) if neither is, as here: measured 30.2 s. The wait is twice that.
+	wait(t, 60*time.Second, "a person ended the leftover", func() bool {
 		return len(listed()) == 0 && !strings.Contains(b.kamcmd("htable.dump", "live"), "name:")
 	})
 	a.moveCallsTo(b)
