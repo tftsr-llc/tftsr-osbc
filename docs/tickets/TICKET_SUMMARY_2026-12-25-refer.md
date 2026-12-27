@@ -29,6 +29,12 @@ Design: [REFER](../design/refer.md).
 - Limits: 10 `REFER`s a call, 8192 bytes a `REFER`, 4096 bytes a `NOTIFY` body. Counters `refer_passed`, `refer_refused`.
 - Docs: design, CONFIG, EMERGENCY, CDR, TESTING, ROADMAP, README.
 
+### After merging `main` (no call is dropped, relay ownership, the Kamailio tm patch)
+
+- Each expected transfer call now ends on its own, a minute after its `REFER` (before, a later `REFER` to the same number kept an earlier one, so one `INVITE` too many could be recognised).
+- A recognised transfer call now has all of a strong emergency marker, so unanswered it rings until a side ends it (preemption, the reason it did not, is gone).
+- The calls a `Replaces` may name are kept as long as the call slots, not for `timers.max_call_seconds` (calls now go on past it).
+
 ### Security review
 
 An independent security review of the first commit asked for changes, made since: the user is extracted whatever the case of the scheme (a
@@ -44,14 +50,11 @@ is outside the SBC's rules; an unsolicited `NOTIFY` of event `refer` is relayed;
 Done: unit tests; `make lint`; `kamailio -c` on the rendered files (one listener, two listeners, topology hidden); the `Refer-To`, `Referred-By`
 and `Event` expressions evaluated in Kamailio against accepted and refused values, and the `Replaces` and address-header expressions too.
 
+Run after the merge: the tests of `internal/render/refer_integration_test.go` on the lab image (all pass, with
+`TestAnExpectedTransferCallIsNotKeptByALaterRefer`, new).
+
 Not run (to run later):
 
-- `internal/render/refer_integration_test.go`: `TestReferIsRefusedByDefaultAndTheCallGoesOn`,
-  `TestReferIsPassedWithItsProgressAndNothingOfTheNetworkBehind`, `TestRefusedTransfersLeaveTheCallUp`,
-  `TestSpacedHeaderNamesAndCapitalSchemesAreRebuilt`, `TestDuplicateAndNulHeadersReachNobody`, `TestANotifyWithANulInItsEventIsNotRelayed`,
-  `TestReferIsPassedWithSeveralListenersAndWithTheTopologyHidden`, `TestA911CentreTransfersAnEmergencyCall`,
-  `TestA911CentreTransfersWithACodeToTheESInet`,
-  `TestAnAttendedTransferReachesTheReplacedCall` (probe `test/siprobe/refer.go`).
 - The full `make integration`.
 - Not covered by any test yet: a `REFER` from the caller's side, the priority of a PSAP's transfer call at a full trunk or rate limit, a pair takeover, a real phone or PBX and a real carrier.
 

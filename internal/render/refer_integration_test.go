@@ -63,6 +63,27 @@ func TestARecognisedTransferCallIsRecognisedOnce(t *testing.T) {
 	}
 }
 
+// An expected transfer call ends a set time after its own REFER (a minute; shortened here): a later REFER to the same number does not keep it, so of two
+// INVITEs that come after the first has ended only one is recognised.
+func TestAnExpectedTransferCallIsNotKeptByALaterRefer(t *testing.T) {
+	s := startSBCConfig(t, func(c *config.Config) {
+		referPSAPTrunk(c)
+		c.Trunks[0].ReferTo = config.ReferToSBC
+		c.Routes = append(c.Routes, config.Route{Name: "psap", Prefix: "911", Trunk: "carrier-a"})
+	}, func(f Files) {
+		weaken(t, f, "($Ts + 60)", "($Ts + 6)")
+	})
+	got := s.probe("refer:expiry")
+	for _, w := range []string{"refer_reached=true", "second_reached=true", "call_up=true"} {
+		if !strings.Contains(got, w) {
+			t.Errorf("%q does not hold: %q", w, got)
+		}
+	}
+	if out := s.kamcmd("htable.get", "stats", "transfer_emergency"); !strings.Contains(out, "value: 1") {
+		t.Errorf("transfer_emergency: %q", out)
+	}
+}
+
 // Attended transfer: a Replaces that names a call the SBC holds is passed, and the transfer call reaches that call's trunk, able only to replace.
 func TestAnAttendedTransferReachesTheReplacedCall(t *testing.T) {
 	s := startSBCConfig(t, referPassTrunk, nil)

@@ -46,7 +46,7 @@ func referPSAP(c config.Config) bool {
 }
 
 // referHead is the tables of the transfer: the calls that are up, for a Replaces to be checked against (xdlg), and the transfer calls that are expected (xfer).
-func referHead(maxCall int, pair bool) string {
+func referHead(callLife int, pair bool) string {
 	copied := ""
 	if pair {
 		copied = "dmqreplicate=1;"
@@ -56,7 +56,7 @@ modparam("htable", "htable", "xdlg=>size=14;autoexpire=%d;%s")
 modparam("htable", "htable", "xfer=>size=8;autoexpire=60;%s")
 # Holds no entry: its slot locks serialise the two routes of a token. A lock on a slot of xfer itself, held while other keys of xfer are read or written
 # (each takes its own slot), could deadlock two workers.
-modparam("htable", "htable", "xferlk=>size=8;")`, maxCall, copied, copied)
+modparam("htable", "htable", "xferlk=>size=8;")`, callLife, copied, copied)
 }
 
 // referMay is route[REFER_MAY]: $var(rok) = 1 when the side that asks for the transfer ($var(rask): 1 the caller, 0 the callee) has refer "pass". The callee is
@@ -594,7 +594,9 @@ func sideGroups(c config.Config) map[string]string {
 }
 
 // referTokens is route[XFER_KEEP], which notes a transfer call that is expected, and route[XFER_TAKE], which knows it when its INVITE arrives: by the address
-// the REFER went to and the number (or the replaced Call-ID) it named. There is one token for each REFER and side, whatever the side's addresses, for a minute.
+// the REFER went to and the number (or the replaced Call-ID) it named. There is one token for each REFER and side, whatever the side's addresses, and each
+// ends on its own a minute after its REFER. The tokens of a side and number are one entry, "c|<side>|<key>": a list "<end>/<value>;...;." with the oldest
+// first and a "." at the end. The entry's own expiry is renewed by every write, so it is the times in it that count.
 func referTokens(c config.Config) string {
 	group := sideGroups(c)
 	addresses := map[string][]string{}
@@ -634,13 +636,30 @@ func referTokens(c config.Config) string {
 route[XFER_ADD] {
 	$var(xs) = $var(xside) + "|" + $var(xkey);
 	sht_lock("xferlk=>$var(xs)");
-	$var(xn) = 0;
+	$var(xl) = ".";
 	if ($sht(xfer=>c|$var(xs)) != $null) {
-		$var(xn) = $sht(xfer=>c|$var(xs));
+		$var(xl) = "" + $sht(xfer=>c|$var(xs));
 	}
-	$sht(xfer=>c|$var(xs)) = $var(xn) + 1;
-	$sht(xfer=>v|$var(xs)) = $var(xv);
+	route(XFER_PRUNE);
+	# the new one goes behind the others, before the "."
+	$var(xe) = "" + ($Ts + 60) + "/" + $var(xv) + ";.";
+	if ($var(xl) == ".") {
+		$var(xl) = $var(xe);
+	} else {
+		$var(xlen) = $(var(xl){s.len}) - 1;
+		$var(xl) = $(var(xl){s.substr,0,$var(xlen)}) + $var(xe);
+	}
+	$sht(xfer=>c|$var(xs)) = $var(xl);
 	sht_unlock("xferlk=>$var(xs)");
+}
+
+# route[XFER_PRUNE]: $var(xl), the tokens of one side and key, without those that have ended, and short enough that the list stays in a variable (the
+# oldest go first: their calls are then ordinary new calls).
+route[XFER_PRUNE] {
+	while ($var(xl) != "." && ($(var(xl){s.len}) > 1600 || $(var(xl){s.select,0,/}{s.int}) <= $Ts)) {
+		$var(xlen) = $(var(xl){s.select,0,;}{s.len}) + 1;
+		$var(xl) = $(var(xl){s.substr,$var(xlen),0});
+	}
 }
 
 # route[XFER_TAKE]: a new INVITE of a trusted source: is it a transfer call that is expected? A retransmission of the same request (Call-ID, From tag, CSeq,
@@ -667,10 +686,22 @@ route[XFER_TAKE] {
 	sht_lock("xferlk=>$var(xs)");
 	if ($sht(xfer=>$var(xm)) != $null) {
 		$var(xv) = "" + $sht(xfer=>$var(xm));
-	} else if ($sht(xfer=>c|$var(xs)) != $null && $sht(xfer=>c|$var(xs)) > 0) {
-		$sht(xfer=>c|$var(xs)) = $sht(xfer=>c|$var(xs)) - 1;
-		$var(xv) = "" + $sht(xfer=>v|$var(xs));
-		$sht(xfer=>$var(xm)) = $var(xv);
+	} else if ($sht(xfer=>c|$var(xs)) != $null) {
+		$var(xl) = "" + $sht(xfer=>c|$var(xs));
+		route(XFER_PRUNE);
+		if ($var(xl) != ".") {
+			# the oldest is taken
+			$var(xe) = $(var(xl){s.select,0,;});
+			$var(xv) = $(var(xe){s.select,1,/});
+			$var(xlen) = $(var(xe){s.len}) + 1;
+			$var(xl) = $(var(xl){s.substr,$var(xlen),0});
+			$sht(xfer=>$var(xm)) = $var(xv);
+		}
+		if ($var(xl) == ".") {
+			$sht(xfer=>c|$var(xs)) = $null;
+		} else {
+			$sht(xfer=>c|$var(xs)) = $var(xl);
+		}
 	}
 	sht_unlock("xferlk=>$var(xs)");
 	if ($var(xv) == "") {
@@ -692,8 +723,8 @@ route[XFER_TAKE] {
 		}
 `)
 	if c.Emergency != nil {
-		// the class (reserve, rate limits, routing), never ended to make room; not flag 3: a transfer ends no other call
-		b.WriteString("\t\tsetflag(2);\n\t\tsetflag(4);\n")
+		// as a strong emergency marker: the class (reserve, rate limits, routing), and it rings until a side ends it (route[NINE_WAIT])
+		b.WriteString("\t\tsetflag(2);\n\t\tsetflag(3);\n\t\tsetflag(4);\n")
 	}
 	b.WriteString(`		$var(sk) = "transfer_emergency";
 		route(STAT_INC);

@@ -3,6 +3,7 @@
 package render
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -41,18 +42,16 @@ func TestThePriorityFollowsAVerifiedEmergencyOnly(t *testing.T) {
 	wantIn(t, "script", scriptPart(t, m, "route[REFER_REWRITE]"), `if ($var(rver) == 1 && $var(rpsap) == 1) {`)
 }
 
-// The transfer call is recognised once, by the address the REFER went to and the number (or the replaced Call-ID) it named. It gets what an emergency
-// call gets from the rate limits and the reserve, and never the marks that go over a paid limit (flags 5 and 7).
+// The transfer call is recognised once, by the address the REFER went to and the number (or the replaced Call-ID) it named. It gets what a strong
+// emergency marker gets (flags 2, 3 and 4: it rings until a side ends it), and never the mark that goes over a paid limit on a marker (flag 7).
 func TestTheTransferCallIsRecognisedOnceAndGoesOverNoPaidLimit(t *testing.T) {
 	f := mustRender(t, psapBase())
 	m := f["kamailio.cfg"]
 	r := scriptPart(t, m, "route[XFER_TAKE]")
 	wantIn(t, "script", r, `$var(xkey) = "n:" + $(rU{s.unescape.user});`, `$var(xkey) = "r:" +`, `sht_lock("xferlk=>$var(xs)");`,
-		"setflag(8);", "setflag(2);", "setflag(4);", "$avp(xrt) = $var(xto);", `append_hf("Require: replaces\r\n");`)
-	for _, bad := range []string{"setflag(3)", "setflag(7)"} {
-		if strings.Contains(r, bad) {
-			t.Errorf("XFER_TAKE holds %s", bad)
-		}
+		"setflag(8);", "setflag(2);", "setflag(3);", "setflag(4);", "$avp(xrt) = $var(xto);", `append_hf("Require: replaces\r\n");`)
+	if strings.Contains(r, "setflag(7)") {
+		t.Error("XFER_TAKE holds setflag(7)")
 	}
 	flood := scriptPart(t, m, "route[FLOOD]")
 	take, retx := strings.Index(flood, "route(XFER_TAKE);"), strings.Index(flood, "t_lookup_request()")
@@ -223,4 +222,25 @@ func TestTheTransferLocksCannotDeadlock(t *testing.T) {
 			t.Errorf("%s locks a slot of the table it reads and writes:\n%s", name, r)
 		}
 	}
+}
+
+// Every transfer call that is expected ends on its own, a minute after its REFER: a later REFER to the same number, or another one being taken, does not
+// keep it (a count whose entry each of them renews would).
+func TestEveryExpectedTransferCallEndsOnItsOwn(t *testing.T) {
+	m := mustRender(t, psapBase())["kamailio.cfg"]
+	add := scriptPart(t, m, "route[XFER_ADD]")
+	wantIn(t, "add", add, "route(XFER_PRUNE);", `$var(xe) = "" + ($Ts + 60) + "/" + $var(xv) + ";.";`, `$var(xl) = $(var(xl){s.substr,0,$var(xlen)}) + $var(xe);`)
+	wantIn(t, "take", scriptPart(t, m, "route[XFER_TAKE]"), "route(XFER_PRUNE);")
+	wantIn(t, "prune", scriptPart(t, m, "route[XFER_PRUNE]"), "<= $Ts")
+	for _, gone := range []string{"xfer=>v|", "$var(xn)"} {
+		if strings.Contains(m, gone) {
+			t.Errorf("the script still holds %s", gone)
+		}
+	}
+}
+
+// A call may last longer than timers.max_call_seconds (nothing ends it): what an attended transfer is checked against is kept as long as the call.
+func TestTheCallsAReplacesNamesAreKeptAsLongAsTheCallSlots(t *testing.T) {
+	m := mustRender(t, psapBase())["kamailio.cfg"]
+	wantIn(t, "script", m, fmt.Sprintf(`htable", "xdlg=>size=14;autoexpire=%d;`, neverSeconds))
 }
