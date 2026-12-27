@@ -444,6 +444,13 @@ kept_release() {
         kept_private "$p" || return 1
     done
     kept_trusted "$root/etc/osbc/upgrade-keys" && kept_trusted "$root/etc/osbc/upgrade-keys/release.pub" || return 1
+    # that key and no other is trusted
+    [ "$(ls -A "$root/etc/osbc/upgrade-keys")" = release.pub ] || return 1
+    # written by an upgrade only: with it the kept copy is taken by its hash and its signature is not checked
+    [ ! -e "$prev/accepted-sha256" ] && [ ! -L "$prev/accepted-sha256" ] || return 1
+    # a disk of a release (the packages of a test build are 0.test) keeps no test medium
+    release=$(rpm --root "$root" -q --qf '%{RELEASE}' osbc) || return 1
+    [ "$release" = 0.test ] || ! grep -q '"test"[[:space:]]*:[[:space:]]*true' "$prev/manifest.json" || return 1
     # the six packages of the product, each the very one that is installed
     count=0
     for f in "$prev"/repo/*.rpm; do

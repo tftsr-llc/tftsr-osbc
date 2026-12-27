@@ -25,6 +25,7 @@
 #   OUT_DIR           where the outputs go (default packaging/appliance/out); a symbolic link in its path is refused
 #   IMAGE_NAME        the base name of the outputs (default osbc-appliance); one that is not made of a release ends in -test
 #   ISO_OUT           where `make iso` of the same build left its outputs (default packaging/iso/out)
+#   RELEASE_PUB       for a disk of a release, required: the public key its hosts will trust, as given to `make iso` (sudo needs it on its command line)
 #   OSBC_TEST_ACCESS   1 makes a TEST IMAGE, in which root can log in over SSH: for tests alone, never for calls. The names of its outputs end in -test
 unset CDPATH
 set -eu
@@ -107,6 +108,15 @@ if [ -n "$keep_kind" ]; then
         [ -f "$iso_out/$f" ] || die "$iso_out/$f is not there: the disk keeps the signed release of its own build. Run make iso with the same OSBC_VERSION first"
     done
 fi
+# ---- the key of a release ----
+# What a disk of a release trusts is named by who builds it, not taken from the folder that also holds the medium: the two must be the same bytes.
+key_file=$iso_out/release.pub
+if [ "$keep_kind" = release ]; then
+    [ -n "${RELEASE_PUB:-}" ] || die "a disk of a release needs RELEASE_PUB, the public key given to make iso"
+    cmp -s -- "$RELEASE_PUB" "$iso_out/release.pub" || die "$iso_out/release.pub is not the key of RELEASE_PUB ($RELEASE_PUB)"
+    key_file=$RELEASE_PUB
+fi
+# ---- end of the key of a release ----
 
 # Root writes the outputs: none of them may be a symbolic link, and the directory must be the one it names (no link in its path).
 case "$name" in
@@ -216,7 +226,7 @@ if [ -n "$keep_kind" ]; then
     install -d -m 0700 "$mnt/var/lib/osbc-upgrade"
     install -d -m 0755 "$mnt/etc/osbc/upgrade-keys"
     mkdir -m 0755 "$work/keys"
-    cp "$iso_out/release.pub" "$work/keys/release.pub"
+    cp "$key_file" "$work/keys/release.pub"
     chmod 0644 "$work/keys/release.pub"
     cp "$iso_out/osbc-installer" "$work/osbc-installer"
     chmod 0700 "$work/osbc-installer"

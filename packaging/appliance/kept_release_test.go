@@ -19,7 +19,7 @@ import (
 const fakeRPM = `#!/bin/sh
 case "$1 $2" in
 "--root "*) root=$2; for a; do last=$a; done
-    case "$*" in *'%{VERSION}'*) cat "$root/installed/version" ;; *) cat "$root/installed/$last" ;; esac ;;
+    case "$*" in *'%{VERSION}'*) cat "$root/installed/version" ;; *'%{RELEASE}'*) cat "$root/installed/release" ;; *) cat "$root/installed/$last" ;; esac ;;
 "-qp "*) for a; do last=$a; done; cat "$last" ;;
 *) exit 2 ;;
 esac
@@ -43,6 +43,7 @@ func keptSystem(t *testing.T) string {
 		}
 	}
 	write("installed/version", "1.2.3", 0o600)
+	write("installed/release", "1", 0o600)
 	for _, n := range keptPackages {
 		write("installed/"+n, n+" abc\n", 0o600)
 		write("var/lib/osbc-upgrade/previous/repo/"+n+".rpm", n+" abc\n", 0o600)
@@ -118,6 +119,19 @@ func TestADiskWithoutAGoodKeptReleaseFails(t *testing.T) {
 		"not what is installed": func(root string) error {
 			return os.WriteFile(filepath.Join(root, "installed/osbc"), []byte("osbc def\n"), 0o600)
 		},
+		"a second key": func(root string) error {
+			return os.WriteFile(filepath.Join(root, "etc/osbc/upgrade-keys/other.pub"), []byte("key"), 0o600)
+		},
+		"a hidden file among the keys": func(root string) error {
+			return os.WriteFile(filepath.Join(root, "etc/osbc/upgrade-keys/.other"), nil, 0o600)
+		},
+		"an acceptance by hash, which skips the signature": func(root string) error {
+			return os.WriteFile(filepath.Join(root, prev, "accepted-sha256"), []byte("00"), 0o600)
+		},
+		"a test medium in a release": func(root string) error {
+			return os.WriteFile(filepath.Join(root, prev, "manifest.json"), []byte(`{"version":"1.2.3","test" : true}`), 0o600)
+		},
+		"release not readable": remove("installed/release"),
 		"a link": func(root string) error {
 			p := filepath.Join(root, prev, "manifest.json")
 			if err := os.Rename(p, p+".real"); err != nil {
@@ -173,6 +187,57 @@ func TestTheBuildOfTheDiskMakesTheFoldersOfTheKeptRelease(t *testing.T) {
 		}
 		if at := strings.Index(s, "install -d -m "+mode+` "$mnt`+dir+`"`); at < 0 || at > keep {
 			t.Errorf("build.sh does not make %s before the release is kept", dir)
+		}
+	}
+}
+
+func TestADiskOfATestBuildMayKeepATestMedium(t *testing.T) {
+	root := keptSystem(t)
+	for p, v := range map[string]string{"installed/release": "0.test", "var/lib/osbc-upgrade/previous/manifest.json": `{"test":true}`} {
+		if err := os.WriteFile(filepath.Join(root, p), []byte(v), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := keptCheck(t, root); err != nil {
+		t.Error(err)
+	}
+}
+
+// The key a disk of a release trusts is the one its builder names, never only the one that lies beside the medium.
+func TestADiskOfAReleaseTrustsTheNamedKeyOnly(t *testing.T) {
+	script := readFile(t, "build.sh")
+	_, rest, ok := strings.Cut(script, "# ---- the key of a release")
+	body, _, ok2 := strings.Cut(rest, "# ---- end of the key of a release")
+	if !ok || !ok2 {
+		t.Fatal("build.sh does not compare the key of a release")
+	}
+	if strings.Index(script, "# ---- end of the key of a release") > strings.Index(script, `"$engine" build`) {
+		t.Error("the key is compared after something is built")
+	}
+	if !strings.Contains(script, `cp "$key_file" "$work/keys/release.pub"`) || !strings.Contains(script, "key_file=$RELEASE_PUB") {
+		t.Error("the disk of a release does not get the named key")
+	}
+	d := t.TempDir()
+	for name, v := range map[string]string{"release.pub": "aa\n", "same": "aa\n", "other": "bb\n", "longer": "aa\n\n"} {
+		if err := os.WriteFile(filepath.Join(d, name), []byte(v), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		kind, pub string
+		ok        bool
+	}{
+		{"release", "same", true}, {"release", "", false}, {"release", "other", false}, {"release", "longer", false}, {"release", "missing", false},
+		{"test", "", true}, {"", "", true},
+	} {
+		run := "set -eu\ndie() { echo \"$*\" >&2; exit 1; }\nkeep_kind=$1\niso_out=$2\n#" + body + "\n"
+		cmd := exec.CommandContext(context.Background(), "sh", "-c", run, "sh", c.kind, d) //nolint:gosec // G204: the repository's script
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
+		if c.pub != "" {
+			cmd.Env = append(cmd.Env, "RELEASE_PUB="+filepath.Join(d, c.pub))
+		}
+		if out, err := cmd.CombinedOutput(); (err == nil) != c.ok {
+			t.Errorf("%+v: %v %s", c, err, out)
 		}
 	}
 }

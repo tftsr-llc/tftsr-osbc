@@ -27,12 +27,16 @@ the same build:
 
 ```sh
 make iso OSBC_VERSION=X.Y.Z OSBC_RELEASE_DATE=YYYY-MM-DD OSBC_MIN_FROM=X.Y.Z RELEASE_PUB=FILE SIGN_VAULT_KEY=MOUNT/KEY   # or SIGN_KEY=FILE: a test medium
-sudo CONTAINER_ENGINE=docker sh packaging/appliance/build.sh
+sudo CONTAINER_ENGINE=docker RELEASE_PUB=FILE sh packaging/appliance/build.sh
 ```
 
 `build.sh` takes the signed medium, the public key and `osbc-installer` from `packaging/iso/out` (`ISO_OUT`), keeps the release with the code of the installer, and stops
 when the medium is not there, is not signed by that key, is a test medium for a disk of a release, or does not hold the packages that are installed in the disk. A
 development build (no version) keeps none and needs no medium: it is never upgraded.
+
+A disk of a release also needs `RELEASE_PUB`, the public key given to `make iso` (on the command line of `sudo`, which drops the environment): `build.sh` stops
+before anything is built when it is not set or is not byte for byte the `release.pub` in `ISO_OUT`. A test build does not need it. The checks of the disk refuse a
+second key, a kept copy with `accepted-sha256` (its signature would not be checked) and a test medium in a release.
 
 Needs root on a Linux x86_64 host (namespaces, loop devices, chroot); it cannot run on macOS. The tools it checks for include `zstd`, `cpio`,
 `xz`, `gzip` and `ssh-keygen` (the check reads a zstd-compressed initramfs). The labels are set through the SELinux
