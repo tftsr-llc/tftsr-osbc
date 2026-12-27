@@ -183,7 +183,7 @@ calls of signalling; media at 6000 needs 10 GbE. The generator's link carries th
 
 ## What it does not test
 
-- **Transcoding cannot be load tested**: the SBC is built without it ([RTPENGINE-BUILD.md](RTPENGINE-BUILD.md)).
+- **Transcoding cannot be load tested yet**: the relay is built with it, but the SBC has no setting that asks for it ([RTPENGINE-BUILD.md](RTPENGINE-BUILD.md)).
 - TCP, TLS, DTLS-SRTP, SRTP suites other than the two above, IPv6 under load, re-INVITE, hold and transfer, registration, RTCP and codecs other than PCMU.
 - Several generators at once against one SBC have not been tried.
 

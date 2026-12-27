@@ -1,0 +1,80 @@
+Local change to sipwise rtpengine mr26.3.1.5 (GPL-3.0, same license as the rest of the package). Not an upstream commit; upstream master had the same
+code on 2026-12-25.
+
+A session description is enough to make the daemon set up a transcoder: an offer or answer that names Opus at a clock rate, channel count or packet time
+that the encoder refuses, or redundancy (red) in sections that do not match. These faults ended the process then, and with it the media of every call:
+- an encoder whose set-up failed has no input function, and it was called while the half-made transcoder was freed (segmentation fault);
+- such an encoder was closed twice, and everything it held was freed twice;
+- a frame too large to be allocated, from a packet time of many minutes, ended the process on purpose (abort);
+- with G.729, such a packet time left no buffer for the encoded packet, and the first media packet was a segmentation fault.
+An encoder that was never set up now takes no input, a closed one forgets its codec and input function, a frame that cannot be allocated refuses the
+encoder, and a packet time above 200 ms is taken as 20 ms.
+A packet time above 200 ms (or below zero) in a description is also dropped where the description is read, so that nothing later is sized from it.
+
+
+diff --git a/lib/codeclib.h b/lib/codeclib.h
+--- a/lib/codeclib.h
++++ b/lib/codeclib.h
+@@ -496,6 +496,9 @@
+ INLINE int encoder_input_data(encoder_t *enc, AVFrame *frame,
+ 		int (*callback)(encoder_t *, void *u1, void *u2), void *u1, void *u2)
+ {
++	// no input function: the encoder was never set up, or its set-up failed
++	if (!enc->input_fn)
++		return -1;
+ 	return enc->input_fn(enc, frame, callback, u1, u2);
+ }
+ 
+diff --git a/lib/codeclib.c b/lib/codeclib.c
+--- a/lib/codeclib.c
++++ b/lib/codeclib.c
+@@ -737,7 +737,8 @@
+ 
+ 	encoder_close(enc);
+ 
+-	if (ptime <= 0)
++	// the far end writes the packet time, and buffers are sized from it: one that no audio packet has is not taken
++	if (ptime <= 0 || ptime > 200)
+ 		ptime = 20;
+ 	if (def->minimum_ptime && ptime < def->minimum_ptime)
+ 		ptime = def->minimum_ptime;
+@@ -768,8 +769,10 @@
+ 		enc->frame->format = enc->actual_format.format;
+ 		enc->frame->sample_rate = enc->actual_format.clockrate;
+ 		DEF_CH_LAYOUT(&enc->frame->CH_LAYOUT, enc->actual_format.channels);
++		// a description can ask for a packet time that no buffer fits: refuse this encoder, not the process
++		err = "failed to get frame buffers";
+ 		if (av_frame_get_buffer(enc->frame, 0) < 0)
+-			abort();
++			goto err;
+ 
+ 		enc->fifo = av_audio_fifo_alloc(enc->frame->format, enc->actual_format.channels,
+ 				enc->frame->nb_samples);
+@@ -803,11 +806,14 @@
+ 		if (enc->def->packetizer->destroy)
+ 			enc->def->packetizer->destroy(enc);
+ 	}
++	// closed: a second close, which follows a failed set-up, must not free all this again
++	enc->def = NULL;
+ 	format_init(&enc->requested_format);
+ 	format_init(&enc->actual_format);
+ 	av_audio_fifo_free(enc->fifo);
+ 	av_frame_free(&enc->frame);
+ 	enc->mux_dts = 0;
++	enc->input_fn = NULL;
+ 	enc->fifo = NULL;
+ 	enc->fifo_pts = 0;
+ }
+diff --git a/daemon/sdp.c b/daemon/sdp.c
+--- a/daemon/sdp.c
++++ b/daemon/sdp.c
+@@ -2083,6 +2083,9 @@ bool sdp_streams(const sdp_sessions_q *sessions, sdp_s
+ 			attr = attr_get_by_id(&media->attributes, ATTR_PTIME);
+ 			if (attr && attr->strs.value.s)
+ 				sp->ptime = str_to_i(&attr->strs.value, 0);
++			// the far end writes this, and buffers and timers are sized from it: one that no audio packet has is not taken
++			if (sp->ptime < 0 || sp->ptime > 200)
++				sp->ptime = 0;
+ 
+ 			// a=maxptime
+ 			attr = attr_get_by_id(&media->attributes, ATTR_MAXPTIME);

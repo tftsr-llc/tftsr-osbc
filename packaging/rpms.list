@@ -50,6 +50,8 @@ rtpengine-build mosquitto-devel
 rtpengine-build libjwt-devel
 rtpengine-build libwebsockets-devel
 rtpengine-build opus-devel
+rtpengine-build spandsp-devel
+rtpengine-build bcg729-devel
 rtpengine-build mariadb-connector-c-devel
 rtpengine-build systemd-devel
 rtpengine-build systemd-rpm-macros
@@ -69,6 +71,8 @@ sbc libwebsockets
 sbc libjwt
 sbc mosquitto
 sbc opus
+sbc spandsp
+sbc bcg729
 sbc libpcap
 sbc libevent
 sbc json-glib

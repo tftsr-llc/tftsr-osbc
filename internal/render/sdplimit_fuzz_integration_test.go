@@ -190,7 +190,14 @@ func fuzzCalls(r *rand.Rand, n int) []limitStep {
 }
 
 // limitRelay is the relay of the image alone, over TCP, where an answer of any size can be read; it returns a function that replays commands and gives a line for each.
-func limitRelay(t *testing.T) (replay func(cmds []map[string]any) []ngLine, pid func() string) {
+func limitRelay(t *testing.T, replayFlags ...string) (replay func(cmds []map[string]any) []ngLine, pid func() string) {
+	t.Helper()
+	replay, pid, _, _ = limitRelayShell(t, replayFlags...)
+	return replay, pid
+}
+
+// limitRelayShell also gives a shell in the relay's container, for a test that sends media to it, and the container's name.
+func limitRelayShell(t *testing.T, replayFlags ...string) (replay func(cmds []map[string]any) []ngLine, pid func() string, shell func(script string), name string) {
 	t.Helper()
 	image := testimage.Need(t)
 	docker := func(args ...string) string {
@@ -201,7 +208,7 @@ func limitRelay(t *testing.T) (replay func(cmds []map[string]any) []ngLine, pid 
 		}
 		return out
 	}
-	name := fmt.Sprintf("osbc-sdplimit-test-%d", time.Now().UnixNano())
+	name = fmt.Sprintf("osbc-sdplimit-test-%d", time.Now().UnixNano())
 	docker("run", "-d", "--rm", "--name", name, "--cpus", "3", "--sysctl", "net.ipv6.conf.all.disable_ipv6=0", image, "sleep", "1200")
 	t.Cleanup(func() { _, _ = run(30*time.Second, "", nil, "docker", "rm", "-f", name) })
 	dir := t.TempDir()
@@ -234,7 +241,7 @@ func limitRelay(t *testing.T) (replay func(cmds []map[string]any) []ngLine, pid 
 			t.Fatal(err)
 		}
 		docker("cp", file, name+":/tmp/in.jsonl")
-		out, _ := run(9*time.Minute, "", nil, "docker", "exec", name, "ngreplay", "127.0.0.1:22222", "/tmp/in.jsonl")
+		out, _ := run(9*time.Minute, "", nil, "docker", append(append([]string{"exec", name, "ngreplay"}, replayFlags...), "127.0.0.1:22222", "/tmp/in.jsonl")...)
 		var lines []ngLine
 		sc := bufio.NewScanner(strings.NewReader(out))
 		sc.Buffer(nil, 1<<20)
@@ -245,12 +252,12 @@ func limitRelay(t *testing.T) (replay func(cmds []map[string]any) []ngLine, pid 
 			}
 		}
 		return lines
-	}, pid
+	}, pid, func(script string) { docker("exec", name, "bash", "-c", script) }, name
 }
 
 type ngLine struct {
 	N, Bytes, Answer, Sections int
-	Err                        string
+	Err, SDP                   string // SDP only with limitRelay(t, "-sdp")
 }
 
 // Whatever the limits let through, the real relay answers it: as the same process, with a description no larger than the script worked out, in an answer that

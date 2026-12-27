@@ -5,6 +5,7 @@
 package siprec
 
 import (
+	"bytes"
 	"context"
 	"net"
 	"strings"
@@ -221,6 +222,50 @@ func TestACallInACodecTheRecordingServerDidNotTakeIsSeen(t *testing.T) {
 		svc.CheckHeard(context.Background(), media.Unheard)
 		if n := svc.Stats().Unheard; n != 0 {
 			t.Errorf("%s: the call is back in a codec that was taken and counts as not recorded", way)
+		}
+		_ = svc.Stop(context.Background(), c.id)
+	}
+}
+
+// A relay that can transcode must not do it for the copy of a call: its own legs name the codec of the call, which asks for no transcoding. A codec and a
+// telephone-event that the recording server did not take reach it as they were sent, and the call gets them as before (RFC 4733).
+func TestACopyByLegsIsNeverTranscoded(t *testing.T) {
+	if !rig(t) {
+		return
+	}
+	ng, _, _ := node(t, 0)
+	kept := "0 PCMU/8000|8 PCMA/8000|101 telephone-event/8000"
+	for _, x := range []struct {
+		name, formats, attrs string
+		pt                   byte
+		payload              []byte
+	}{
+		{"another-codec", "0 8", "", 8, bytes.Repeat([]byte{0x5A}, 160)},
+		{"a-digit", "0 101", digits, 101, []byte{5, 10, 0, 160}},       // digit 5 goes on
+		{"a-digit-ends", "0 101", digits, 101, []byte{5, 0x8a, 3, 32}}, // digit 5 ends
+	} {
+		c := newCodecCall(t, ng, "copy-"+x.name, x.formats, x.attrs, false)
+		c.talk(5)
+		c.intact(t)
+		rec1, rec2 := udp(t), udp(t)
+		addr, _ := recorderTaking(t, rec1, rec2, "0")
+		svc, media := plainService(ng, addr)
+		media.Pair = true
+		media.Codecs = func(context.Context, string) (CallCodecs, error) { return CallCodecs{Caller: kept, Callee: kept}, nil }
+		if st, err := svc.Start(context.Background(), c.request()); err != nil || !st.Recording {
+			t.Fatalf("%s: %+v %v: %v", x.name, st, err, st.why)
+		}
+		c.recordedAs(t, 0, rec1, rec2)
+		sent := append([]byte{0x80, x.pt, 0x03, 0xE8, 0, 0, 0x40, 0, 0, 0, 0, 42}, x.payload...)
+		sendTo(c.caller, sent, c.at, c.forCaller)
+		for who, conn := range map[string]*net.UDPConn{"the called side": c.callee, "the recording server": rec1} {
+			buf := make([]byte, 2048)
+			_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+			n, _, err := conn.ReadFromUDP(buf)
+			// the sequence number and the source may be the relay's own: the type, the time and the payload are the call's
+			if err != nil || n != len(sent) || buf[1]&0x7f != x.pt || !bytes.Equal(buf[4:8], sent[4:8]) || !bytes.Equal(buf[12:n], x.payload) {
+				t.Errorf("%s: %s got % x (%v), sent % x", x.name, who, buf[:n], err, sent)
+			}
 		}
 		_ = svc.Stop(context.Background(), c.id)
 	}
