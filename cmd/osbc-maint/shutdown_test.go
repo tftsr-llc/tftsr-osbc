@@ -259,3 +259,25 @@ func TestACancelIsReportedOnceTheWaitHasEnded(t *testing.T) {
 		}
 	}
 }
+
+// The relay of this host runs and cannot be asked: what it carries is not known, and the wait does not take that for none.
+func TestTheWaitDoesNotTakeARelayThatCannotBeAskedForASilentOne(t *testing.T) {
+	root := t.TempDir()
+	if err := shutdown.Force(root, time.Now()); err != nil { // the wait ends at its first round
+		t.Fatal(err)
+	}
+	h := &host{system: "stopping"}
+	up := func(name string, args ...string) ([]byte, error) {
+		if strings.Join(args, " ") == "show rtpengine -p ActiveState" {
+			return []byte("ActiveState=active\n"), nil
+		}
+		return h.run(name, args...)
+	}
+	var out, errs bytes.Buffer
+	if code := run([]string{"shutdown-wait", "-stopping", "-root", root}, &out, &errs, up); code != 0 {
+		t.Fatalf("%d %s", code, errs.String())
+	}
+	if strings.Contains(out.String(), "no call is left") || !strings.Contains(out.String(), "forced") {
+		t.Fatalf("%q", out.String())
+	}
+}

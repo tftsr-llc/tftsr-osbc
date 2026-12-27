@@ -22,6 +22,10 @@ A requested OS shutdown or reboot cut live calls: the console's `restart` and `p
 - Pair: the hand-over moves the addresses, and the calls with them, so there is nothing to wait for on the node afterwards. The wait is for the standby to have the media; the node serves meanwhile.
 - Docs: MAINTENANCE.md, HA-REPLICATION.md, CONFIG.md, CONSOLE.md.
 
+## Sessions without a call record (owner decision 2026-12-26)
+
+The wait no longer waits for every relay port to be free: one leftover session made it wait the whole limit with no call up. It now waits while a session without a dialog had a packet in the last 2 minutes (or anything about it is unknown) and goes on when all are silent. A silent held call with no record ends then (accepted). On a pair the same holds before a hand-over.
+
 ## Testing Needed
 
 Nothing was run on a real systemd. Before this is relied on, on an image or the lab VMs:
@@ -38,3 +42,5 @@ Nothing was run on a real systemd. Before this is relied on, on an image or the 
 No web interface progress: it shows the alarm `maintenance.quiesced`; during a wait asked from outside its call count may be up to 30 s old.
 
 The security review of the first commit asked for changes (H1, H2, M1, M3, M4 and the low findings); they are made. Logins during the wait (M2) can only be shown on a real system.
+
+- Lab: restart the signalling service with a call up, then `poweroff`: it waits while audio flows and goes down about 2 minutes after the audio stops; with a relay that does not answer it waits to the limit.

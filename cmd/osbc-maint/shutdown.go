@@ -21,6 +21,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/console/spool"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 	"github.com/tftsr-llc/tftsr-osbc/internal/maint"
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 	"github.com/tftsr-llc/tftsr-osbc/internal/shutdown"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
@@ -140,8 +141,15 @@ func runShutdown(args []string, stdout, stderr io.Writer, runner sigstatus.Run, 
 	say := func(format string, a ...any) { _, _ = fmt.Fprintf(stdout, format+"\n", a...) }
 	env := shutdown.Env{
 		Root: *root, Stopping: stopping, Now: time.Now, Sleep: time.Sleep, Say: say,
-		Node:   func() (bool, ha.NodeStatus) { return haNode(*root) },
-		Calls:  func() (int, bool) { return callsUp(runner, helper.RPC) },
+		Node:  func() (bool, ha.NodeStatus) { return haNode(*root) },
+		Calls: func() int { return callsUp(runner, helper.RPC) },
+		Leftovers: func() relay.Leftovers {
+			l, err := helper.Leftovers()
+			if err != nil {
+				return relay.Leftovers{Sessions: -1}
+			}
+			return l
+		},
 		Refuse: helper.ShutdownRefuse, Allow: helper.ShutdownAllow,
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
@@ -157,7 +165,7 @@ func runShutdown(args []string, stdout, stderr io.Writer, runner sigstatus.Run, 
 		}
 	}
 	limit := shutdown.WaitLimit(*root)
-	calls, _ := env.Calls()
+	calls := env.Calls()
 	record(map[string]string{"stage": "begin", "calls": strconv.Itoa(calls), "limit_seconds": strconv.Itoa(int(limit / time.Second))})
 	res := env.Wait(ctx, limit)
 	record(map[string]string{"stage": "end", "outcome": string(res.Outcome), "calls": strconv.Itoa(res.Calls)})
@@ -187,20 +195,16 @@ func haNode(root string) (bool, ha.NodeStatus) {
 	return true, node
 }
 
-// callsUp asks the signalling service how many calls are up, and says whether the media relay of this host still carries media.
-func callsUp(run sigstatus.Run, rpc binrpc.RPC) (int, bool) {
-	active := func(unit string) bool {
-		out, err := run("systemctl", "show", unit, "-p", "ActiveState")
-		s := strings.TrimSpace(string(out))
-		return err != nil || s != "ActiveState=inactive" && s != "ActiveState=failed" // what is not known may run
-	}
-	media := active("rtpengine") && sigstatus.BoundPorts() > 0
-	if !active("kamailio") {
-		return 0, media
+// callsUp asks the signalling service how many calls are up (-1: not known). One that does not run holds none: what the media relay still carries is
+// asked of it (Env.Leftovers).
+func callsUp(run sigstatus.Run, rpc binrpc.RPC) int {
+	out, err := run("systemctl", "show", "kamailio", "-p", "ActiveState")
+	if state := strings.TrimSpace(string(out)); err == nil && (state == "ActiveState=inactive" || state == "ActiveState=failed") {
+		return 0
 	}
 	n, err := sigstatus.CallsLeft(rpc)
 	if err != nil {
-		return -1, media
+		return -1
 	}
-	return n, media
+	return n
 }

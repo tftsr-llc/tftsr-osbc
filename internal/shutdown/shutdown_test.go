@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 )
 
 // sbc is a machine with a clock that moves only when the wait sleeps.
@@ -20,7 +21,8 @@ type sbc struct {
 	env     Env
 	now     time.Time
 	calls   int
-	media   bool
+	left    relay.Leftovers
+	asked   int
 	pair    bool
 	node    ha.NodeStatus
 	refused bool
@@ -41,11 +43,12 @@ func newSBC(t *testing.T, calls int) *sbc {
 				m.each(m.now.Sub(start))
 			}
 		},
-		Node:   func() (bool, ha.NodeStatus) { return m.pair, m.node },
-		Calls:  func() (int, bool) { return m.calls, m.media },
-		Refuse: func() error { m.refused = true; m.refuses++; return nil },
-		Allow:  func() error { m.refused = false; return nil },
-		Say:    func(f string, a ...any) { m.said = append(m.said, fmt.Sprintf(f, a...)) },
+		Node:      func() (bool, ha.NodeStatus) { return m.pair, m.node },
+		Calls:     func() int { return m.calls },
+		Leftovers: func() relay.Leftovers { m.asked++; return m.left },
+		Refuse:    func() error { m.refused = true; m.refuses++; return nil },
+		Allow:     func() error { m.refused = false; return nil },
+		Say:       func(f string, a ...any) { m.said = append(m.said, fmt.Sprintf(f, a...)) },
 	}
 	return m
 }
@@ -101,9 +104,10 @@ func TestNoCallIsNotBelievedAtOnce(t *testing.T) {
 
 func TestTheWaitEndsAtTheLimit(t *testing.T) {
 	for name, set := range map[string]func(*sbc){
-		"calls":                      func(m *sbc) { m.calls = 3 },
-		"calls not known":            func(m *sbc) { m.calls = -1 },
-		"media with no call counted": func(m *sbc) { m.calls, m.media = 0, true },
+		"calls":                  func(m *sbc) { m.calls = 3 },
+		"calls not known":        func(m *sbc) { m.calls = -1 },
+		"a leftover with audio":  func(m *sbc) { m.left.Sessions = 1 },
+		"the relay does not say": func(m *sbc) { m.left.Sessions = -1 },
 	} {
 		m := newSBC(t, 0)
 		set(m)
@@ -503,5 +507,47 @@ func TestTakingBackKeepsTheNoteWhenItFails(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(m.env.Root, refusingFile)); err == nil {
 		t.Error("the note stays")
+	}
+}
+
+// A session without a call record is waited for while it carries audio, and no longer: a silent one does not hold the shutdown.
+func TestALeftoverSessionIsWaitedForUntilItIsSilent(t *testing.T) {
+	m := newSBC(t, 0)
+	m.left = relay.Leftovers{Sessions: 1, Emergency: 1}
+	m.each = func(p time.Duration) {
+		if p >= 3*time.Minute {
+			m.left = relay.Leftovers{}
+		}
+	}
+	r, took := m.wait(t, 15*time.Minute)
+	if r.Outcome != Drained || took < 3*time.Minute || took > 3*time.Minute+5*time.Second || !m.refused {
+		t.Fatalf("%+v %s", r, took)
+	}
+	if said := strings.Join(m.said, "\n"); !strings.Contains(said, "audio") {
+		t.Fatalf("what is waited for is not said: %s", said)
+	}
+}
+
+// While calls are counted the relay is not asked every second.
+func TestTheRelayIsAskedOnlyWhenNoCallIsCounted(t *testing.T) {
+	m := newSBC(t, 1)
+	if m.wait(t, time.Minute); m.asked != 0 {
+		t.Fatal(m.asked)
+	}
+}
+
+// The standby is compared over the calls with a record only: a session without one that carries audio holds the hand-over too.
+func TestAnActiveNodeDoesNotHandOverALiveLeftover(t *testing.T) {
+	m := newSBC(t, 1)
+	m.pair, m.node = true, activeNode(ha.MediaComplete, 0)
+	m.left.Sessions = 1
+	m.each = func(p time.Duration) {
+		if p >= time.Minute {
+			m.left.Sessions = 0
+		}
+	}
+	r, took := m.wait(t, 15*time.Minute)
+	if r.Outcome != HandOver || took < time.Minute || m.refused {
+		t.Fatalf("%+v %s", r, took)
 	}
 }

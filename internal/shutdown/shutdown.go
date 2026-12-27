@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 )
 
 // The files, under the root of the host. Dir is in memory: a boot removes all of it.
@@ -99,8 +100,11 @@ type Env struct {
 	Sleep    func(time.Duration)
 	// Node says whether this host is a node of a pair, and what its HA service says (the zero value when it says nothing).
 	Node func() (bool, ha.NodeStatus)
-	// Calls is how many calls are up (-1: not known), and whether the media relay still carries media.
-	Calls func() (int, bool)
+	// Calls is how many calls are up (-1: not known).
+	Calls func() int
+	// Leftovers is how many sessions of the media relay without a call record carry audio now (relay.CountLeftovers). It is asked only when no
+	// call would be cut otherwise.
+	Leftovers func() relay.Leftovers
 	// Refuse refuses new calls (again and again: a signalling service that restarted has forgotten it), Allow takes them as before.
 	Refuse, Allow func() error
 	Say           func(format string, a ...any)
@@ -153,7 +157,7 @@ func (e Env) Wait(ctx context.Context, limit time.Duration) Result {
 		if pair && node.Role == "standby" {
 			return end(Standby, 0)
 		}
-		calls, media := e.Calls()
+		calls := e.Calls()
 		now := e.Now()
 		if !resumed && CancelledSince(e.Root, start) {
 			if !e.Stopping {
@@ -180,6 +184,9 @@ func (e Env) Wait(ctx context.Context, limit time.Duration) Result {
 				}
 			}
 			loss := ha.HandoverAudioLoss(true, node, calls)
+			if loss.None() { // the standby is compared over the calls with a record only
+				loss = loss.WithLeftovers(true, node, e.Leftovers())
+			}
 			if loss.None() {
 				e.Say("the standby takes the role with every call: the shutdown goes on")
 				return end(HandOver, calls)
@@ -209,7 +216,11 @@ func (e Env) Wait(ctx context.Context, limit time.Duration) Result {
 					e.Say("new calls are refused, emergency (911) calls included: the other side takes another route")
 				}
 			}
-			if calls == 0 && !media && (refusing || resumed) {
+			var left relay.Leftovers // not asked while calls are counted
+			if calls == 0 {
+				left = e.Leftovers()
+			}
+			if calls == 0 && left.Sessions == 0 && (refusing || resumed) {
 				zeros++
 				if zeros >= 2 && (resumed || now.Sub(refusedAt) >= settle) {
 					e.Say("no call is left: the shutdown goes on")
@@ -221,8 +232,13 @@ func (e Env) Wait(ctx context.Context, limit time.Duration) Result {
 			switch {
 			case calls < 0:
 				what = "waiting for the calls to end: how many are up is not known"
-			case calls == 0 && media:
-				what = "waiting: no call is counted, and the media relay still carries media"
+			case left.Sessions < 0:
+				what = "waiting: no call is counted, and it is not known whether the media relay carries audio"
+			case left.Sessions > 0:
+				what = "waiting: no call is counted, and " + strconv.Itoa(left.Sessions) + " sessions of the media relay without a call record had audio lately"
+				if left.Emergency > 0 {
+					what += ", of an emergency (911) call " + strconv.Itoa(left.Emergency)
+				}
 			case calls == 0:
 				what = "waiting: no call is counted"
 			default:

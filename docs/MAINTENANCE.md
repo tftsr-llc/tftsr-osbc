@@ -165,12 +165,14 @@ A shutdown or reboot that somebody asks for waits for the calls first: the conso
 
 | Node | What is done | When it goes down |
 |---|---|---|
-| Single SBC | new calls are refused with `503`, **911 included**, and OPTIONS too, so the carrier or ESInet takes another route. BYE, re-INVITE and the rest of a call that is up work as always | when no call is left and the media relay carries none |
+| Single SBC | new calls are refused with `503`, **911 included**, and OPTIONS too, so the carrier or ESInet takes another route. BYE, re-INVITE and the rest of a call that is up work as always | when no call is left and no [session of the relay without a call record](HA-REPLICATION.md#actions-that-would-cut-audio) had a packet in the last 2 minutes |
 | Active node of a pair, standby there | nothing is refused. The signalling, the addresses and the audio are the pair's: **the calls go to the standby with the addresses** | as soon as the standby has the media of every call; until then the node goes on serving |
 | Active node of a pair, no standby that can take the role (none heard, or quiesced) | as a single SBC. A standby that comes back during the wait takes the calls, and the refusal ends | |
 | Standby | nothing: it carries no call | at once |
 
 On a pair there is no wait for "this node's calls to end" after the hand-over: the hand-over moves the addresses the calls use, so they are the other node's calls from that moment. Waiting is only for the standby to have their media.
+
+**Sessions without a call record.** After a restart of the signalling service or a takeover the relay can hold sessions that no call has. The wait asks the relay about them once no call is counted (on a pair: once the hand-over would cost nothing else) and goes on while one had a packet in the last 2 minutes, then ends although the silent sessions are still there and their ports bound. A relay that does not answer, a session that cannot be asked about and a last packet that the relay does not give count as audio: the wait then ends only at its limit or with `anyway`. A held call with no record that is silent for 2 minutes ends with the shutdown (accepted by the owner). On a pair a recent session holds the hand-over too, because the standby is compared over the calls with a record only.
 
 The limit of the wait is `timers.shutdown_wait_seconds` ([CONFIG.md](CONFIG.md)): 15 minutes unless it says otherwise, one hour at most. **Calls that are still up at the limit end.**
 
