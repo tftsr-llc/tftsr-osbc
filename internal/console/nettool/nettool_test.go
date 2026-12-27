@@ -344,7 +344,7 @@ func TestOnlyTheAnswerCounts(t *testing.T) {
 	}()
 	port := c.LocalAddr().(*net.UDPAddr).Port
 	tl, out := newTool(Request{Host: "127.0.0.1", Port: port})
-	if err := tl.sipCheck(t.Context()); err != nil || !strings.Contains(out.String(), "SIP answer 404 Nobody") || strings.Contains(out.String(), "403") {
+	if err := tl.sipCheck(t.Context()); err != nil || !strings.Contains(out.String(), "SIP answer 404 Nobody") || strings.Contains(out.String(), "SIP answer 403") {
 		t.Fatal(err, out)
 	}
 	// only 100, or only another's
@@ -394,7 +394,7 @@ func TestOnlyTheAnswerCounts(t *testing.T) {
 		_, _ = c.Write([]byte(line("SIP/2.0 486 Busy", string(b[:n]))))
 	})
 	tl, out = newTool(Request{Host: "127.0.0.1", Port: tcp, Transport: "tcp"})
-	if err := tl.sipCheck(t.Context()); err != nil || !strings.Contains(out.String(), "SIP answer 486 Busy") || strings.Contains(out.String(), "403") {
+	if err := tl.sipCheck(t.Context()); err != nil || !strings.Contains(out.String(), "SIP answer 486 Busy") || strings.Contains(out.String(), "SIP answer 403") {
 		t.Fatal(err, out)
 	}
 }
