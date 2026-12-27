@@ -1,0 +1,12 @@
+# The Kamailio source image (docs/BUILD-INPUTS.md section 7): the tree of the tag, from git, as files. tree_sha256 is the sha256 of the lines
+# "<sha256 of the file> <x if executable, - if not> <path>" of every file, in byte order of the path. Written by
+# scripts/build-input-images.sh kamailio-src; do not edit by hand.
+tag=6.1.5
+commit=aab4e3d6d157bdf09bd7a6512cfec70a4f2b5477
+tree_sha256=322502f439f3ae4e4c43a58f52bde146c4c451be6fab4f824f323d6c24d71931
+files=6936
+omitted_symlink=pkg/kamailio/alpine/kamailio.pre-upgrade
+omitted_symlink=src/modules/ndb_cassandra/test-cpp/Cassandra.cpp
+omitted_symlink=src/modules/ndb_cassandra/test-cpp/cassandra_constants.cpp
+omitted_symlink=src/modules/ndb_cassandra/test-cpp/cassandra_types.cpp
+omitted_symlink=src/modules/ndb_cassandra/test-cpp/thrift_wrapper.cpp

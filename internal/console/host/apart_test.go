@@ -39,6 +39,7 @@ var passes = map[string]passing{
 	"show routes": always, "show ports": always, "show firewall": always, "show disk": always, "show media": always, "show notices": always,
 
 	"service restart": always, "maintenance status": always, "maintenance quiesce": always, "maintenance resume": always,
+	"media sessions": always, "media release": always,
 
 	"upgrade status": always, "upgrade verify usb": apart, "upgrade verify upload": apart, "upgrade recover": apart, "upgrade apply usb": upgrade, "upgrade apply upload": upgrade,
 

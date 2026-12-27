@@ -15,6 +15,7 @@ type fake struct {
 	failed map[string]bool
 	calls  []string
 	ended  []string
+	err    error  // the media relay gave no copy: no server was asked
 	onDial func() // called as a dial is made
 }
 
@@ -24,6 +25,9 @@ func (f *fake) Start(_ context.Context, server string, _ Session) (Recording, er
 	f.calls = append(f.calls, server)
 	if f.onDial != nil {
 		f.onDial()
+	}
+	if f.err != nil {
+		return nil, f.err
 	}
 	if f.failed[server] {
 		return nil, errors.New("refused")

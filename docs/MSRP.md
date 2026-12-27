@@ -97,7 +97,7 @@ that is tested and fuzzed), and the script only hands it the SDP as it is and se
   media and the call is ended at the caller's ACK. The relay ends the session itself when it refuses an answer.
 - **The end.** `POST /v1/calls/{id}/end` (the client has no DELETE; either leg's identifier names the call; unknown or ended already is 204) is said at the
   dialog's end (BYE, a person ending the call), when a call fails before it was answered (CANCEL, a refusal, no answer), and when an answer is refused. The
-  relay's idle time ends a session whose end was never said (the end of a call the SBC itself makes can be skipped by Kamailio when the BYE is answered too fast).
+  relay's idle time (ten years) is all that ends a session whose end was never said (the end of a call the SBC itself makes can be skipped by Kamailio when the BYE is answered too fast).
 - **Nothing else with MSRP.** Any other message with MSRP in it (a trunk without the flag, a late offer, a re-INVITE, an UPDATE, an MSRPS stream to a trunk that is
   not set for it or a plain one to a trunk that is, more than one stream) is refused by the checks that were always there (488). In a call the relay holds, any SDP in a later INVITE, UPDATE, PRACK or ACK is refused
   with 488 (no re-INVITE changes the stream). Such a call is not moved to another trunk when its trunk fails (the session lets only the first trunk's addresses

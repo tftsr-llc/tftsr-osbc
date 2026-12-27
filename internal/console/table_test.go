@@ -66,7 +66,7 @@ func TestRoles(t *testing.T) {
 	}
 	auditor := may(auth.RoleAuditor)
 	for _, c := range auditor {
-		if !slices.Contains([]string{"help", "exit", "show version", "show notices", "maintenance status", "certificate show", "audit verify", "audit segments", "audit anchor"}, c) {
+		if !slices.Contains([]string{"help", "exit", "show version", "show notices", "maintenance status", "media sessions", "certificate show", "audit verify", "audit segments", "audit anchor"}, c) {
 			t.Errorf("an auditor may use %s", c)
 		}
 	}

@@ -1,11 +1,53 @@
-# Kamailio on Rocky Linux 9 from the owner's RPM snapshot (docs/BUILD-INPUTS.md section 7).
+# Kamailio on Rocky Linux 9 from the owner's RPM snapshot (docs/BUILD-INPUTS.md section 7), and its tm module rebuilt with our patches (docs/KAMAILIO-BUILD.md).
 # Used to syntax-check generated configs (`kamailio -c`) and as the runtime base for the SBC image. Everything is pinned; see docs/KAMAILIO-BUILD.md.
 # Build context: packaging/ (make kamailio-image). The base image is from the owner's Harbor (project osbc-build, a copy of the Docker Hub image with the
 # same digest), pinned by digest; the packages come from the snapshot image, pinned by digest, mounted at build time: no repository, no network.
 ARG ROCKY_IMAGE=harbor.tftsr.com/osbc-build/rockylinux:9@sha256:03303863808e9cd79f0c58c833db3e5f9cde9f2abe16804a267b05dc54af86e4
 ARG RPMS_IMAGE=harbor.tftsr.com/osbc-build/osbc-rpms@sha256:a4229e7eee3739cc3aaf9adab3550f5efe958bf033d4995042427ef604541d3c
+ARG KAMAILIO_SRC_IMAGE=harbor.tftsr.com/osbc-build/osbc-kamailio-src@sha256:d7b48a851795ded779b77be186ed066ec7a17b0a57c735298adaffd21d2b08aa
 
 FROM ${RPMS_IMAGE} AS rpms
+FROM ${KAMAILIO_SRC_IMAGE} AS src
+
+# ---- the tm module, from the source of the installed version and our patches -------------------------------
+FROM ${ROCKY_IMAGE} AS tm
+# Upstream tag and the commit it must be (packaging/kamailio-src.lock). The tag is the version of the packages installed below: Kamailio refuses a module of another.
+ARG KAMAILIO_TAG=6.1.5
+ARG KAMAILIO_COMMIT=aab4e3d6d157bdf09bd7a6512cfec70a4f2b5477
+ARG RPMS_STRICT=1
+COPY kamailio-src.lock /tmp/kamailio-src.lock
+RUN --mount=type=bind,from=src,target=/src set -eux; \
+    tree="$(cd /src/src && find . -type f | LC_ALL=C sort | while read -r f; do printf '%s %s %s\n' "$(sha256sum < "$f" | cut -d' ' -f1)" "$([ -x "$f" ] && echo x || echo -)" "$f"; done | sha256sum | cut -d' ' -f1)"; \
+    [ "${tree}" = "$(sed -n 's/^tree_sha256=//p' /tmp/kamailio-src.lock)" ] || { echo "the source image's tree is not the tree_sha256 of packaging/kamailio-src.lock" >&2; exit 1; }; \
+    [ "$(cat /src/COMMIT)" = "${KAMAILIO_COMMIT}" ] || { echo "commit mismatch: the source image holds $(cat /src/COMMIT), the Containerfile builds ${KAMAILIO_COMMIT}" >&2; exit 1; }; \
+    [ "$(cat /src/TAG)" = "${KAMAILIO_TAG}" ] || { echo "tag mismatch: the source image holds $(cat /src/TAG), not ${KAMAILIO_TAG}" >&2; exit 1; }; \
+    cp -a /src/src /build
+COPY rpms.list rpms.lock /tmp/osbc-rpms/
+COPY rpm-keys /tmp/osbc-rpms/rpm-keys
+COPY rpms/install.sh /tmp/osbc-rpms/install.sh
+RUN --mount=type=bind,from=rpms,target=/snap RPMS_STRICT="${RPMS_STRICT}" sh /tmp/osbc-rpms/install.sh kamailio-tm-build && rm -rf /tmp/osbc-rpms
+COPY kamailio/kamailio-6.1.5-tm-late-provisional.patch kamailio/kamailio-6.1.5-tm-wait-match.patch /tmp/patches/
+# The make build with the settings of the released packages (TLS through hooks, SCTP, raw sockets, memory debugging): Kamailio compares the version and the
+# compile flags of a module with its own and refuses one that differs, which the last stage tries. The released packages are
+# CMake builds: they name the system "Linux" where this build says "linux", and lock with futexes without defining
+# FAST_LOCK. Both are set to match theirs.
+RUN set -eux; \
+    cd /build; \
+    patch -p1 -F0 --no-backup-if-mismatch -i /tmp/patches/kamailio-6.1.5-tm-late-provisional.patch; \
+    patch -p1 -F0 --no-backup-if-mismatch -i /tmp/patches/kamailio-6.1.5-tm-wait-match.patch; \
+    sed -i "s/-DOS_QUOTED='\"\$(OS)\"'/-DOS_QUOTED='\"Linux\"'/" src/Makefile.defs; \
+    grep -qF -- "-DOS_QUOTED='\"Linux\"'" src/Makefile.defs; \
+    grep -qF -- "C_DEFS+= -DFAST_LOCK -DADAPTIVE_WAIT -DADAPTIVE_WAIT_LOOPS=1024" src/Makefile.defs; \
+    sed -i "s/C_DEFS+= -DFAST_LOCK -DADAPTIVE_WAIT -DADAPTIVE_WAIT_LOOPS=1024/C_DEFS+=/" src/Makefile.defs; \
+    if grep -qF -- "C_DEFS+= -DFAST_LOCK" src/Makefile.defs; then echo "FAST_LOCK is still set in Makefile.defs" >&2; exit 1; fi; \
+    make -C src cfg include_modules=tm TLS_HOOKS=1 SCTP=1 RAW_SOCKS=yes MEMDBG=1 \
+        CC_EXTRA_OPTS="-O2 -fstack-protector-strong -fstack-clash-protection -fcf-protection -D_FORTIFY_SOURCE=2" LD_EXTRA_OPTS="-Wl,-z,relro -Wl,-z,now"; \
+    grep -q -- "-DUSE_FUTEX" src/config.mak; \
+    if grep -q -- "-DFAST_LOCK" src/config.mak; then echo "FAST_LOCK is set in the build settings" >&2; exit 1; fi; \
+    make -C src -j2 modules modules=modules/tm; \
+    install -D -m 0755 src/modules/tm/tm.so /out/tm.so; \
+    strip --strip-unneeded /out/tm.so; \
+    grep -aq 'deferred to first 1xx reply' /out/tm.so
 
 FROM ${ROCKY_IMAGE}
 # 1 (default): the snapshot must be the one of packaging/rpms.lock. 0 only for BUILD_INPUTS=public (docs/BUILD-INPUTS.md: not strict).
@@ -23,3 +65,9 @@ RUN --mount=type=bind,from=rpms,target=/snap set -eux; \
     rm -rf /tmp/osbc-rpms; \
     rpm -qa | sort > /etc/osbc-kamailio-packages.txt; \
     kamailio -v | head -1
+# The patched tm module, beside the package's own (which stays as it came): the generated configuration loads this one by its path. Kamailio must take it.
+COPY --from=tm /out/tm.so /usr/lib64/osbc/kamailio/tm.so
+RUN set -eux; \
+    printf 'listen=udp:127.0.0.1:5060\nloadmodule "/usr/lib64/osbc/kamailio/tm.so"\nrequest_route {\n drop;\n}\n' > /tmp/tm.cfg; \
+    kamailio -c -f /tmp/tm.cfg; \
+    rm /tmp/tm.cfg

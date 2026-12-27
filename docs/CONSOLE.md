@@ -50,6 +50,8 @@ Keys are ed25519, ECDSA, RSA from 3072 bits, or one of these on a security key (
 | `maintenance status` | whether the SBC takes calls | everybody |  |
 | `maintenance quiesce [answer CODE]` | refuse new calls and let the ones that are up go on (drain) | admin | yes |
 | `maintenance resume` | take calls again | admin |  |
+| `media sessions` | the sessions of the media relay without a call that stay, with their age, last packet and ports | everybody |  |
+| `media release CALL-ID SEEN` | release one of them (media sessions lists them, with its SEEN mark), which cuts its audio if it is in use; a session of a call is ended with calls end instead | admin | yes |
 | `upgrade status` | the release that runs, and what the last upgrade did | everybody |  |
 | `upgrade verify usb` | check the release on the USB medium or disc; changes nothing | admin |  |
 | `upgrade verify upload` | check the release that was uploaded in the web interface; changes nothing | admin |  |
@@ -171,6 +173,7 @@ A change that takes effect whole or not at all: a configuration, a backup, a cer
 | A change of the network cut the connection | over SSH: a change that nobody confirms (`config confirm`) is taken back after nine minutes, so try the earlier address again after ten. On the screen of the machine: `network revert` while the change waits, or `config versions` and `config rollback N`, or `network set-address LINK ADDRESS/LENGTH gateway ADDRESS` |
 | Nobody knows the password of an administrator | `user list`, `user reset NAME` |
 | New calls are refused | `maintenance status`, `maintenance resume` |
+| `media.ports.high` or `media.sessions.unproven`: media sessions without a call hold ports | `media sessions`, `media release CALL-ID SEEN` ([MAINTENANCE.md](MAINTENANCE.md#releasing-a-media-session-without-a-call)) |
 | A trunk does not answer | `net ping`, `net sip-check trunk NAME`, `net port-check HOST PORT`, `net capture LINK host ADDRESS` |
 | An upgrade was interrupted | `upgrade status`, `upgrade recover` |
 | An alarm is active | `show alarms`; [ALARMS.md](ALARMS.md) says what each one means |

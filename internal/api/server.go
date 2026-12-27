@@ -31,6 +31,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/metricshist"
 	"github.com/tftsr-llc/tftsr-osbc/internal/msrp"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ocsp"
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 	"github.com/tftsr-llc/tftsr-osbc/internal/siprec"
 	"github.com/tftsr-llc/tftsr-osbc/internal/snmpagent"
@@ -189,6 +190,8 @@ type Deps struct {
 	License func() LicenseStatus
 	// Calls, when set, gives the published list of the calls that are up (osbc-sigstatus); an error says there is no current one.
 	Calls func() (sigstatus.Dialogs, error)
+	// HeldSessions, when set, gives the published list of the media relay's sessions without a dialog that stay (osbc-reaper).
+	HeldSessions func() (relay.HeldList, error)
 	// Signalling, when set, gives the published state of the signalling service and the media relay (osbc-sigstatus); an error says there is
 	// no current one. TLSTrunks, when set, names the TLS trunks of the running configuration.
 	Signalling func() (sigstatus.Status, error)
@@ -520,7 +523,7 @@ func New(d Deps) (*Server, error) {
 	if d.diskStatfs != nil {
 		s.disk.statfs = d.diskStatfs
 	}
-	s.routes = append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(s.baseRoutes(), s.mibRoutes()...), s.sshKeyRoutes()...), append(s.adminKeyRoutes(), s.consoleFileRoutes()...)...), s.alarmRoutes()...), s.metricsRoutes()...), s.historyRoutes()...), s.dashboardRoutes()...), s.maintenanceRoutes()...), s.peerMaintenanceRoutes()...), s.cdrRoutes()...), s.traceRoutes()...), s.freezeRoutes()...), s.recordingRoutes()...), s.haRoutes()...), s.overviewRoutes()...), s.upgradeRoutes()...), append(s.filesRoutes(), s.supportRoutes()...)...), s.ssoRoutes()...), d.Extra...)
+	s.routes = append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(s.baseRoutes(), s.mibRoutes()...), s.sshKeyRoutes()...), append(s.adminKeyRoutes(), s.consoleFileRoutes()...)...), s.alarmRoutes()...), s.metricsRoutes()...), s.historyRoutes()...), s.dashboardRoutes()...), append(s.maintenanceRoutes(), s.mediaSessionRoutes()...)...), s.peerMaintenanceRoutes()...), s.cdrRoutes()...), s.traceRoutes()...), s.freezeRoutes()...), s.recordingRoutes()...), s.haRoutes()...), s.overviewRoutes()...), s.upgradeRoutes()...), append(s.filesRoutes(), s.supportRoutes()...)...), s.ssoRoutes()...), d.Extra...)
 	seen := map[string]bool{}
 	for _, rt := range s.routes {
 		if err := checkRoute(rt); err != nil {

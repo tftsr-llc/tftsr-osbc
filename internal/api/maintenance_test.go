@@ -19,16 +19,19 @@ import (
 
 // fakeSBC plays the helper and the published status.
 type fakeSBC struct {
-	rec     maint.Record
-	recErr  error
-	st      sigstatus.Status
-	stErr   error
-	err     error
-	asked   []int
-	ended   []string
-	now     func() time.Time
-	block   chan struct{}
-	entered chan struct{}
+	released   []string
+	releaseErr error
+	releasedAt time.Time
+	rec        maint.Record
+	recErr     error
+	st         sigstatus.Status
+	stErr      error
+	err        error
+	asked      []int
+	ended      []string
+	now        func() time.Time
+	block      chan struct{}
+	entered    chan struct{}
 }
 
 func (f *fakeSBC) Quiesce(code int) error {
@@ -394,4 +397,9 @@ func TestTheAlarmNamesTheRefusalOfAShutdown(t *testing.T) {
 	if a == nil || !strings.Contains(a.Detail, "503") || !strings.Contains(a.Detail, "shutdown") {
 		t.Fatalf("%+v", a)
 	}
+}
+
+func (f *fakeSBC) ReleaseSession(id, confirm, seen string) (time.Time, error) {
+	f.released = append(f.released, id+" "+confirm+" "+seen)
+	return f.releasedAt, f.releaseErr
 }

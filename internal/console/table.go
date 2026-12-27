@@ -36,6 +36,7 @@ const (
 	AskKey         Asks = "key"        // the key of the pair
 	AskTakeover    Asks = "takeover"   // the sentence that says the other node is off
 	AskSwitchover  Asks = "switchover" // the phrase that the refusal of a switchover named
+	AskRelease     Asks = "release"    // the phrase that says the audio of a session is cut
 )
 
 // Command is an entry of the table.
@@ -58,7 +59,7 @@ type Command struct {
 
 // Groups are the first words, in the order help shows them.
 var Groups = []struct{ Name, What string }{
-	{"show", "what the SBC is and does"}, {"service", "restart a service"}, {"maintenance", "refuse new calls, take calls again"}, {"upgrade", "a new release"},
+	{"show", "what the SBC is and does"}, {"service", "restart a service"}, {"maintenance", "refuse new calls, take calls again"}, {"media", "sessions of the media relay without a call"}, {"upgrade", "a new release"},
 	{"license", "the license"}, {"ha", "the pair of nodes"}, {"certificate", "the certificate of the web interface"}, {"user", "the users of the web interface"},
 	{"config", "the configuration of the SBC"}, {"backup", "an encrypted backup on a USB medium"}, {"network", "repair when the web interface cannot be reached"},
 	{"net", "network tools"}, {"time", "the clock"}, {"logdisk", "a disk of its own for the logs"}, {"audit", "the audit log"}, {"logship", "the logs of the system to a collector (OpenTelemetry)"},
@@ -95,6 +96,10 @@ var Table = []*Command{
 	{Name: "maintenance status", Help: "whether the SBC takes calls", Perm: auth.PermMaintenanceRead},
 	{Name: "maintenance quiesce", Params: ps(o("answer", "code")), Help: "refuse new calls and let the ones that are up go on (drain)", Perm: auth.PermMaintenance, Warning: "THIS SBC WILL REFUSE EVERY NEW CALL, 911 CALLS TOO, until maintenance resume."},
 	{Name: "maintenance resume", Help: "take calls again", Perm: auth.PermMaintenance},
+
+	{Name: "media sessions", Help: "the sessions of the media relay without a call that stay, with their age, last packet and ports", Perm: anyone},
+	{Name: "media release", Params: ps(p("call-id", "session"), p("seen", "seen")), Help: "release one of them (media sessions lists them, with its SEEN mark), which cuts its audio if it is in use; a session of a call is ended with calls end instead", Perm: auth.PermMaintenance, Asks: AskRelease,
+		Warning: "THE AUDIO OF THIS SESSION IS CUT if it is still in use. If media sessions says EMERGENCY, a 911 caller and the dispatcher may stop hearing each other. No EMERGENCY mark does not prove that the call is not a 911 call."},
 
 	{Name: "upgrade status", Help: "the release that runs, and what the last upgrade did", Perm: auth.PermStatusRead},
 	{Name: "upgrade verify usb", Help: "check the release on the USB medium or disc; changes nothing", Perm: auth.PermUpgrade},

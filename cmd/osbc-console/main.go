@@ -25,6 +25,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/console"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 	"github.com/tftsr-llc/tftsr-osbc/internal/installer"
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sshkey"
 )
 
@@ -404,6 +405,14 @@ func (s *session) secret(a console.Asks) (string, error) {
 	}
 	if a == console.AskSwitchover {
 		s.say("Type the phrase that the refusal of ha switchover named, between its quotation marks.")
+		a, err := s.prompt("Phrase: ")
+		if err == nil && s.settle(s.calm) {
+			return "", errBehind
+		}
+		return a, err
+	}
+	if a == console.AskRelease {
+		s.say("Type %s to go on; for a session that media sessions marks EMERGENCY type %s.", relay.ConfirmRelease, relay.ConfirmReleaseEmergency)
 		a, err := s.prompt("Phrase: ")
 		if err == nil && s.settle(s.calm) {
 			return "", errBehind

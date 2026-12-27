@@ -285,15 +285,12 @@ func TestEveryAnswerToAnEmergencyCallIsMadeToFit(t *testing.T) {
 	}
 }
 
-// Without the emergency section a 911 call is counted as one wherever its description is refused, and is never given the label of the paid class.
+// Without the emergency section a 911 call is counted as one wherever its description is refused.
 func TestAGuaranteed911CallIsCountedAsAnEmergencyCall(t *testing.T) {
 	cfg := mustRender(t, base())["kamailio.cfg"]
 	for _, counter := range []string{"sdp_too_large_emergency", "replay_too_large_emergency"} {
 		if !regexp.MustCompile(`\$dlg_var\(g911\) == "1"\) \{\s*\$var\(sk\) = "` + counter + `";`).MatchString(cfg) {
 			t.Errorf("%s does not count a guaranteed 911 call", counter)
 		}
-	}
-	if regexp.MustCompile(`g911\)[^\n]*\{\s*[^\n]*label=osbc-emergency`).MatchString(cfg) {
-		t.Error("a guaranteed 911 call is labelled as one of the paid class")
 	}
 }

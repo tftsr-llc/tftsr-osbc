@@ -5,6 +5,7 @@ package siprec
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -82,5 +83,46 @@ func TestControlNeverReadsTheEmergencyMarkFromTheRequest(t *testing.T) {
 	c, _ := controlFor(f)
 	if w := do(c, "POST", "/v1/recordings", `{"call_id":"call-1","emergency":true}`); w.Code == 200 {
 		t.Fatal("an emergency mark in the request was taken")
+	}
+}
+
+// A recording that this service does not have in its table is ended all the same: the copies of the node that was active before, or of an earlier run.
+func TestControlEndsTheCopiesTheTableDoesNotKnow(t *testing.T) {
+	for name, tc := range map[string]struct {
+		recorded bool
+		id       string
+		copies   int
+		err      error
+		want     int
+	}{
+		"a copy of the other node":         {id: "call-1", copies: 1, want: 204},
+		"none":                             {id: "call-1", want: 404},
+		"the call has ended":               {id: "gone", copies: 1, want: 404},
+		"recorded here too":                {id: "call-1", recorded: true, copies: 1, want: 204},
+		"recorded here only":               {id: "call-1", recorded: true, want: 204},
+		"the relay does not take it away":  {id: "call-1", copies: 1, err: errors.New("no"), want: 502},
+		"recorded, and an old copy stands": {id: "call-1", recorded: true, copies: 1, err: errors.New("no"), want: 502},
+	} {
+		c, _ := controlFor(&fake{})
+		var tags []string
+		c.EndCopies = func(_ context.Context, _ string, t []string) (int, error) { tags = t; return tc.copies, tc.err }
+		if tc.recorded {
+			do(c, http.MethodPost, "/v1/recordings", `{"call_id":"call-1"}`)
+		}
+		if w := do(c, http.MethodDelete, "/v1/recordings/"+tc.id, ""); w.Code != tc.want || !c.Svc.Held(tc.id) {
+			t.Errorf("%s: %d %s, held %v", name, w.Code, w.Body, c.Svc.Held(tc.id))
+		}
+		if tc.id == "call-1" && (len(tags) != 2 || tags[0] != req().FromTag || tags[1] != req().ToTag) {
+			t.Errorf("%s: tags %v", name, tags)
+		}
+	}
+}
+
+// The longest Call-ID a caller may choose, with characters that JSON writes as six bytes each.
+func TestControlTakesALongCallID(t *testing.T) {
+	c, _ := controlFor(&fake{})
+	body, _ := json.Marshal(startJSON{CallID: strings.Repeat("<", 1024)})
+	if w := do(c, http.MethodPost, "/v1/recordings", string(body)); w.Code != http.StatusNotFound {
+		t.Fatalf("%d %s", w.Code, w.Body)
 	}
 }

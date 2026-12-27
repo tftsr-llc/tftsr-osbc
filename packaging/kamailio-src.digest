@@ -1,0 +1,6 @@
+# The Kamailio source (docs/BUILD-INPUTS.md section 7): a FROM-scratch image in the owner's Harbor holding /src (the tree of the tag), /COMMIT and /TAG,
+# pinned by digest. src_lock is the first 12 hex digits of sha256(packaging/kamailio-src.lock). The owner pushes the image that
+# `sh scripts/build-input-images.sh kamailio-src` makes. digest=PENDING: see packaging/rpms.digest.
+src_lock=98a65cdb07f1
+image=harbor.tftsr.com/osbc-build/osbc-kamailio-src
+digest=sha256:d7b48a851795ded779b77be186ed066ec7a17b0a57c735298adaffd21d2b08aa

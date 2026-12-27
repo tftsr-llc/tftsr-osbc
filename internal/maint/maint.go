@@ -23,6 +23,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/deploy"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 	"github.com/tftsr-llc/tftsr-osbc/internal/render"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
@@ -67,6 +68,10 @@ type Helper struct {
 	Logf        func(format string, a ...any) // what a force did, call by call
 	// HAOwner says which user the HA service runs as (its status file is believed only when that user wrote it); without it a node of a pair is not quiesced.
 	HAOwner func() (int, error)
+	// Relay opens the media relay's control port, for a session a person releases; HeldFile is the reaper's list of the sessions that stay
+	// (relay.HeldFile under Root when empty).
+	Relay    func() (relay.Relay, error)
+	HeldFile string
 }
 
 func (h *Helper) lock() (func(), error) {

@@ -44,7 +44,7 @@ const (
 
 // signallingIDs are the alarms decided from the published status. They are managed only while that status is current: when it is not, what
 // they say is not known, and an alarm that was raised stays until a current status says it is over.
-var signallingIDs = []string{"signalling.down", "signalling.restarting", "media.relay.down", "media.relay.crashed", "emergency.refused", "invite.refused", "invite.ratelimited", "signalling.counters.unknown", "signalling.status.unknown", "signalling.memory.high", "signalling.memory.critical", "media.ports.high", "media.ports.critical", "media.reaper.stalled", "media.sessions.stuck", "tls.cert.expiring", "tls.cert.expired", "tls.cert.notyet", "tls.cert.unreadable", "tls.cert.pair", "lost.unreachable", "lost.default_routing", "lost.unmapped_uri", "capture.feed_unreachable", "capture.feed_dropping", "msrp.text.declined", "calls.long", "calls.ringing.long", "calls.emergency.overlimit"}
+var signallingIDs = []string{"signalling.down", "signalling.restarting", "media.relay.down", "media.relay.crashed", "emergency.refused", "invite.refused", "invite.ratelimited", "signalling.counters.unknown", "signalling.status.unknown", "signalling.memory.high", "signalling.memory.critical", "media.ports.high", "media.ports.critical", "media.reaper.stalled", "media.sessions.stuck", "media.sessions.unproven", "tls.cert.expiring", "tls.cert.expired", "tls.cert.notyet", "tls.cert.unreadable", "tls.cert.pair", "lost.unreachable", "lost.default_routing", "lost.unmapped_uri", "capture.feed_unreachable", "capture.feed_dropping", "msrp.text.declined", "calls.long", "calls.ringing.long", "calls.emergency.overlimit"}
 
 // The use of the relay's ports from which the alarms are raised.
 const (
@@ -342,14 +342,14 @@ func (t *sigTracker) conditions(now time.Time, st sigstatus.Status, err error, t
 		t.shmemLevel = 0
 	}
 	if !st.Relay.Present { // a host with no relay has no ports to watch: the alarms end
-		managed = append(managed, "media.ports.high", "media.ports.critical", "media.reaper.stalled", "media.sessions.stuck")
+		managed = append(managed, "media.ports.high", "media.ports.critical", "media.reaper.stalled", "media.sessions.stuck", "media.sessions.unproven")
 		t.stuckAt = time.Time{}
 		t.portsLevel = 0
 	}
 	if st.Relay.Present {
 		managed = append(managed, "media.sessions.stuck", "media.sessions.unproven")
 		if st.ReaperKept {
-			conds = append(conds, alarm.Condition{ID: "media.sessions.unproven", Detail: "the media relay has quiet sessions without a dialog whose calls nothing proves to be ended: they stay"})
+			conds = append(conds, alarm.Condition{ID: "media.sessions.unproven", Detail: "the media relay has quiet sessions without a dialog whose calls nothing proves to be ended: they stay (media sessions lists them)"})
 		}
 		if st.ReaperStuck {
 			t.stuckAt = now

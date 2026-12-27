@@ -112,3 +112,7 @@ func TestTheActiveNodeAsksThroughTheSocketOfTheHAServiceAndOnlyAsItsUser(t *test
 		t.Error("a host with no HA user has a standby to ask")
 	}
 }
+
+func (f *fakeHelper) ReleaseSession(string, string, string) (time.Time, error) {
+	return time.Time{}, errors.New("never")
+}

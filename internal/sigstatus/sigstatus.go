@@ -146,6 +146,12 @@ const maxCallID = 1024
 // maxDialogs bounds the listing: the dialog table of the signalling service holds fewer.
 const maxDialogs = 200000
 
+// maxDialogsFile bounds the published listing, at more than the largest one the signalling service can give, so that no listing is published that its readers
+// refuse (the reaper would then release nothing, with nothing that says so). The Call-IDs of one listing are at most one reply of the control socket
+// (binrpc.MaxReply); JSON writes a byte of one in two at most (no HTML escapes), and each is there twice (call_ids and calls). The rest of an entry of
+// calls (a trunk, an address, two times and the names of the fields) is under 600 bytes.
+const maxDialogsFile = 4*binrpc.MaxReply + 600*maxDialogs
+
 // Dialogs is the call IDs of the dialogs the signalling service holds, as of Time.
 type Dialogs struct {
 	Version int       `json:"version"`
@@ -640,11 +646,16 @@ func Publish(path string, st Status) error {
 
 // PublishDialogs writes the listing of the dialogs the same way.
 func PublishDialogs(path string, d Dialogs) error {
-	b, err := json.Marshal(d)
-	if err != nil {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false) // a Call-ID full of < and > must not take six bytes for each (maxDialogsFile)
+	if err := enc.Encode(d); err != nil {
 		return err
 	}
-	return writeAtomic(path, b)
+	if b.Len() > maxDialogsFile {
+		return fmt.Errorf("sigstatus: the listing of the dialogs has %d bytes, more than its readers take: it is not published", b.Len())
+	}
+	return writeAtomic(path, b.Bytes())
 }
 
 // ReadDialogs reads the published listing with the checks Read makes: a plain file only its owner can write, of a sane size, of this version, not older
@@ -660,11 +671,10 @@ func ReadDialogs(path string, now time.Time) (Dialogs, error) {
 	if err != nil {
 		return d, err
 	}
-	const limit = 16 << 20
-	if !fi.Mode().IsRegular() || fi.Mode().Perm()&0o022 != 0 || fi.Size() > limit {
+	if !fi.Mode().IsRegular() || fi.Mode().Perm()&0o022 != 0 || fi.Size() > maxDialogsFile {
 		return d, errors.New("sigstatus: the listing of the dialogs is not a plain file that only its owner can write")
 	}
-	b, err := io.ReadAll(io.LimitReader(f, limit+1))
+	b, err := io.ReadAll(io.LimitReader(f, maxDialogsFile+1))
 	if err != nil {
 		return d, err
 	}
