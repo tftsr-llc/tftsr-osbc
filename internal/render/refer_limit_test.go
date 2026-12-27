@@ -118,3 +118,25 @@ func TestTheNumberOfRefersOfACallIsConfigurable(t *testing.T) {
 	c.Security.Limits.MaxRefersPerCall = 3
 	wantIn(t, "gate", scriptPart(t, mustRender(t, c)["kamailio.cfg"], "route[REFER_GATE]"), "if ($var(refn) >= 3) {")
 }
+
+// REFERs sent back to back are handled by several workers: the count is read again, checked and raised under one lock, once the REFER has passed
+// every other check. A refusal gives the lock up and answers the one request.
+func TestTheRefersOfACallAreCountedUnderALock(t *testing.T) {
+	c := psapBase()
+	c.Security.Limits.MaxRefersPerCall = 3
+	m := mustRender(t, c)["kamailio.cfg"]
+	w := scriptPart(t, m, "route[REFER_REWRITE]")
+	const lock, unlock = `sht_lock("xferlk=>refn|$dlg_var(ckey)");`, `sht_unlock("xferlk=>refn|$dlg_var(ckey)");`
+	rest := w
+	for _, step := range []string{lock, "$var(refn) = $(dlg_var(refn){s.int});", "if ($var(refn) >= 3) {", unlock,
+		`$var(rwhy) = "too many transfers of one call";`, "route(REFER_NO);", "$dlg_var(refn) = $var(refn);", unlock} {
+		_, after, ok := strings.Cut(rest, step)
+		if !ok {
+			t.Fatalf("%q is missing or out of order in:\n%s", step, w)
+		}
+		rest = after
+	}
+	if n := strings.Count(m, "$dlg_var(refn) = "); n != 1 {
+		t.Errorf("the count is raised in %d places", n)
+	}
+}

@@ -436,10 +436,24 @@ route[REFER_REWRITE] {
 			fmt.Fprintf(&b, "\tif ($dP == \"%[1]s\") {\n\t\t$var(rport) = %[2]d;\n\t\t$var(rtp) = \";transport=%[1]s\";\n\t}\n", t.name, t.port)
 		}
 	}
-	b.WriteString(`	# counted here, where the dialog is this request's own (dlg_manage)
+	// route[REFER_GATE] refuses a call that is at its number already; REFERs handled at the same moment all pass it, so the number is settled here
+	fmt.Fprintf(&b, `	# counted here, where the dialog is this request's own (dlg_manage), and checked again in the same step: REFERs sent back to back are handled by
+	# several workers. Only a REFER that passed every other check is counted.
+	sht_lock("xferlk=>refn|$dlg_var(ckey)");
+	$var(refn) = 0;
+	if ($dlg_var(refn) != $null) {
+		$var(refn) = $(dlg_var(refn){s.int});
+	}
+	if ($var(refn) >= %d) {
+		sht_unlock("xferlk=>refn|$dlg_var(ckey)");
+		$var(rwhy) = "too many transfers of one call";
+		route(REFER_NO);
+	}
 	$var(refn) = $var(refn) + 1;
 	$dlg_var(refn) = $var(refn);
-	$var(rby) = "";
+	sht_unlock("xferlk=>refn|$dlg_var(ckey)");
+`, c.Security.Limits.MaxRefers())
+	b.WriteString(`	$var(rby) = "";
 	$var(rv) = "";
 	if ($hdr(Referred-By) != $null) {
 		$var(rv) = $hdr(Referred-By);

@@ -21,6 +21,13 @@ by its form; the number of `REFER`s of one call is configurable.
 - Unit tests (`internal/render/refer_limit_test.go`, `internal/config/refer_test.go`) and live tests (`refer_integration_test.go`).
 - `docs/design/refer.md`: the transfer paths, which codes count and what that opens.
 
+- The `REFER`s of one call are checked against the cap and counted under one lock, so several sent back to back cannot pass it.
+
+## Behaviour change on upgrade
+
+A `psap` trunk with `refer_to: "sbc"`: a transfer to a county FIPS code on an emergency call now goes over a license or trunk limit without being
+listed in `transfer_codes`. Trunks that leave `refer_to` out are not affected.
+
 ## Testing Needed
 
 - `make integration`: the new live tests were written, compiled and linted, and have not been run.
