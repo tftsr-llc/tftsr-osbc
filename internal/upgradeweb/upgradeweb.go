@@ -99,8 +99,8 @@ type Request struct {
 // maxWho bounds ForceBy and ForceFrom.
 const maxWho = 64
 
-// maxForceAge is how old a forced request may be when it is taken up: one that waited longer (the host went down first) is not what the person accepted.
-const maxForceAge = 5 * time.Minute
+// maxApplyAge is how old a request to upgrade may be when it is taken up: one that waited longer (the host went down first) is not what the person asked for.
+const maxApplyAge = 5 * time.Minute
 
 // forceOK says whether the force of a request is one that is taken: none, or an apply with its phrase.
 func (r Request) forceOK() bool {
@@ -544,10 +544,10 @@ func Handle(dir string, env Env) error {
 		_ = writeStatus(root, st)
 	}
 	// the request keeps the time it was written when it is taken up
-	if req.ForceAccepted != "" {
+	if req.Op == OpApply {
 		fi, err := root.Lstat(taken)
-		if err != nil || now().Sub(fi.ModTime()).Abs() > maxForceAge {
-			finish(StateFailed, "the forced upgrade was asked for too long ago, or the clock was changed since: nothing was done; ask for it again", "")
+		if err != nil || now().Sub(fi.ModTime()).Abs() > maxApplyAge {
+			finish(StateFailed, "the upgrade was asked for too long ago, or the clock was changed since: nothing was done; ask for it again", "")
 			return nil
 		}
 	}

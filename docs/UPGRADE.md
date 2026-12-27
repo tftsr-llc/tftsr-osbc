@@ -94,7 +94,7 @@ A relay that is running and answers nothing holds every normal upgrade, also the
 
 **Record.** Console: the audit record of the command has `forced`, `force_confirmed`, the person and where from. Web: the record of `image.install` has the same. Every forced run also writes to the system journal, as `osbc-upgrade` (never the phrase): `upgrade-forced-accepted by="..." from="..."` when it starts, and `upgrade-forced-past-unknown-audio` when force took effect. The console and the web interface say who and from where; in a root shell they are taken from `SUDO_USER` and `SSH_CONNECTION` (`from="unknown"` at a local screen). `show logs upgrade` in the console shows the lines of runs from the web interface; those of other runs are in the journal under the unit that ran them. A line that the journal does not take is said in the output and does not stop the run.
 
-A forced request of the web interface (and of `upgrade apply upload anyway`) that was not taken up within 5 minutes is refused: a request left over from before the host went down does not run at a later boot.
+An upgrade asked for in the web interface (or with `upgrade apply upload`), forced or not, that was not taken up within 5 minutes is refused: a request left over from before the host went down does not run at a later boot.
 
 A normal upgrade that stops for this reason says that the forced one exists and how to choose it.
 

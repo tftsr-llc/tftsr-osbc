@@ -143,6 +143,9 @@ type fakeEnv struct {
 	env     Env
 }
 
+// fakeNow is the helper's clock in these tests; a request that is staged is written at that time.
+var fakeNow = time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+
 func newFake(t *testing.T) (*fakeEnv, string) {
 	t.Helper()
 	f := &fakeEnv{}
@@ -157,7 +160,7 @@ func newFake(t *testing.T) (*fakeEnv, string) {
 		Mount:   func(image, point string) error { f.mounted = append(f.mounted, image); return f.mountE },
 		Unmount: func(point string) error { f.unmount++; return nil },
 		Run:     func(args []string) (string, error) { f.ran = append(f.ran, args); return f.runOut, f.runE },
-		Now:     func() time.Time { return time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC) },
+		Now:     func() time.Time { return fakeNow },
 	}
 	return f, work
 }
@@ -176,6 +179,9 @@ func stage(t *testing.T, d string, img []byte, op string, extra func(*Request)) 
 		extra(&r)
 	}
 	if _, err := s.Ask(r); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(d, RequestFile), fakeNow, fakeNow); err != nil {
 		t.Fatal(err)
 	}
 	return m
@@ -393,7 +399,6 @@ func TestHelperRefusesAnImageOverTheCapOrWithoutRoomForTheCopy(t *testing.T) {
 func TestHelperPassesAForcedUpgradeWithTheTypedPhraseOnly(t *testing.T) {
 	d := newSpool(t)
 	f, _ := newFake(t)
-	f.env.Now = time.Now
 	stage(t, d, []byte("img"), "apply", func(r *Request) { r.ForceAccepted = upgrade.ForcePhrase })
 	if err := Handle(d, f.env); err != nil {
 		t.Fatal(err)
@@ -423,7 +428,6 @@ func TestHelperPassesAForcedUpgradeWithTheTypedPhraseOnly(t *testing.T) {
 func TestHelperSaysWhoForcedTheUpgrade(t *testing.T) {
 	d := newSpool(t)
 	f, _ := newFake(t)
-	f.env.Now = time.Now
 	stage(t, d, []byte("img"), "apply", func(r *Request) {
 		r.ForceAccepted, r.ForceBy, r.ForceFrom = upgrade.ForcePhrase, "alice", "198.51.100.9"
 	})
@@ -436,8 +440,8 @@ func TestHelperSaysWhoForcedTheUpgrade(t *testing.T) {
 	}
 }
 
-// A forced request that was not taken up at once (the host went down first) is not carried out at a later boot.
-func TestAForcedRequestThatIsOldIsRefused(t *testing.T) {
+// An upgrade that was not taken up at once (the host went down first) is not carried out at a later boot: nobody is there then, and it may end calls.
+func TestAnApplyRequestThatIsOldIsRefused(t *testing.T) {
 	for name, c := range map[string]struct {
 		age    time.Duration
 		forced bool
@@ -446,7 +450,8 @@ func TestAForcedRequestThatIsOldIsRefused(t *testing.T) {
 		"new":                        {age: time.Minute, forced: true, runs: true},
 		"old":                        {age: 6 * time.Minute, forced: true},
 		"of a clock that was behind": {age: -6 * time.Minute, forced: true},
-		"old and not forced":         {age: 24 * time.Hour, runs: true},
+		"old and not forced":         {age: 24 * time.Hour},
+		"new and not forced":         {age: time.Minute, runs: true},
 	} {
 		d := newSpool(t)
 		f, _ := newFake(t)
