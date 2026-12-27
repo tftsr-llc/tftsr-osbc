@@ -1,5 +1,8 @@
-# What the package osbc holds (packaging/osbc/osbc.spec): mode, source, target. A source under bin/ is a program built from ./cmd; every other one is a file of this
-# repository. The package owns them all as root:root. The image installs the package, and nothing copies one of these files anywhere else.
+# What the package osbc holds (packaging/osbc/osbc.spec): mode, source, target. A source under bin/ is a program built from ./cmd and kamailio/tm.so is built from
+# Kamailio's source; every other one is a file of this repository. The package owns them all as root:root. The image installs the package, and nothing copies one of these files anywhere else.
+
+# Kamailio's tm module with our patches (packaging/kamailio, GPL-2.0-or-later), built by the image of Kamailio
+0644 kamailio/tm.so /usr/lib64/osbc/kamailio/tm.so
 
 # the programs
 0755 bin/osbc-render /usr/sbin/osbc-render

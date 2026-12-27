@@ -21,6 +21,7 @@ type recorder struct {
 	status string // "200", or a failure line like "486 Busy Here", or "silent"
 	addr   string
 	pc     net.PacketConn
+	answer string // the SDP of its 200, when not the usual one
 }
 
 func newRecorder(t *testing.T, status string) *recorder {
@@ -41,7 +42,7 @@ func newRecorder(t *testing.T, status string) *recorder {
 			msg := string(buf[:n])
 			r.mu.Lock()
 			r.got = append(r.got, msg)
-			st := r.status
+			st, sdp := r.status, r.answer
 			r.mu.Unlock()
 			method, _, _ := strings.Cut(msg, " ")
 			if method == "ACK" || st == "silent" {
@@ -61,6 +62,9 @@ func newRecorder(t *testing.T, status string) *recorder {
 					line = st
 				} else {
 					body = "v=0\r\no=- 2 2 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=audio 30000 RTP/AVP 0\r\na=recvonly\r\n"
+					if sdp != "" {
+						body = sdp
+					}
 				}
 			}
 			to := hdr("To")
@@ -78,6 +82,13 @@ func newRecorder(t *testing.T, status string) *recorder {
 		}
 	}()
 	return r
+}
+
+// answers sets the SDP of the recorder's 200.
+func (r *recorder) answers(sdp string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.answer = sdp
 }
 
 func itoaN(n int) string { return strconv.Itoa(n) }

@@ -101,12 +101,18 @@ func TestTheHelperAsksNothingButOneDialogList(t *testing.T) {
 
 func TestTheClientRefusesALongOrUnsafeCallID(t *testing.T) {
 	path, asked := serve(t, rpcOf())
+	for _, c := range []string{"<", "&", `"`, `\`, "a"} { // the longest a caller may choose, with what JSON writes as more than one byte
+		if _, err := (LookupClient{Path: path}).Find(strings.Repeat(c, 1024)); !errors.Is(err, ErrNoCall) {
+			t.Errorf("a Call-ID of 1024 times %s cannot be asked for: %v", c, err)
+		}
+	}
+	before := len(asked())
 	for _, id := range []string{"", "a b", "a\nb", strings.Repeat("a", 1100)} {
 		if _, err := (LookupClient{Path: path}).Find(id); err == nil {
 			t.Errorf("%q accepted", id)
 		}
 	}
-	if len(asked()) != 0 {
+	if len(asked()) != before {
 		t.Fatalf("asked %v", asked())
 	}
 }
@@ -131,7 +137,7 @@ func TestTheHelperListsTheCallsMarkedForRecording(t *testing.T) {
 	var args [][]any
 	path, asked := serve(t, func(m string, a ...any) ([]any, error) {
 		args = append(args, append([]any{m}, a...))
-		return htableDump("ft1 c-1", "ft2 c-2", "ft3 bad id", "", "noblank"), nil
+		return htableDump("ft1 c-1", "ft2 c-2", "ft3 of three c-3", "ft4\xff c-4", "", "noblank"), nil
 	})
 	got, err := LookupClient{Path: path}.Pending(context.Background())
 	if err != nil {
@@ -139,10 +145,10 @@ func TestTheHelperListsTheCallsMarkedForRecording(t *testing.T) {
 	}
 	var ids []string
 	for _, p := range got {
-		ids = append(ids, p.CallID+"/"+p.FromTag)
+		ids = append(ids, p.CallID+"/"+p.FromTag+map[bool]string{true: "!"}[p.Unusable])
 	}
-	if strings.Join(ids, ",") != "c-1/ft1,c-2/ft2" {
-		t.Fatalf("ids %q (a value that is not a usable Call-ID is left out)", ids)
+	if strings.Join(ids, ",") != "c-1/ft1,c-2/ft2,c-3/ft3 of three,c-4/ft4!,noblank/!" {
+		t.Fatalf("ids %q (a call that cannot be asked for as it is listed is not left out: nobody would know that it is not recorded)", ids)
 	}
 	if len(asked()) != 1 || asked()[0] != "htable.dump" || len(args[0]) != 2 || args[0][1] != "recq" {
 		t.Fatalf("asked %v %v", asked(), args)

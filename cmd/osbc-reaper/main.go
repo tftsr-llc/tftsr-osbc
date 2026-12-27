@@ -45,6 +45,7 @@ func run(args []string, stdout, stderr io.Writer, newRelay func(addr string) rel
 	max := flags.Int("max", 500, "release at most this many sessions in one run")
 	haStatus := flags.String("ha-status", "/run/osbc-ha/status.json", "what the HA service published, on a node of a pair (no file: the node is in none)")
 	haUser := flags.String("ha-user", "osbc-ha", "the user of the HA service, whose file -ha-status must be")
+	held := flags.String("held-out", relay.HeldFile, "where the sessions that no run releases are listed, for a person (media sessions)")
 	if err := flags.Parse(args); err != nil || flags.NArg() != 0 {
 		return 2
 	}
@@ -116,8 +117,12 @@ func run(args []string, stdout, stderr io.Writer, newRelay func(addr string) rel
 		return 1
 	}
 	if res.Foreign > 0 {
+		_ = os.Remove(*held) // a standby releases nothing: what was listed while the node was active must not be offered
 		out(stdout, fmt.Sprintf("osbc-reaper: %d sessions, %d of them held for the other node of the pair: none is released here", res.Listed, res.Foreign))
 		return 0
+	}
+	if err := relay.PublishHeld(*held, relay.HeldList{Time: t, NotJudged: res.Skipped, Sessions: res.Held}); err != nil {
+		out(stderr, "osbc-reaper: the list of the sessions that stay was not published:", err)
 	}
 	out(stdout, fmt.Sprintf("osbc-reaper: %d sessions, %d without a dialog, %d still active, released %d (%d deferred, %d failed, %d not asked, %d of emergency calls kept), idle %s",
 		res.Listed, res.Orphans, res.Active, res.Deleted, res.Deferred, res.Failed, res.Skipped, res.Protected, wait))

@@ -22,7 +22,8 @@ could keep a later call from being loaded. A standby that was restarted did not 
 - The description size limits of `TICKET_SUMMARY_2026-12-24-sdp-limits.md` are part of this branch.
 
 Known limits: sessions that nothing proves ended keep their ports until the relay's timeouts (`ha.sessions.unproven`, `media.sessions.unproven`). A call that
-was taken over is now under the relay's `timeout` and `silent-timeout` (3600 s) like any other call of the node.
+was taken over is now under the relay's `timeout` and `silent-timeout` (3600 s) like any other call of the node. (Merged with the
+no-call-drops change: both timeouts are ten years, and nothing releases an unproven session by time.)
 
 `TestAParallelRuleOfTrunksWithNames` fails now and then, on main too. Its late `180` is sent the moment the caller has the `200`, inside a window of Kamailio
 6.1.5: the transaction goes on wait before the other branches are marked as cancelled, a reply in between is dropped, and no CANCEL follows. Measured: 7 of 50

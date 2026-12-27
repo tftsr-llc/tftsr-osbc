@@ -181,7 +181,8 @@ listen=udp:{{.DMQHost}}:{{.DMQPort}}
 
 loadmodule "kex.so"
 loadmodule "corex.so"
-loadmodule "tm.so"
+# the patched module of packaging/kamailio: a branch whose first reply arrives as another answers is recorded and cancelled
+loadmodule "/usr/lib64/osbc/kamailio/tm.so"
 loadmodule "tmx.so"
 loadmodule "sl.so"
 loadmodule "rr.so"
@@ -323,6 +324,9 @@ modparam("htable", "htable", "ocspbad=>size=8;")
 # The answered calls a rule or a trunk marked for recording, by the hash of the Call-ID; the recording service lists them (osbc-dialog) and records them.
 # On a pair the list is copied to the other node, whose recording service waits as the standby and records them when its node takes over.
 modparam("htable", "htable", "recq=>size=14;autoexpire={{.SlotAfter}};{{if .DMQ}}dmqreplicate=1;{{end}}")
+# The codecs each side of such a call declared ("<hash>|c" the caller, "<hash>|t" the trunk): the media relay of a node that takes the call over does not know their
+# numbers, and its recording service asks for them. (A variable of the dialog would not do: the copy of a dialog has none of those set at the answer.)
+modparam("htable", "htable", "recc=>size=14;autoexpire={{.SlotAfter}};{{if .DMQ}}dmqreplicate=1;{{end}}")
 {{- end}}
 # Flood counters: one entry per source and second, gone after 3 s. Bans: one entry per unknown source that
 # exceeded its limit, gone after {{.Ban}} s. Neither table can hold a trusted source's ban.
@@ -1972,6 +1976,61 @@ route[TEXT_COUNT] {
 	}
 }
 
+{{- if .Record}}
+# route[REC_KEEP]: a description of the side $var(msgfrom) was carried: the codecs of a call that is recorded are kept, in the dialog until the call is answered and
+# then in the list. A call that nothing records leaves here at once. What a re-INVITE or an UPDATE offers counts when a 2xx has accepted it, and not when it is refused:
+# it waits with the transaction ($avp(rco)).
+route[REC_KEEP] {
+	if ($dlg_var(rec) != "1") {
+		return;
+	}
+	# a late provisional reply of another branch says nothing of a call that is up
+	if ($var(msgrpl) == 1 && status =~ "^1" && $sht(recq=>$dlg_var(ckey)) != $null) {
+		return;
+	}
+	$var(rcl) = "";
+	jsdt_run("osbc_rec_codecs");
+	if ($var(msgrpl) != 1 && has_totag() && is_method("INVITE|UPDATE")) {
+		$avp(rco) = $var(msgfrom) + $var(rcl);
+		return;
+	}
+	if ($var(msgrpl) == 1 && status =~ "^2" && $avp(rco) != $null) {
+		$var(rcm) = $var(rcl);
+		$var(rcs) = $var(msgfrom);
+		$var(msgfrom) = $(avp(rco){s.substr,0,1});
+		$var(rcl) = "";
+		if ($(avp(rco){s.len}) > 1) {
+			$var(rcl) = "" + $(avp(rco){s.substr,1,0});
+		}
+		$avp(rco) = $null;
+		route(REC_SET);
+		$var(msgfrom) = $var(rcs);
+		$var(rcl) = $var(rcm);
+	}
+	route(REC_SET);
+}
+
+# route[REC_SET]: the codecs $var(rcl) (none: empty) are those of the side $var(msgfrom).
+route[REC_SET] {
+	if ($var(msgfrom) == "c") {
+		if ($var(rcl) == "") {
+			$dlg_var(rcc) = $null;
+		} else {
+			$dlg_var(rcc) = $var(rcl);
+		}
+	} else {
+		if ($var(rcl) == "") {
+			$dlg_var(rct) = $null;
+		} else {
+			$dlg_var(rct) = $var(rcl);
+		}
+	}
+	if ($sht(recq=>$dlg_var(ckey)) != $null) {
+		$sht(recc=>$dlg_var(ckey)|$var(msgfrom)) = $var(rcl);
+	}
+}
+
+{{- end}}
 # route[MSG_KEEP]: a description of the side $var(msgfrom) ("c" the caller, "t" the trunk) was carried: the places its message streams had ($var(msgat),
 # none: empty) are that side's from now on. A description that is refused, or dropped, changes nothing.
 route[MSG_KEEP] {
@@ -2735,14 +2794,6 @@ route[RELAY] {
 		route(ENDCALL);
 		exit;
 	}
-{{- if .Fork}}
-	# The caller's ACK of the answer of a call that went to several trunks: the branches that did not win are cancelled once more. tm cancels those that had
-	# rung when the answer came; one whose first reply was still being handled by another worker at that moment is missed, and rings on at its trunk.
-	if (is_method("ACK") && has_totag() && $ft == $dlg(from_tag) && $dlg_var(fkwin) != $null && $dlg_var(fkcx) == $null) {
-		$dlg_var(fkcx) = "1";
-		t_cancel_callid("$ci", "$dlg_var(init_cseq)", "0");
-	}
-{{- end}}
 	route(HAS_SDP);
 	# The flags for the media relay. A request that goes to the trunk (the call's first INVITE, or a later request from
 	# the caller's side) also carries the trunk's media_security flags; a request that comes from the trunk does not.
@@ -2784,8 +2835,9 @@ route[RELAY] {
 	}
 {{- end}}
 	# The relay session of an emergency call carries a label, so that what releases sessions that no dialog holds (osbc-reaper) never releases one:
-	# an emergency call is not released by the network for being quiet.
-	if ($dlg_var(emergency) == "1") {
+	# an emergency call is not released by the network for being quiet. Both marks count: that of the emergency class, and that of a dialled 911 that
+	# only the guarantee admitted (every 911 call of an SBC with no emergency section). No label does not prove that a call is not a 911 call.
+	if ($dlg_var(emergency) == "1" || $dlg_var(g911) == "1") {
 		$var(rtpflags) = $var(rtpflags) + " label=osbc-emergency";
 	}
 	# tm builds the CANCEL it sends from the INVITE and never forwards the body of a CANCEL that matches an
@@ -2926,6 +2978,9 @@ route[RELAY] {
 			}
 			$var(msgrpl) = 0;
 			route(MSG_KEEP);
+{{- if .Record}}
+			route(REC_KEEP);
+{{- end}}
 			if ($var(msgfrom) == "c") {
 				$var(msgat) = "" + $dlg_var(msg_t);
 			} else {
@@ -3427,7 +3482,7 @@ onreply_route[MEDIA_REPLY] {
 				if ($dlg_var(cplain) == "1") {
 					$var(rf) = $var(rf) + " transport-protocol=RTP/AVP";
 				}
-				if ($dlg_var(emergency) == "1") {
+				if ($dlg_var(emergency) == "1" || $dlg_var(g911) == "1") {
 					$var(rf) = $var(rf) + " label=osbc-emergency";
 				}
 {{- if .Multi}}
@@ -3475,6 +3530,9 @@ onreply_route[MEDIA_REPLY] {
 				}
 				$var(msgrpl) = 1;
 				route(MSG_KEEP);
+{{- if .Record}}
+				route(REC_KEEP);
+{{- end}}
 				if ($var(msgfrom) == "t") {
 					$var(msgat) = "" + $dlg_var(msg_c);
 				} else {
@@ -4102,6 +4160,13 @@ event_route[dialog:start] {
 	# an answered call a rule marked for recording is listed for the recording service, which starts the recording (the list is only what the configuration marked). The value is the dialog's own Call-ID and From-tag:
 	# the Call-ID of this 200 is the peer's to choose.
 	if ($dlg_var(rec) == "1" && $dlg_var(endcall) != "1") {
+		# the codecs first: who sees the call in the list finds them
+		if ($dlg_var(rcc) != $null) {
+			$sht(recc=>$dlg_var(ckey)|c) = $dlg_var(rcc);
+		}
+		if ($dlg_var(rct) != $null) {
+			$sht(recc=>$dlg_var(ckey)|t) = $dlg_var(rct);
+		}
 		$sht(recq=>$dlg_var(ckey)) = $dlg(from_tag) + " " + $dlg(callid);
 	}
 {{- end}}
@@ -4342,6 +4407,8 @@ event_route[tm:local-request] {
 {{- end}}
 {{- if .Record}}
 		$sht(recq=>$var(ckey)) = $null;
+		$sht(recc=>$var(ckey)|c) = $null;
+		$sht(recc=>$var(ckey)|t) = $null;
 {{- end}}
 {{- if .I3ElementID}}
 		route(I3_END_LOCAL);
@@ -4363,6 +4430,8 @@ event_route[dialog:end] {
 {{- end}}
 {{- if .Record}}
 	$sht(recq=>$dlg_var(ckey)) = $null;
+	$sht(recc=>$dlg_var(ckey)|c) = $null;
+	$sht(recc=>$dlg_var(ckey)|t) = $null;
 {{- end}}
 {{- if .I3ElementID}}
 	route(I3_END);
@@ -4370,8 +4439,8 @@ event_route[dialog:end] {
 	# The end of a confirmed dialog: a BYE (this runs inside loose_route(), before the script's own BYE handling, which then deletes the
 	# session once more: harmless), an end ordered by a person through the dialog module. A restart that
 	# kept no dialog is not one of them. An early-offer session is released under the tag of the offer, unless route[ENDCALL] did it (it ends the
-	# dialog itself, and marks it). The relay's own timeouts are as long as the longest call, so without this a call that ended by a timer
-	# would hold its ports that long.
+	# dialog itself, and marks it). The relay releases no session by time, so without this a call ended that way
+	# would hold its ports until the relay is restarted.
 	if ($dlg_var(media) == "1" && $dlg_var(media_end) == $null) {
 		rtpengine_delete("call-id=$dlg(callid) from-tag=$dlg(from_tag)");
 	}
@@ -4402,7 +4471,8 @@ event_route[dialog:end] {
 # A dialog of an unanswered call that this node has no transaction for (asked for by osbc-sigstatus or by a person, internal/sigstatus/orphan.go): a copy of
 # the other node's ringing call, after that node was lost. Nothing can end it, and no timer removes it. The node sends itself the dialog module's message for
 # the removal of a copy, which puts nothing on the wire and tells the peer nothing, and frees what the call held. The relay's session, if this node has one,
-# is left to osbc-reaper. The value is "<call entry>|<From-tag>|<Call-ID>", the key "<h_entry>:<h_id>".
+# stays: osbc-reaper releases a session only when its call is proven to be ended, and one made before this node became the active one (or before the
+# signalling service started) is not, so it holds its ports until the relay is restarted or a person releases it (media.sessions.unproven, "media release"). The value is "<call entry>|<From-tag>|<Call-ID>", the key "<h_entry>:<h_id>".
 event_route[htable:expired:orph] {
 	$var(orid) = $shtrecord(key);
 	$var(orv) = $shtrecord(value);

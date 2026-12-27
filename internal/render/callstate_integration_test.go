@@ -235,6 +235,11 @@ func TestACallWhoseEndWasNotCopiedStaysOnTheStandbyUntilAPersonEndsIt(t *testing
 	if st, l := b.dialogStates(), listed(); len(st) != 1 || st[0] != "4" || len(l) != 1 || l[0].Trunk == "" {
 		t.Fatalf("the other node: %v %+v", st, l)
 	}
+	t.Cleanup(func() {
+		if t.Failed() { // seen once: the leftover was still listed 30 s after it was ended, and nothing told what was left of it
+			t.Logf("the node that was told to end the call:\n%s\n%s", b.kamcmd("dlg.briefing", "cFSt"), b.kamcmd("htable.dump", "live"))
+		}
+	})
 	b.endAllDialogs()
 	wait(t, 30*time.Second, "a person ended the leftover", func() bool {
 		return len(listed()) == 0 && !strings.Contains(b.kamcmd("htable.dump", "live"), "name:")

@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { accountsNotice, addsAPair, configWarnings, sshKeyProblem, commitWarning, takeoverPlan, takeoverProgress, takeoverFailedAt, TAKEOVER_PHRASE, freezeNote, LIFT_PHRASE, traceLadder, traceProblem, traceStatus, traceLeftOut, cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl, schemaKey, fileField, uploadTarget, uploadedText, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState, peerStateLevel, pairStrip, nodeLines, pairEvents, quiesceStatus, ageText, listedPath, fenceKeys, pruneFence, FENCE_METHODS, hostIdentity, switchoverPlan, switchoverProgress, quiesceHelp, recordingsPlace, recordingsWhy, tokenise, fuzzyScore, buildIndex, search, pathToTarget, deepestPresent, SEARCH_MAX, bmcNetworkRead, referenceField, referenceNames, referenceOptions, peerQuiescePlan, cdrCause, CDR_CAUSES, cdrDirection, cdrDuration, cdrKnown, cdrQuery, cdrExportName, cdrTrunkOf, cursorPush, cursorPop, cdrRows, cdrNote, CDR_RANGES, supportRequest, supportBusy, supportStatus, supportRefused, supportNode, supportNotes, mediaRow, switchoverPhrase, audioPhrase } from './assets/ui/lib.js';
+import { recordingSound, accountsNotice, addsAPair, configWarnings, sshKeyProblem, commitWarning, takeoverPlan, takeoverProgress, takeoverFailedAt, TAKEOVER_PHRASE, freezeNote, LIFT_PHRASE, traceLadder, traceProblem, traceStatus, traceLeftOut, cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl, schemaKey, fileField, uploadTarget, uploadedText, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState, peerStateLevel, pairStrip, nodeLines, pairEvents, quiesceStatus, ageText, listedPath, fenceKeys, pruneFence, FENCE_METHODS, hostIdentity, switchoverPlan, switchoverProgress, quiesceHelp, recordingsPlace, recordingsWhy, tokenise, fuzzyScore, buildIndex, search, pathToTarget, deepestPresent, SEARCH_MAX, bmcNetworkRead, referenceField, referenceNames, referenceOptions, peerQuiescePlan, cdrCause, CDR_CAUSES, cdrDirection, cdrDuration, cdrKnown, cdrQuery, cdrExportName, cdrTrunkOf, cursorPush, cursorPop, cdrRows, cdrNote, CDR_RANGES, supportRequest, supportBusy, supportStatus, supportRefused, supportNode, supportNotes, mediaRow, switchoverPhrase, audioPhrase } from './assets/ui/lib.js';
 import { niceTicks, scaleLinear, yDomain, linePath, downsample, nearestIndex, formatValue, timeTicks, timeLabel, seriesStats, cleanHistory, seriesStyle, markerPath, HISTORY_RANGES, pickRange, chartMode, HISTORY_UNITS, demoNotice, demoLineX, demoLabelX, DEMO_LABEL, measuredOnly } from './assets/ui/lib.js';
 import { grafanaOrigin, grafanaBase, grafanaFrameUrl, grafanaTheme, cleanDashboards, pickDashboard, scrapeJob, hostForScrape, METRICS_TABS, GRAFANA_SETUP, grafanaSameOrigin, frameSrcOk } from './assets/ui/lib.js';
 
@@ -1212,6 +1212,12 @@ test('the deepest key of a chain the page has is the one to go to', () => {
   assert.equal(deepestPresent([], () => true), null);
 });
 
+test('recordingSound names the codec that no recording server took', () => {
+  assert.equal(recordingSound({ recording: true, unheard_codec: 'PCMA/8000' }), 'may have no sound: the call uses the codec PCMA/8000, which the recording server did not take');
+  assert.match(recordingSound({ unheard_codec: 'PC\u202eMA' }), /codec PC MA,/);
+  for (const none of [undefined, null, 'x', {}, { unheard_codec: '' }, { unheard_codec: {} }, { unheard_codec: ' \u202e ' }]) assert.equal(recordingSound(none), '');
+});
+
 test('recordingsWhy says why no call is recorded when the recording servers do not answer', () => {
   const body = { active: [{ id: 'alarm.delivery.failing', detail: 'x' }, { id: 'siprec.no_server', detail: 'a recording was asked for and no recording server answered' }] };
   const w = recordingsWhy(body, 33);
@@ -2023,6 +2029,40 @@ test('the panels of the console show what the service answers after the page was
         await settled();
         assert.equal(panel.textContent.includes(want), !left, `${name}, page left: ${left}`);
       }
+    }
+  } finally {
+    Object.assign(globalThis, before);
+  }
+});
+
+test('the table of the recordings has a header over each column, and says which recording may have no sound', async () => {
+  const page = smallPage();
+  const before = { Node: globalThis.Node, document: globalThis.document };
+  Object.assign(globalThis, { Node: page.Node, document: page.document });
+  try {
+    const { recordingsView } = await import('./assets/ui/ops.js');
+    const recordings = [
+      { call_id: 'a@x', recording: true, servers: ['rec1'], since: '2026-12-24T07:05:09Z', emergency: true, unheard_codec: 'PCMA/8000' },
+      { call_id: 'b@x', recording: true, servers: ['rec1'], since: '2026-12-24T07:05:09Z' },
+    ];
+    for (const manage of [true, false]) {
+      let shown;
+      const ctx = {
+        state: { epoch: 1, me: { permissions: manage ? ['recordings.read', 'recordings.manage'] : ['recordings.read'] } },
+        api: async (method, path) => (path === '/v1/recordings' ? { status: 200, body: { recordings } } : { status: 200, body: {} }),
+        shell: (name, body) => { shown = page.document.createElement('main'); shown.append(...body); },
+      };
+      await recordingsView(ctx);
+      const heads = shown.all().filter(n => n.tag === 'th').map(n => n.textContent);
+      const rows = shown.all().filter(n => n.tag === 'tbody')[0].kids.map(r => r.kids.map(c => c.textContent));
+      assert.deepEqual(heads, ['Call-ID', 'State', 'Sound', 'Recording servers', 'Since', 'Emergency', ...(manage ? ['Actions'] : [])]);
+      for (const r of rows) assert.equal(r.length, heads.length, 'a cell under each header');
+      const cell = (row, head) => rows[row][heads.indexOf(head)];
+      assert.match(cell(0, 'Sound'), /may have no sound.*PCMA\/8000/);
+      assert.equal(cell(1, 'Sound'), '');
+      assert.deepEqual([cell(0, 'Emergency'), cell(1, 'Emergency')], ['emergency', '']);
+      assert.deepEqual([cell(0, 'State'), cell(0, 'Recording servers'), cell(0, 'Since')], ['recording', 'rec1', '2026-12-24 07:05:09 UTC']);
+      if (manage) assert.equal(cell(0, 'Actions'), 'End…');
     }
   } finally {
     Object.assign(globalThis, before);
