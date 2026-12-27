@@ -50,6 +50,13 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) == 6 && os.Args[1] == "keep" { // the build of the qcow2 disk (packaging/appliance/build.sh), which no installer ever runs on
+		if err := keepForDisk(os.Args[2], os.Args[3], os.Args[4], os.Args[5]); err != nil {
+			_, _ = fmt.Fprintln(os.Stderr, "osbc-installer:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if err := start(); err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, "osbc-installer:", err)
 		os.Exit(1)
@@ -231,6 +238,27 @@ func hash(p string) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// keepForDisk is keepRelease for a disk that is built and not installed. kind says whether the disk is one of a release, which never keeps a test medium, or of a
+// test build. What was kept is then opened with the keys of the disk, as its first upgrade will.
+func keepForDisk(kind, medium, keyDir, root string) error {
+	if kind != "release" && kind != "test" {
+		return fmt.Errorf("a disk is of a release or of a test build, not %q", kind)
+	}
+	if err := keepRelease(medium, keyDir, root); err != nil {
+		return err
+	}
+	prev := filepath.Join(root, "var/lib/osbc-upgrade/previous")
+	keys, _ := upgrade.LoadKeys(filepath.Join(root, "etc/osbc/upgrade-keys"))
+	m, err := upgrade.Open(prev, keys)
+	if err == nil && m.Test && kind == "release" {
+		err = errors.New("the medium is a test medium, and the disk is one of a release")
+	}
+	if err != nil {
+		return errors.Join(err, os.RemoveAll(prev)) //nolint:gosec // a fixed folder below the tree the build of the disk names, run by that build as root
+	}
+	return nil
 }
 
 // keepRelease puts the signed packages where the first upgrade looks for the way back, and the public keys where the new system looks for them.

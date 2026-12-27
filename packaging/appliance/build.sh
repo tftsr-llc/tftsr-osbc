@@ -13,6 +13,9 @@
 #   IMAGE_NAME.kernel          the kernel the boot entry names
 #   IMAGE_NAME.kernel-module  the kernel module of the media relay: its SHA-256, the kernel it is built for and its source package
 #
+# A disk of a release, or of a test build with a version, also keeps its own signed release for the way back of its first upgrade (docs/UPGRADE.md): run `make iso`
+# with the same OSBC_VERSION and OSBC_RELEASE_DATE first, which leaves the signed medium, the public key and osbc-installer in packaging/iso/out.
+#
 # Needs root on a Linux x86_64 host with the tools of the check (cpio, zstd, xz, gzip, ssh-keygen, od, cmp, awk and the core utilities)
 # and unshare, losetup, sfdisk, mkfs.xfs, mount, chroot, qemu-img, setfiles, blkid, rpm, and a container engine that holds the product
 # image (run `make sbc-image` first). Environment:
@@ -21,6 +24,7 @@
 #   DISK_SIZE         the virtual size of the disk (default 8G; the root file system grows to it at first boot)
 #   OUT_DIR           where the outputs go (default packaging/appliance/out); a symbolic link in its path is refused
 #   IMAGE_NAME        the base name of the outputs (default osbc-appliance); one that is not made of a release ends in -test
+#   ISO_OUT           where `make iso` of the same build left its outputs (default packaging/iso/out)
 #   OSBC_TEST_ACCESS   1 makes a TEST IMAGE, in which root can log in over SSH: for tests alone, never for calls. The names of its outputs end in -test
 unset CDPATH
 set -eu
@@ -47,6 +51,7 @@ engine=${CONTAINER_ENGINE:-docker}
 size=${DISK_SIZE:-8G}
 out=${OUT_DIR:-$here/out}
 name=${IMAGE_NAME:-osbc-appliance}
+iso_out=${ISO_OUT:-$here/../iso/out}
 test_image=${OSBC_TEST_ACCESS:-0}
 case "$test_image" in
     0) ;;
@@ -90,6 +95,18 @@ case "$labels" in
     *) OSBC_DOCUMENTATION_NUMBER= ;;
 esac
 export OSBC_DOCUMENTATION_NUMBER
+
+# A build with a version can be upgraded, so it keeps its release (below). Asked for now, before anything is built. A development build is never upgraded.
+keep_kind=
+case "$labels" in
+    "1|") keep_kind=release ;;
+    "1|1") keep_kind="test" ;;
+esac
+if [ -n "$keep_kind" ]; then
+    for f in osbc-installer release.pub medium/manifest.json medium/manifest.json.sig; do
+        [ -f "$iso_out/$f" ] || die "$iso_out/$f is not there: the disk keeps the signed release of its own build. Run make iso with the same OSBC_VERSION first"
+    done
+fi
 
 # Root writes the outputs: none of them may be a symbolic link, and the directory must be the one it names (no link in its path).
 case "$name" in
@@ -192,6 +209,22 @@ mount "${dev}p2" "$mnt"
 tar -C "$mnt" -x -p --numeric-owner --xattrs --xattrs-include='*' -f "$work/rootfs.tar"
 # The markers of the container engine that exported the image (docker writes /.dockerenv): none may reach the disk.
 rm -f "$mnt/.dockerenv" "$mnt/run/.containerenv"
+
+if [ -n "$keep_kind" ]; then
+    echo "keeping the signed release for the way back of the first upgrade"
+    # as tmpfiles.d has them (the installer has systemd-tmpfiles make them in the new system)
+    install -d -m 0700 "$mnt/var/lib/osbc-upgrade"
+    install -d -m 0755 "$mnt/etc/osbc/upgrade-keys"
+    mkdir -m 0755 "$work/keys"
+    cp "$iso_out/release.pub" "$work/keys/release.pub"
+    chmod 0644 "$work/keys/release.pub"
+    cp "$iso_out/osbc-installer" "$work/osbc-installer"
+    chmod 0700 "$work/osbc-installer"
+    "$work/osbc-installer" keep "$keep_kind" "$iso_out/medium" "$work/keys" "$mnt" ||
+        die "the medium in $iso_out cannot be kept: run make iso again with the same OSBC_VERSION"
+else
+    echo "a development build: it is never upgraded, and keeps no release"
+fi
 
 echo "checking the file system"
 sh "$here/check-appliance.sh" "$mnt"

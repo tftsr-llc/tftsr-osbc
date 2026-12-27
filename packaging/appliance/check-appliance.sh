@@ -428,8 +428,37 @@ check "/etc/hosts has only the defaults" hosts_default
 check "/etc/resolv.conf has no nameserver of the build" resolv_empty
 check "/var/lib/dbus/machine-id is absent or a link" dbus_id_is_link
 
+# ---- the kept release (docs/UPGRADE.md) ----
+# An upgrade is refused without a verified copy of the release that runs, so a disk without one could never be upgraded. The build keeps it (build.sh) as the
+# installer of the ISO does; the signature was checked there. Asked of a written disk only: the image that goes on the ISO has none, its installer makes it.
+kept_owner=0
+# not a link, the trusted user's, and nobody else can write it
+kept_trusted() { [ ! -L "$1" ] && [ -n "$(find "$1" -prune -user "$kept_owner" ! -perm -020 ! -perm -002 2>/dev/null)" ]; }
+# and nobody else can read or enter it
+kept_private() { kept_trusted "$1" && [ -n "$(find "$1" -prune ! -perm -040 ! -perm -010 ! -perm -004 ! -perm -001)" ]; }
+kept_release() {
+    version=$(rpm --root "$root" -q --qf '%{VERSION}' osbc) || return 1
+    [ "$version" != 0.0.0 ] || return 0 # a development build, which is never upgraded
+    prev=$root/var/lib/osbc-upgrade/previous
+    for p in "$root/var/lib/osbc-upgrade" "$prev" "$prev/repo" "$prev/manifest.json" "$prev/manifest.json.sig"; do
+        kept_private "$p" || return 1
+    done
+    kept_trusted "$root/etc/osbc/upgrade-keys" && kept_trusted "$root/etc/osbc/upgrade-keys/release.pub" || return 1
+    # the six packages of the product, each the very one that is installed
+    count=0
+    for f in "$prev"/repo/*.rpm; do
+        kept_private "$f" || return 1
+        want=$(rpm -qp --nosignature --qf '%{NAME} %{SHA256HEADER}' "$f") || return 1
+        [ "$(rpm --root "$root" -q --qf '%{NAME} %{SHA256HEADER}' "${want%% *}")" = "$want" ] || return 1
+        count=$((count + 1))
+    done
+    [ "$count" -eq 6 ]
+}
+# ---- end of the kept release ----
+
 if [ -n "$disk" ]; then
     echo "disk: $disk"
+    check "the release that runs is kept for the way back of its first upgrade, signed packages and public key" kept_release
     check "the disk is GPT: BIOS boot partition, Linux root partition, no EFI partition" disk_layout
     check "the root partition is labelled osbc-root" root_partition_label
     check "the root partition is xfs" root_partition_xfs
