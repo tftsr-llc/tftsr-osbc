@@ -2963,6 +2963,10 @@ func main() {
 		fmt.Println("RESULT " + res)
 		return
 	}
+	if kind, ok := strings.CutPrefix(os.Args[2], "refer:"); ok {
+		fmt.Println("RESULT " + e.refer(kind))
+		return
+	}
 	if res, ok := e.numberScenario(os.Args[2]); ok {
 		fmt.Println("RESULT " + res)
 		return
@@ -2980,10 +2984,18 @@ func main() {
 		fmt.Println("RESULT " + e.tlsMedia(parts[1], parts[2], parts[3], after))
 		return
 	}
-	if rest, ok := strings.CutPrefix(os.Args[2], "codec-call:"); ok { // codec-call:OFFER:ANSWER, see codec.go
+	if rest, ok := strings.CutPrefix(strings.TrimPrefix(os.Args[2], "hold-"), "codec-call:"); ok { // codec-call:OFFER:ANSWER, see codec.go
 		offer, rest, _ := strings.Cut(rest, ":")
 		answer, reinvite, _ := strings.Cut(rest, ":")
-		fmt.Println("RESULT " + e.codecCall(offer, answer, reinvite))
+		fmt.Println("RESULT " + e.codecCall(offer, answer, reinvite, strings.HasPrefix(os.Args[2], "hold-")))
+		return
+	}
+	if rest, ok := strings.CutPrefix(os.Args[2], "record-call:"); ok { // record-call:OFFER:ANSWER:TAKES, see record.go
+		p := strings.Split(rest, ":")
+		if len(p) != 3 {
+			os.Exit(2)
+		}
+		fmt.Println("RESULT " + e.recordCall(p[0], p[1], p[2]))
 		return
 	}
 	if count, ok := strings.CutPrefix(os.Args[2], "hold-many:"); ok {
@@ -3017,24 +3029,6 @@ func main() {
 		res = e.cac()
 	case "preempt":
 		res = e.preempt()
-	case "preempt-quiesce", "preempt-license", "preempt-loop", "preempt-retx":
-		res = e.preemptRefused(strings.TrimPrefix(os.Args[2], "preempt-"))
-	case "preempt-marker-priority", "preempt-marker-rph-emergency", "preempt-marker-number", "preempt-marker-rph", "preempt-marker-rph-list", "preempt-marker-both", "preempt-marker-weak-then-strong":
-		res = e.preemptMarker(strings.TrimPrefix(os.Args[2], "preempt-marker-"))
-	case "preempt-late-sdp2", "preempt-late-leak", "preempt-late-garbage", "preempt-late-rtpengine":
-		res = e.preemptLate(strings.TrimPrefix(os.Args[2], "preempt-late-"))
-	case "preempt-lastresort":
-		res = e.preemptLastResort()
-	case "preempt-protect-911":
-		res = e.preemptProtect("number")
-	case "preempt-tiers":
-		res = e.preemptTiers()
-	case "preempt-protect":
-		res = e.preemptProtect("rph")
-	case "preempt-seqstale":
-		res = e.preemptSeqStale()
-	case "preempt-seq":
-		res = e.preemptSeq()
 	case "cps":
 		res = e.cps()
 	case "cps-replay":
@@ -3083,6 +3077,8 @@ func main() {
 		res = e.movedFar(strings.TrimPrefix(os.Args[2], "moved-far-"))
 	case "moved-late-caller", "moved-late-trunk", "moved-late-sbc":
 		res = e.movedLate(strings.TrimPrefix(os.Args[2], "moved-late-"))
+	case "ring-held":
+		res = e.ringHeld()
 	case "moved-preempt":
 		res = e.movedPreempt()
 	case "moved-regular-sbc":
@@ -3142,6 +3138,17 @@ func main() {
 		res = e.answerNamesAnotherCall()
 	case "license-cap":
 		res = e.licenseCap()
+	case "long-ring-cancel":
+		res = e.longRingCancel()
+	case "long-ring-number", "long-ring-marker", "long-ring-regular", "long-ring-number-100", "long-ring-marker-far", "long-ring-number-far", "long-ring-regular-far":
+		kind, rest, _ := strings.Cut(strings.TrimPrefix(os.Args[2], "long-ring-"), "-")
+		first := "180 Ringing"
+		if rest == "100" {
+			first = "100 Trying"
+		}
+		res = e.longRing(kind, first, rest == "far")
+	case "license-burst":
+		res = e.licenseBurst()
 	case "shared-call-id":
 		res = e.sharedCallID()
 	case "late-offer-call-sbc":
@@ -3569,8 +3576,8 @@ func (e *env) dialogEndMedia() string {
 	return fmt.Sprintf("before=%s after=%s", before, ngCount())
 }
 
-// licenseCap holds the five calls of the free tier, then tries more: a regular and an emergency one, one after a call has ended, and some
-// after the license publisher's push of another bound.
+// licenseCap holds the five calls of the free tier, then tries more: a regular one, one after a call has ended, some after the license publisher's push of another
+// bound, and then, with the number far exceeded, calls of 911 (a marker, and the dialled number) and a regular one. Each is answered or says the code it got.
 func (e *env) licenseCap() string {
 	plain := func(m string) string { return m }
 	emergency := func(m string) string { return addHeader(m, "Resource-Priority: esnet.1") }
@@ -3597,7 +3604,7 @@ func (e *env) licenseCap() string {
 			return "FAIL establish " + id
 		}
 	}
-	res := "sixth=" + attempt("lc6", plain) + " emergency=" + attempt("lc7", emergency)
+	res := "sixth=" + attempt("lc6", plain)
 	res += " bye=" + e.byeWorks(first, rr)
 	time.Sleep(500 * time.Millisecond)
 	res += " after-bye=" + attempt("lc8", plain)
@@ -3605,7 +3612,29 @@ func (e *env) licenseCap() string {
 	res += " pushed-6=" + attempt("lc9", plain) + "," + attempt("lc10", plain)
 	push("0")
 	res += " pushed-none=" + attempt("lc11", plain)
+	push("1")
+	weak := func(m string) string { return addHeader(m, "Priority: emergency") }
+	res += " weak=" + attempt("lc15", weak) + " emergency=" + attempt("lc12", emergency) + " number=" + attempt("lc13", dial911) + " regular=" + attempt("lc14", plain)
 	return res
+}
+
+// licenseBurst sends forty calls at once and counts those that reach the trunk.
+func (e *env) licenseBurst() string {
+	invites := make([]string, 40)
+	for i := range invites {
+		id := fmt.Sprintf("lb%d", i)
+		invites[i] = e.rawInvite(&call{id: id, fromTag: "f" + id, ip: e.ip})
+	}
+	for _, m := range invites {
+		e.caller.send(sbcPort, m)
+	}
+	seen := map[string]bool{}
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); {
+		if m := e.trunk.recvMatching(500*time.Millisecond, isRequest("INVITE")); m != "" {
+			seen[headers(m, "Call-ID")[0]] = true
+		}
+	}
+	return fmt.Sprintf("admitted=%d", len(seen))
 }
 
 // largeAnswer is retransmit200 with an answer whose SDP is about size bytes: what each copy of the 200 the caller gets carries. "media" counts those with the

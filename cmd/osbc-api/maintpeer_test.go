@@ -14,6 +14,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/audit"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 	"github.com/tftsr-llc/tftsr-osbc/internal/maint"
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 	"github.com/tftsr-llc/tftsr-osbc/internal/replica"
 )
 
@@ -25,6 +26,8 @@ type fakeHelper struct {
 func (f *fakeHelper) Quiesce(code int) error { f.asked = append(f.asked, code); return f.err }
 func (f *fakeHelper) Resume() error          { f.asked = append(f.asked, 0); return f.err }
 func (f *fakeHelper) Force() error           { return errors.New("never") }
+func (f *fakeHelper) EndSource(string) error { return errors.New("never") }
+func (f *fakeHelper) EndCall(string) error   { return errors.New("never") }
 
 func TestTheStandbyCarriesOutTheCommandOfTheActiveNodeAndTheAuditLogSaysSo(t *testing.T) {
 	f := &fakeHelper{}
@@ -110,3 +113,9 @@ func TestTheActiveNodeAsksThroughTheSocketOfTheHAServiceAndOnlyAsItsUser(t *test
 		t.Error("a host with no HA user has a standby to ask")
 	}
 }
+
+func (f *fakeHelper) ReleaseSession(string, string, string) (time.Time, error) {
+	return time.Time{}, errors.New("never")
+}
+
+func (f *fakeHelper) Leftovers() (relay.Leftovers, error) { return relay.Leftovers{}, nil }

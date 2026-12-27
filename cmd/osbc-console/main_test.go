@@ -18,6 +18,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/cli"
 	"github.com/tftsr-llc/tftsr-osbc/internal/console"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
+	"github.com/tftsr-llc/tftsr-osbc/internal/upgrade"
 )
 
 const key = "SHA256:abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ"
@@ -436,7 +437,7 @@ func TestAPasteEndsWhereTheTerminalSaysSo(t *testing.T) {
 
 // Without single keys half a line that comes behind an answer would not be seen: the answer does not count.
 func TestATerminalThatCannotBeWatchedAnswersNothing(t *testing.T) {
-	for line, in := range map[string]string{"restart": "y\n", "ha takeover confirm": ha.TakeoverPhrase + "\n", "license install paste": "LICENSE\n.\n", "console password": "one one one one\none one one one\n"} {
+	for line, in := range map[string]string{"restart": "y\n", "ha takeover confirm": ha.TakeoverPhrase + "\n", "ha switchover anyway confirm": ha.SwitchoverPhrase(3) + "\n", "license install paste": "LICENSE\n.\n", "console password": "one one one one\none one one one\n"} {
 		for name, set := range map[string]func(s *session){
 			"no single keys": func(s *session) { s.raw = func() (func(), error) { return nil, errors.New("no") } },
 			"no number":      func(s *session) { s.pending = func() int { return -1 } },
@@ -452,6 +453,36 @@ func TestATerminalThatCannotBeWatchedAnswersNothing(t *testing.T) {
 			if !s.asked {
 				t.Errorf("%s: the next line is trusted", line)
 			}
+		}
+	}
+}
+
+// A line that ends in the word anyway asks for the phrase, and sends it beside the line.
+func TestAnywayAsksForThePhraseThatAllowsAudioToBeCut(t *testing.T) {
+	phrase := ha.SwitchoverPhrase(3)
+	f := &fake{role: "admin"}
+	s, _ := f.session(t, "y\n"+phrase+"\n", how{})
+	s.role, s.term = "admin", true
+	s.echoOff = func() (func(), error) { return func() {}, nil }
+	if code := s.line("poweroff anyway"); code != 0 || len(f.got) != 1 || f.got[0].Phrase != phrase || f.got[0].Secret != "" {
+		t.Fatalf("%d %+v", code, f.got)
+	}
+}
+
+// A forced upgrade shows its risks before it asks for the phrase, also on a line that ends in confirm.
+func TestAForcedUpgradeShowsItsRisksBeforeThePhrase(t *testing.T) {
+	for _, c := range []struct{ line, in string }{{"upgrade apply usb anyway", "y\n" + upgrade.ForcePhrase + "\n"}, {"upgrade apply upload anyway confirm", upgrade.ForcePhrase + "\n"}} {
+		f := &fake{role: "admin"}
+		s, out := f.session(t, c.in, how{})
+		s.role, s.term = "admin", true
+		s.echoOff = func() (func(), error) { return func() {}, nil }
+		if code := s.line(c.line); code != 0 || len(f.got) != 1 || f.got[0].Phrase != upgrade.ForcePhrase {
+			t.Fatalf("%q: %d %+v", c.line, code, f.got)
+		}
+		said := out.String()
+		risks, asked := strings.Index(said, "911 calls"), strings.Index(said, "Phrase: ")
+		if risks < 0 || asked < risks || !strings.Contains(said, upgrade.ForcePhrase) || strings.Contains(said, "If calls would lose their audio") {
+			t.Errorf("%q: %s", c.line, said)
 		}
 	}
 }

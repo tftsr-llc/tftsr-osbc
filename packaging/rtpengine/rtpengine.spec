@@ -14,7 +14,7 @@
 
 Name:           ngcp-rtpengine
 Version:        %{upstream_version}
-Release:        7%{?dist}
+Release:        8%{?dist}
 Summary:        The Sipwise NGCP rtpengine media proxy (userspace, audio transcoding)
 License:        GPL-3.0-only
 # Upstream fixes not in the tag: a TCP control connection could be closed twice (docs/RTPENGINE-BUILD.md).
@@ -26,6 +26,8 @@ Patch2:         rtpengine-mr26.3.1.5-reply-size.patch
 Patch3:         rtpengine-mr26.3.1.5-encoder-failure.patch
 # Our own: transcode only when the control protocol asked for it, never because two descriptions disagree
 Patch4:         rtpengine-mr26.3.1.5-asked-transcoding.patch
+# A session that cannot be loaded in its new version stays in the one that was there (docs/HA-REPLICATION.md).
+Patch5:         rtpengine-mr26.3.1.5-keep-session.patch
 URL:            https://github.com/sipwise/rtpengine
 Source0:        %{name}-%{version}.tar.gz
 # Copied from the verified upstream checkout (el/rtpengine.sysusers).
@@ -172,6 +174,9 @@ install -p -m644 LICENSE $KMOD_SRC/LICENSE
 %{_mandir}/man1/%{binname}-ng-client.1*
 
 %changelog
+* Sun Dec 27 2026 Packaging <packaging@localhost> - %{version}-8
+- Keep the version of a session that is there when a new one from the session database cannot be loaded
+
 * Fri Dec 25 2026 Packaging <packaging@localhost> - %{version}-7
 - No T.38 gateway; forward telephone-event the other end does not list; drop a packet time above 200 ms where the description is read
 

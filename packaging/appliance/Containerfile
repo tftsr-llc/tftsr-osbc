@@ -131,7 +131,7 @@ COPY appliance/systemd-journald-osbc-check.conf /usr/lib/systemd/system/systemd-
 COPY appliance/osbc-journal-check appliance/osbc-journal-retention /usr/sbin/
 COPY appliance/osbc-journal-retention.service /usr/lib/systemd/system/
 RUN set -eux; \
-    install -d -m 0755 /etc/systemd/journald.conf.d /etc/osbc-journal; \
+    install -d -m 0755 /etc/systemd/journald.conf.d /etc/osbc-journal /etc/osbc-shutdown; \
     chmod 0755 /usr/sbin/osbc-journal-check /usr/sbin/osbc-journal-retention; \
     chmod 0644 /usr/lib/systemd/system/osbc-journal-retention.service /usr/lib/systemd/system/systemd-journald.service.d/50-osbc-check.conf /usr/lib/systemd/journald.conf.d/99-osbc-enforce.conf
 # The ACLs of the journal are removed at every boot, before the journal is flushed (a machine that was upgraded or restored may have them).

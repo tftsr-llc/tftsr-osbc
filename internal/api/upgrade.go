@@ -9,6 +9,8 @@ import (
 	"strconv"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
+	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
+	"github.com/tftsr-llc/tftsr-osbc/internal/upgrade"
 	"github.com/tftsr-llc/tftsr-osbc/internal/upgradeweb"
 )
 
@@ -49,6 +51,11 @@ type UpgradeApplyRequest struct {
 	Confirm          string `json:"confirm"`
 	DrainWaitSeconds int    `json:"drain_wait_seconds,omitempty"`
 	DropCalls        bool   `json:"drop_calls,omitempty"`
+	// ConfirmAudio is the phrase that a refusal named: needed with DropCalls while calls are up.
+	ConfirmAudio string `json:"confirm_audio,omitempty"`
+	// Force goes on although it is not known whether the media relay carries audio; ConfirmForce is the phrase that a refusal named with the risks.
+	Force        bool   `json:"force,omitempty"`
+	ConfirmForce string `json:"confirm_force,omitempty"`
 }
 
 // UpgradeAsked says the helper has the request; the state of the page shows what it does.
@@ -72,7 +79,7 @@ func (s *Server) upgradeRoutes() []Route {
 			Auth: AuthPermission, Permission: perm, Status: http.StatusNoContent, Audited: true, Handler: s.upgradeDiscard},
 		{Method: http.MethodPost, Path: "/v1/upgrade/verify", OperationID: "image.verify", Summary: "Ask the helper to check the staged image (osbc-upgrade verify); nothing on the host changes",
 			Auth: AuthPermission, Permission: perm, Request: UpgradeVerifyRequest{}, Response: UpgradeAsked{}, Audited: true, Handler: s.upgradeVerify},
-		{Method: http.MethodPost, Path: "/v1/upgrade/apply", OperationID: "image.install", Summary: "Ask the helper to upgrade THIS node with the staged image (osbc-upgrade apply): calls are drained, services restart; confirm must be \"" + upgradeConfirmation + "\"",
+		{Method: http.MethodPost, Path: "/v1/upgrade/apply", OperationID: "image.install", Summary: "Ask the helper to upgrade THIS node with the staged image (osbc-upgrade apply): calls are drained, services restart; confirm must be \"" + upgradeConfirmation + "\"; force goes on although it is not known whether the media relay carries audio, once confirm_force accepts the risks",
 			Auth: AuthPermission, Permission: perm, Request: UpgradeApplyRequest{}, Response: UpgradeAsked{}, Audited: true, Handler: s.upgradeApply},
 	}
 }
@@ -212,8 +219,22 @@ func (s *Server) upgradeApply(c *Call) (any, error) {
 	if req.DropCalls {
 		want = upgradeDropConfirmation
 	}
+	var loss ha.AudioLoss
+	lost := "" // what ending the calls costs, said with the words that allow it
+	if req.DropCalls && s.deps.AudioAtRisk != nil {
+		if loss = s.deps.AudioAtRisk(); !loss.None() {
+			noteAudio(c, loss)
+			lost = "calls that do not end in time are ended (now: " + loss.String() + "): "
+		}
+	}
 	if req.Confirm != want {
-		return nil, errf(http.StatusBadRequest, "confirm", "to upgrade this node, confirm must be %q", want)
+		return nil, errf(http.StatusBadRequest, "confirm", "%sto upgrade this node, confirm must be %q", lost, want)
+	}
+	if !loss.Confirmed(req.ConfirmAudio) { // the fixed words say nothing of how many calls there are
+		return nil, errf(http.StatusConflict, "audio_at_risk", "calls that do not end in time are ended: %s", loss.Refusal())
+	}
+	if !loss.None() && ha.IsAudioPhrase(req.ConfirmAudio) {
+		c.Note("confirmed", req.ConfirmAudio)
 	}
 	if req.DrainWaitSeconds < 0 || req.DrainWaitSeconds > upgradeweb.MaxDrainWait {
 		return nil, errf(http.StatusBadRequest, "invalid", "the wait for calls is 0 to %d seconds", upgradeweb.MaxDrainWait)
@@ -231,11 +252,20 @@ func (s *Server) upgradeApply(c *Call) (any, error) {
 			return nil, errf(http.StatusConflict, "console_change_waits", "nothing was changed: %s", why)
 		}
 	}
+	accepted, by, from := "", "", ""
+	if req.Force {
+		if req.ConfirmForce != upgrade.ForcePhrase { // what was typed is not recorded: it can be anything
+			return nil, errf(http.StatusConflict, "force_not_accepted", "nothing was done. %s\nTo go on, confirm with %q", upgrade.ForceRisks(), upgrade.ForcePhrase)
+		}
+		accepted, by, from = upgrade.ForcePhrase, c.P.Name, c.Source
+		c.Note("forced", "true")
+		c.Note("force_confirmed", accepted)
+	}
 	c.Note("drain_wait_seconds", strconv.Itoa(req.DrainWaitSeconds))
 	if req.DropCalls {
 		c.Note("drop_calls", "true")
 	}
-	id, err := st.Ask(upgradeweb.Request{Op: upgradeweb.OpApply, SHA256: req.SHA256, DrainWaitSeconds: req.DrainWaitSeconds, DropCalls: req.DropCalls})
+	id, err := st.Ask(upgradeweb.Request{Op: upgradeweb.OpApply, SHA256: req.SHA256, DrainWaitSeconds: req.DrainWaitSeconds, DropCalls: req.DropCalls, ForceAccepted: accepted, ForceBy: by, ForceFrom: from})
 	if err != nil {
 		return nil, s.upgradeError(err)
 	}

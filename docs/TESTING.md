@@ -28,7 +28,7 @@ image. The tests then run the **real** Kamailio and RTPEngine inside a container
 - Abuse is blocked:
   - session descriptions that the media relay could not answer are refused, the relay's process goes on and a call beside it keeps its audio (`TestAnSDPTooLarge…`, and a
     test with calls at random: [SDP-LIMITS.md](SDP-LIMITS.md#tests));
-  - in-dialog requests for unknown dialogs get 404, and only the call's methods are relayed (MESSAGE, REFER, NOTIFY...
+  - in-dialog requests for unknown dialogs get 404, and only the call's methods are relayed (REFER and NOTIFY only for a trunk with `refer: "pass"`; MESSAGE...
     get 405);
   - a confirmed dialog and an early dialog (invented To-tag) cannot be steered to a third party: the next hop is pinned
     to the peers stored when the dialog was created;
@@ -50,8 +50,7 @@ image. The tests then run the **real** Kamailio and RTPEngine inside a container
   PIDF part intact, and a refused re-INVITE does not delete the established call's media.
 - **The probes must be able to fail.** For each guard above, a test removes it from the rendered config and requires the
   matching probe to notice (`TestProbeDetects*`), and `TestRTPEngineQueryDistinguishesUnknownCalls` checks that the media
-  query can say "gone". RTPEngine runs with `--delete-delay=0` in tests, otherwise a deleted session lingers for 30 s and
-  media-deletion bugs are invisible.
+  query can say "gone". RTPEngine runs with `delete-delay = 0`, as on an SBC, so a deleted session is gone at once.
 
 Coverage limits, stated plainly: the "other source address" is 127.0.0.1 inside the container (the SBC sees a different
 address, but there is no real second host); the IPv6 listener is only checked with `kamailio -c`, there is no IPv6 call

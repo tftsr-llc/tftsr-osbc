@@ -57,6 +57,12 @@ func (s *Server) recordingError(err error) error {
 		return errf(http.StatusBadGateway, "no_server", "no recording server answered; the call is not recorded")
 	case errors.Is(err, siprec.ErrLimit):
 		return errf(http.StatusTooManyRequests, "limit", "the most recordings of calls that are not emergency calls stand")
+	case errors.Is(err, siprec.ErrNoAudio), errors.Is(err, siprec.ErrNoSession):
+		return errf(http.StatusConflict, "no_audio", "the call has no audio to record: it has carried none since this node took it over, or its media has ended")
+	case errors.Is(err, siprec.ErrPorts):
+		return errf(http.StatusTooManyRequests, "no_ports", "recording may take no more media ports: they are kept for calls")
+	case errors.Is(err, siprec.ErrMedia):
+		return errf(http.StatusBadGateway, "no_media", "the media relay gave no copy of the call's audio; the call is not recorded")
 	case errors.Is(err, siprec.ErrUnavailable):
 		return errf(http.StatusServiceUnavailable, "unavailable", "the recording client cannot be reached")
 	}

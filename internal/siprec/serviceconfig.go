@@ -40,6 +40,8 @@ type ServiceConfig struct {
 	KeyFile   string `json:"key_file,omitempty"`
 	// MaxRecordings is the most recordings of calls that are not emergency calls at once (0: no limit).
 	MaxRecordings int `json:"max_recordings,omitempty"`
+	// Pair is whether this SBC is one of a pair: the relay may then hold sessions it restored from the session database (Subscriber).
+	Pair bool `json:"pair,omitempty"`
 }
 
 const maxServiceConfigBytes = 64 << 10

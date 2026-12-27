@@ -18,6 +18,9 @@
 [Unit]
 Description=OSBC high availability (heartbeats, active node, virtual addresses, fencing)
 After=network-online.target osbc-hostnet-boot.service osbc-firewall.service
+# and after the signalling service, the relay and the session database (ordering only), so that at a shutdown this service stops first: the standby takes the
+# role while all three still run
+After=kamailio.service rtpengine.service valkey.service
 Wants=network-online.target
 ConditionPathExists=/etc/osbc-ha-runtime/runtime.json
 # a node that left the pair with the command ha leave stays out of it, also after a restart, until ha join (docs/CONSOLE.md)

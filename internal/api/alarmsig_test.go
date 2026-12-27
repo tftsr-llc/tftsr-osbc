@@ -936,3 +936,53 @@ func TestCallsRefusedForTheLicenseAreAlarms(t *testing.T) {
 		t.Errorf("%s %+v", got, c)
 	}
 }
+
+// The reaper runs once a minute and its result is seen for a part of it: the alarm stays from one run to the next, and ends when no run says it any more.
+func TestAnAlarmSaysThatReleasedSessionsAreStillInTheRelay(t *testing.T) {
+	t0 := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	var tr sigTracker
+	at := func(d time.Duration, stuck, relay bool) bool {
+		s := up()
+		s.ReaperStuck = stuck
+		s.Dialogs = &sigstatus.DialogsInfo{Time: t0.Add(d), Count: 1}
+		if !relay {
+			s.Relay = sigstatus.Service{}
+		}
+		c, _ := tr.conditions(t0.Add(d), s, nil, nil)
+		return strings.Contains(ids(c), "media.sessions.stuck")
+	}
+	for i, c := range []struct {
+		at           time.Duration
+		stuck, relay bool
+		want         bool
+	}{{0, false, true, false}, {time.Minute, true, true, true}, {2 * time.Minute, false, true, true}, {5 * time.Minute, false, true, false}, {6 * time.Minute, true, true, true}, {7 * time.Minute, false, false, false}} {
+		if got := at(c.at, c.stuck, c.relay); got != c.want {
+			t.Errorf("%d: %v", i, got)
+		}
+	}
+}
+
+func TestSessionsThatTheReaperKeepsInDoubtAreAnAlarm(t *testing.T) {
+	var tr sigTracker
+	for _, kept := range []bool{false, true, false} {
+		s := up()
+		s.ReaperKept = kept
+		c, managed := tr.conditions(time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC), s, nil, nil)
+		if strings.Contains(ids(c), "media.sessions.unproven") != kept || !slices.Contains(managed, "media.sessions.unproven") {
+			t.Errorf("%v: %v %v", kept, ids(c), managed)
+		}
+	}
+}
+
+// The alarm of the sessions that stay is one of those that only a current status speaks for, and it ends on a host whose relay is gone.
+func TestTheAlarmOfUnprovenSessionsEndsWithTheRelay(t *testing.T) {
+	if !hasID(signallingIDs, "media.sessions.unproven") {
+		t.Error("media.sessions.unproven is not among the alarms of the status")
+	}
+	var tr sigTracker
+	st := up()
+	st.Relay.Present, st.Relay.Active = false, false
+	if _, managed := tr.conditions(time.Now(), st, nil, nil); !slices.Contains(managed, "media.sessions.unproven") {
+		t.Errorf("an alarm raised before the relay went away never ends: %v", managed)
+	}
+}

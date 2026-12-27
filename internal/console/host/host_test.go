@@ -30,6 +30,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/configdoc"
 	"github.com/tftsr-llc/tftsr-osbc/internal/console"
 	"github.com/tftsr-llc/tftsr-osbc/internal/console/spool"
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sshkey"
 	"github.com/tftsr-llc/tftsr-osbc/internal/support"
@@ -64,9 +65,11 @@ func newMachine(t *testing.T) *machine {
 			}
 			return os.Getuid(), os.Getgid(), nil
 		},
-		Chown:    func(*os.File, int, int) error { return nil },
-		SetClock: func(time.Time) error { return nil },
-		Users:    func() ([]auth.ConsoleUser, error) { return m.users, nil },
+		Chown:     func(*os.File, int, int) error { return nil },
+		SetClock:  func(time.Time) error { return nil },
+		Users:     func() ([]auth.ConsoleUser, error) { return m.users, nil },
+		CallsUp:   func() int { return 0 },
+		Leftovers: func() relay.Leftovers { return relay.Leftovers{} },
 	}
 	m.state = confState{Version: 7, Addresses: []string{"10.0.0.5"}, Port: 8443, Allow: []string{"10.0.0.0/24"}}
 	m.Session, m.apiWait, m.pauseFor = "12", 20*time.Millisecond, new(time.Duration)

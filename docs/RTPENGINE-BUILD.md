@@ -54,6 +54,9 @@ spec, release `-2`) backports seven commits that are only on upstream master; th
   two ends passes through), and forwards telephone-event that the other end does not list instead of losing it. Other control commands still create coders when
   the SBC (or anyone who reaches the control port) sends them: play media, `transform`, subscriptions that inject audio, the audio-player flag. The SBC sends none
   of these today. A packet-time, DTMF-detection or T.38 flag does not start transcoding here, unlike upstream.
+- One more, `rtpengine-mr26.3.1.5-keep-session.patch` (release `-8`), is our own: the standby of a pair ended a session before it loaded the version the
+  active node had just written, and lost the call when the new version could not be loaded (a port of it was taken, often that of a recording's copy). The
+  version that was there is now put back ([HA-REPLICATION.md](HA-REPLICATION.md), "Every session on both nodes").
 - Left out: upstream `9aa4cd06e` ("missing lock in notify_tcp_client"). It locks `tcp_connections_lock` then the stream,
   while closing a stream locks them the other way round, a deadlock when DTMF notification over TCP (`--dtmf-log-ng-tcp`,
   not set by the SBC) is on. The lock adds nothing: closing takes `tcp_connections_lock` to remove the stream before it closes

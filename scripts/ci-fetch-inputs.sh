@@ -19,9 +19,9 @@ case "$what" in
 modules) file=$pk/modules.digest; key=go_sum ;;
 tools) file=$pk/tools.digest; key=tools_sum ;;
 rpms) file=$pk/rpms.digest; key=rpms_lock; lockfile=$pk/rpms.lock ;;
-rtpengine-src) file=$pk/rtpengine-src.digest; key=src_lock; lockfile=$pk/rtpengine-src.lock ;;
+rtpengine-src | kamailio-src) file=$pk/$what.digest; key=src_lock; lockfile=$pk/$what.lock ;;
 ffmpeg-src) file=$pk/ffmpeg-src.digest; key=src_lock; lockfile=$pk/ffmpeg-src.lock ;;
-*) die "usage: ci-fetch-inputs.sh modules|tools|rpms|rtpengine-src|ffmpeg-src" ;;
+*) die "usage: ci-fetch-inputs.sh modules|tools|rpms|rtpengine-src|ffmpeg-src|kamailio-src" ;;
 esac
 [ -f "$file" ] || die "$file is missing ($doc)"
 digest=$(value digest "$file")
@@ -38,7 +38,7 @@ if [ "$what" = modules ]; then
 	have=$(sha256sum "$here/go.sum" | cut -c1-12)
 	[ "$have" = "$want" ] || die "go.sum is $have but $file is for $want: the module image is not the one of this go.sum. Build and push a new one and update $file ($doc)"
 fi
-case "$what" in rpms | rtpengine-src | ffmpeg-src)
+case "$what" in rpms | rtpengine-src | ffmpeg-src | kamailio-src)
 	[ -f "$lockfile" ] || die "$lockfile is missing ($doc)"
 	have=$(sha256sum "$lockfile" | cut -c1-12)
 	[ "$have" = "$want" ] || die "$(basename "$lockfile") is $have but $file is for $want: the image is not the one of this lock. Build and push a new one and update $file ($doc)" ;;
@@ -68,13 +68,13 @@ elif [ "$what" = rpms ]; then
 	have=$(cd "$dest/repo" && for f in *.rpm; do printf '%s %s\n' "${f%.rpm}" "$(sha256sum "$f" | cut -d' ' -f1)"; done | LC_ALL=C sort)
 	[ "$have" = "$body" ] || die "the RPMs of the snapshot image are not those of rpms.lock (a missing, an extra or a changed file)"
 	echo "rpms: $(printf '%s\n' "$body" | wc -l | tr -d ' ') RPMs of $image@$digest, every one as locked"
-elif [ "$what" = rtpengine-src ]; then
-	dest=${OSBC_SRC_DIR:-${RUNNER_TEMP:-$tmp}/osbc-rtpengine-src}
+elif [ "$what" = rtpengine-src ] || [ "$what" = kamailio-src ]; then
+	dest=${OSBC_SRC_DIR:-${RUNNER_TEMP:-$tmp}/osbc-$what}
 	"$tmp/osbc-ocitool" fetch -registry "$registry" -repo "$repo" -digest "$digest" -dest "$dest"
 	[ "$(cat "$dest/COMMIT")" = "$(sed -n 's/^commit=//p' "$lockfile")" ] || die "the source image is not of the locked commit"
 	tree=$(cd "$dest/src" && find . -type f | LC_ALL=C sort | while read -r f; do printf '%s %s %s\n' "$(sha256sum < "$f" | cut -d' ' -f1)" "$([ -x "$f" ] && echo x || echo -)" "$f"; done | sha256sum | cut -d' ' -f1)
 	[ "$tree" = "$(sed -n 's/^tree_sha256=//p' "$lockfile")" ] || die "the source image's tree is not the locked one"
-	echo "rtpengine-src: $image@$digest, commit and tree as locked"
+	echo "$what: $image@$digest, commit and tree as locked"
 elif [ "$what" = ffmpeg-src ]; then
 	dest=${OSBC_FFMPEG_DIR:-${RUNNER_TEMP:-$tmp}/osbc-ffmpeg-src}
 	"$tmp/osbc-ocitool" fetch -registry "$registry" -repo "$repo" -digest "$digest" -dest "$dest"

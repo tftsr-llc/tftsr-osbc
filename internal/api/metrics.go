@@ -12,6 +12,7 @@ import (
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
+	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
 
@@ -422,6 +423,15 @@ func (s *Server) haMetrics(p *prom) {
 	p.sample("osbc_ha_active", b2i(info.Role == "active"))
 	p.family("osbc_ha_term", "gauge", "The term this node has in its pair (it grows with each change of the active node).")
 	p.sample("osbc_ha_term", u2i(info.Term))
+	if info.Pair != nil && info.Pair.Media != nil {
+		m := info.Pair.Media
+		p.family("osbc_ha_media_compared", "gauge", "1 while the media sessions of the two nodes are compared, 0 when it is not known whether the standby has the media of every call.")
+		p.sample("osbc_ha_media_compared", b2i(m.State != ha.MediaNotCompared))
+		if m.State != ha.MediaNotCompared {
+			p.family("osbc_ha_media_missing_calls", "gauge", "Calls that are up whose media the standby does not have: they would have no audio after a takeover.")
+			p.sample("osbc_ha_media_missing_calls", int64(m.Missing))
+		}
+	}
 	if info.Pair != nil && len(info.Pair.Peer.Paths) > 0 {
 		p.family("osbc_ha_peer_path_up", "gauge", "1 while heartbeats of the peer arrive on the path (link: the HA link, second: the management network).")
 		for _, pp := range info.Pair.Peer.Paths {

@@ -75,7 +75,7 @@ type command struct {
 // a typo or a wrong recall from the history must not drop calls on an emergency system.
 var destructiveCommands = map[string]bool{
 	"commit": true, "rollback": true, "discard": true, "load running": true,
-	"config import": true, "user delete": true, "user role": true, "user reset": true, "token revoke": true, "license ack-clock": true,
+	"media release": true, "config import": true, "user delete": true, "user role": true, "user reset": true, "token revoke": true, "license ack-clock": true,
 }
 
 func (c command) destructive() bool { return c.full || destructiveCommands[strings.Join(c.words, " ")] }
@@ -176,6 +176,8 @@ func (s *Shell) commands() []command {
 		{[]string{"support", "show"}, "", "the support bundle of this node and its SHA-256", (*Shell).supportShow, false},
 		{[]string{"support", "download"}, "[FILE]", "write the finished bundle to a new file", (*Shell).supportDownload, false},
 		{[]string{"support", "delete"}, "", "delete the bundle (it goes by itself after 24 hours)", (*Shell).supportDelete, false},
+		{[]string{"media", "sessions"}, "", "the sessions of the media relay without a call that stay, with their ports", (*Shell).mediaSessions, false},
+		{[]string{"media", "release"}, "CALL-ID", "release one of them: cuts its audio if it is in use (asks for the phrase)", (*Shell).mediaRelease, false},
 		{[]string{"configure"}, "", "edit the candidate configuration", (*Shell).cmdConfigure, false},
 		{[]string{"exit"}, "", "leave", func(*Shell, context.Context, []string, string) error { return ErrExit }, false},
 		{[]string{"quit"}, "", "leave", func(*Shell, context.Context, []string, string) error { return ErrExit }, false},
@@ -518,6 +520,39 @@ func ReadLine(r *bufio.Reader) (string, error) {
 		}
 		return strings.TrimRight(string(buf), "\r\n"), err
 	}
+}
+
+// allowAudio makes a request that the service refuses while it would cut live audio (audio_at_risk); at a terminal the phrase that the refusal names is asked for
+// and the request made again. A script is only told: nothing types it for a person.
+func (s *Shell) allowAudio(do func(phrase string) error) error {
+	err := do("")
+	var refused *APIError
+	if !s.Interactive || !errors.As(err, &refused) || refused.Code != "audio_at_risk" {
+		return err
+	}
+	s.outln(safe(refused.Message))
+	s.distrust()
+	if s.Editor != nil { // as for confirm: only what is typed now answers
+		if s.In != nil {
+			_, _ = s.In.Discard(s.In.Buffered())
+		}
+		if s.FlushInput != nil {
+			s.FlushInput()
+		}
+	}
+	_, _ = fmt.Fprint(s.Out, "Type the phrase to go on: ")
+	line, rerr := ReadAnswer(s.In)
+	if rerr != nil && line == "" {
+		s.outln()
+		return errors.New("cancelled")
+	}
+	if err := s.behind(AnswerCalm); err != nil {
+		return err
+	}
+	if line = strings.TrimSpace(line); line == "" {
+		return errors.New("cancelled")
+	}
+	return do(line)
 }
 
 // confirm asks before something that cannot be undone, at a terminal; a script or a one-shot command has decided already.

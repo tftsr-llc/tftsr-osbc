@@ -120,12 +120,12 @@ func nextRoutes(c config.Config) string {
 	b.WriteString("\n# route[DISPATCH_ALT]: in failure_route[MEDIA_FAIL], the setup of the destination $var(ovrt) for a call that was sent to another one ($ru is the caller's own).\n")
 	b.WriteString("# $var(ovfno) = 1 when it would refuse the call. Nothing here answers the caller.\nroute[DISPATCH_ALT] {\n")
 	b.WriteString(dispatchInit(c))
-	b.WriteString("\t$avp(lrt) = $null;\n\t$var(ovpv) = 0;\n\t$var(retx) = 0;\n\t$var(lostcall) = 0;\n\t$var(ovfno) = 0;\n\t$var(rt) = $var(ovrt);\n")
+	b.WriteString("\t$avp(lrt) = $null;\n\t$var(retx) = 0;\n\t$var(lostcall) = 0;\n\t$var(ovfno) = 0;\n\t$var(rt) = $var(ovrt);\n")
 	for _, t := range sortedTrunks(c) {
 		if follows(c, t.Name) {
 			block := trunkBlock(alone, t)
 			// a call to an emergency number goes on over a trunk's cap only where no destination is left after this one
-			block = strings.ReplaceAll(block, "if (isflagset(5)) {", "if (isflagset(5) && "+lastDestinationInCall+") {")
+			block = strings.ReplaceAll(block, "if ("+emergencyOverCap+") {", "if (("+emergencyOverCap+") && "+lastDestinationInCall+") {")
 			b.WriteString(passOver.Replace(overflowBlock(block)))
 		}
 	}

@@ -54,6 +54,8 @@ osbc# login alice                (asks for the password without showing it)
 | `user create NAME ROLE`, `user role NAME ROLE`, `user reset NAME`, `user delete NAME` | manage users (the first password is asked twice) | `users.manage` |
 | `token create NAME ROLE HOURS`, `token revoke ID` | API tokens | `users.manage` |
 | `support list` / `support show` | what an encrypted support bundle holds / the one of this node, with its SHA-256 ([SUPPORT-BUNDLE.md](SUPPORT-BUNDLE.md)) | `support.manage` |
+| `media sessions` | the sessions of the media relay without a call that stay ([MAINTENANCE.md](MAINTENANCE.md#releasing-a-media-session-without-a-call)) | `maintenance.read` |
+| `media release CALL-ID` | release one, which cuts its audio if it is in use; at a terminal, after the phrase; typed in full; the last packet time shown is as of the list | `maintenance.manage` |
 | `support make [HOURS] [call-id ID] [note TEXT]` | make one (the last 2 hours unless `HOURS` says otherwise, at most 168) and wait for it | `support.manage` |
 | `support download [FILE]` / `support delete` | write it to a **new** file of mode 0600 and compare its SHA-256 / delete it | `support.manage` |
 | `password` | change your own password (the session is renewed) | any |
@@ -100,7 +102,7 @@ reason), so the CLI needs no copy of the schema.
 | `append PATH VALUE` | add to a list (made if absent) |
 | `save` | store the edits as the candidate (needs `config.edit`), and show its warnings |
 | `diff` | what a commit would change (stores first) |
-| `commit [confirm SECONDS]` | make it live (stores first; needs `config.commit`). It restarts the signalling service and drops the calls in progress. With `confirm` (10 to 3600 s) it reverts by itself unless confirmed. The warnings of the candidate are shown before the question (without a terminal, after the commit); they never refuse it |
+| `commit [confirm SECONDS]` | make it live (stores first; needs `config.commit`). It restarts the signalling service and drops the calls in progress. With `confirm` (10 to 3600 s) it reverts by itself unless confirmed. The warnings of the candidate are shown before the question (without a terminal, after the commit); they never refuse it. A change of the HA settings that would cut live audio is refused; at a terminal the phrase that the refusal names is asked for, a script is only told ([HA-REPLICATION.md](HA-REPLICATION.md#actions-that-would-cut-audio)). The same for `rollback` |
 | `confirm` | keep a commit that waits |
 | `rollback VERSION` | make an earlier version the running configuration again |
 | `license ack-clock` | say that the clock is right after a rollback was found (administrator; asks for `yes` at a terminal; typed in full) |

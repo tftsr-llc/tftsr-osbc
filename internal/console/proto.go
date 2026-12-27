@@ -43,7 +43,9 @@ type Request struct {
 	// Confirmed says that the operator answered the warning with yes.
 	Confirmed bool   `json:"confirmed,omitempty"`
 	Secret    string `json:"secret,omitempty"`
-	Paste     string `json:"paste,omitempty"`
+	// Phrase is what was typed to allow a command that cuts live audio, asked when its line ends in the word anyway.
+	Phrase string `json:"phrase,omitempty"`
+	Paste  string `json:"paste,omitempty"`
 	// Who asks only who this is, and runs nothing.
 	Who bool `json:"who,omitempty"`
 	// Check asks only for an answer: it is no login.
@@ -72,7 +74,7 @@ func ReadRequest(r io.Reader) (Request, error) {
 	if err := d.Decode(&q); err != nil {
 		return Request{}, errors.New("the request is not one of the console")
 	}
-	if len(q.Words) > maxWords || len(q.Key) > 100 || len(q.Source) > 200 || len(q.Secret) > MaxSecret || len(q.Paste) > MaxPaste {
+	if len(q.Words) > maxWords || len(q.Key) > 100 || len(q.Source) > 200 || len(q.Secret) > MaxSecret || len(q.Phrase) > MaxSecret || len(q.Paste) > MaxPaste {
 		return Request{}, errors.New("the request is too large")
 	}
 	return q, nil

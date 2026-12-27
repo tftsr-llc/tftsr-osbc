@@ -267,11 +267,6 @@ func (g demoGen) event(kind string, t int64) float64 {
 			return 0.02
 		}
 		return 0
-	case "preempt_early":
-		if g.in(t, 4*3600, 60) {
-			return 0.02
-		}
-		return 0
 	case "route_skipped":
 		return 0.01 * (0.4 + 0.6*math.Abs(noise(key, t)))
 	case "route_failover":

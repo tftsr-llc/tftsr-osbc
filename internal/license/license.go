@@ -184,8 +184,11 @@ func open(pub ed25519.PublicKey, blob, hostID string) (Entitlements, error) {
 	return decodeStrict(raw)
 }
 
-// withFree adds the free-tier features: a license never removes them.
+// withFree adds the free-tier features: a license never removes them. It also holds a trial to the free tier's number of calls, whatever its file says.
 func withFree(e Entitlements) Entitlements {
+	if isEvaluation(e) {
+		e.MaxSessions, e.Unlimited = FreeSessions, false
+	}
 	for _, f := range freeFeatures {
 		if !e.Has(f) {
 			e.Features = append(e.Features, f)

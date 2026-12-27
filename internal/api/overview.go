@@ -44,6 +44,9 @@ type HAView struct {
 	// Switchover is the operator's request to hand the role over: idle, in_progress or failed (idle too when the status is not known). Since is when it was
 	// asked, or when it ended without a hand-over.
 	Switchover *HASwitchover `json:"switchover,omitempty"`
+	// Media is whether the standby has the media of every call that is up (complete, incomplete with the number of calls that would have no audio after a takeover, or
+	// not_compared).
+	Media *ha.PairMedia `json:"media,omitempty"`
 	// Takeover is there on a node that waits for a person to take over by hand (offered), while it does (in_progress), and for ten minutes after it ended without the
 	// role (failed, with the reason).
 	Takeover *HATakeover `json:"takeover,omitempty"`
@@ -301,6 +304,7 @@ func fillHA(out *OverviewResponse, in HAInfo) {
 			peer.State = "degraded"
 		}
 		h.Switchover = &HASwitchover{State: p.Switchover.State, Since: p.Switchover.Since}
+		h.Media = p.Media
 		if t := p.Takeover; t != nil {
 			h.Takeover = &HATakeover{State: t.State, Since: t.Since, Reason: t.Reason}
 		}

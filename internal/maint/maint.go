@@ -23,6 +23,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/deploy"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 	"github.com/tftsr-llc/tftsr-osbc/internal/render"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
@@ -67,6 +68,10 @@ type Helper struct {
 	Logf        func(format string, a ...any) // what a force did, call by call
 	// HAOwner says which user the HA service runs as (its status file is believed only when that user wrote it); without it a node of a pair is not quiesced.
 	HAOwner func() (int, error)
+	// Relay opens the media relay's control port, for a session a person releases; HeldFile is the reaper's list of the sessions that stay
+	// (relay.HeldFile under Root when empty).
+	Relay    func() (relay.Relay, error)
+	HeldFile string
 }
 
 func (h *Helper) lock() (func(), error) {
@@ -160,7 +165,8 @@ func (h *Helper) standbyOnly() error {
 		// What a pair in trouble says: the standby is then the node that may have to take over. ha.failover is not trouble: it is the notice (ten minutes) that this
 		// node took the role, so on a node that is the standby now it only says that it handed the role over. The role is checked below, and a quiesced standby
 		// never takes over whatever the notice says (the HA service reads the record).
-		if !strings.HasSuffix(c.ID, ".quiesced") && c.ID != "ha.sessions.unwritable" && c.ID != "ha.failover" {
+		// What the standby says of its own media sessions is no trouble of the active node, and a restart of the standby, which the quiesce prepares, is what may help.
+		if !strings.HasSuffix(c.ID, ".quiesced") && c.ID != "ha.sessions.unwritable" && c.ID != "ha.failover" && c.ID != "ha.media.owner" && !strings.HasPrefix(c.ID, "ha.sessions.missing") && c.ID != "ha.sessions.unproven" {
 			return refusal{"the pair is not healthy (" + c.ID + "): the standby is not quiesced"}
 		}
 	}
@@ -401,4 +407,36 @@ func drained(st *sigstatus.Status) (State, string) {
 		return Quiescing, "no call is counted, and the media relay is still carrying media"
 	}
 	return Drained, ""
+}
+
+// ShutdownRefuse refuses new calls, emergency calls included, while the host waits to go down (internal/shutdown). Only the running service is told: nothing is
+// saved, so the SBC takes calls after the boot. A quiesce that is in effect stays with its answer. It is asked on any node: the caller knows that no standby can
+// take the calls.
+func (h *Helper) ShutdownRefuse() error {
+	unlock, err := h.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if running, err := sigstatus.RunningMaintenance(h.Run); err == nil && running != 0 {
+		return nil
+	}
+	return h.tell(render.DefaultDrainCode)
+}
+
+// ShutdownAllow takes back ShutdownRefuse for a shutdown that does not come: the running service does again what the record says.
+func (h *Helper) ShutdownAllow() error {
+	unlock, lerr := h.lock()
+	if lerr == nil {
+		defer unlock()
+	}
+	rec, err := ReadRecord(h.record())
+	if err != nil {
+		rec = Record{} // a record that cannot be read must not leave an SBC refusing emergency calls
+	}
+	// Without the lock only the taking of calls goes on, which is what a resume does too. A recorded quiesce is not told: whoever holds the lock may be ending it.
+	if lerr != nil && rec.Code != 0 {
+		return lerr
+	}
+	return h.tell(rec.Code)
 }

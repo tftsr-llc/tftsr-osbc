@@ -17,6 +17,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/configdoc"
+	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 	"github.com/tftsr-llc/tftsr-osbc/internal/render"
 )
 
@@ -66,6 +67,8 @@ type DiffResponse struct {
 type CommitRequest struct {
 	Revision       int `json:"revision"`
 	ConfirmSeconds int `json:"confirm_seconds,omitempty"`
+	// ConfirmAudio is the phrase that a refusal named (audio_at_risk), typed by the one who commits.
+	ConfirmAudio string `json:"confirm_audio,omitempty"`
 }
 
 // CommitResponse is the version a commit (or a rollback) made, with the warnings of the configuration that runs now.
@@ -91,6 +94,8 @@ func commitWarning(c *Call, v cfgstore.Version) string {
 // RollbackRequest names the version to go back to.
 type RollbackRequest struct {
 	Version int `json:"version"`
+	// ConfirmAudio is the phrase that a refusal named (audio_at_risk), typed by the one who goes back.
+	ConfirmAudio string `json:"confirm_audio,omitempty"`
 }
 
 // VersionsResponse is the history, newest first, with the commit that waits for its confirmation and the reason the last automatic revert
@@ -437,6 +442,11 @@ func (h *configHandlers) commit(c *Call) (any, error) {
 	if req.ConfirmSeconds > 0 {
 		c.Note("confirm_seconds", strconv.Itoa(req.ConfirmSeconds))
 	}
+	if cand, rev, ok := h.cs.Candidate(); ok && rev == req.Revision { // any other revision is refused by the commit
+		if err := h.audioAllowed(c, cand, req.ConfirmAudio); err != nil {
+			return nil, err
+		}
+	}
 	retention := h.retentionDays()
 	v, err := h.cs.Commit(c.P.Name, req.Revision, time.Duration(req.ConfirmSeconds)*time.Second)
 	h.noteVersion(c, retention, v)
@@ -454,6 +464,45 @@ func (h *configHandlers) commit(c *Call) (any, error) {
 	return resp, nil
 }
 
+// audioAllowed refuses a change that would cut live audio, until the person who makes it types the phrase (docs/HA-REPLICATION.md, "Actions that would cut audio").
+// The hand-over that other changes of the HA settings need is held by the HA service itself.
+func (h *configHandlers) audioAllowed(c *Call, to config.Config, said string) error {
+	run, ok := h.cs.Running()
+	if !ok || !h.cutsAudio(run, to) || c.srv.deps.AudioAtRisk == nil {
+		return nil
+	}
+	loss := c.srv.deps.AudioAtRisk()
+	if loss.None() {
+		return nil
+	}
+	noteAudio(c, loss)
+	if !loss.Confirmed(said) {
+		return errf(http.StatusConflict, "audio_at_risk", "this change restarts the media relay, or changes the addresses of a heartbeat path (the pair is then on one path until the calls end): %s", loss.Refusal())
+	}
+	if ha.IsAudioPhrase(said) {
+		c.Note("confirmed", said)
+	}
+	return nil
+}
+
+// cutsAudio says whether a change from one configuration to the other costs audio: it restarts the relay, or changes the addresses of a heartbeat path of a pair, for
+// which the role is handed over, and the standby cannot hold the media of the calls while it is on other addresses than this node.
+func (h *configHandlers) cutsAudio(from, to config.Config) bool {
+	return render.RelayRestarts(from, to) || from.HA != nil && to.HA != nil && (from.HA.Link != to.HA.Link || from.HA.Second != to.HA.Second)
+}
+
+// noteAudio puts what an action costs in audio into its record.
+func noteAudio(c *Call, l ha.AudioLoss) {
+	n := func(v int) string {
+		if v < 0 {
+			return "unknown"
+		}
+		return strconv.Itoa(v)
+	}
+	c.Note("audio_calls", n(l.Calls))
+	c.Note("audio_emergency_calls", n(l.Emergency))
+}
+
 func (h *configHandlers) confirm(c *Call) (any, error) {
 	c.Target("running")
 	if why := h.takingBack(); why != "" {
@@ -466,6 +515,11 @@ func (h *configHandlers) rollback(c *Call) (any, error) {
 	req := c.Body.(*RollbackRequest)
 	c.Target("running")
 	c.Note("to", strconv.Itoa(req.Version))
+	if to, err := h.cs.VersionConfig(req.Version); err == nil { // a version that cannot be read is refused by the rollback
+		if err := h.audioAllowed(c, to, req.ConfirmAudio); err != nil {
+			return nil, err
+		}
+	}
 	retention := h.retentionDays()
 	v, err := h.cs.Rollback(c.P.Name, req.Version)
 	h.noteVersion(c, retention, v)

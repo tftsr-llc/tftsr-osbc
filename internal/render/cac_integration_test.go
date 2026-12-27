@@ -12,8 +12,8 @@ import (
 )
 
 // A trunk capped at 3 calls with 1 kept for emergency calls: two regular calls are admitted, the third is refused before the trunk is
-// sent anything, an emergency call takes the reserved place, and one more emergency call, known by its marker, is refused (the cap is
-// a cap). A call that dials 911 is not: it goes on over the cap. Each is counted.
+// sent anything, an emergency call takes the reserved place, and further emergency calls with a strong marker or to 911 go over the cap.
+// Each is counted.
 func TestACappedTrunkKeepsItsReserveForEmergencyCalls(t *testing.T) {
 	s := startSBCConfig(t, func(c *config.Config) {
 		emergencyCfg(8, 200, "")(c)
@@ -43,7 +43,7 @@ func TestTheCapProbeSeesAMissingReserve(t *testing.T) {
 		weakenRoutes(t, f, "$var(capn) >= 2", "$var(capn) >= 3")
 	})
 	got := s.probe("cac")
-	if !strings.Contains(got, "cacC=200,trunk=true") || !strings.Contains(got, "cacD=503") {
-		t.Errorf("without the reserve a regular call should take the last place and the emergency call be refused:\n%s", got)
+	if !strings.Contains(got, "cacC=200,trunk=true") {
+		t.Errorf("without the reserve a regular call should take the last place:\n%s", got)
 	}
 }

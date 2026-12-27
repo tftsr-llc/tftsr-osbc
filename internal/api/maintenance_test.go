@@ -14,20 +14,25 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/applyspool"
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
 	"github.com/tftsr-llc/tftsr-osbc/internal/maint"
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
 
 // fakeSBC plays the helper and the published status.
 type fakeSBC struct {
-	rec     maint.Record
-	recErr  error
-	st      sigstatus.Status
-	stErr   error
-	err     error
-	asked   []int
-	now     func() time.Time
-	block   chan struct{}
-	entered chan struct{}
+	released   []string
+	releaseErr error
+	releasedAt time.Time
+	rec        maint.Record
+	recErr     error
+	st         sigstatus.Status
+	stErr      error
+	err        error
+	asked      []int
+	ended      []string
+	now        func() time.Time
+	block      chan struct{}
+	entered    chan struct{}
 }
 
 func (f *fakeSBC) Quiesce(code int) error {
@@ -39,6 +44,16 @@ func (f *fakeSBC) Quiesce(code int) error {
 	if f.err == nil {
 		f.rec = maint.Record{Code: code, Since: f.now()}
 	}
+	return f.err
+}
+
+func (f *fakeSBC) EndCall(id string) error {
+	f.ended = append(f.ended, id)
+	return f.err
+}
+
+func (f *fakeSBC) EndSource(addr string) error {
+	f.ended = append(f.ended, "source "+addr)
 	return f.err
 }
 
@@ -345,3 +360,49 @@ func TestForceNeedsTheTypedConfirmationAndAnAdministrator(t *testing.T) {
 		t.Error("the audit log does not say how many calls there were")
 	}
 }
+
+func TestAnAdministratorEndsOneCall(t *testing.T) {
+	r := newMaintRig(t)
+	admin := r.login("alice")
+	body := map[string]any{"call_id": "a@198.51.100.1"}
+	if res := r.do("POST", "/v1/calls/end", r.login("oscar"), body); res.status != 403 || len(r.sbc.ended) != 0 {
+		t.Fatalf("an operator: %d %v", res.status, r.sbc.ended)
+	}
+	for _, bad := range []map[string]any{{}, {"call_id": "a b"}, {"call_id": strings.Repeat("a", 1100)}, {"source": "host.example", "confirm": "END RINGING CALLS"}, {"call_id": "a@h", "source": "192.0.2.1", "confirm": "END RINGING CALLS"}, {"source": "192.0.2.1"}, {"source": "192.0.2.1", "confirm": "END ALL CALLS"}} {
+		if res := r.do("POST", "/v1/calls/end", admin, bad); res.status != 422 || len(r.sbc.ended) != 0 {
+			t.Errorf("%v: %d %s", bad, res.status, res.body)
+		}
+	}
+	if res := r.do("POST", "/v1/calls/end", admin, body); res.status != 200 || len(r.sbc.ended) != 1 || r.sbc.ended[0] != "a@198.51.100.1" {
+		t.Fatalf("%d %s %v", res.status, res.body, r.sbc.ended)
+	}
+	if text := r.auditText(); !strings.Contains(text, "calls.end") || !strings.Contains(text, "a@198.51.100.1") {
+		t.Error("the audit log does not say which call was ended")
+	}
+	// every ringing call from one address
+	if res := r.do("POST", "/v1/calls/end", admin, map[string]any{"source": "192.0.2.1", "confirm": "END RINGING CALLS"}); res.status != 200 || len(r.sbc.ended) != 2 || r.sbc.ended[1] != "source 192.0.2.1" {
+		t.Fatalf("%d %s %v", res.status, res.body, r.sbc.ended)
+	}
+	if text := r.auditText(); !strings.Contains(text, "192.0.2.1") {
+		t.Error("the audit log does not say which address was ended")
+	}
+}
+
+// A shutdown that waits refuses calls with no quiesce on record: the alarm says what is refused.
+func TestTheAlarmNamesTheRefusalOfAShutdown(t *testing.T) {
+	r := newMaintRig(t)
+	r.sbc.published(2)
+	code := 503
+	r.sbc.st.Maintenance = &code
+	a := r.quiescedAlarm(t)
+	if a == nil || !strings.Contains(a.Detail, "503") || !strings.Contains(a.Detail, "shutdown") {
+		t.Fatalf("%+v", a)
+	}
+}
+
+func (f *fakeSBC) ReleaseSession(id, confirm, seen string) (time.Time, error) {
+	f.released = append(f.released, id+" "+confirm+" "+seen)
+	return f.releasedAt, f.releaseErr
+}
+
+func (f *fakeSBC) Leftovers() (relay.Leftovers, error) { return relay.Leftovers{}, nil }

@@ -143,6 +143,9 @@ type fakeEnv struct {
 	env     Env
 }
 
+// fakeNow is the helper's clock in these tests; a request that is staged is written at that time.
+var fakeNow = time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+
 func newFake(t *testing.T) (*fakeEnv, string) {
 	t.Helper()
 	f := &fakeEnv{}
@@ -157,7 +160,7 @@ func newFake(t *testing.T) (*fakeEnv, string) {
 		Mount:   func(image, point string) error { f.mounted = append(f.mounted, image); return f.mountE },
 		Unmount: func(point string) error { f.unmount++; return nil },
 		Run:     func(args []string) (string, error) { f.ran = append(f.ran, args); return f.runOut, f.runE },
-		Now:     func() time.Time { return time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC) },
+		Now:     func() time.Time { return fakeNow },
 	}
 	return f, work
 }
@@ -176,6 +179,9 @@ func stage(t *testing.T, d string, img []byte, op string, extra func(*Request)) 
 		extra(&r)
 	}
 	if _, err := s.Ask(r); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(d, RequestFile), fakeNow, fakeNow); err != nil {
 		t.Fatal(err)
 	}
 	return m
@@ -386,5 +392,84 @@ func TestHelperRefusesAnImageOverTheCapOrWithoutRoomForTheCopy(t *testing.T) {
 	}
 	if st := status(t, d); st.State != StateFailed || !strings.Contains(st.Detail, "room") || len(f.mounted) != 0 {
 		t.Errorf("no room: %+v mounted %v", st, f.mounted)
+	}
+}
+
+// A forced upgrade is passed on with the phrase that was typed; osbc-upgrade judges it. Nothing else is passed in its place.
+func TestHelperPassesAForcedUpgradeWithTheTypedPhraseOnly(t *testing.T) {
+	d := newSpool(t)
+	f, _ := newFake(t)
+	stage(t, d, []byte("img"), "apply", func(r *Request) { r.ForceAccepted = upgrade.ForcePhrase })
+	if err := Handle(d, f.env); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"apply", "-iso", f.env.MountPoint, "-force", "-accept", upgrade.ForcePhrase}
+	if len(f.ran) != 1 || !slices.Equal(f.ran[0], want) {
+		t.Errorf("ran %q", f.ran)
+	}
+	for op, said := range map[string]string{"apply": "-drop-calls", "verify": upgrade.ForcePhrase} {
+		d := newSpool(t)
+		f, _ := newFake(t)
+		stage(t, d, []byte("img"), "verify", nil)
+		if err := Handle(d, f.env); err != nil {
+			t.Fatal(err)
+		}
+		m, err := (&Stager{Dir: d}).Medium()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := (&Stager{Dir: d}).Ask(Request{Op: op, SHA256: m.SHA256, ForceAccepted: said}); err == nil {
+			t.Errorf("%s with %q was taken", op, said)
+		}
+	}
+}
+
+// The helper says to osbc-upgrade who accepted the risks and from where.
+func TestHelperSaysWhoForcedTheUpgrade(t *testing.T) {
+	d := newSpool(t)
+	f, _ := newFake(t)
+	stage(t, d, []byte("img"), "apply", func(r *Request) {
+		r.ForceAccepted, r.ForceBy, r.ForceFrom = upgrade.ForcePhrase, "alice", "198.51.100.9"
+	})
+	if err := Handle(d, f.env); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"apply", "-iso", f.env.MountPoint, "-force", "-accept", upgrade.ForcePhrase, "-by", "alice", "-from", "198.51.100.9"}
+	if len(f.ran) != 1 || !slices.Equal(f.ran[0], want) {
+		t.Errorf("ran %q", f.ran)
+	}
+}
+
+// An upgrade that was not taken up at once (the host went down first) is not carried out at a later boot: nobody is there then, and it may end calls.
+func TestAnApplyRequestThatIsOldIsRefused(t *testing.T) {
+	for name, c := range map[string]struct {
+		age    time.Duration
+		forced bool
+		runs   bool
+	}{
+		"new":                        {age: time.Minute, forced: true, runs: true},
+		"old":                        {age: 6 * time.Minute, forced: true},
+		"of a clock that was behind": {age: -6 * time.Minute, forced: true},
+		"old and not forced":         {age: 24 * time.Hour},
+		"new and not forced":         {age: time.Minute, runs: true},
+	} {
+		d := newSpool(t)
+		f, _ := newFake(t)
+		stage(t, d, []byte("img"), "apply", func(r *Request) {
+			if c.forced {
+				r.ForceAccepted = upgrade.ForcePhrase
+			}
+		})
+		made := f.env.Now().Add(-c.age)
+		if err := os.Chtimes(filepath.Join(d, RequestFile), made, made); err != nil {
+			t.Fatal(err)
+		}
+		if err := Handle(d, f.env); err != nil {
+			t.Fatal(err)
+		}
+		st := status(t, d)
+		if (len(f.ran) == 1) != c.runs || !c.runs && (st.State != StateFailed || !strings.Contains(st.Detail, "ask for it again")) {
+			t.Errorf("%s: ran %v, %+v", name, f.ran, st)
+		}
 	}
 }

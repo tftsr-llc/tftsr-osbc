@@ -35,3 +35,9 @@ Design: [transcoding.md](../design/transcoding.md).
 - Fuzzing of the media path of calls that did ask for transcoding, with hostile RTP, before any trunk setting can ask.
 - Appliance and ISO build with the new snapshot.
 - Later pieces: media tests of actual transcoding, DTMF, T.38, SRTP, kernel mode, load.
+- After the merge of main and the forced upgrade (2026-12-27, relay release 8: the keep-session patch next to the two transcoding patches): the relay has
+  not been built. `make integration` must build it and run everything, the recording tests included: the recording legs were never run against a relay
+  with transcoding.
+- Open: an upgrade moves only the six packages of `internal/upgrade` (`Packages`), and the repository of the media holds only those. `osbc-ffmpeg-libs`
+  (ours), `spandsp` and `bcg729` are in neither, so an upgrade from a release without them cannot install the new relay, and a later FFmpeg fix would not
+  reach an installed node. Settle this before the first release with transcoding.

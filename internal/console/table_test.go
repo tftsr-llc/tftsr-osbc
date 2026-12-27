@@ -26,7 +26,7 @@ func TestTheTableIsSound(t *testing.T) {
 		if len(w) > maxNameWords || strings.Join(w, " ") != c.Name {
 			t.Errorf("%q cannot be found", c.Name)
 		}
-		if len(w) > 1 && !groups[w[0]] {
+		if len(w) > 1 && !groups[w[0]] && byName[w[0]] == nil { // help restart shows restart cancel too
 			t.Errorf("%s: its group is not in help", c.Name)
 		}
 		if c.Help == "" || c.Perm == "" || !auth.RoleAdmin.Has(c.Perm) {
@@ -66,7 +66,7 @@ func TestRoles(t *testing.T) {
 	}
 	auditor := may(auth.RoleAuditor)
 	for _, c := range auditor {
-		if !slices.Contains([]string{"help", "exit", "show version", "show notices", "maintenance status", "certificate show", "audit verify", "audit segments", "audit anchor"}, c) {
+		if !slices.Contains([]string{"help", "exit", "show version", "show notices", "maintenance status", "media sessions", "certificate show", "audit verify", "audit segments", "audit anchor"}, c) {
 			t.Errorf("an auditor may use %s", c)
 		}
 	}

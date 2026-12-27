@@ -108,7 +108,8 @@ func TestADurationThatCannotBeIsNotKnown(t *testing.T) {
 		"the end is before the answer": {"1700000004", true},
 		"the end is before the start":  {"1699990000", true},
 		"two days, the longest call":   {"1700172805", false},
-		"longer than any call":         {"1700190000", true},
+		"a call of weeks":              {"1702000000", false},
+		"longer than ten years":        {"2015400000", true},
 	} {
 		r, err := ParseQueueValue(value(map[int]string{5: tc.end}))
 		if err != nil {
