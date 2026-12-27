@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 // Command reaptool runs the relay reaper once against a real relay with a clock moved forward and a list of call IDs that have a dialog: the test tool
-// of internal/render/reaper_integration_test.go. (The real reaper's idle time is at least five minutes; here the clock is moved instead of waiting.)
+// of internal/render/reaper_integration_test.go and release_session_integration_test.go. (The real reaper's idle time is at least five minutes; here the clock is moved instead of waiting.)
 //
 //	reaptool -ng 127.0.0.1:22222 -dialogs id1,id2 -shift 2h
 package main
@@ -25,6 +25,7 @@ func main() {
 	idle := flag.Duration("idle", time.Hour, "the idle time")
 	up := flag.Duration("up", 100*time.Hour, "how long the signalling service has run (only a session made since can be released)")
 	ports := flag.Bool("ports", false, "print the use of the relay's ports (from the kernel's tables and the relay's configuration) instead")
+	held := flag.String("held-out", "", "publish the sessions that stay to this file, as osbc-reaper does (the time is this host's, not the moved one)")
 	flag.Parse()
 	if *ports {
 		lo, hi, err := relay.PortRange("/etc/rtpengine/rtpengine.conf")
@@ -56,6 +57,12 @@ func main() {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
+	}
+	if *held != "" {
+		if err := relay.PublishHeld(*held, relay.HeldList{Time: time.Now(), NotJudged: res.Skipped, Sessions: res.Held}); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	}
 	b, _ := json.Marshal(res)
 	fmt.Println(string(b))

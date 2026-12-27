@@ -2868,8 +2868,9 @@ route[RELAY] {
 	}
 {{- end}}
 	# The relay session of an emergency call carries a label, so that what releases sessions that no dialog holds (osbc-reaper) never releases one:
-	# an emergency call is not released by the network for being quiet.
-	if ($dlg_var(emergency) == "1") {
+	# an emergency call is not released by the network for being quiet. Both marks count: that of the emergency class, and that of a dialled 911 that
+	# only the guarantee admitted (every 911 call of an SBC with no emergency section). No label does not prove that a call is not a 911 call.
+	if ($dlg_var(emergency) == "1" || $dlg_var(g911) == "1") {
 		$var(rtpflags) = $var(rtpflags) + " label=osbc-emergency";
 	}
 	# tm builds the CANCEL it sends from the INVITE and never forwards the body of a CANCEL that matches an
@@ -3514,7 +3515,7 @@ onreply_route[MEDIA_REPLY] {
 				if ($dlg_var(cplain) == "1") {
 					$var(rf) = $var(rf) + " transport-protocol=RTP/AVP";
 				}
-				if ($dlg_var(emergency) == "1") {
+				if ($dlg_var(emergency) == "1" || $dlg_var(g911) == "1") {
 					$var(rf) = $var(rf) + " label=osbc-emergency";
 				}
 {{- if .Multi}}
@@ -4510,7 +4511,7 @@ event_route[dialog:end] {
 # the other node's ringing call, after that node was lost. Nothing can end it, and no timer removes it. The node sends itself the dialog module's message for
 # the removal of a copy, which puts nothing on the wire and tells the peer nothing, and frees what the call held. The relay's session, if this node has one,
 # stays: osbc-reaper releases a session only when its call is proven to be ended, and one made before this node became the active one (or before the
-# signalling service started) is not, so it holds its ports until the relay is restarted (media.sessions.unproven). The value is "<call entry>|<From-tag>|<Call-ID>", the key "<h_entry>:<h_id>".
+# signalling service started) is not, so it holds its ports until the relay is restarted or a person releases it (media.sessions.unproven, "media release"). The value is "<call entry>|<From-tag>|<Call-ID>", the key "<h_entry>:<h_id>".
 event_route[htable:expired:orph] {
 	$var(orid) = $shtrecord(key);
 	$var(orv) = $shtrecord(value);
