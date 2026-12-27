@@ -40,6 +40,7 @@ A branch named below is not merged; what it holds has not been reviewed for this
 OSBC goes live only after everything above is done **and** then:
 
 - [ ] A full code audit and feature review of the whole product, done with Claude Fable (owner, 2026-12-27). Every finding is fixed or decided by the owner before go-live.
+- [ ] A requirement-by-requirement check against the NENA standards that apply to a session border controller (owner, 2026-12-27: OSBC is an SBC only, not a PBX or call handling system, and meets the required NENA requirements for 911 calls). Gaps are closed before go-live; no page or document says compliant until then.
 - [ ] Payment links are created only after that (no payment links until the product is 100%).
 
 
