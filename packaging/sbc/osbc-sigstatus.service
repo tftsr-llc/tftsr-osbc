@@ -15,7 +15,9 @@
 Description=OSBC signalling and media relay state (published for the management service)
 # started by the timer only (it is not enabled by itself: at boot it would run beside the signalling service that is still starting and publish
 # "down" for a moment); and after the services it looks at, when both are started together
-After=kamailio.service rtpengine.service
+After=kamailio.service rtpengine.service sysinit.target basic.target
+# the state is published too while a shutdown waits for calls (osbc-quiesce.service)
+DefaultDependencies=no
 
 [Service]
 Type=oneshot

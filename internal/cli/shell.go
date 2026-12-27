@@ -522,6 +522,39 @@ func ReadLine(r *bufio.Reader) (string, error) {
 	}
 }
 
+// allowAudio makes a request that the service refuses while it would cut live audio (audio_at_risk); at a terminal the phrase that the refusal names is asked for
+// and the request made again. A script is only told: nothing types it for a person.
+func (s *Shell) allowAudio(do func(phrase string) error) error {
+	err := do("")
+	var refused *APIError
+	if !s.Interactive || !errors.As(err, &refused) || refused.Code != "audio_at_risk" {
+		return err
+	}
+	s.outln(safe(refused.Message))
+	s.distrust()
+	if s.Editor != nil { // as for confirm: only what is typed now answers
+		if s.In != nil {
+			_, _ = s.In.Discard(s.In.Buffered())
+		}
+		if s.FlushInput != nil {
+			s.FlushInput()
+		}
+	}
+	_, _ = fmt.Fprint(s.Out, "Type the phrase to go on: ")
+	line, rerr := ReadAnswer(s.In)
+	if rerr != nil && line == "" {
+		s.outln()
+		return errors.New("cancelled")
+	}
+	if err := s.behind(AnswerCalm); err != nil {
+		return err
+	}
+	if line = strings.TrimSpace(line); line == "" {
+		return errors.New("cancelled")
+	}
+	return do(line)
+}
+
 // confirm asks before something that cannot be undone, at a terminal; a script or a one-shot command has decided already.
 func (s *Shell) confirm(question string) error {
 	if !s.Interactive {

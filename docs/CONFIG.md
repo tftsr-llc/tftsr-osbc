@@ -136,6 +136,7 @@ Limits: only the called number (the Request-URI) is edited, not the To, From or 
 | `ring_seconds` | 300 | 30..3600 | Longest an INVITE may ring before the SBC answers 408 and frees the call slot. **Not for a 911 call** (a dialled emergency number from a trusted source, or a strong emergency marker): it rings until a side ends it ([EMERGENCY.md](EMERGENCY.md#an-unanswered-911-call)). |
 | `max_call_seconds` | 43200 | 3600..172800 | The age at which an answered call is reported as long: alarm `calls.long`, which names the Call-IDs. **The call is not ended** and nothing is done to it: only a BYE or a person ends a call ([MAINTENANCE.md](MAINTENANCE.md#ending-one-call)). |
 | `no_progress_seconds` | 0 (off) | 0, or 2..20 and under `ring_seconds` | How long a destination that answers only `100 Trying` keeps a call that has another destination to go to (see [routing](#routing-ordered-rules-that-pick-a-trunk-max-256)). An older standby refuses a shared config that has it: upgrade the standby first. |
+| `shutdown_wait_seconds` | 900 (15 min) | 0 (the default), or 60..3600 | The most a shutdown or reboot waits for the calls that are up ([MAINTENANCE.md](MAINTENANCE.md#shutdown-and-reboot)) |
 
 **A call whose ACK never arrives is not ended by the SBC.** The side that answered sends a BYE itself (RFC 3261 13.3.1.4); if it does not, the call stays, with its places and its media, is reported as long in time, and a person ends it. An answered call whose offer or answer the relay refused (it never had audio) is still ended at once.
 

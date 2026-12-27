@@ -6,6 +6,9 @@
 # unit cannot be limited to one port), and the abstract unix sockets of the host.
 [Unit]
 Description=OSBC maintenance helper (quiesce and resume)
+# it can be started while a shutdown waits for calls
+DefaultDependencies=no
+After=sysinit.target basic.target
 
 [Service]
 Type=oneshot
@@ -30,7 +33,7 @@ RestrictNetworkInterfaces=lo
 SocketBindDeny=any
 ProtectSystem=strict
 # "-": a directory that has gone must not keep the unit from starting, since a resume still has the running service to tell
-ReadWritePaths=-/etc/kamailio/dbtext /var/spool/osbc-maint -/var/lib/osbc-maint
+ReadWritePaths=-/etc/kamailio/dbtext /var/spool/osbc-maint -/var/lib/osbc-maint -/run/osbc-shutdown
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes

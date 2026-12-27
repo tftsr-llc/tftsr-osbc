@@ -16,6 +16,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/audit"
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
 	"github.com/tftsr-llc/tftsr-osbc/internal/maint"
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 	"github.com/tftsr-llc/tftsr-osbc/internal/render"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
@@ -28,6 +29,20 @@ type Maintenance struct {
 	busy    sync.Mutex // the spool holds one request
 	mu      sync.Mutex
 	drained time.Time // the quiesce whose drain is in the audit log
+}
+
+// Leftovers asks the helper how many sessions of the media relay without a call record carry audio now. Without an answer it is not known.
+func (m *Maintenance) Leftovers() relay.Leftovers {
+	unknown := relay.Leftovers{Sessions: -1}
+	if m.Helper == nil || !m.busy.TryLock() { // the spool holds one request
+		return unknown
+	}
+	defer m.busy.Unlock()
+	l, err := m.Helper.Leftovers()
+	if err != nil {
+		return unknown
+	}
+	return l
 }
 
 // MaintenanceRequest is a quiesce. Code is the SIP answer new calls get: 503 when it is left out.
@@ -248,6 +263,9 @@ func (s *Server) maintenanceConditions() ([]alarm.Condition, []string) {
 	detail := refusing(r.Code)
 	if r.State == maint.NotInEffect {
 		detail = "the signalling service does not do what the last maintenance request asked"
+		if r.Since == nil && r.Code != 0 { // no quiesce on record
+			detail = refusing(r.Code) + " with no quiesce: a shutdown or reboot waits for the calls, or a resume did not reach the signalling service"
+		}
 	}
 	return []alarm.Condition{{ID: maintAlarm, Detail: detail}}, []string{maintAlarm}
 }

@@ -26,7 +26,7 @@ func TestTheTableIsSound(t *testing.T) {
 		if len(w) > maxNameWords || strings.Join(w, " ") != c.Name {
 			t.Errorf("%q cannot be found", c.Name)
 		}
-		if len(w) > 1 && !groups[w[0]] {
+		if len(w) > 1 && !groups[w[0]] && byName[w[0]] == nil { // help restart shows restart cancel too
 			t.Errorf("%s: its group is not in help", c.Name)
 		}
 		if c.Help == "" || c.Perm == "" || !auth.RoleAdmin.Has(c.Perm) {

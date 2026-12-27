@@ -4,12 +4,13 @@ package ha
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 )
 
 // What a node knows of the media sessions on the standby (docs/HA-REPLICATION.md, "Every session on both nodes"), and what follows from it: a person who asks for a
@@ -109,19 +110,48 @@ var switchoverPhraseRe = regexp.MustCompile(`^(CALLS MAY LOSE THEIR AUDIO|1 CALL
 // IsSwitchoverPhrase says whether s has the form of SwitchoverPhrase: what a person typed goes into the audit log, and on to the node, only if it has.
 func IsSwitchoverPhrase(s string) bool { return switchoverPhraseRe.MatchString(s) }
 
-// confirmed says whether the phrase covers that many calls: it names as many or more (some may have ended since it was shown).
+// confirmed says whether the phrase covers that many calls: it names as many, or a few more (some may have ended since it was shown; a tenth, at least 3). A far larger
+// number was not read from a refusal and would pass for ever.
 func confirmed(phrase string, calls int) bool {
 	if phrase == SwitchoverPhrase(calls) {
 		return true
 	}
 	word, _, _ := strings.Cut(phrase, " ")
 	said, err := strconv.Atoi(word)
-	return err == nil && calls > 0 && said >= calls && phrase == SwitchoverPhrase(said)
+	return err == nil && calls > 0 && said >= calls && said-calls <= max(3, calls/10) && phrase == SwitchoverPhrase(said)
+}
+
+// leftoverWait bounds how long the relay is asked for a switchover: the request over the control socket has ten seconds, and a forwarded one eight.
+const leftoverWait = 4 * time.Second
+
+// leftovers asks the relay about sessions without a call record. It is asked before the lock of the node is taken, so that a slow relay holds up no
+// decision, and only on the active node: the sessions of a standby are copies, and it hands nothing over.
+func (n *Node) leftovers() relay.Leftovers {
+	if n.Leftovers == nil || n.State().Role != Active {
+		return relay.Leftovers{}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), leftoverWait)
+	defer cancel()
+	return n.Leftovers(ctx)
 }
 
 // mediaHolds is why a planned switchover is not made now (nil: nothing is against it, or the person said the phrase).
-func (n *Node) mediaHolds(phrase string) error {
+func (n *Node) mediaHolds(phrase string, left relay.Leftovers) error {
 	m, reports := n.media(Active)
+	// Sessions without a call record are in no comparison with the standby: they are asked for together with what the standby lacks
+	if left != (relay.Leftovers{}) {
+		var loss AudioLoss
+		switch {
+		case m.State == MediaIncomplete:
+			loss = AudioLoss{Calls: m.Missing, Emergency: m.Emergency}
+		case m.State == MediaNotCompared && reports:
+			loss = AudioLoss{Calls: -1, Emergency: -1}
+		}
+		if loss = loss.WithLeftovers(false, NodeStatus{}, left); !loss.Confirmed(phrase) {
+			return fmt.Errorf("%s. To hand the role over all the same, confirm with %q", loss, loss.Phrase())
+		}
+		return nil
+	}
 	switch {
 	case m.State == MediaIncomplete && !confirmed(phrase, m.Missing):
 		sos := ""
@@ -138,30 +168,34 @@ func (n *Node) mediaHolds(phrase string) error {
 
 // RequestSwitchoverConfirmed is RequestSwitchover for a person who typed the phrase that the refusal named (empty: none was typed).
 func (n *Node) RequestSwitchoverConfirmed(phrase string) error {
+	left := n.leftovers()
 	now := n.Now()
 	p := n.Peers.Peer(now)
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	until, since, failed := n.switchUntil, n.switchSince, n.switchFailed
-	if err := n.askSwitchoverLocked(now, p, switchoverWait, false, false); err != nil {
+	// new settings that wait only for the media of the calls: the person who confirms lets them go on, and the standby may have started on new addresses already
+	held, link, second := "", false, false
+	if n.setHeld && n.setSum != "" {
+		held, link, second = n.setSum, n.setLink, n.setSecond
+	}
+	if err := n.askSwitchoverLocked(now, p, switchoverWait, link, second); err != nil {
 		return err
 	}
-	if err := n.mediaHolds(phrase); err != nil { // the last question, so that nobody confirms a switchover that is refused for another reason
+	if err := n.mediaHolds(phrase, left); err != nil { // the last question, so that nobody confirms a switchover that is refused for another reason
 		n.switchUntil, n.switchSince, n.switchFailed = until, since, failed
 		return err
 	}
 	if m, _ := n.media(Active); m.State == MediaIncomplete && n.Logf != nil {
 		n.Logf("osbc-ha: the switchover goes on with %d calls whose media the standby does not have, as a person confirmed", m.Missing)
 	}
-	n.setAsk, n.setFailed = "", "" // an operator's request: what it is for is theirs to know, and settings that failed may be tried again
+	n.setAsk, n.setFailed = held, "" // an operator's request: settings that failed may be tried again
 	return nil
 }
 
-// How long a planned change of role waits for the standby to have the media of all calls: a stop of the service (also a shutdown and an upgrade), and new settings.
-const (
-	stopMediaWait     = 10 * time.Second
-	settingsMediaWait = time.Minute
-)
+// How long a stop of the service (also a shutdown of the machine) waits for the standby to have the media of all calls. It cannot ask anybody, so it then goes on:
+// the commands of an operator that stop the node ask for the phrase before they get here (audioloss.go).
+const stopMediaWait = 10 * time.Second
 
 // holdStop returns a context that ends when ctx does, but up to `most` later while calls that are up would lose their audio by it.
 func holdStop(ctx context.Context, missing func() int, most time.Duration, logf func(string, ...any)) (context.Context, context.CancelFunc) {
@@ -195,5 +229,3 @@ func (n *Node) missingAtStop() int {
 	m, _ := n.media(Active)
 	return m.Missing
 }
-
-var errSettingsMedia = errors.New("the standby does not have the media of all calls that are up yet")

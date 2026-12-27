@@ -41,6 +41,12 @@ func LocalRelay(c config.Config) bool {
 	return ip != nil && ip.To4() != nil && ip.IsLoopback()
 }
 
+// RelayRestarts says whether going from one configuration to the other restarts the relay of this host, and so cuts the audio it carries: its file changes, or it is
+// no longer this host's. The password of the session database is not part of the configuration: both sides are compared with the same one.
+func RelayRestarts(from, to config.Config) bool {
+	return LocalRelay(from) && (!LocalRelay(to) || rtpengineConf(from, "") != rtpengineConf(to, ""))
+}
+
 // rtpengineConf is the media relay's configuration: the packaged one with the media addresses of the configuration on its interface line
 // and the port of the ng socket. The addresses are the ones the SBC checks every SDP against (config.RTPEngine.MediaAddresses), so the
 // relay and the check cannot disagree. All addresses go on ONE line, separated by ";": the daemon keeps only the last of several

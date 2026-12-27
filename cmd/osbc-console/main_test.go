@@ -455,3 +455,15 @@ func TestATerminalThatCannotBeWatchedAnswersNothing(t *testing.T) {
 		}
 	}
 }
+
+// A line that ends in the word anyway asks for the phrase, and sends it beside the line.
+func TestAnywayAsksForThePhraseThatAllowsAudioToBeCut(t *testing.T) {
+	phrase := ha.SwitchoverPhrase(3)
+	f := &fake{role: "admin"}
+	s, _ := f.session(t, "y\n"+phrase+"\n", how{})
+	s.role, s.term = "admin", true
+	s.echoOff = func() (func(), error) { return func() {}, nil }
+	if code := s.line("poweroff anyway"); code != 0 || len(f.got) != 1 || f.got[0].Phrase != phrase || f.got[0].Secret != "" {
+		t.Fatalf("%d %+v", code, f.got)
+	}
+}

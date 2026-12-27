@@ -23,6 +23,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/binrpc"
 	"github.com/tftsr-llc/tftsr-osbc/internal/maint"
 	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
+	"github.com/tftsr-llc/tftsr-osbc/internal/shutdown"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
 
@@ -70,7 +71,14 @@ func (j journal) done(what string, err error) error {
 func (j journal) Quiesce(code int) error {
 	return j.done("quiesce "+strconv.Itoa(code), j.Helper.Quiesce(code))
 }
-func (j journal) Resume() error { return j.done("resume", j.Helper.Resume()) }
+
+// Resume is a person's "maintenance resume". A wait before a shutdown is told first: it would refuse the calls again a second later (internal/shutdown).
+func (j journal) Resume() error {
+	if err := shutdown.Cancel(j.Root, j.Now()); err != nil && j.Logf != nil {
+		j.Logf("a shutdown that waits could not be told: %v", err)
+	}
+	return j.done("resume", j.Helper.Resume())
+}
 func (j journal) Force() error {
 	return j.done("force (ending the calls that are left)", j.Helper.Force())
 }
@@ -92,18 +100,6 @@ func (j journal) ReleaseSession(callID, confirm, seen string) (time.Time, error)
 		_, _ = fmt.Fprintln(j.out, "osbc-maint: last packet at the release:", at)
 	}
 	return last, j.done("release the relay session "+strconv.Quote(callID), err)
-}
-
-// relayOf opens the media relay's control port, which its own configuration names (and which must be on the loopback).
-func relayOf(root string) func() (relay.Relay, error) {
-	return func() (relay.Relay, error) {
-		addr, err := relay.ListenTCPNG(filepath.Join(root, sigstatus.RelayConf))
-		if err != nil {
-			return nil, err
-		}
-		c := &relay.Client{Addr: addr, TCP: true}
-		return c, c.Check()
-	}
 }
 
 // sessions prints the list of the sessions of the media relay that stay (relay.HeldList), for a person.
@@ -158,6 +154,9 @@ func run(args []string, stdout, stderr io.Writer, runner sigstatus.Run) int {
 		out(stderr, "usage: osbc-maint run -spool DIR -owner USER [-root DIR] [-state-dir DIR]")
 		out(stderr, "       osbc-maint resume [-root DIR] [-state-dir DIR]   (as root: take calls again without the management service)")
 		out(stderr, "       osbc-maint quiesce [-code 480|503] [-root DIR] [-state-dir DIR]   (as root: refuse new calls)")
+		out(stderr, "       osbc-maint shutdown-wait [-stopping]   (before a shutdown or reboot: wait for the calls)")
+		out(stderr, "       osbc-maint shutdown-force              (as root: the shutdown does not wait)")
+		out(stderr, "       osbc-maint shutdown-cancel             (as root: end a wait that a person started, nothing goes down)")
 		out(stderr, "       osbc-maint sessions [-root DIR]   (as root: the relay sessions without a dialog that stay)")
 		out(stderr, "       osbc-maint release-session -call-id ID -confirm PHRASE -seen MARK [-root DIR] [-state-dir DIR]   (as root: release one; cuts its audio if in use)")
 		return 2
@@ -165,7 +164,10 @@ func run(args []string, stdout, stderr io.Writer, runner sigstatus.Run) int {
 	helper := func(root, stateDir string) journal {
 		logf := func(format string, a ...any) { _, _ = fmt.Fprintf(stdout, "osbc-maint: "+format+"\n", a...) }
 		socket := binrpc.Socket(strings.TrimPrefix(sigstatus.ControlSocket, "unix:"), 5*time.Second)
-		return journal{&maint.Helper{Root: root, StateDir: stateDir, Run: runner, RPC: socket, Now: time.Now, Sleep: time.Sleep, Logf: logf, HAOwner: haOwnerFor(root, stateDir), Relay: relayOf(root)}, stdout}
+		return journal{&maint.Helper{Root: root, StateDir: stateDir, Run: runner, RPC: socket, Now: time.Now, Sleep: time.Sleep, Logf: logf, HAOwner: haOwnerFor(root, stateDir), Relay: sigstatus.OpenRelay(root)}, stdout}
+	}
+	if len(args) > 0 && (args[0] == "shutdown-wait" || args[0] == "shutdown-force" || args[0] == "shutdown-abort" || args[0] == "shutdown-cancel" || args[0] == "shutdown-tidy") {
+		return runShutdown(args, stdout, stderr, runner, func(root string) *maint.Helper { return helper(root, stateDirUnder(root)).Helper })
 	}
 	if len(args) > 0 && (args[0] == "resume" || args[0] == "quiesce") {
 		fs := flag.NewFlagSet("osbc-maint "+args[0], flag.ContinueOnError)
@@ -213,7 +215,7 @@ func run(args []string, stdout, stderr io.Writer, runner sigstatus.Run) int {
 			return 1
 		}
 		if args[0] == "sessions" {
-			return sessions(stdout, stderr, filepath.Join(*root, relay.HeldFile), time.Now(), relayOf(*root))
+			return sessions(stdout, stderr, filepath.Join(*root, relay.HeldFile), time.Now(), sigstatus.OpenRelay(*root))
 		}
 		if _, err := helper(*root, *stateDir).ReleaseSession(id, confirm, seen); err != nil { // the journal line says why
 			return 1
@@ -260,6 +262,9 @@ func run(args []string, stdout, stderr io.Writer, runner sigstatus.Run) int {
 		}
 	}
 }
+
+// stateDirUnder is the helper's own directory, under another root for a test.
+func stateDirUnder(root string) string { return filepath.Join(root, maint.DefaultStateDir) }
 
 // haOwnerFor is haOwner for a helper that keeps its record in the usual places, and nil for one that does not: the HA service reads the helper's record in its
 // own place only, so a quiesce recorded elsewhere would not keep a standby from taking over a node that refuses every call.

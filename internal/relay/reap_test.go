@@ -14,12 +14,13 @@ import (
 )
 
 type fakeRelay struct {
-	calls   map[string]Session
-	deleted []string
-	listErr error
-	delErr  map[string]error
-	foreign int  // sessions of the other node
-	deaf    bool // says ok to a delete and keeps the session
+	calls    map[string]Session
+	deleted  []string
+	listErr  error
+	delErr   map[string]error
+	foreign  int  // sessions of the other node
+	deaf     bool // says ok to a delete and keeps the session
+	queryErr error
 }
 
 func (f *fakeRelay) Foreign(context.Context) (int, error) { return f.foreign, nil }
@@ -37,6 +38,9 @@ func (f *fakeRelay) List(context.Context) ([]string, error) {
 }
 
 func (f *fakeRelay) Query(_ context.Context, id string) (Session, error) {
+	if f.queryErr != nil {
+		return Session{}, f.queryErr
+	}
 	s, ok := f.calls[id]
 	if !ok {
 		return Session{}, errors.New("Unknown call-id")

@@ -63,7 +63,7 @@ func (s *Server) haSwitchover(c *Call) (any, error) {
 	defer cancel()
 	ask := s.deps.Switchover
 	if phrase := c.Body.(*SwitchoverRequest).Confirm; phrase != "" {
-		if s.deps.SwitchoverConfirmed == nil || !ha.IsSwitchoverPhrase(phrase) {
+		if s.deps.SwitchoverConfirmed == nil || !ha.IsAudioPhrase(phrase) {
 			return nil, errf(http.StatusUnprocessableEntity, "invalid", "confirm is the phrase that the refusal of the switchover named, or is left out")
 		}
 		c.Note("confirmed", phrase)

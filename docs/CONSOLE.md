@@ -15,7 +15,7 @@ osbc> net sip-check trunk carrier-a
 ssh osbcadmin@192.0.2.10 config export screen > sbc.json
 ```
 
-A command that ends calls or cuts a connection says what it does and asks first. In a line for `ssh`, write the word `confirm` at its end instead. Passwords and passphrases are asked for and never part of a line. A login in which nobody types for 15 minutes ends, at the prompt and at every question. After a pasted text the console waits until nothing more comes: when something follows the line with the dot, the whole command is refused and nothing of it counts as an answer or a command. The same holds behind `y`, the sentence of `ha takeover`, the phrase of `ha switchover anyway`, a password and a passphrase. The first line at the prompt after such a command is not run by an Enter that comes together with it: it stays there, the console says why, and Enter runs it or Ctrl-C drops it. One limit is left: an Enter that arrives alone, a tenth of a second or more after the text before it, looks like a person who presses the key. So look at the prompt after pasting. A program that types into the console, such as an `expect` script, must not send the first command after a question together with its Enter: better give each command to `ssh` (`ssh osbcadmin@SBC restart confirm`), or send the text first and Enter on its own, at least 0.1 seconds later. Commands that show or measure something end with Ctrl-C and with the login; one that changes something goes on to its end, also when the connection breaks. One command that changes the SBC runs at a time, one network tool and one capture. A user can have 4 commands open at once, all users together 16; places are kept free for `osbcadmin`, and for the screen.
+A command that ends calls or cuts a connection says what it does and asks first. In a line for `ssh`, write the word `confirm` at its end instead. A command that would cut live audio is refused, and says how many calls and how many 911 calls would lose it; to do it all the same, type the command with the word `anyway` and then the phrase that the refusal named, at a terminal ([HA-REPLICATION.md](HA-REPLICATION.md#actions-that-would-cut-audio)). Passwords and passphrases are asked for and never part of a line. A login in which nobody types for 15 minutes ends, at the prompt and at every question. After a pasted text the console waits until nothing more comes: when something follows the line with the dot, the whole command is refused and nothing of it counts as an answer or a command. The same holds behind `y`, the sentence of `ha takeover`, the phrase of `ha switchover anyway`, a password and a passphrase. The first line at the prompt after such a command is not run by an Enter that comes together with it: it stays there, the console says why, and Enter runs it or Ctrl-C drops it. One limit is left: an Enter that arrives alone, a tenth of a second or more after the text before it, looks like a person who presses the key. So look at the prompt after pasting. A program that types into the console, such as an `expect` script, must not send the first command after a question together with its Enter: better give each command to `ssh` (`ssh osbcadmin@SBC restart confirm`), or send the text first and Enter on its own, at least 0.1 seconds later. Commands that show or measure something end with Ctrl-C and with the login; one that changes something goes on to its end, also when the connection breaks. One command that changes the SBC runs at a time, one network tool and one capture. A user can have 4 commands open at once, all users together 16; places are kept free for `osbcadmin`, and for the screen. Calls include the sessions of the media relay that have no call record and had audio lately; for one of an emergency call the phrase is `CUT THE 911 AUDIO IF IN USE` ([HA-REPLICATION.md](HA-REPLICATION.md#actions-that-would-cut-audio)).
 
 ## Who may log in
 
@@ -46,7 +46,7 @@ Keys are ed25519, ECDSA, RSA from 3072 bits, or one of these on a security key (
 | `show disk` | the room on the disks | everybody |  |
 | `show media` | the USB media and discs the SBC sees | admin |  |
 | `show notices [of NOTICE] [file NOTICE]` | the licenses and notices of the open source software in this product, and where its source is offered | everybody |  |
-| `service restart SERVICE` | restart a service, and say whether it runs afterwards | admin | yes |
+| `service restart SERVICE [anyway]` | restart a service, and say whether it runs afterwards; anyway, with the phrase that a refusal named, restarts ha or media although calls lose their audio | admin | yes |
 | `maintenance status` | whether the SBC takes calls | everybody |  |
 | `maintenance quiesce [answer CODE]` | refuse new calls and let the ones that are up go on (drain) | admin | yes |
 | `maintenance resume` | take calls again | admin |  |
@@ -57,7 +57,7 @@ Keys are ed25519, ECDSA, RSA from 3072 bits, or one of these on a security key (
 | `upgrade verify upload` | check the release that was uploaded in the web interface; changes nothing | admin |  |
 | `upgrade apply usb` | install the release from the USB medium or disc | admin | yes |
 | `upgrade apply upload` | install the release that was uploaded in the web interface | admin | yes |
-| `upgrade recover` | finish or take back an upgrade that was interrupted | admin | yes |
+| `upgrade recover [anyway]` | finish or take back an upgrade that was interrupted; anyway goes on, with the phrase that a refusal named, although calls lose their audio | admin | yes |
 | `license show` | the license and what it allows | everybody |  |
 | `license host-id` | the id a license is made for | everybody |  |
 | `license install paste` | put a license in place: paste the text of the file | admin |  |
@@ -69,7 +69,7 @@ Keys are ed25519, ECDSA, RSA from 3072 bits, or one of these on a security key (
 | `ha key create` | make a new key of the pair on this node | admin | yes |
 | `ha key show` | show the key of the pair once, to enter it on the other node | admin | yes |
 | `ha key enter` | enter the key that the other node shows | admin |  |
-| `ha leave` | stop the pair service of this node, so that it stays off | admin | yes |
+| `ha leave [anyway]` | stop the pair service of this node, so that it stays off; anyway goes on, with the phrase that a refusal named, although calls lose their audio | admin | yes |
 | `ha join` | start the pair service of this node again | admin |  |
 | `certificate show` | the certificate of the web interface, as text to import in a browser or in osbc-cli | everybody |  |
 | `certificate check` | whether the certificate fits its key, its names and the date | everybody |  |
@@ -82,13 +82,13 @@ Keys are ed25519, ECDSA, RSA from 3072 bits, or one of these on a security key (
 | `config versions` | the configurations this SBC had | everybody |  |
 | `config export screen` | show the configuration as a document (no secrets are in it); ssh osbcadmin@SBC config export screen > FILE saves it | everybody |  |
 | `config export usb` | write the configuration to a USB medium | admin |  |
-| `config import paste [host-settings]` | put a configuration into force; host-settings takes the addresses of the document too | admin | yes |
-| `config import usb FILE [host-settings]` | put a configuration into force from a USB medium | admin | yes |
-| `config rollback VERSION` | go back to an earlier configuration, its network too | admin | yes |
+| `config import paste [host-settings] [anyway]` | put a configuration into force; host-settings takes the addresses of the document too; anyway goes on, with the phrase that a refusal named, although calls lose their audio | admin | yes |
+| `config import usb FILE [host-settings] [anyway]` | put a configuration into force from a USB medium; anyway goes on, with the phrase that a refusal named, although calls lose their audio | admin | yes |
+| `config rollback VERSION [anyway]` | go back to an earlier configuration, its network too; anyway goes on, with the phrase that a refusal named, although calls lose their audio | admin | yes |
 | `config confirm` | keep a change of the network that was made over SSH: log in again after the change, and confirm it from the new login; without it the change is taken back after nine minutes | admin |  |
 | `backup create [save]` | write a backup to a USB medium: configuration, certificates, keys and passwords it uses, encrypted with a passphrase; save keeps it on the SBC for a day instead, to download it in the web interface (page Maintenance) | admin |  |
-| `backup restore FILE [host-settings] [other-node]` | put a backup back on the machine it was made on, after it was installed again; host-settings takes the addresses of the backup too; other-node takes the backup of another machine, without its license and its password for the power-off of the peer | admin | yes |
-| `network revert` | take back at once a change that waits for its confirmation, or that did not come to its end | admin | yes |
+| `backup restore FILE [host-settings] [other-node] [anyway]` | put a backup back on the machine it was made on, after it was installed again; host-settings takes the addresses of the backup too; other-node takes the backup of another machine, without its license and its password for the power-off of the peer; anyway goes on, with the phrase that a refusal named, although calls lose their audio | admin | yes |
+| `network revert [anyway]` | take back at once a change that waits for its confirmation, or that did not come to its end; anyway goes on, with the phrase that a refusal named, although calls lose their audio | admin | yes |
 | `network set-address LINK ADDRESS [gateway ADDRESS]` | change the address of the management link | admin | yes |
 | `network web-address ADDRESS [port PORT]` | the address (one of the management link) and the port the web interface listens on | admin | yes |
 | `network web-allow SOURCES [without-me]` | the networks that may open the web interface and SSH; without-me takes a list that leaves out the address you come from | admin | yes |
@@ -131,8 +131,10 @@ Keys are ed25519, ECDSA, RSA from 3072 bits, or one of these on a security key (
 | `console key list` | the SSH keys of osbcadmin | admin |  |
 | `console key add` | add an SSH key of osbcadmin: paste one public key | admin | yes |
 | `console key remove NUMBER` | remove an SSH key of osbcadmin | admin | yes |
-| `restart` | restart the SBC | admin | yes |
-| `poweroff` | power the SBC off | admin | yes |
+| `restart [anyway]` | restart the SBC once its calls have ended or moved to its standby; anyway does not wait, with the phrase that a refusal named | admin | yes |
+| `poweroff [anyway]` | power the SBC off once its calls have ended or moved to its standby; anyway does not wait, with the phrase that a refusal named | admin | yes |
+| `restart cancel` | end a restart that waits for calls: nothing is restarted, and new calls are taken again | admin |  |
+| `poweroff cancel` | end a poweroff that waits for calls: nothing is powered off, and new calls are taken again | admin |  |
 
 The `support` commands work also when the web interface is down, and at any time (`support export` waits for a change that waits for its confirmation). [SUPPORT-BUNDLE.md](SUPPORT-BUNDLE.md) says what is in a bundle. Say what happened, when and what you expected in your message to support: the console takes no sentence in a command, the web interface and `osbc-cli` put your words into the bundle. `show logs support` says why one was not made.
 

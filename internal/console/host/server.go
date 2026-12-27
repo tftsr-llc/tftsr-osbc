@@ -28,6 +28,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
 	"github.com/tftsr-llc/tftsr-osbc/internal/console"
 	"github.com/tftsr-llc/tftsr-osbc/internal/console/spool"
+	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sshkey"
 )
 
@@ -392,6 +393,16 @@ func (e *Env) answer(ctx context.Context, gone <-chan struct{}, q console.Reques
 		return refuse("this command has to be confirmed: add the word confirm at the end", exitUsage)
 	case c.Asks == console.AskNothing && q.Secret != "", c.Asks != console.AskNothing && q.Secret == "", !c.Paste && q.Paste != "", c.Paste && q.Paste == "":
 		return refuse("the request of the login program does not fit the command", exitUsage)
+	}
+	loss := e.audioLoss(ctx, call)
+	if !loss.None() {
+		audioDetail(ev.Detail, loss)
+		if call.Args["anyway"] == "" || !loss.Confirmed(q.Phrase) {
+			return refuse(fmt.Sprintf("%s\nTo do that here: %s, and type the phrase when it asks.", loss.Refusal(), anywayLine(call)), exitFailed)
+		}
+		if ha.IsAudioPhrase(q.Phrase) { // anything else can be a password in the wrong place
+			ev.Detail["confirmed"] = q.Phrase
+		}
 	}
 	if act.lock != "" {
 		free, err := e.lock(act.lock)

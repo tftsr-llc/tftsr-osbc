@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -24,6 +25,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/deploy"
 	"github.com/tftsr-llc/tftsr-osbc/internal/freeze"
 	"github.com/tftsr-llc/tftsr-osbc/internal/maint"
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 	"github.com/tftsr-llc/tftsr-osbc/internal/upgrade"
 )
@@ -52,6 +54,8 @@ type options struct {
 	ConfigDir string
 	DrainWait time.Duration
 	DropCalls bool // end the calls that are left when the wait is over; without it the upgrade stops
+	// Leftovers asks about sessions of the media relay without a call record that carry audio; nil: the relay of this host is asked
+	Leftovers func() relay.Leftovers
 	Run       upgrade.Run
 	RunInput  upgrade.RunInput // for a program that reads its input from stdin (osbc-apply)
 	RPC       binrpc.RPC
@@ -63,6 +67,10 @@ type options struct {
 
 var errStopped = errors.New("the upgrade was stopped")
 
+// unknownWait is how long the drain goes on with no call up and no answer about sessions without a call record: the node refuses every call, 911
+// included, all that while.
+const unknownWait = 3 * time.Minute
+
 // newEnv makes the Env of a real host out of the pieces of options.
 func newEnv(o options) upgrade.Env {
 	helper := &maint.Helper{Root: o.Root, StateDir: maint.DefaultStateDir, Run: sigstatus.Run(o.Run), RPC: o.RPC, Now: o.Now, Sleep: o.Sleep,
@@ -70,6 +78,12 @@ func newEnv(o options) upgrade.Env {
 			_, _ = fmt.Fprintln(o.Out, "osbc-upgrade: maint: "+upgrade.CleanLine(fmt.Sprintf(format, a...), 300))
 		}, HAOwner: o.HAOwner}
 	env := upgrade.Env{StageRoot: o.StageRoot, Run: upgrade.Run(o.Run)}
+	leftovers := o.Leftovers
+	if leftovers == nil {
+		leftovers = func() relay.Leftovers {
+			return sigstatus.LeftoverAudio(context.Background(), sigstatus.Run(o.Run), o.RPC, sigstatus.OpenRelay(o.Root), o.Now())
+		}
+	}
 	env.Mountinfo = func() ([]byte, error) { return upgrade.ReadMountinfo("/proc/self/mountinfo") }
 	env.Resolve = filepath.EvalSymlinks
 	env.Free = upgrade.FreeBytes
@@ -109,18 +123,41 @@ func newEnv(o options) upgrade.Env {
 		stop := make(chan os.Signal, 1)
 		signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 		defer signal.Stop(stop)
-		count := func() (int, error) {
-			select {
-			case <-stop:
-				return 0, errStopped
-			default:
-			}
+		var left relay.Leftovers // as last seen, with no call left
+		calls := func() (int, error) {
 			if out, err := o.Run("systemctl", "show", "kamailio", "-p", "ActiveState"); err == nil {
 				if s := strings.TrimSpace(string(out)); s == "ActiveState=inactive" || s == "ActiveState=failed" {
 					return 0, nil // nothing runs: there are no calls
 				}
 			}
 			return sigstatus.CallsLeft(o.RPC)
+		}
+		// A session of the media relay without a call record is in no count: the restart of the relay would cut it too, so it is waited for while it carries
+		// audio, and whenever that is not known
+		var unknownSince time.Time
+		count := func() (int, error) {
+			select {
+			case <-stop:
+				return 0, errStopped
+			default:
+			}
+			left = relay.Leftovers{}
+			n, err := calls()
+			if err != nil || n > 0 {
+				unknownSince = time.Time{}
+				return n, err
+			}
+			if left = leftovers(); left.Sessions >= 0 {
+				unknownSince = time.Time{}
+				return left.Sessions, nil
+			}
+			if unknownSince.IsZero() {
+				unknownSince = o.Now()
+			}
+			if o.Now().Sub(unknownSince) >= unknownWait {
+				return 0, fmt.Errorf("no call is up, and it has not been known for %d minutes whether sessions of the media relay without a call record carry audio: the upgrade gives up rather than go on refusing calls", int(unknownWait/time.Minute))
+			}
+			return 1, nil
 		}
 		err := upgrade.DrainCalls(count, o.Now, o.Sleep, o.DrainWait)
 		if err == nil || !errors.Is(err, upgrade.ErrCalls) {
@@ -130,7 +167,16 @@ func newEnv(o options) upgrade.Env {
 			default:
 			}
 		}
-		if err != nil && o.DropCalls && !errors.Is(err, upgrade.ErrCalls) {
+		if err != nil && !errors.Is(err, upgrade.ErrCalls) && !errors.Is(err, errStopped) {
+			switch {
+			case left.Sessions < 0:
+				err = errors.New("upgrade: it is not known whether sessions of the media relay without a call record carry audio")
+			case left.Sessions > 0:
+				err = fmt.Errorf("upgrade: %d sessions of the media relay without a call record still carry audio", left.Sessions)
+			}
+		}
+		// an unknown answer about the relay is never a reason to end anything
+		if err != nil && o.DropCalls && left.Sessions >= 0 && !errors.Is(err, upgrade.ErrCalls) {
 			env.Audit("upgrade-dropping-calls", "reason="+shortReason(err))
 			return nil
 		}

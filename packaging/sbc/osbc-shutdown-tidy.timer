@@ -1,0 +1,11 @@
+# Installed as /usr/lib/systemd/system/osbc-shutdown-tidy.timer and enabled.
+[Unit]
+Description=OSBC: look for a refusal that a shutdown left behind
+
+[Timer]
+# by the calendar: a timer that counts from the last run stops for good when a run was never made (a condition that did not hold)
+OnCalendar=minutely
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

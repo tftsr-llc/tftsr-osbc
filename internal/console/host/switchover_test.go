@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/console"
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 )
 
 func TestASwitchoverThatCostsAudioTakesThePhraseInTheConsole(t *testing.T) {
@@ -29,6 +30,12 @@ func TestASwitchoverThatCostsAudioTakesThePhraseInTheConsole(t *testing.T) {
 	}
 	if ev := m.events[len(m.events)-1]; ev.Action != "console.ha.switchover.anyway" || ev.Detail["confirmed"] != phrase { // the same word as in the record of the API
 		t.Fatalf("%+v", ev)
+	}
+
+	// the 911 phrase, which a session of an emergency call without a call record asks for, is one too
+	m = newMachine(t)
+	if out, code := m.ask(t, anyway(relay.ConfirmReleaseEmergency)); code != exitOK || len(m.ran("helper")) != 1 {
+		t.Fatalf("%d %s", code, out)
 	}
 
 	// anything else is not passed on, and not written into the audit log: it can be a password in the wrong place

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 )
 
 type maintaining struct {
@@ -30,6 +32,11 @@ func (m *maintaining) EndSource(a string) error {
 func (m *maintaining) ReleaseSession(id, confirm, seen string) (time.Time, error) {
 	m.ids = append(m.ids, "release "+id+" "+confirm+" "+seen)
 	return time.Unix(1700000060, 0), m.err
+}
+
+func (m *maintaining) Leftovers() (relay.Leftovers, error) {
+	m.ids = append(m.ids, "leftovers")
+	return relay.Leftovers{Sessions: 3, Emergency: 1}, m.err
 }
 
 func (m *maintaining) EndCall(id string) error {
@@ -134,5 +141,26 @@ func TestASessionIsReleasedThroughTheSpool(t *testing.T) {
 	}
 	if len(ap.ids) != 1 || ap.ids[0] != "release a@198.51.100.1 CUT IT 17" {
 		t.Errorf("%q", ap.ids)
+	}
+}
+
+func TestTheAudioOfSessionsWithoutADialogIsAskedThroughTheSpool(t *testing.T) {
+	dir := newSpool(t)
+	ap := &maintaining{}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runHelper(ctx, t, dir, ap)
+	c := &Client{Dir: dir, Timeout: time.Minute, Poll: 5 * time.Millisecond}
+	if l, err := c.Leftovers(); err != nil || l != (relay.Leftovers{Sessions: 3, Emergency: 1}) {
+		t.Fatal(l, err)
+	}
+	ap.err = errors.New("no")
+	if _, err := c.Leftovers(); err == nil {
+		t.Fatal("a helper that failed")
+	}
+	// nobody answers: not known
+	lone := &Client{Dir: newSpool(t), Timeout: 20 * time.Millisecond, Poll: 5 * time.Millisecond}
+	if _, err := lone.Leftovers(); err == nil {
+		t.Fatal("no helper")
 	}
 }

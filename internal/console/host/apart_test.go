@@ -73,7 +73,7 @@ var passes = map[string]passing{
 
 	"console password": apart, "console keyboard list": always, "console keyboard set": refused, "console key list": always, "console key add": apart, "console key remove": always, // a stolen key does not wait
 
-	"restart": always, "poweroff": always,
+	"restart": always, "poweroff": always, "restart cancel": always, "poweroff cancel": always,
 }
 
 func TestWhichCommandsRunWhileAChangeHasNotComeToItsEnd(t *testing.T) {

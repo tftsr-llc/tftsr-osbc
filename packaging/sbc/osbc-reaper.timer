@@ -1,5 +1,9 @@
 # Installed as /usr/lib/systemd/system/osbc-reaper.timer: the release of relay sessions without a dialog runs every minute.
 [Unit]
+# it goes on while a shutdown waits for calls: a timer with the default dependencies is queued to stop then and starts nothing
+DefaultDependencies=no
+After=sysinit.target
+Before=timers.target
 Description=OSBC release of media relay sessions that have no dialog, every minute
 
 [Timer]

@@ -14,6 +14,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/applyspool"
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
 	"github.com/tftsr-llc/tftsr-osbc/internal/maint"
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
 
@@ -387,7 +388,21 @@ func TestAnAdministratorEndsOneCall(t *testing.T) {
 	}
 }
 
+// A shutdown that waits refuses calls with no quiesce on record: the alarm says what is refused.
+func TestTheAlarmNamesTheRefusalOfAShutdown(t *testing.T) {
+	r := newMaintRig(t)
+	r.sbc.published(2)
+	code := 503
+	r.sbc.st.Maintenance = &code
+	a := r.quiescedAlarm(t)
+	if a == nil || !strings.Contains(a.Detail, "503") || !strings.Contains(a.Detail, "shutdown") {
+		t.Fatalf("%+v", a)
+	}
+}
+
 func (f *fakeSBC) ReleaseSession(id, confirm, seen string) (time.Time, error) {
 	f.released = append(f.released, id+" "+confirm+" "+seen)
 	return f.releasedAt, f.releaseErr
 }
+
+func (f *fakeSBC) Leftovers() (relay.Leftovers, error) { return relay.Leftovers{}, nil }

@@ -102,7 +102,7 @@ reason), so the CLI needs no copy of the schema.
 | `append PATH VALUE` | add to a list (made if absent) |
 | `save` | store the edits as the candidate (needs `config.edit`), and show its warnings |
 | `diff` | what a commit would change (stores first) |
-| `commit [confirm SECONDS]` | make it live (stores first; needs `config.commit`). It restarts the signalling service and drops the calls in progress. With `confirm` (10 to 3600 s) it reverts by itself unless confirmed. The warnings of the candidate are shown before the question (without a terminal, after the commit); they never refuse it |
+| `commit [confirm SECONDS]` | make it live (stores first; needs `config.commit`). It restarts the signalling service and drops the calls in progress. With `confirm` (10 to 3600 s) it reverts by itself unless confirmed. The warnings of the candidate are shown before the question (without a terminal, after the commit); they never refuse it. A change of the HA settings that would cut live audio is refused; at a terminal the phrase that the refusal names is asked for, a script is only told ([HA-REPLICATION.md](HA-REPLICATION.md#actions-that-would-cut-audio)). The same for `rollback` |
 | `confirm` | keep a commit that waits |
 | `rollback VERSION` | make an earlier version the running configuration again |
 | `license ack-clock` | say that the clock is right after a rollback was found (administrator; asks for `yes` at a terminal; typed in full) |

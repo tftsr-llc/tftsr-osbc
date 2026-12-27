@@ -22,6 +22,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 	"github.com/tftsr-llc/tftsr-osbc/internal/maint"
 	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
+	"github.com/tftsr-llc/tftsr-osbc/internal/shutdown"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 	"github.com/tftsr-llc/tftsr-osbc/internal/upgradeweb"
 )
@@ -158,8 +159,59 @@ func init() {
 		"console key add":       {do: consoleKeyAdd, lock: lockChange, apart: true},
 		"console key remove":    {do: consoleKeyRemove, lock: lockChange, during: true},
 
-		"restart":  {do: tool("systemctl", "--no-block", "reboot"), first: true},
-		"poweroff": {do: tool("systemctl", "--no-block", "poweroff"), first: true},
+		"restart":  {do: shutdownHost("reboot"), first: true},
+		"poweroff": {do: shutdownHost("poweroff"), first: true},
+		// taking calls again: never held up
+		"restart cancel":  {do: tool("osbc-maint", "shutdown-cancel"), first: true, during: true},
+		"poweroff cancel": {do: tool("osbc-maint", "shutdown-cancel"), first: true, during: true},
+	}
+}
+
+// shutdownHost restarts or powers off the SBC: the calls are waited for first (internal/shutdown), in front of the person and with everything still running. The
+// forced form (anyway) says not to wait, to this command and to a wait that runs already.
+func shutdownHost(how string) func(context.Context, *job) error {
+	return func(ctx context.Context, j *job) error {
+		// While systemd stops the system it refuses another shutdown, and the one under way waits for the calls itself (osbc-quiesce.service).
+		goingDown := func() bool {
+			s, _ := j.output(ctx, "systemctl", "is-system-running") // it fails for every answer but "running"
+			if strings.TrimSpace(s) != "stopping" {
+				return false
+			}
+			j.say("the system is going down already: nothing more is asked of it (restart anyway or poweroff anyway ends its wait for the calls)")
+			return true
+		}
+		if j.args["anyway"] != "" {
+			if err := j.run(ctx, "osbc-maint", "shutdown-force"); err != nil {
+				j.say("the wait is not switched off: %v", err) // the person said to go on: the shutdown is asked for all the same
+			}
+		} else {
+			if goingDown() {
+				return nil
+			}
+			start := j.Now()
+			err := j.Run(ctx, Proc{Prog: "osbc-maint", Args: []string{"shutdown-wait"}, Out: j.out, Actor: j.who.plain, Limit: shutdown.MaxWait + 10*time.Minute})
+			if r, ok := shutdown.ResultSince(j.Root, start); ok { // for the record of this command
+				j.found("outcome", string(r.Outcome))
+				j.found("calls_left", strconv.Itoa(r.Calls))
+			}
+			if err != nil {
+				return fmt.Errorf("nothing was restarted or powered off (restart anyway and poweroff anyway do not wait): %w", err)
+			}
+			if shutdown.ForcedLately(j.Root, j.Now()) {
+				j.say("another command ended the wait: what it asked for is done, restart or poweroff")
+				return nil
+			}
+		}
+		if goingDown() {
+			return nil
+		}
+		if err := j.run(ctx, "systemctl", "--no-block", how); err != nil {
+			if aerr := j.run(ctx, "osbc-maint", "shutdown-abort"); aerr != nil {
+				j.say("new calls may still be refused (maintenance resume takes them again): %v", aerr)
+			}
+			return err
+		}
+		return nil
 	}
 }
 
@@ -505,7 +557,7 @@ func haSwitchover(ctx context.Context, j *job) error { return askSwitchover(ctx,
 
 // haSwitchoverAnyway is haSwitchover with the phrase that the refusal named and a person typed. It is recorded as the API records it.
 func haSwitchoverAnyway(ctx context.Context, j *job) error {
-	if !ha.IsSwitchoverPhrase(j.secret) {
+	if !ha.IsAudioPhrase(j.secret) {
 		return errors.New("that is not the phrase that the refusal of ha switchover named: nothing was done")
 	}
 	j.found("confirmed", j.secret)

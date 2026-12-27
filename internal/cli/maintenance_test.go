@@ -11,6 +11,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/api"
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
 	"github.com/tftsr-llc/tftsr-osbc/internal/maint"
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 )
 
 type helper struct {
@@ -77,3 +78,5 @@ func (h *helper) ReleaseSession(id, confirm, seen string) (time.Time, error) {
 	h.released = append(h.released, id+" "+confirm+" "+seen)
 	return time.Now().Add(-5 * time.Second), nil
 }
+
+func (h *helper) Leftovers() (relay.Leftovers, error) { return relay.Leftovers{}, nil }

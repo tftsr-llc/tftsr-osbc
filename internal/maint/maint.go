@@ -408,3 +408,35 @@ func drained(st *sigstatus.Status) (State, string) {
 	}
 	return Drained, ""
 }
+
+// ShutdownRefuse refuses new calls, emergency calls included, while the host waits to go down (internal/shutdown). Only the running service is told: nothing is
+// saved, so the SBC takes calls after the boot. A quiesce that is in effect stays with its answer. It is asked on any node: the caller knows that no standby can
+// take the calls.
+func (h *Helper) ShutdownRefuse() error {
+	unlock, err := h.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if running, err := sigstatus.RunningMaintenance(h.Run); err == nil && running != 0 {
+		return nil
+	}
+	return h.tell(render.DefaultDrainCode)
+}
+
+// ShutdownAllow takes back ShutdownRefuse for a shutdown that does not come: the running service does again what the record says.
+func (h *Helper) ShutdownAllow() error {
+	unlock, lerr := h.lock()
+	if lerr == nil {
+		defer unlock()
+	}
+	rec, err := ReadRecord(h.record())
+	if err != nil {
+		rec = Record{} // a record that cannot be read must not leave an SBC refusing emergency calls
+	}
+	// Without the lock only the taking of calls goes on, which is what a resume does too. A recorded quiesce is not told: whoever holds the lock may be ending it.
+	if lerr != nil && rec.Code != 0 {
+		return lerr
+	}
+	return h.tell(rec.Code)
+}

@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 	"github.com/tftsr-llc/tftsr-osbc/internal/render"
 )
 
@@ -115,6 +116,8 @@ const (
 	OpEndSource = "end-source" // Tag: the source address whose ringing calls a person ends
 	// OpRelease (Tag: the Call-ID, Confirm: what was typed) releases one session of the media relay that has no dialog.
 	OpRelease = "release-session"
+	// OpLeftovers asks how many sessions of the media relay without a dialog carry audio now (relay.CountLeftovers). It changes nothing.
+	OpLeftovers = "leftover-audio"
 )
 
 // OpReapply asks for the TLS profile of the configuration in the request to be loaded again, without a restart.
@@ -133,6 +136,7 @@ type Maintainer interface {
 	EndCall(callID string) error
 	EndSource(addr string) error
 	ReleaseSession(callID, confirm, seen string) (time.Time, error)
+	Leftovers() (relay.Leftovers, error)
 }
 
 // ErrRefused marks an operation the helper will not do on this host (rather than one that failed).
@@ -165,6 +169,8 @@ type Result struct {
 	Refused bool `json:"refused,omitempty"`
 	// LastPacket is when the last media packet of a released relay session had come, in Unix seconds (0: never).
 	LastPacket int64 `json:"last_packet,omitempty"`
+	// Leftovers is the answer to OpLeftovers.
+	Leftovers *relay.Leftovers `json:"leftovers,omitempty"`
 	// JournalRestartFailed is set when the configuration is live but journald did not take a new log retention (the audit record of the change says so).
 	JournalRestartFailed bool `json:"journal_restart_failed,omitempty"`
 }
@@ -351,6 +357,25 @@ func (c *Client) ReleaseSession(callID, confirm, seen string) (time.Time, error)
 	return time.Unix(res.LastPacket, 0), nil
 }
 
+// leftoverTimeout is how long the service waits to be told of the sessions without a dialog: a person waits for the answer.
+const leftoverTimeout = 40 * time.Second
+
+// Leftovers asks the maintenance helper how many sessions of the media relay without a dialog carry audio now.
+func (c *Client) Leftovers() (relay.Leftovers, error) {
+	timeout := c.Timeout
+	if timeout <= 0 {
+		timeout = leftoverTimeout
+	}
+	res, err := (&Client{Dir: c.Dir, Timeout: timeout, Poll: c.Poll}).shortResult(Request{Op: OpLeftovers})
+	if err == nil && res.Leftovers == nil {
+		err = errors.New("applyspool: the answer does not name the sessions")
+	}
+	if err != nil {
+		return relay.Leftovers{}, err
+	}
+	return *res.Leftovers, nil
+}
+
 // EndCall asks the helper to end the calls with this Call-ID.
 func (c *Client) EndCall(callID string) error { return c.short(Request{Op: OpEndCall, Tag: callID}) }
 
@@ -469,7 +494,7 @@ func Handle(dir string, ap Applier, owner int) (Result, error) {
 	if !idRE.MatchString(req.ID) {
 		return Result{}, errors.New("applyspool: the request has no valid id")
 	}
-	if req.Op == OpQuiesce || req.Op == OpResume || req.Op == OpForce || req.Op == OpEndCall || req.Op == OpEndSource || req.Op == OpRelease {
+	if req.Op == OpQuiesce || req.Op == OpResume || req.Op == OpForce || req.Op == OpEndCall || req.Op == OpEndSource || req.Op == OpRelease || req.Op == OpLeftovers {
 		return handleMaintenance(root, ap, req)
 	}
 	if req.Op == OpSNMP {
@@ -547,6 +572,11 @@ func handleMaintenance(root *os.Root, ap Applier, req Request) (Result, error) {
 		var last time.Time
 		if last, err = m.ReleaseSession(req.Tag, req.Confirm, req.Seen); err == nil && !last.IsZero() {
 			res.LastPacket = last.Unix()
+		}
+	case req.Op == OpLeftovers:
+		var l relay.Leftovers
+		if l, err = m.Leftovers(); err == nil {
+			res.Leftovers = &l
 		}
 	case req.Op == OpEndCall:
 		err = m.EndCall(req.Tag)
