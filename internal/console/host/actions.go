@@ -638,6 +638,10 @@ func upgradeStatus(ctx context.Context, j *job) error {
 	if m, err := (&upgradeweb.Stager{Dir: j.path(uploadSpool)}).Medium(); err == nil {
 		j.say("Uploaded      an image of %d MB, SHA-256 %s", m.Size>>20, m.SHA256)
 	}
+	// the lines name people, addresses and errors: they are for whoever may see the logs
+	if logs, _ := console.Find([]string{"show", "logs"}); logs == nil || !logs.Allowed(j.who.role) {
+		return nil
+	}
 	// the last run, whoever started it: only root's lines, since anybody can log under this name
 	j.say("Last events of upgrades in the journal:")
 	return j.run(ctx, "journalctl", "--no-pager", "--quiet", "--output=short-iso", "--utc", "--identifier=osbc-upgrade", "--identifier=osbc-upgrade-rescue", "--lines=20", "_UID=0")

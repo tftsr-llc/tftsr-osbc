@@ -265,14 +265,18 @@ func TestEveryEventIsWrittenToTheJournal(t *testing.T) {
 			t.Errorf("not printed: %q", l)
 		}
 	}
-	// a journal that takes nothing is said once, and every event is still printed
-	o.Journal = func(string) error { return errors.New("no socket") }
+	// a journal that takes nothing is said once and not tried again (each try can take seconds while the node is quiesced), and every event is still printed
+	tries := 0
+	o.Journal = func(string) error { tries++; return errors.New("no socket") }
 	r.out.Reset()
 	env = newEnv(o)
 	env.Audit("upgrade-start")
 	env.Audit("upgrade-done")
 	if out := r.out.String(); strings.Count(out, "did not reach the system journal") != 1 || !strings.Contains(out, "upgrade-done") {
 		t.Error(out)
+	}
+	if tries != 1 {
+		t.Errorf("tried %d times", tries)
 	}
 }
 

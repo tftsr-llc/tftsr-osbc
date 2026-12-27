@@ -145,13 +145,13 @@ func newEnv(o options) upgrade.Env {
 		return helper.Quiesce(quiesceCode)
 	}
 	env.Resume = helper.Resume
-	lost := false // said once that the journal takes nothing
+	lost := false // the journal took nothing once: it is not tried again, each try can take seconds while the node is quiesced
 	env.Audit = func(event string, kv ...string) {
 		line := auditLine(event, kv)
 		_, _ = fmt.Fprintln(o.Out, line)
 		// nothing keeps the output of a run from a terminal, the console or the web interface: every event is written where it stays
-		if o.Journal != nil {
-			if err := o.Journal(line); err != nil && !lost {
+		if o.Journal != nil && !lost {
+			if err := o.Journal(line); err != nil {
 				lost = true
 				_, _ = fmt.Fprintln(o.Out, "osbc-upgrade: the record of the upgrade did not reach the system journal: "+upgrade.CleanLine(err.Error(), 200))
 			}

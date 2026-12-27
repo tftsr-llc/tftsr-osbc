@@ -1429,22 +1429,28 @@ func TestASIPCheckKnowsTheCertificateAtTheOldAddress(t *testing.T) {
 	}
 }
 
-// The last run is in the journal, whoever started it: the console, the web interface or the recovery at a start.
+// The last run is in the journal, whoever started it: the console, the web interface or the recovery at a start. The lines name people, addresses and errors,
+// so they are for whoever may see the logs.
 func TestUpgradeStatusShowsTheLastEventsOfTheJournal(t *testing.T) {
-	m := newMachine(t)
-	m.say = func(p Proc) (string, error) {
-		if p.Prog == "journalctl" {
-			return "osbc-upgrade: rollback-done version=\"1.0.0\"\n", nil
+	line, fp := sshKeyOf(t)
+	for role, sees := range map[auth.Role]bool{auth.RoleViewer: false, auth.RoleOperator: false, auth.RoleAdmin: true} {
+		m := newMachine(t)
+		m.users = []auth.ConsoleUser{person("vera", role, line, fp)}
+		m.say = func(p Proc) (string, error) {
+			if p.Prog == "journalctl" {
+				return "osbc-upgrade: rollback-done version=\"1.0.0\"\n", nil
+			}
+			return "", nil
 		}
-		return "", nil
-	}
-	out, code := m.line(t, "upgrade status")
-	if code != exitOK || !strings.Contains(out, "rollback-done") {
-		t.Fatalf("%d %s", code, out)
-	}
-	// only what root wrote: another user can log under any name
-	want := []string{"--no-pager", "--quiet", "--output=short-iso", "--utc", "--identifier=osbc-upgrade", "--identifier=osbc-upgrade-rescue", "--lines=20", "_UID=0"}
-	if got := m.ran("journalctl"); len(got) != 1 || !slices.Equal(got[0].Args, want) {
-		t.Errorf("%+v", got)
+		out, code := m.ask(t, console.Request{Words: []string{"upgrade", "status"}, Key: fp, Source: "192.0.2.7"})
+		if code != exitOK || strings.Contains(out, "rollback-done") != sees || strings.Contains(out, "journal") != sees {
+			t.Errorf("%s: %d %s", role, code, out)
+		}
+		// only what root wrote: another user can log under any name
+		want := []string{"--no-pager", "--quiet", "--output=short-iso", "--utc", "--identifier=osbc-upgrade", "--identifier=osbc-upgrade-rescue", "--lines=20", "_UID=0"}
+		got := m.ran("journalctl")
+		if !sees && len(got) != 0 || sees && (len(got) != 1 || !slices.Equal(got[0].Args, want)) {
+			t.Errorf("%s: %+v", role, got)
+		}
 	}
 }
