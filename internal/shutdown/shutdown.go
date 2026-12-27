@@ -162,6 +162,7 @@ func (e Env) Wait(ctx context.Context, limit time.Duration) Result {
 		}
 		calls := e.Calls()
 		now := e.Now()
+		read := now // when the calls were counted: now moves on when the relay is asked
 		if !resumed && CancelledSince(e.Root, start) {
 			if !e.Stopping {
 				e.Say("cancelled: nothing is restarted or powered off, and new calls are taken as before")
@@ -240,7 +241,7 @@ func (e Env) Wait(ctx context.Context, limit time.Duration) Result {
 			}
 			if calls == 0 && left.Sessions == 0 && (refusing || resumed) {
 				zeros++
-				if zeros >= 2 && (resumed || now.Sub(refusedAt) >= settle) {
+				if zeros >= 2 && (resumed || read.Sub(refusedAt) >= settle) {
 					e.Say("no call is left: the shutdown goes on")
 					return end(Drained, 0)
 				}

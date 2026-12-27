@@ -77,3 +77,26 @@ func TestACancelWhileTheRelayIsAskedIsObeyed(t *testing.T) {
 		t.Fatalf("%+v refused %v", r, m.refused)
 	}
 }
+
+// The settle time is between the refusal and a look at the calls: an answer of the relay that takes long does not stand in for it, because a call
+// admitted just before the refusal may be in the count only at a later look.
+func TestASlowAnswerOfTheRelayIsNotTheSettleTime(t *testing.T) {
+	m := newSBC(t, 0)
+	was := beat
+	beat = time.Hour // nothing else reads the clock while the fake moves it
+	t.Cleanup(func() { beat = was })
+	asked := 0
+	m.env.Leftovers = func() relay.Leftovers {
+		if asked++; asked == 2 {
+			m.now = m.now.Add(20 * time.Second)
+		}
+		return relay.Leftovers{}
+	}
+	start := m.now
+	var looked time.Duration
+	m.env.Calls = func() int { looked = m.now.Sub(start); return 0 }
+	r, took := m.wait(t, time.Minute)
+	if r.Outcome != Drained || asked < 3 || looked < settle || took < looked {
+		t.Fatalf("%+v after %s, asked %d times, the calls last looked at after %s", r, took, asked, looked)
+	}
+}
