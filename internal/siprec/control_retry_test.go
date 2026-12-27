@@ -318,6 +318,10 @@ func TestAStartThatJoinsAFailedDialGetsItsError(t *testing.T) {
 		if !errors.Is(err, tc.want) || (tc.want == nil && err != nil) || st.Recording != (tc.dial == nil) {
 			t.Errorf("%s: %+v %v", name, st, err)
 		}
+		// an emergency call that goes on with no recording tells why, so that the watcher tries again as that cause asks
+		if tc.emergency && err == nil && !errors.Is(st.why, tc.dial) {
+			t.Errorf("%s: why %v, want %v", name, st.why, tc.dial)
+		}
 	}
 }
 

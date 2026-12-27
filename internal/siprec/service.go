@@ -196,6 +196,7 @@ func (s *Service) start(ctx context.Context, r Request) (Status, *entry, error) 
 			// the dial that was joined failed: so did this request
 			if r.Emergency && goesOn(err) {
 				s.unrecorded(r.CallID, err)
+				st.why = err // st is a copy: the creator was an ordinary call, whose status says nothing of it
 				return st, nil, nil
 			}
 			if err != nil {
