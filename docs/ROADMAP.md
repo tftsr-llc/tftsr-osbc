@@ -26,7 +26,7 @@ A branch named below is not merged; what it holds has not been reviewed for this
 - [ ] **5. Release trust.** The RPMs, the relay's included, are not signed (`feat/rpm-signing`; the Kamailio repository is already pinned with `gpgcheck` and `repo_gpgcheck`). The release public key and the support public key are not in `main`: `internal/support/support.pub` is the **test** key and a release build refuses it (the real key lives in Vault). Then `gpgcheck=1` with a key already on the host, never one from the medium, and the repository metadata checked to point only inside the tree ([UPGRADE.md](UPGRADE.md#not-built-yet)). The product's own IANA enterprise number (68265) is in.
 - [ ] **6. Transcoding can be named in a license and is not built.** It stays an add-on (owner, 2026-12-27) and must be usable before any payment link exists. PR #307 only builds the relay with it (its own audio-only FFmpeg): no trunk setting asks for it, the license field is not enforced (`feat/transcoding-license`), and the spoken "no audio path" message is not wired (design on the #307 branch, `docs/design/transcoding.md`). Owner decisions: build it; 911 rescue only when opted in; if the message cannot be played, end the call anyway and alarm (refused media on an answered call). Follow-ups from its reviews: a leftover library with a newer soname can block a later upgrade, and the spec requires `VERSION-RELEASE` without the epoch.
 - [ ] **7. The GPL obligations before any image is published** ([THIRD_PARTY_LICENSES.md](../THIRD_PARTY_LICENSES.md)): a mirror of the corresponding source (our Kamailio patch and specs included), a `WRITTEN-OFFER` file in the image, a check of the license texts. Release downloads are public by the owner's decision, so this comes first.
-- [ ] **8. WebRTC gateway** (owner, 2026-12-27: build it; it stays an add-on and must be usable before any payment link exists). Design first.
+- [ ] **8. WebRTC gateway** (owner, 2026-12-27: build it; it stays an add-on and must be usable before any payment link exists). Design first. The SBC is the border only: users, registration and sign-in belong to the phone system behind it. Browser calls count against the session limits (a PSAP license covers them; a Business license counts them per session).
 - [ ] **9. The release itself** (owner decisions, 2026-12-24):
   - One release build gives the signed ISO **and** the qcow2, same version (`feat/release-images`).
   - A run of the installer on a physical server.
@@ -40,7 +40,7 @@ A branch named below is not merged; what it holds has not been reviewed for this
 OSBC goes live only after everything above is done **and** then:
 
 - [ ] A full code audit and feature review of the whole product, done with Claude Fable (owner, 2026-12-27). Every finding is fixed or decided by the owner before go-live.
-- [ ] A requirement-by-requirement check against the NENA standards that apply to a session border controller (owner, 2026-12-27: OSBC is an SBC only, not a PBX or call handling system, and meets the required NENA requirements for 911 calls). Gaps are closed before go-live; no page or document says compliant until then.
+- [ ] A requirement-by-requirement check against the NENA standards that apply to a session border controller (owner, 2026-12-27: OSBC is an SBC only, not a PBX or call handling system: no registrar, users or endpoint sign-in of its own, and meets the required NENA requirements for 911 calls). Gaps are closed before go-live; no page or document says compliant until then.
 - [ ] Payment links are created only after that (no payment links until the product is 100%).
 
 
@@ -95,7 +95,6 @@ OSBC goes live only after everything above is done **and** then:
 
 ### Signalling and media
 
-- [ ] Digest authentication for registered endpoints; a registrar, NAT handling and digest for remote call-takers; registration accounts.
 - [ ] `secfilter` and malicious user-agent signatures (exempting trusted peers, allowing the i3 body types); a per-address TCP limit that exempts trunks (the core has none). The flood limits alone also do not cover the port-less call objects an unparseable offer leaves in the relay.
 - [ ] `handle` for redirects and for `REFER` (the SBC follows it itself to a routable target; REFER policy with a signed token) ([design](design/refer.md)). `MESSAGE`, `SUBSCRIBE` and `PUBLISH` in a dialog stay refused (405), as do `REFER` and `NOTIFY` unless the trunk passes transfers.
 - [ ] Declarative SIP message manipulation and message policy.
