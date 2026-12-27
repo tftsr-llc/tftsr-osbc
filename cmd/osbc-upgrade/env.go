@@ -67,6 +67,10 @@ type options struct {
 
 var errStopped = errors.New("the upgrade was stopped")
 
+// unknownWait is how long the drain goes on with no call up and no answer about sessions without a call record: the node refuses every call, 911
+// included, all that while.
+const unknownWait = 3 * time.Minute
+
 // newEnv makes the Env of a real host out of the pieces of options.
 func newEnv(o options) upgrade.Env {
 	helper := &maint.Helper{Root: o.Root, StateDir: maint.DefaultStateDir, Run: sigstatus.Run(o.Run), RPC: o.RPC, Now: o.Now, Sleep: o.Sleep,
@@ -130,6 +134,7 @@ func newEnv(o options) upgrade.Env {
 		}
 		// A session of the media relay without a call record is in no count: the restart of the relay would cut it too, so it is waited for while it carries
 		// audio, and whenever that is not known
+		var unknownSince time.Time
 		count := func() (int, error) {
 			select {
 			case <-stop:
@@ -139,12 +144,20 @@ func newEnv(o options) upgrade.Env {
 			left = relay.Leftovers{}
 			n, err := calls()
 			if err != nil || n > 0 {
+				unknownSince = time.Time{}
 				return n, err
 			}
-			if left = leftovers(); left.Sessions < 0 {
-				return 1, nil
+			if left = leftovers(); left.Sessions >= 0 {
+				unknownSince = time.Time{}
+				return left.Sessions, nil
 			}
-			return left.Sessions, nil
+			if unknownSince.IsZero() {
+				unknownSince = o.Now()
+			}
+			if o.Now().Sub(unknownSince) >= unknownWait {
+				return 0, fmt.Errorf("no call is up, and it has not been known for %d minutes whether sessions of the media relay without a call record carry audio: the upgrade gives up rather than go on refusing calls", int(unknownWait/time.Minute))
+			}
+			return 1, nil
 		}
 		err := upgrade.DrainCalls(count, o.Now, o.Sleep, o.DrainWait)
 		if err == nil || !errors.Is(err, upgrade.ErrCalls) {
@@ -162,7 +175,8 @@ func newEnv(o options) upgrade.Env {
 				err = fmt.Errorf("upgrade: %d sessions of the media relay without a call record still carry audio", left.Sessions)
 			}
 		}
-		if err != nil && o.DropCalls && !errors.Is(err, upgrade.ErrCalls) {
+		// an unknown answer about the relay is never a reason to end anything
+		if err != nil && o.DropCalls && left.Sessions >= 0 && !errors.Is(err, upgrade.ErrCalls) {
 			env.Audit("upgrade-dropping-calls", "reason="+shortReason(err))
 			return nil
 		}

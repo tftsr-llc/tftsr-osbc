@@ -41,9 +41,9 @@ The media relay can keep sessions that have no dialog, whose audio may be live. 
 - Source: the relay itself, asked at the time of the action (`relay.CountLeftovers`, `sigstatus.LeftoverAudio`). The reaper's list is up to a minute old and lists no session that became one since, so it is not used.
 - Console: asks directly (root). REST: the new spool operation `leftover-audio` of `osbc-maint`; no service got new rights.
 - A relay on another host is not restarted by anything on this one, so it is not asked.
-- `ha switchover` (all surfaces, also asked by the standby) and the automatic hand-over of new HA settings: the HA service asks its own relay (4 s), with the published dialog list (up to 30 s old; a session younger than the list is a new call). New settings are held until such a session is silent. The API and console accept the 911 phrase for a switchover.
-- An upgrade that drains calls waits for such sessions like calls; with `drop_calls` the phrase asked at the request covers them.
-- `osbc-upgrade-web.service` may now use IPv4 to 127.0.0.0/8, to ask the relay.
+- `ha switchover` (all surfaces, also asked by the standby) and the automatic hand-over of new HA settings: the HA service asks its own relay (4 s), with the published dialog list (written every 30 s, accepted up to 90 s; a session younger than the list is a new call). The list does not count when the signalling service is not active or restarted since it was made; a relay unit that is down means no sessions. New settings are held until such a session is silent. The API and console accept the 911 phrase for a switchover.
+- An upgrade that drains calls waits for such sessions like calls; with `drop_calls` the phrase asked at the request covers them. After 3 minutes with no call up and only an unknown answer it gives up and resumes; an unknown answer never drops anything.
+- `osbc-upgrade-web.service` may now use IPv4 to 127.0.0.0/8, to ask the relay. It has no `SocketBindDeny=any` and no `RestrictNetworkInterfaces=lo` (as `osbc-maint` has): the dnf/rpm steps run inside this unit and it was not shown that they tolerate them. `IPAddressDeny=any` with loopback only is what limits it.
 - Not covered: everything that cannot ask, and `osbc-upgrade apply -drop-calls` typed in a root shell.
 - Not proven: what the real relay puts in "last packet" for a session that never had a packet (if it is the time the stream was made, such a session asks for up to 2 minutes); that a leftover's audio is lost in a hand-over to a standby that has all calls (assumed lost).
 
@@ -54,6 +54,8 @@ Done: unit tests and the web page's node tests; no image build and no integratio
 To run later:
 
 - `TestASessionWithoutADialogCountsAsAudioWhileItHasPackets` (written, not run).
+- Lab pair: that `osbc-ha` (its own user, sandboxed) gets an answer from `systemctl show` for `kamailio` and `rtpengine`.
+- Lab: try `SocketBindDeny=any` and `RestrictNetworkInterfaces=lo` on `osbc-upgrade-web.service` through a whole upgrade.
 - Lab pair, after a restart of the signalling service with a call up: `ha switchover` and an HA settings commit (held while audio flows).
 - Lab: an upgrade from the web page with such a session (waits; proves that the unit's loopback rule reaches the relay).
 - Lab: restart the signalling service with a call up, then console `service restart media` and a relay-changing commit (phrase asked while audio flows, not after 2 minutes of silence); the same with a 911 call; a commit starts `osbc-maint.service` and gets its answer.

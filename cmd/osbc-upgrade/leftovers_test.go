@@ -39,7 +39,7 @@ func TestTheUpgradeStopsWhenSuchASessionStillCarriesAudioAtTheEndOfTheWait(t *te
 			o := r.options(drop)
 			o.Leftovers = func() relay.Leftovers { return c.left }
 			err := newEnv(o).Drain()
-			if drop { // the person chose to end what is left, and was asked about it where they chose
+			if drop && c.left.Sessions > 0 { // the person chose to end what is left, and was asked about it where they chose
 				if err != nil || !strings.Contains(r.out.String(), "upgrade-dropping-calls") {
 					t.Errorf("%s, dropping: %v %s", name, err, r.out.String())
 				}
