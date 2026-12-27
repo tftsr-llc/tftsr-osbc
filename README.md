@@ -111,7 +111,8 @@ Two directory sign-ins are built in, side by side, and you can turn on either or
   before routing or per destination trunk (emergency calls are never edited).
 - **Trunks:** alternate addresses with failover of the same call and a per-trunk distribution (`failover`, `round_robin`, `weighted`, `random`), OPTIONS keep-alive;
   per-trunk call admission control (`max_calls`, a reserve for emergency calls, a rate and burst limit); allowed codec lists; a redirect policy (a 3xx from a trunk is a 502 unless
-  the trunk passes it). REFER and the other in-dialog methods stay refused on purpose.
+  the trunk passes it). call transfer by `REFER` is refused unless a trunk
+  is set to pass it ([REFER](docs/design/refer.md)); the other in-dialog methods stay refused on purpose.
 - **Media anchoring:** RTPEngine relays every call's media; the SBC refuses any SDP (or other body) that would expose a media address other than its own,
   including ICE candidates, and fails closed ([the egress checker](docs/CONFIG.md#the-egress-checker-osbc-egressjs)). SDP inside a nested multipart (up to three levels) is anchored and every other byte is kept.
   A call that goes quiet is never released by the network ([EMERGENCY.md](docs/EMERGENCY.md)). Media realms per service link, and `osbc-reaper` releases relay sessions that no dialog holds any more.

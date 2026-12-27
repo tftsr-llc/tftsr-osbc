@@ -165,6 +165,24 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `"block"`,
 		Choices: []string{"block", "pass"},
 	},
+	"trunks[].refer": {
+		Help:    "What the SBC does with a REFER (call transfer) this trunk sends inside a call: refuse (the default) answers 405; pass forwards it, and its progress, to the other side, with Refer-To rewritten to the SBC (refer_to says otherwise) so that the transfer call is a new call under the routing and permission rules. The transfer call runs under the permissions of the side that receives the REFER, not of this trunk: pass lets this trunk choose numbers that the other side will then dial. Emergency calls and emergency targets are transferred only for a trunk marked psap.",
+		Example: `"refuse"`,
+		Choices: []string{"refuse", "pass"},
+	},
+	"trunks[].refer_to": {
+		Help:    "Where Refer-To points in a passed REFER from this trunk. sbc: at the SBC, so the transfer call comes back and follows its rules. peer: at the side that receives the REFER, with the target as sent (a 911 transfer code is looked up by the ESInet), so the SBC never sees the transfer call and none of its routing or limits apply. Left out: sbc, except that a psap trunk's transfer of an emergency call goes to the peer.",
+		Example: `"peer"`,
+		Choices: []string{"sbc", "peer"},
+	},
+	"trunks[].transfer_codes": {
+		Help:    "Transfer targets of a psap trunk that count as emergency destinations when the transfer call comes back through the SBC (refer_to sbc). Digits, *, # and +; X is any digit; a trailing . is one or more digits.",
+		Example: `["*9XXXXX"]`,
+	},
+	"trunks[].psap": {
+		Help:    "Marks this trunk as a 911 center (PSAP). On an emergency call that this trunk answered, its REFER is passed on (with attended transfer and location headers), and the transfer call is spared the rate limits and may use the emergency reserve. It never goes over a license or trunk limit unless it dials an emergency number. The transfer call otherwise runs under the receiving side's permissions. Needs refer pass.",
+		Example: `true`,
+	},
 	"trunks[].lost_uris": {
 		Help:    "The service URIs (sip: or sips:) a LoST answer may name this trunk by. Up to 16; no two trunks share one. Needs the lost section.",
 		Example: `["sip:psap1@198.51.100.20"]`,

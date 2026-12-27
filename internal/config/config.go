@@ -35,10 +35,12 @@ func bad(format string, a ...any) error {
 }
 
 var (
-	nameRe      = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
-	prefixRe    = regexp.MustCompile(`^[0-9]{1,32}$`)
-	hexNumberRe = regexp.MustCompile(`^0[xX][0-9a-fA-F]*$`)
-	hostnameRe  = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$`)
+	nameRe   = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
+	prefixRe = regexp.MustCompile(`^[0-9]{1,32}$`)
+	// transferCodeRe is a transfer code: a pattern of wildcards only is taken at a fixed length, never open-ended.
+	transferCodeRe = regexp.MustCompile(`^(X+|X*[0-9*#+][0-9*#+X]*[.]?)$`)
+	hexNumberRe    = regexp.MustCompile(`^0[xX][0-9a-fA-F]*$`)
+	hostnameRe     = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$`)
 )
 
 // Config is the whole SBC configuration.
@@ -362,6 +364,18 @@ type Trunk struct {
 	// Redirects is what the SBC does with a 3xx answer to a call from this trunk: "block" (the default) refuses it (the caller gets
 	// 502 and never sees the trunk's Contact, which would send the caller to an address the trunk chose), "pass" relays it as it is.
 	Redirects string `json:"redirects,omitempty"`
+	// Refer is what the SBC does with a REFER (a transfer request) this trunk sends inside a call: "refuse" (the default, 405) or "pass", which forwards it to the other
+	// side with its NOTIFY progress, the Refer-To rewritten to the SBC so that the transfer call is a new call under every rule (docs/design/refer.md).
+	Refer string `json:"refer,omitempty"`
+	// PSAP marks the trunk as a 911 center: on an emergency call it took (it is the callee), its REFER is passed on, and the transfer call is treated as an
+	// emergency call by the rate limits (docs/design/refer.md). Needs refer "pass". Never the default.
+	PSAP bool `json:"psap,omitempty"`
+	// ReferTo is where the Refer-To of a passed REFER from this trunk points: "sbc" (the transfer call comes back and is judged here) or "peer" (the
+	// side that receives the REFER performs it). Left out: the SBC, except a psap trunk's transfer of an emergency call, which goes to the peer.
+	ReferTo string `json:"refer_to,omitempty"`
+	// TransferCodes are the targets a psap trunk may transfer to that count as emergency destinations when the transfer call comes back through the SBC
+	// (digits, "*", "#", "+"; X is any digit; a trailing "." one or more).
+	TransferCodes []string `json:"transfer_codes,omitempty"`
 	// LoSTURIs are the service URIs a LoST answer may name this trunk by (the lost section must be present). No two trunks share one.
 	LoSTURIs []string `json:"lost_uris,omitempty"`
 	// MSRP lets MSRP sessions go to this trunk through the relay (the msrp section must be present).
@@ -389,6 +403,27 @@ func (t Trunk) RedirectPolicy() string {
 		return RedirectsPass
 	}
 	return RedirectsBlock
+}
+
+// Transfer (REFER) policies. ReferHandle, where the SBC places the transfer call itself, is designed and not built.
+const (
+	// ReferToSBC and ReferToPeer are the values of Trunk.ReferTo.
+	ReferToSBC  = "sbc"
+	ReferToPeer = "peer"
+
+	maxTransferCodes = 64
+
+	ReferRefuse = "refuse"
+	ReferPass   = "pass"
+	ReferHandle = "handle"
+)
+
+// ReferPolicy is Refer with its default.
+func (t Trunk) ReferPolicy() string {
+	if t.Refer == ReferPass {
+		return ReferPass
+	}
+	return ReferRefuse
 }
 
 // MaxCallsLimit bounds Trunk.MaxCalls.
@@ -829,6 +864,36 @@ func (t Trunk) validate() error {
 	}
 	if t.Redirects != "" && t.Redirects != RedirectsBlock && t.Redirects != RedirectsPass {
 		return bad("trunk %q redirects must be %q or %q", t.Name, RedirectsBlock, RedirectsPass)
+	}
+	switch t.Refer {
+	case "", ReferRefuse, ReferPass:
+	case ReferHandle:
+		return bad("trunk %q refer %q is not available in this release (use %q or %q)", t.Name, ReferHandle, ReferRefuse, ReferPass)
+	default:
+		return bad("trunk %q refer must be %q or %q", t.Name, ReferRefuse, ReferPass)
+	}
+	if t.PSAP && t.Refer != ReferPass {
+		return bad("trunk %q psap needs refer %q", t.Name, ReferPass)
+	}
+	switch t.ReferTo {
+	case "":
+	case ReferToSBC, ReferToPeer:
+		if t.Refer != ReferPass {
+			return bad("trunk %q refer_to needs refer %q", t.Name, ReferPass)
+		}
+	default:
+		return bad("trunk %q refer_to %q: want %q or %q", t.Name, t.ReferTo, ReferToSBC, ReferToPeer)
+	}
+	if len(t.TransferCodes) > 0 && !t.PSAP {
+		return bad("trunk %q transfer_codes need psap", t.Name)
+	}
+	if len(t.TransferCodes) > maxTransferCodes {
+		return bad("trunk %q transfer_codes: more than %d", t.Name, maxTransferCodes)
+	}
+	for _, code := range t.TransferCodes {
+		if len(code) > 32 || !transferCodeRe.MatchString(code) {
+			return bad("trunk %q transfer_codes %q: digits, *, #, + and X (any digit), a trailing . only after one of the first four", t.Name, code)
+		}
 	}
 	switch {
 	case t.MaxReplayBody != 0 && (t.MaxReplayBody < MinReplayBody || t.MaxReplayBody > MaxReplayBody):
