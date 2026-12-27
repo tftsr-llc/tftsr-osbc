@@ -13,6 +13,10 @@ asks for no gateway, so that is gone, flag or no flag: T.38 is passed through be
 telephone-event that the other end does not list was sent into the transcoding engine by a passthrough handler, which has no decoder, and lost. It is
 forwarded now, unless DTMF is being replaced by audio.
 
+The codec a leg is made with ("create" with a media list) was marked as asked for transcoding, so "connect" of such a leg to a call transcoded whatever
+else the call sent: another codec into the leg's, and telephone-event into tones. The codecs of a new leg are not marked. (The SBC copies a call that was taken
+over to its recording server by such legs.)
+
 Not counted as asking for transcoding: a packet time, DTMF detection or T.38 flag of the control protocol.
 
 
@@ -144,6 +148,18 @@ diff --git a/daemon/codec.c b/daemon/codec.c
  		return handler_func_transcode(h, mp);
  
  	return __handler_func_supplemental(h, mp, packet_dtmf, packet_dtmf_dup);
+@@ -6306,6 +6321,11 @@ static rtp_payload_type *codec_make_payload_type_any(c
+ 
+ void codec_store_create(struct codec_store *cs, const str_q *offer) {
+ 	codec_store_add_q(cs, offer, NULL, codec_make_payload_type_any);
++	// OSBC: the codecs of a new leg say what it speaks. They are no request to transcode what is connected to it
++	for (__auto_type l = cs->codec_prefs.head; l; l = l->next) {
++		rtp_payload_type *pt = l->data;
++		pt->for_transcoding = 0;
++	}
+ }
+ 
+ void __codec_store_answer(struct codec_store *dst, struct codec_store *src, sdp_ng_flags *flags,
 diff --git a/include/codec.h b/include/codec.h
 --- a/include/codec.h
 +++ b/include/codec.h

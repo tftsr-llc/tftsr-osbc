@@ -53,7 +53,9 @@ spec, release `-2`) backports seven commits that are only on upstream master; th
   of a call choose what the relay decodes; such media now passes through. It also removes the T.38 gateway, which a description alone could set up (T.38 between
   two ends passes through), and forwards telephone-event that the other end does not list instead of losing it. Other control commands still create coders when
   the SBC (or anyone who reaches the control port) sends them: play media, `transform`, subscriptions that inject audio, the audio-player flag. The SBC sends none
-  of these today. A packet-time, DTMF-detection or T.38 flag does not start transcoding here, unlike upstream.
+  of these today. A packet-time, DTMF-detection or T.38 flag does not start transcoding here, unlike upstream. The codec that a leg is made with (`create`)
+  is no request either (release `-9`): without that rule, `connect` of such a leg to a call (the recording of a call that was taken over) transcoded what the call sent into it,
+  and turned DTMF events into tones.
 - One more, `rtpengine-mr26.3.1.5-keep-session.patch` (release `-8`), is our own: the standby of a pair ended a session before it loaded the version the
   active node had just written, and lost the call when the new version could not be loaded (a port of it was taken, often that of a recording's copy). The
   version that was there is now put back ([HA-REPLICATION.md](HA-REPLICATION.md), "Every session on both nodes").

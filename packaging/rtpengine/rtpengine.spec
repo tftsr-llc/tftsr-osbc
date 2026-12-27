@@ -14,7 +14,7 @@
 
 Name:           ngcp-rtpengine
 Version:        %{upstream_version}
-Release:        8%{?dist}
+Release:        9%{?dist}
 Summary:        The Sipwise NGCP rtpengine media proxy (userspace, audio transcoding)
 License:        GPL-3.0-only
 # Upstream fixes not in the tag: a TCP control connection could be closed twice (docs/RTPENGINE-BUILD.md).
@@ -182,6 +182,9 @@ install -p -m644 LICENSE $KMOD_SRC/LICENSE
 %{_mandir}/man1/%{binname}-ng-client.1*
 
 %changelog
+* Sun Dec 27 2026 Packaging <packaging@localhost> - %{version}-9
+- Do not transcode into a leg because of the codec it was made with: the copy of a call by its own legs was transcoded
+
 * Sun Dec 27 2026 Packaging <packaging@localhost> - %{version}-8
 - Keep the version of a session that is there when a new one from the session database cannot be loaded
 
