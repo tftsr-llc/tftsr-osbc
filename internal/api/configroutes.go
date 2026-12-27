@@ -479,7 +479,7 @@ func (h *configHandlers) audioAllowed(c *Call, to config.Config, said string) er
 	if !loss.Confirmed(said) {
 		return errf(http.StatusConflict, "audio_at_risk", "this change restarts the media relay, or changes the addresses of a heartbeat path (the pair is then on one path until the calls end): %s", loss.Refusal())
 	}
-	if ha.IsSwitchoverPhrase(said) {
+	if ha.IsAudioPhrase(said) {
 		c.Note("confirmed", said)
 	}
 	return nil

@@ -30,6 +30,7 @@ type releaseRelay struct {
 	sessions map[string]bool // Call-ID: of an emergency call
 	deleted  []string
 	made     time.Time
+	heard    time.Time
 }
 
 func (r *releaseRelay) List(context.Context) ([]string, error) {
@@ -47,6 +48,9 @@ func (r *releaseRelay) Query(_ context.Context, id string) (relay.Session, error
 	}
 	if !r.made.IsZero() {
 		return relay.Session{Created: r.made, Emergency: sos}, nil
+	}
+	if !r.heard.IsZero() {
+		return relay.Session{Created: r.heard.Add(-time.Hour), LastPacket: r.heard, PacketKnown: true, Emergency: sos}, nil
 	}
 	return relay.Session{Created: shownCreated, LastPacket: shownCreated.Add(time.Minute), Emergency: sos}, nil
 }
@@ -132,3 +136,16 @@ func TestTheActiveNodeOfAPairReleases(t *testing.T) {
 }
 
 func deadRPC(string, ...any) ([]any, error) { return nil, errors.New("no control socket") }
+
+func TestTheHelperSaysWhatTheSessionsWithoutADialogCarry(t *testing.T) {
+	r, rl := releaseRig(t)
+	rl.sessions = map[string]bool{"held@x": false, "lost@x": false, "sos@x": true}
+	rl.heard = r.h.Now()
+	if l, err := r.h.Leftovers(); err != nil || l != (relay.Leftovers{Sessions: 2, Emergency: 1}) {
+		t.Fatal(l, err)
+	}
+	r.h.Relay = func() (relay.Relay, error) { return nil, errors.New("no port") }
+	if l, err := r.h.Leftovers(); err != nil || l.Sessions != -1 {
+		t.Fatal(l, err)
+	}
+}

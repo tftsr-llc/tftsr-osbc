@@ -3,11 +3,16 @@
 package host
 
 import (
+	"context"
 	"fmt"
 	"strconv"
+	"strings"
+	"time"
 
+	"github.com/tftsr-llc/tftsr-osbc/internal/binrpc"
 	"github.com/tftsr-llc/tftsr-osbc/internal/console"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
 
@@ -15,7 +20,7 @@ import (
 // the person types the phrase that the refusal named.
 
 // audioLoss is the loss a call of the console would cause; none for a command that leaves the audio alone.
-func (e *Env) audioLoss(call console.Call) ha.AudioLoss {
+func (e *Env) audioLoss(ctx context.Context, call console.Call) ha.AudioLoss {
 	var of func(bool, ha.NodeStatus, int) ha.AudioLoss
 	switch call.Command.Name {
 	case "restart", "poweroff", "ha leave":
@@ -45,7 +50,25 @@ func (e *Env) audioLoss(call console.Call) ha.AudioLoss {
 	} else {
 		calls = ha.CallsUp(e.path(sigstatus.DefaultFile), e.Now())
 	}
-	return of(e.exists("/etc/osbc-ha-runtime/runtime.json"), node, calls)
+	pair := e.exists("/etc/osbc-ha-runtime/runtime.json")
+	loss := of(pair, node, calls)
+	if pair && node.Role == "standby" { // it carries no audio
+		return loss
+	}
+	return loss.WithLeftovers(pair, node, e.leftovers(ctx))
+}
+
+// leftovers asks the media relay about the sessions that no count of calls has.
+func (e *Env) leftovers(ctx context.Context) relay.Leftovers {
+	if e.Leftovers != nil {
+		return e.Leftovers()
+	}
+	run := func(name string, args ...string) ([]byte, error) {
+		out, err := e.output(ctx, name, args...)
+		return []byte(out), err
+	}
+	socket := binrpc.Socket(strings.TrimPrefix(sigstatus.ControlSocket, "unix:"), 5*time.Second) //nolint:contextcheck // a call of the control socket is bounded by its own time limit
+	return sigstatus.LeftoverAudio(ctx, run, socket, sigstatus.OpenRelay(e.Root), e.Now())
 }
 
 // audioDetail puts the loss into a record.

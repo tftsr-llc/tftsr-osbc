@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/console"
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
 
@@ -115,4 +116,43 @@ func (m *machine) haStatus(t *testing.T, s string) {
 	t.Helper()
 	const path = "/run/osbc-ha/status.json"
 	m.put(t, path, s)
+}
+
+// A session of the media relay without a call record that carries audio is asked about like a call, and a 911 one with the 911 phrase.
+func TestASessionWithoutACallRecordThatCarriesAudioTakesThePhraseInTheConsole(t *testing.T) {
+	const sos = relay.ConfirmReleaseEmergency
+	for _, command := range []string{"restart", "poweroff", "ha leave", "service restart ha", "service restart media", "config rollback 3", "config import paste", "config import usb a.json", "network revert", "upgrade recover"} {
+		for _, c := range []struct {
+			left   relay.Leftovers
+			phrase string
+		}{
+			{relay.Leftovers{Sessions: 1}, "1 CALL LOSES ITS AUDIO"},
+			{relay.Leftovers{Sessions: 1, Emergency: 1}, sos},
+			{relay.Leftovers{Sessions: -1}, "CALLS MAY LOSE THEIR AUDIO"},
+		} {
+			m := newMachine(t)
+			m.callsUp(t, 0)
+			m.Leftovers = func() relay.Leftovers { return c.left }
+			ask := func(line, said string) (string, int) {
+				return m.ask(t, console.Request{Words: strings.Fields(line), Confirmed: true, Phrase: said, Source: "console tty1", Paste: paste(line)})
+			}
+			out, code := ask(command, "")
+			if code == exitOK || len(m.procs) != 0 || !strings.Contains(out, `"`+c.phrase+`"`) {
+				t.Fatalf("%q: %d %s", command, code, out)
+			}
+			out, _ = ask(command+" anyway", c.phrase)
+			if ev := m.events[len(m.events)-1]; ev.Detail["confirmed"] != c.phrase || strings.Contains(out, "nothing was done:") {
+				t.Fatalf("%q: %s %+v", command, out, ev)
+			}
+		}
+	}
+	// the standby carries no audio and the relay is not asked
+	m := newMachine(t)
+	m.callsUp(t, 0)
+	m.put(t, "/etc/osbc-ha-runtime/runtime.json", "{}")
+	m.haStatus(t, `{"time":`+strconv.Quote(m.Now().Format("2006-01-02T15:04:05Z"))+`,"conditions":[],"role":"standby","term":2}`)
+	m.Leftovers = func() relay.Leftovers { t.Error("asked"); return relay.Leftovers{Sessions: 1} }
+	if out, _ := m.line(t, "poweroff"); strings.Contains(out, "lose") {
+		t.Fatal(out)
+	}
 }

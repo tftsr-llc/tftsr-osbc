@@ -248,3 +248,39 @@ func TestTheSessionOfA911CallIsShownAsSuchAndNeedsItsOwnPhrase(t *testing.T) {
 	s.signal("continue")
 	_ = result() // the call has no dialog any more: what its hang-up is answered is not what this test is about
 }
+
+// What a restart would cut is asked of the relay: a session without a dialog that had a packet counts, and after RecentAudio without one it does not.
+// This rests on what the real relay says of the last packet in its answer to a query.
+func TestASessionWithoutADialogCountsAsAudioWhileItHasPackets(t *testing.T) {
+	s := startSBC(t, nil)
+	prepareRelease(t, s)
+	const id = "leftover@release.test"
+	ng(t, s, "command=offer", "call-id="+id, "from-tag=ft", "sdp=@/work/offer.sdp")
+	ports := regexp.MustCompile(`"local port":(\d+)`).FindAllStringSubmatch(ng(t, s, "command=query", "call-id="+id), -1)
+	if len(ports) == 0 {
+		t.Fatal("the session has no ports")
+	}
+	for _, p := range ports {
+		if out, err := s.exec("bash", "-c", `printf '\x80\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00\x01audio' >/dev/udp/127.0.0.1/`+p[1]); err != nil {
+			t.Fatalf("sending a packet: %v\n%s", err, out)
+		}
+	}
+	count := func(shift time.Duration, dialogs string) relay.Leftovers {
+		t.Helper()
+		out, err := s.exec("/work/reaptool", "-leftovers", "-shift", shift.String(), "-dialogs", dialogs)
+		var l relay.Leftovers
+		if err != nil || json.Unmarshal([]byte(out), &l) != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		return l
+	}
+	if l := count(0, ""); l != (relay.Leftovers{Sessions: 1}) {
+		t.Errorf("with a packet just now: %+v", l)
+	}
+	if l := count(0, id); l != (relay.Leftovers{}) {
+		t.Errorf("with a dialog: %+v", l)
+	}
+	if l := count(relay.RecentAudio+10*time.Second, ""); l != (relay.Leftovers{}) {
+		t.Errorf("silent since: %+v", l)
+	}
+}

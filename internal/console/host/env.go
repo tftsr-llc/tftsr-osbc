@@ -25,6 +25,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
 	"github.com/tftsr-llc/tftsr-osbc/internal/console"
 	"github.com/tftsr-llc/tftsr-osbc/internal/console/spool"
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 )
 
 // programs is every program the console can start.
@@ -63,15 +64,17 @@ type Proc struct {
 // Env is the machine; the tests put their own in place.
 type Env struct {
 	// CallsUp is how many calls are up (-1: not known); nil: what the status of the signalling service says.
-	CallsUp  func() int
-	Root     string // "/" on the SBC
-	Run      func(ctx context.Context, p Proc) error
-	Now      func() time.Time
-	UID      func(name string) (uid, gid int, err error)
-	Record   func(e audit.Event) error
-	Users    func() ([]auth.ConsoleUser, error)
-	Chown    func(f *os.File, uid, gid int) error
-	SetClock func(t time.Time) error
+	CallsUp func() int
+	// Leftovers is how many sessions of the media relay without a dialog carry audio; nil: the relay is asked.
+	Leftovers func() relay.Leftovers
+	Root      string // "/" on the SBC
+	Run       func(ctx context.Context, p Proc) error
+	Now       func() time.Time
+	UID       func(name string) (uid, gid int, err error)
+	Record    func(e audit.Event) error
+	Users     func() ([]auth.ConsoleUser, error)
+	Chown     func(f *os.File, uid, gid int) error
+	SetClock  func(t time.Time) error
 	// Session is the login the request comes from, as the kernel numbers it ("": not known).
 	Session string
 	// Answers says whether the web interface answers at an address (nil: it is asked).

@@ -34,12 +34,24 @@ Limits:
 - An API token can send the phrase.
 - The automatic revert of an unconfirmed commit can restart the relay and asks nobody.
 
+## Sessions without a call record (owner decision 2026-12-26)
+
+The media relay can keep sessions that have no dialog, whose audio may be live. Every action above now counts one as audio at risk while it had a packet in the last 2 minutes, and when anything about it is unknown; a marked 911 one asks for `CUT THE 911 AUDIO IF IN USE`.
+
+- Source: the relay itself, asked at the time of the action (`relay.CountLeftovers`, `sigstatus.LeftoverAudio`). The reaper's list is up to a minute old and lists no session that became one since, so it is not used.
+- Console: asks directly (root). REST: the new spool operation `leftover-audio` of `osbc-maint`; no service got new rights.
+- A relay on another host is not restarted by anything on this one, so it is not asked.
+- Not covered: `ha switchover`, the automatic hand-over of new HA settings, an upgrade that drains calls, and everything that cannot ask.
+- Not proven: what the real relay puts in "last packet" for a session that never had a packet (if it is the time the stream was made, such a session asks for up to 2 minutes); that a leftover's audio is lost in a hand-over to a standby that has all calls (assumed lost).
+
 ## Testing Needed
 
 Done: unit tests and the web page's node tests; no image build and no integration test.
 
 To run later:
 
+- `TestASessionWithoutADialogCountsAsAudioWhileItHasPackets` (written, not run).
+- Lab: restart the signalling service with a call up, then console `service restart media` and a relay-changing commit (phrase asked while audio flows, not after 2 minutes of silence); the same with a 911 call; a commit starts `osbc-maint.service` and gets its answer.
 - `make integration` (in full), in particular `./internal/ha/...`, `./cmd/osbc-api/...`, `./cmd/osbc-console*`, `./internal/render/...`.
 - Lab pair: an HA settings commit with calls up while the standby lacks media (held, alarm, `ha switchover anyway` moves it); the same with an idle pair (goes on by itself), including a change of the HA link addresses.
 - Lab pair and single SBC, with calls up: console `poweroff`, `restart`, `ha leave`, `service restart media`; a commit that adds `ha` from the web page and from `osbc-cli`.

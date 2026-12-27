@@ -20,6 +20,8 @@ type Session struct {
 	Created    time.Time
 	LastSignal time.Time
 	LastPacket time.Time
+	// PacketKnown says that the relay gave the last packet of every stream of the session: only then does a zero LastPacket say that none ever came.
+	PacketKnown bool
 	// Emergency says the session belongs to an emergency call (the signalling service labels it): such a session is never released here, because an
 	// emergency call is not released by the network for being quiet; nothing releases it by time.
 	Emergency bool
@@ -159,6 +161,7 @@ func parseSession(ans map[string]any) (Session, error) {
 		s.Created = s.Created.Add(time.Duration(us) * time.Microsecond)
 	}
 	tags, _ := ans["tags"].(map[string]any)
+	streamsSeen, unsaid := 0, 0
 	for _, tv := range tags {
 		tag, _ := tv.(map[string]any)
 		if label, _ := tag["label"].(string); label == EmergencyLabel {
@@ -173,16 +176,23 @@ func parseSession(ans map[string]any) (Session, error) {
 				if n, ok := number(stream["local port"]); ok && n > 0 && n < 65536 {
 					s.Ports = append(s.Ports, int(n))
 				}
+				streamsSeen++
+				said := false
 				for _, key := range []string{"last packet", "last user packet", "last kernel packet"} {
 					if n, ok := number(stream[key]); ok {
+						said = true
 						if t := unix(n); t.After(s.LastPacket) {
 							s.LastPacket = t
 						}
 					}
 				}
+				if !said {
+					unsaid++
+				}
 			}
 		}
 	}
+	s.PacketKnown = streamsSeen > 0 && unsaid == 0
 	slices.Sort(s.Ports)
 	s.Ports = slices.Compact(s.Ports)
 	return s, nil

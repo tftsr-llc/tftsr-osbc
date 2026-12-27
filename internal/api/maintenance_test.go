@@ -14,6 +14,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/applyspool"
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
 	"github.com/tftsr-llc/tftsr-osbc/internal/maint"
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
 
@@ -391,3 +392,5 @@ func (f *fakeSBC) ReleaseSession(id, confirm, seen string) (time.Time, error) {
 	f.released = append(f.released, id+" "+confirm+" "+seen)
 	return f.releasedAt, f.releaseErr
 }
+
+func (f *fakeSBC) Leftovers() (relay.Leftovers, error) { return relay.Leftovers{}, nil }
