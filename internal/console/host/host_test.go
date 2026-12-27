@@ -1428,3 +1428,23 @@ func TestASIPCheckKnowsTheCertificateAtTheOldAddress(t *testing.T) {
 		}
 	}
 }
+
+// The last run is in the journal, whoever started it: the console, the web interface or the recovery at a start.
+func TestUpgradeStatusShowsTheLastEventsOfTheJournal(t *testing.T) {
+	m := newMachine(t)
+	m.say = func(p Proc) (string, error) {
+		if p.Prog == "journalctl" {
+			return "osbc-upgrade: rollback-done version=\"1.0.0\"\n", nil
+		}
+		return "", nil
+	}
+	out, code := m.line(t, "upgrade status")
+	if code != exitOK || !strings.Contains(out, "rollback-done") {
+		t.Fatalf("%d %s", code, out)
+	}
+	// only what root wrote: another user can log under any name
+	want := []string{"--no-pager", "--quiet", "--output=short-iso", "--utc", "--identifier=osbc-upgrade", "--identifier=osbc-upgrade-rescue", "--lines=20", "_UID=0"}
+	if got := m.ran("journalctl"); len(got) != 1 || !slices.Equal(got[0].Args, want) {
+		t.Errorf("%+v", got)
+	}
+}

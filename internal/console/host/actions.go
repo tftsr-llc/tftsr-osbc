@@ -638,7 +638,9 @@ func upgradeStatus(ctx context.Context, j *job) error {
 	if m, err := (&upgradeweb.Stager{Dir: j.path(uploadSpool)}).Medium(); err == nil {
 		j.say("Uploaded      an image of %d MB, SHA-256 %s", m.Size>>20, m.SHA256)
 	}
-	return nil
+	// the last run, whoever started it: only root's lines, since anybody can log under this name
+	j.say("Last events of upgrades in the journal:")
+	return j.run(ctx, "journalctl", "--no-pager", "--quiet", "--output=short-iso", "--utc", "--identifier=osbc-upgrade", "--identifier=osbc-upgrade-rescue", "--lines=20", "_UID=0")
 }
 
 // forcedUpgrade says whether a call is a forced upgrade: it needs the phrase of its risks (upgrade.ForcePhrase).
