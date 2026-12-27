@@ -111,3 +111,22 @@ func TestAnUpgradeThatEndsCallsSaysHowManyAndRecordsIt(t *testing.T) {
 		t.Fatalf("%d %s %+v", r.status, r.body, e)
 	}
 }
+
+func TestThe911PhraseIsTakenAndRecordedForAnUpgrade(t *testing.T) {
+	dir := t.TempDir()
+	h := newHarnessWith(t, func(d *Deps) {
+		d.Upgrade = &upgradeweb.Stager{Dir: dir, MaxSize: 1 << 20}
+		d.AudioAtRisk = func() ha.AudioLoss { return ha.AudioLoss{Calls: 1, Emergency: 1, Leftovers: 1, SOS: true} }
+	})
+	tok := h.login("alice")
+	sha := stageImage(t, h, tok, []byte("image"))
+	ask := map[string]any{"sha256": sha, "drop_calls": true, "confirm": upgradeDropConfirmation, "confirm_audio": "1 CALL LOSES ITS AUDIO"}
+	if r := h.do("POST", "/v1/upgrade/apply", tok, ask); r.status != 409 || !strings.Contains(string(r.body), "CUT THE 911 AUDIO IF IN USE") {
+		t.Fatalf("%d %s", r.status, r.body)
+	}
+	ask["confirm_audio"] = "CUT THE 911 AUDIO IF IN USE"
+	r := h.do("POST", "/v1/upgrade/apply", tok, ask)
+	if e := h.records(1)[0]; r.status != 200 || e.Detail["confirmed"] != "CUT THE 911 AUDIO IF IN USE" {
+		t.Fatalf("%d %s %+v", r.status, r.body, e)
+	}
+}

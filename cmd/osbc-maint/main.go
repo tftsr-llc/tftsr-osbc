@@ -102,18 +102,6 @@ func (j journal) ReleaseSession(callID, confirm, seen string) (time.Time, error)
 	return last, j.done("release the relay session "+strconv.Quote(callID), err)
 }
 
-// relayOf opens the media relay's control port, which its own configuration names (and which must be on the loopback).
-func relayOf(root string) func() (relay.Relay, error) {
-	return func() (relay.Relay, error) {
-		addr, err := relay.ListenTCPNG(filepath.Join(root, sigstatus.RelayConf))
-		if err != nil {
-			return nil, err
-		}
-		c := &relay.Client{Addr: addr, TCP: true}
-		return c, c.Check()
-	}
-}
-
 // sessions prints the list of the sessions of the media relay that stay (relay.HeldList), for a person.
 func sessions(stdout, stderr io.Writer, path string, now time.Time, open func() (relay.Relay, error)) int {
 	l, err := relay.ReadHeld(path, now)
@@ -176,7 +164,7 @@ func run(args []string, stdout, stderr io.Writer, runner sigstatus.Run) int {
 	helper := func(root, stateDir string) journal {
 		logf := func(format string, a ...any) { _, _ = fmt.Fprintf(stdout, "osbc-maint: "+format+"\n", a...) }
 		socket := binrpc.Socket(strings.TrimPrefix(sigstatus.ControlSocket, "unix:"), 5*time.Second)
-		return journal{&maint.Helper{Root: root, StateDir: stateDir, Run: runner, RPC: socket, Now: time.Now, Sleep: time.Sleep, Logf: logf, HAOwner: haOwnerFor(root, stateDir), Relay: relayOf(root)}, stdout}
+		return journal{&maint.Helper{Root: root, StateDir: stateDir, Run: runner, RPC: socket, Now: time.Now, Sleep: time.Sleep, Logf: logf, HAOwner: haOwnerFor(root, stateDir), Relay: sigstatus.OpenRelay(root)}, stdout}
 	}
 	if len(args) > 0 && (args[0] == "shutdown-wait" || args[0] == "shutdown-force" || args[0] == "shutdown-abort" || args[0] == "shutdown-cancel" || args[0] == "shutdown-tidy") {
 		return runShutdown(args, stdout, stderr, runner, func(root string) *maint.Helper { return helper(root, stateDirUnder(root)).Helper })
@@ -227,7 +215,7 @@ func run(args []string, stdout, stderr io.Writer, runner sigstatus.Run) int {
 			return 1
 		}
 		if args[0] == "sessions" {
-			return sessions(stdout, stderr, filepath.Join(*root, relay.HeldFile), time.Now(), relayOf(*root))
+			return sessions(stdout, stderr, filepath.Join(*root, relay.HeldFile), time.Now(), sigstatus.OpenRelay(*root))
 		}
 		if _, err := helper(*root, *stateDir).ReleaseSession(id, confirm, seen); err != nil { // the journal line says why
 			return 1

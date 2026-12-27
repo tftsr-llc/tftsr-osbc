@@ -26,6 +26,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/freeze"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 	"github.com/tftsr-llc/tftsr-osbc/internal/replica"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
@@ -591,8 +592,9 @@ func overviewRoleOf(running func() (config.Config, bool), role func() (string, e
 	}
 }
 
-// audioAtRiskOf is what a restart of the media relay would cost now: every call that is up, unless this node is the standby of a pair.
-func audioAtRiskOf(running func() (config.Config, bool), read func() (ha.NodeStatus, error), sigFile string) func() ha.AudioLoss {
+// audioAtRiskOf is what a restart of the media relay would cost now: every call that is up, and every session without a call record that carries audio
+// (leftovers asks the maintenance helper; nil: the host has none), unless this node is the standby of a pair.
+func audioAtRiskOf(running func() (config.Config, bool), read func() (ha.NodeStatus, error), sigFile string, leftovers func() relay.Leftovers) func() ha.AudioLoss {
 	return func() ha.AudioLoss {
 		c, ok := running()
 		if !ok {
@@ -602,7 +604,12 @@ func audioAtRiskOf(running func() (config.Config, bool), read func() (ha.NodeSta
 		if err != nil {
 			node = ha.NodeStatus{}
 		}
-		return ha.RelayRestartAudioLoss(c.HA != nil, node, ha.CallsUp(sigFile, time.Now()))
+		pair := c.HA != nil
+		loss := ha.RelayRestartAudioLoss(pair, node, ha.CallsUp(sigFile, time.Now()))
+		if leftovers == nil || pair && node.Role == "standby" {
+			return loss
+		}
+		return loss.WithLeftovers(pair, node, leftovers())
 	}
 }
 

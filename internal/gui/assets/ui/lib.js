@@ -989,7 +989,7 @@ export function switchoverPlan(ha) {
 
 // The phrase that a refused switchover names (calls would lose their audio), or null: any other refusal has no way around it here.
 export function switchoverPhrase(body) {
-  const m = /confirm with "(CALLS MAY LOSE THEIR AUDIO|1 CALL LOSES ITS AUDIO|[0-9]{1,6} CALLS LOSE THEIR AUDIO)"/.exec(isObj(body) && isObj(body.error) && typeof body.error.message === 'string' ? body.error.message : '');
+  const m = /confirm with "(CALLS MAY LOSE THEIR AUDIO|1 CALL LOSES ITS AUDIO|[0-9]{1,6} CALLS LOSE THEIR AUDIO|CUT THE 911 AUDIO IF IN USE)"/.exec(isObj(body) && isObj(body.error) && typeof body.error.message === 'string' ? body.error.message : '');
   return m ? m[1] : null;
 }
 

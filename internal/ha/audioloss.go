@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
 
@@ -13,7 +14,13 @@ import (
 // so every way an operator has to do such a thing asks for the phrase first. Whatever is not known counts as audio that would be lost.
 
 // AudioLoss is how many calls that are up would lose their audio, and how many of them are emergency calls or may be. -1: not known. The zero value: none.
-type AudioLoss struct{ Calls, Emergency int }
+type AudioLoss struct {
+	Calls, Emergency int
+	// Leftovers is how many of the calls are sessions of the media relay without a call record that carry audio (relay.CountLeftovers), and SOS says
+	// that one of those is marked as of an emergency call: then the 911 phrase is asked for.
+	Leftovers int
+	SOS       bool
+}
 
 // None says that no audio is lost.
 func (l AudioLoss) None() bool { return l.Calls == 0 }
@@ -23,20 +30,71 @@ func (l AudioLoss) Phrase() string {
 	if l.None() {
 		return ""
 	}
+	if l.SOS {
+		return relay.ConfirmReleaseEmergency
+	}
 	return SwitchoverPhrase(l.Calls)
 }
 
 // Confirmed says whether what a person typed covers the loss: nothing is lost, or the phrase names as many calls, or a few more (confirmed).
-func (l AudioLoss) Confirmed(phrase string) bool { return l.None() || confirmed(phrase, l.Calls) }
+func (l AudioLoss) Confirmed(phrase string) bool {
+	if l.SOS {
+		return phrase == relay.ConfirmReleaseEmergency
+	}
+	return l.None() || confirmed(phrase, l.Calls)
+}
+
+// IsAudioPhrase says whether s has the form of a Phrase: only then does what a person typed go into the audit log.
+func IsAudioPhrase(s string) bool { return IsSwitchoverPhrase(s) || s == relay.ConfirmReleaseEmergency }
+
+// WithLeftovers adds the sessions without a call record that carry audio to what an action costs. The standby carries no audio. A hand-over that is as
+// good as made does not spare them: the standby is compared over the calls with a record only, so it is not known to hold them.
+func (l AudioLoss) WithLeftovers(pair bool, node NodeStatus, s relay.Leftovers) AudioLoss {
+	if pair && node.Role == "standby" || s == (relay.Leftovers{}) {
+		return l
+	}
+	l.SOS = s.Emergency > 0
+	// a session with no mark does not prove that its call is not a 911 call (relay.NoMarkWarning)
+	marked := s.Emergency
+	if marked == 0 {
+		marked = -1
+	}
+	switch {
+	case s.Sessions < 0:
+		l.Calls, l.Emergency = -1, -1
+	case l.None():
+		l.Calls, l.Emergency, l.Leftovers = s.Sessions, marked, s.Sessions
+	default:
+		if l.Calls > 0 {
+			l.Calls, l.Leftovers = l.Calls+s.Sessions, s.Sessions
+		}
+		if l.Emergency >= 0 && marked >= 0 {
+			l.Emergency += marked
+		} else {
+			l.Emergency = -1
+		}
+	}
+	return l
+}
 
 // String says the loss in words.
 func (l AudioLoss) String() string {
 	if l.Calls < 0 {
-		return "calls may lose their audio; how many, and how many emergency (911) calls, is not known"
+		s := "calls may lose their audio; how many, and how many emergency (911) calls, is not known"
+		if l.SOS {
+			s += "; a session of an emergency (911) call without a call record carries audio"
+		}
+		return s
 	}
 	calls := fmt.Sprintf("%d calls lose their audio", l.Calls)
+	if l.Leftovers > 0 {
+		calls += fmt.Sprintf(" (%d of them sessions of the media relay without a call record that had audio in the last %d minutes)", l.Leftovers, int(relay.RecentAudio/time.Minute))
+	}
 	switch {
 	case l.Emergency < 0:
+		if l.SOS {
+			return calls + "; a session without a call record is of an emergency (911) call"
+		}
 		return calls + "; how many of them are emergency (911) calls is not known"
 	case l.Emergency == 0:
 		return calls + ", none of them emergency (911) calls"
@@ -54,7 +112,7 @@ func allOf(calls int) AudioLoss {
 	if calls == 0 {
 		return AudioLoss{}
 	}
-	return AudioLoss{max(calls, -1), -1}
+	return AudioLoss{Calls: max(calls, -1), Emergency: -1}
 }
 
 // HandoverAudioLoss is what a stop of this node costs (its HA service, or the whole machine). pair says whether this host is a node of a pair, node is what its HA
@@ -72,11 +130,11 @@ func HandoverAudioLoss(pair bool, node NodeStatus, calls int) AudioLoss {
 	case m != nil && m.State == MediaComplete:
 		return AudioLoss{}
 	case m != nil && m.State == MediaIncomplete:
-		return AudioLoss{m.Missing, m.Emergency}
+		return AudioLoss{Calls: m.Missing, Emergency: m.Emergency}
 	case calls == 0:
 		return AudioLoss{}
 	}
-	return AudioLoss{-1, -1}
+	return AudioLoss{Calls: -1, Emergency: -1}
 }
 
 // StandbyTakesOver says whether this node is the active one and a standby is there to take the role when it stops: heard, and not quiesced.

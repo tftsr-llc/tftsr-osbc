@@ -26,6 +26,7 @@ func main() {
 	up := flag.Duration("up", 100*time.Hour, "how long the signalling service has run (only a session made since can be released)")
 	ports := flag.Bool("ports", false, "print the use of the relay's ports (from the kernel's tables and the relay's configuration) instead")
 	held := flag.String("held-out", "", "publish the sessions that stay to this file, as osbc-reaper does (the time is this host's, not the moved one)")
+	left := flag.Bool("leftovers", false, "print the sessions without a dialog that carry audio (relay.CountLeftovers) at the moved time instead")
 	flag.Parse()
 	if *ports {
 		lo, hi, err := relay.PortRange("/etc/rtpengine/rtpengine.conf")
@@ -45,6 +46,12 @@ func main() {
 		if id != "" {
 			known[id] = true
 		}
+	}
+	if *left {
+		b, _ := json.Marshal(relay.CountLeftovers(context.Background(), &relay.Client{Addr: *ng, TCP: true},
+			func(context.Context) (map[string]bool, error) { return known, nil }, time.Now().Add(*shift)))
+		fmt.Println(string(b))
+		return
 	}
 	res, err := relay.Reap(context.Background(), relay.Options{
 		Relay:      &relay.Client{Addr: *ng, TCP: true},

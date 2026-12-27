@@ -2124,5 +2124,6 @@ test('a field of a call record that the node did not have is said to be not know
 test('a commit or a rollback that would cut live audio names the phrase that allows it, and no other refusal does', () => {
   const body = (code, message) => ({ error: { code, message } });
   assert.equal(audioPhrase(body('audio_at_risk', 'nothing was done: 3 calls lose their audio. To go on all the same, confirm with "3 CALLS LOSE THEIR AUDIO"')), '3 CALLS LOSE THEIR AUDIO');
+  assert.equal(audioPhrase(body('audio_at_risk', 'a 911 session carries audio. To go on all the same, confirm with "CUT THE 911 AUDIO IF IN USE"')), 'CUT THE 911 AUDIO IF IN USE');
   for (const b of [null, {}, body('refused', 'confirm with "3 CALLS LOSE THEIR AUDIO"'), body('audio_at_risk', 'confirm with "ANYTHING"')]) assert.equal(audioPhrase(b), null);
 });

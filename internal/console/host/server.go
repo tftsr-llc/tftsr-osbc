@@ -394,13 +394,13 @@ func (e *Env) answer(ctx context.Context, gone <-chan struct{}, q console.Reques
 	case c.Asks == console.AskNothing && q.Secret != "", c.Asks != console.AskNothing && q.Secret == "", !c.Paste && q.Paste != "", c.Paste && q.Paste == "":
 		return refuse("the request of the login program does not fit the command", exitUsage)
 	}
-	loss := e.audioLoss(call)
+	loss := e.audioLoss(ctx, call)
 	if !loss.None() {
 		audioDetail(ev.Detail, loss)
 		if call.Args["anyway"] == "" || !loss.Confirmed(q.Phrase) {
 			return refuse(fmt.Sprintf("%s\nTo do that here: %s, and type the phrase when it asks.", loss.Refusal(), anywayLine(call)), exitFailed)
 		}
-		if ha.IsSwitchoverPhrase(q.Phrase) { // anything else can be a password in the wrong place
+		if ha.IsAudioPhrase(q.Phrase) { // anything else can be a password in the wrong place
 			ev.Detail["confirmed"] = q.Phrase
 		}
 	}

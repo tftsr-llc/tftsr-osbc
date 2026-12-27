@@ -229,7 +229,7 @@ func (s *Server) upgradeApply(c *Call) (any, error) {
 	if !loss.Confirmed(req.ConfirmAudio) { // the fixed words say nothing of how many calls there are
 		return nil, errf(http.StatusConflict, "audio_at_risk", "calls that do not end in time are ended: %s", loss.Refusal())
 	}
-	if !loss.None() && ha.IsSwitchoverPhrase(req.ConfirmAudio) {
+	if !loss.None() && ha.IsAudioPhrase(req.ConfirmAudio) {
 		c.Note("confirmed", req.ConfirmAudio)
 	}
 	if req.DrainWaitSeconds < 0 || req.DrainWaitSeconds > upgradeweb.MaxDrainWait {

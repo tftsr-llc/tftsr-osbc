@@ -68,6 +68,16 @@ func (h *Helper) ReleaseSession(callID, phrase, seen string) (time.Time, error) 
 	return released.LastPacket, err
 }
 
+// Leftovers says how many sessions of the media relay without a dialog carry audio now, for the management service, which does not reach the relay: it
+// asks before a change that would restart the relay. What cannot be read is -1 sessions.
+func (h *Helper) Leftovers() (relay.Leftovers, error) {
+	open := h.Relay
+	if open == nil {
+		open = func() (relay.Relay, error) { return nil, errors.New("this helper does not reach the media relay") }
+	}
+	return sigstatus.LeftoverAudio(context.Background(), h.Run, h.RPC, open, h.Now()), nil
+}
+
 // dialogIDs are the Call-IDs of the dialogs the signalling service holds now, checked to be the whole listing.
 func (h *Helper) dialogIDs(context.Context) (map[string]bool, error) {
 	d, err := sigstatus.CollectDialogs(h.RPC, h.Now())

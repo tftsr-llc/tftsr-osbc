@@ -14,6 +14,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/audit"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 	"github.com/tftsr-llc/tftsr-osbc/internal/maint"
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 	"github.com/tftsr-llc/tftsr-osbc/internal/replica"
 )
 
@@ -116,3 +117,5 @@ func TestTheActiveNodeAsksThroughTheSocketOfTheHAServiceAndOnlyAsItsUser(t *test
 func (f *fakeHelper) ReleaseSession(string, string, string) (time.Time, error) {
 	return time.Time{}, errors.New("never")
 }
+
+func (f *fakeHelper) Leftovers() (relay.Leftovers, error) { return relay.Leftovers{}, nil }
