@@ -5,6 +5,7 @@ package siprec
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -218,5 +219,122 @@ func TestAnEndDuringTheSecondDialEndsTheRecording(t *testing.T) {
 	<-ended
 	if l := c.Svc.Active(); len(l) != 0 || len(f.ended) != 1 {
 		t.Fatalf("%+v, ended %v", l, f.ended)
+	}
+}
+
+// deleteDuringDial asks for the end of the call while the dial stands, and returns once the recording is off the table: the end waits for the dial to finish.
+func deleteDuringDial(c *Control, ended chan<- int) {
+	go func() { ended <- do(c, http.MethodDelete, "/v1/recordings/call-1", "").Code }()
+	for c.Svc.has("call-1") {
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// An end by hand during the first dial is kept: nothing is recorded after it, whatever that dial tells.
+func TestAnEndDuringTheFirstDialKeepsTheCallUnrecorded(t *testing.T) {
+	for name, tc := range map[string]struct {
+		first       error
+		code, ended int
+	}{
+		"the dial cannot tell": {first: errCannotTell, code: http.StatusConflict},
+		"the dial records":     {code: http.StatusNotFound, ended: 1},
+	} {
+		f := &fake{err: tc.first}
+		c, waits := retryControl(f, func(*Control) { f.err = nil })
+		deleted := make(chan int, 1)
+		f.onDial = func() {
+			if len(f.calls) == 1 {
+				deleteDuringDial(c, deleted)
+			}
+		}
+		w := do(c, http.MethodPost, "/v1/recordings", startBody)
+		if code := <-deleted; code != http.StatusNoContent {
+			t.Errorf("%s: the end: %d", name, code)
+		}
+		if w.Code != tc.code || len(f.calls) != 1 || len(*waits) != 0 || len(f.ended) != tc.ended || len(c.Svc.Active()) != 0 {
+			t.Errorf("%s: %d %s, dials %v, waits %v, ended %v, standing %+v", name, w.Code, w.Body, f.calls, *waits, f.ended, c.Svc.Active())
+		}
+	}
+}
+
+// An end by hand that comes before the recording is in the table, while the call is looked up, is kept too.
+func TestAnEndWhileTheCallIsLookedUpKeepsTheCallUnrecorded(t *testing.T) {
+	f := &fake{}
+	c, _ := controlFor(f)
+	find, asked := c.Find, false
+	c.Find = func(id string) (Request, error) {
+		if !asked {
+			asked = true
+			do(c, http.MethodDelete, "/v1/recordings/call-1", "")
+		}
+		return find(id)
+	}
+	if w := do(c, http.MethodPost, "/v1/recordings", startBody); w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), `"not_recorded"`) || len(f.calls) != 0 {
+		t.Fatalf("%d %s, dials %v", w.Code, w.Body, f.calls)
+	}
+	if len(c.waiting) != 0 {
+		t.Fatalf("%d requests still counted as waiting", len(c.waiting))
+	}
+}
+
+// joinDial starts the call, and a second start of it while the first one's dial stands. It gives what the second one got.
+func joinDial(t *testing.T, f *fake, s *Service, r Request) (Status, error) {
+	t.Helper()
+	type answer struct {
+		st  Status
+		err error
+	}
+	joined := make(chan answer, 1)
+	f.onDial = func() {
+		f.onDial = nil
+		go func() {
+			st, err := s.Start(context.Background(), r)
+			joined <- answer{st, err}
+		}()
+		time.Sleep(50 * time.Millisecond) // for the second start to reach the entry
+	}
+	_, _ = s.Start(context.Background(), r)
+	a := <-joined
+	return a.st, a.err
+}
+
+// A start that joins a dial in progress gets what that dial got: its failure too.
+func TestAStartThatJoinsAFailedDialGetsItsError(t *testing.T) {
+	var alarms []string
+	for name, tc := range map[string]struct {
+		dial, want error
+		emergency  bool
+	}{
+		"cannot tell":               {dial: errCannotTell, want: errCannotTell},
+		"no server":                 {dial: errors.New("refused"), want: ErrNoServer},
+		"emergency goes on":         {dial: ErrMedia, emergency: true},
+		"emergency with no audio":   {dial: ErrNoAudio, emergency: true, want: ErrNoAudio},
+		"a dial that records works": {},
+	} {
+		f := &fake{err: tc.dial}
+		r := req()
+		r.Emergency = tc.emergency
+		st, err := joinDial(t, f, newService(f, &alarms), r)
+		if !errors.Is(err, tc.want) || (tc.want == nil && err != nil) || st.Recording != (tc.dial == nil) {
+			t.Errorf("%s: %+v %v", name, st, err)
+		}
+	}
+}
+
+// The stop of a recording that was ended by hand does not end a newer one of the same call.
+func TestTheStopOfOneRecordingLeavesANewerOne(t *testing.T) {
+	var alarms []string
+	f := &fake{}
+	s := newService(f, &alarms)
+	_, old, err := s.start(context.Background(), req())
+	if err != nil || old == nil {
+		t.Fatal(old, err)
+	}
+	_ = s.Stop(context.Background(), req().CallID)
+	if _, err := s.Start(context.Background(), req()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.stop(req().CallID, old); !errors.Is(err, ErrNotRecorded) || len(s.Active()) != 1 {
+		t.Fatalf("%v, standing %+v", err, s.Active())
 	}
 }

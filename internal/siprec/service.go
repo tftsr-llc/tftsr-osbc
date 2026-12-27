@@ -114,6 +114,7 @@ type entry struct {
 	status Status
 	recs   []Recording
 	ready  chan struct{} // closed when the dial has finished
+	err    error         // of a dial that failed, for those who joined it
 	gone   chan struct{} // closed when the entry leaves the table
 }
 
@@ -144,6 +145,12 @@ func uuid() string {
 
 // Start records the call. A call already recorded is not recorded again (the answer is the standing one).
 func (s *Service) Start(ctx context.Context, r Request) (Status, error) {
+	st, _, err := s.start(ctx, r)
+	return st, err
+}
+
+// start is Start, and gives the entry it made in the table: nil when it made none, or joined one that was there.
+func (s *Service) start(ctx context.Context, r Request) (Status, *entry, error) {
 	var bad error
 	if !callIDOK(r.CallID) {
 		bad = errors.New("siprec: the Call-ID is empty, too long or has characters it cannot")
@@ -160,9 +167,9 @@ func (s *Service) Start(ctx context.Context, r Request) (Status, error) {
 		if r.Emergency && callIDOK(r.CallID) {
 			// an emergency call is not held up by what the recording cannot carry: it goes on, and the alarm says it has none
 			s.unrecorded(r.CallID, bad)
-			return Status{CallID: r.CallID, Since: time.Now().UTC(), Emergency: true}, nil
+			return Status{CallID: r.CallID, Since: time.Now().UTC(), Emergency: true}, nil, nil
 		}
-		return Status{}, bad
+		return Status{}, nil, bad
 	}
 	s.mu.Lock()
 	if s.recs == nil {
@@ -179,14 +186,22 @@ func (s *Service) Start(ctx context.Context, r Request) (Status, error) {
 			}
 			st := e.status
 			s.mu.Unlock()
-			return st, nil
+			return st, nil, nil
 		default:
 			s.mu.Unlock()
 			<-e.ready
 			s.mu.Lock()
-			st := e.status
+			st, err := e.status, e.err
 			s.mu.Unlock()
-			return st, nil
+			// the dial that was joined failed: so did this request
+			if r.Emergency && goesOn(err) {
+				s.unrecorded(r.CallID, err)
+				return st, nil, nil
+			}
+			if err != nil {
+				return Status{}, nil, err
+			}
+			return st, nil, nil
 		}
 	}
 	if !r.Emergency && s.Max > 0 {
@@ -198,7 +213,7 @@ func (s *Service) Start(ctx context.Context, r Request) (Status, error) {
 		}
 		if n >= s.Max {
 			s.mu.Unlock()
-			return Status{}, fmt.Errorf("%w: %d recordings stand", ErrLimit, s.Max)
+			return Status{}, nil, fmt.Errorf("%w: %d recordings stand", ErrLimit, s.Max)
 		}
 	}
 	e := &entry{req: r, ready: make(chan struct{}), gone: make(chan struct{}), status: Status{CallID: r.CallID, Since: time.Now().UTC(), Emergency: r.Emergency}}
@@ -231,9 +246,10 @@ func (s *Service) Start(ctx context.Context, r Request) (Status, error) {
 		if !nothingToRecord(err) {
 			s.stats.Refused++
 		}
+		e.err = err
 		s.mu.Unlock()
 		close(e.ready)
-		return Status{}, err
+		return Status{}, e, err
 	}
 	e.recs = recs
 	e.status.Recording = len(recs) > 0
@@ -253,7 +269,7 @@ func (s *Service) Start(ctx context.Context, r Request) (Status, error) {
 			go s.watch(e, rc, ls.Lost())
 		}
 	}
-	return st, nil
+	return st, e, nil
 }
 
 // unrecorded counts an emergency call that goes on with no recording, and has the alarm say why.
@@ -309,8 +325,14 @@ func (s *Service) without(e *entry, rc Recording) bool {
 
 // Stop ends the recording of a call.
 func (s *Service) Stop(_ context.Context, callID string) error {
+	return s.stop(callID, nil)
+}
+
+// stop ends the recording of a call; with an entry, only when that one is still the call's.
+func (s *Service) stop(callID string, only *entry) error {
 	s.mu.Lock()
 	e, ok := s.recs[callID]
+	ok = ok && (only == nil || e == only)
 	if ok {
 		delete(s.recs, callID)
 		close(e.gone)
