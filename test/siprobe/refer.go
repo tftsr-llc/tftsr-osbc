@@ -10,7 +10,7 @@ import (
 
 // refer is a call the trunk (the callee, a PBX) answers and then transfers: it sends a REFER, the caller reports progress with a NOTIFY, and the call is
 // hung up. kind picks the headers of the REFER (and for "emergency" marks the call, for "notify-nul" spoils the NOTIFY's Event). The result says what each side got;
-// "replay" is a 911 call transferred back through the SBC, followed by the transfer call and a second INVITE that shares only its branch; "expiry" is the same with a second REFER 4 s after the first, and the two INVITEs 4 s after that. "fips" is a 911 call (the caller is the ESInet, the trunk the PSAP) transferred with a code the ESInet looks up. "attended" holds a second call with the trunk and transfers the first onto it (Replaces); the caller then places the transfer call. "attended-list" is "attended" where the trunk says nothing to the transfer call and a spare destination listens on port 5091. "attended-retry" is "attended" where the trunk challenges the transfer call (401), the caller sends it again, and another call that replaces the same one follows, then one that dials 911 and names it too. "limit-fips" is a 911 call and "limit-plain" an ordinary one, after which the caller dials a FIPS code before the trunk's REFER names it and twice after: each attempt says "up" or the status it was refused with. A leak is the address of the network behind the trunk (10.1.2.3) anywhere in the REFER the caller got.
+// "replay" is a 911 call transferred back through the SBC, followed by the transfer call and a second INVITE that shares only its branch; "expiry" is the same with a second REFER 4 s after the first, and the two INVITEs 4 s after that. "fips" is a 911 call (the caller is the ESInet, the trunk the PSAP) transferred with a code the ESInet looks up. "attended" holds a second call with the trunk and transfers the first onto it (Replaces); the caller then places the transfer call. "attended-list" is "attended" where the trunk says nothing to the transfer call and a spare destination listens on port 5091. "attended-retry" is "attended" where the trunk challenges the transfer call (401), the caller sends it again, and another call that replaces the same one follows, then one that dials 911 and names it too. "limit-fips" and "limit-code" are a 911 call and "limit-plain" an ordinary one, after which the caller dials the code (48201, a county FIPS code; 48000 for "limit-code", which is none) before the trunk's REFER names it and twice after: each attempt says "up" or the status it was refused with. A leak is the address of the network behind the trunk (10.1.2.3) anywhere in the REFER the caller got.
 func (e *env) refer(kind string) string {
 	mark := func(m string) string { return m }
 	if kind == "emergency" {
@@ -18,7 +18,7 @@ func (e *env) refer(kind string) string {
 			return strings.Replace(m, "Max-Forwards: 70\r\n", "Max-Forwards: 70\r\nPriority: psap-callback\r\n", 1)
 		}
 	}
-	if kind == "fips" || kind == "replay" || kind == "expiry" || kind == "limit-fips" {
+	if kind == "fips" || kind == "replay" || kind == "expiry" || kind == "limit-fips" || kind == "limit-code" {
 		mark = dial911
 	}
 	c, rr, ok := e.establishWith("rf1", mark)
@@ -29,7 +29,7 @@ func (e *env) refer(kind string) string {
 	to := func(uri string) string { return "Refer-To: " + uri + "\r\n" + by }
 	transfer := map[string]string{
 		"number": plain + by, "replay": plain + by, "expiry": plain + by, "emergency": plain + by, "notify-nul": plain + by,
-		"limit-fips": to("<sip:48201@10.1.2.3>"), "limit-plain": to("<sip:48201@10.1.2.3>"),
+		"limit-fips": to("<sip:48201@10.1.2.3>"), "limit-plain": to("<sip:48201@10.1.2.3>"), "limit-code": to("<sip:48000@10.1.2.3>"),
 		"911": to("<sip:911@10.1.2.3>"), "name": to("<sip:alice@10.1.2.3>"),
 		"replaces": to("<sip:15559990000@10.1.2.3?Replaces=abc%3Bto-tag%3D1%3Bfrom-tag%3D2>"),
 		"fips":     to("<sip:*48201%23@10.1.2.3>"),
@@ -65,10 +65,14 @@ func (e *env) refer(kind string) string {
 			"From: <sip:callee@%s>;tag=ttrf1\r\nTo: <sip:caller@%s>;tag=%s\r\nCall-ID: %s@probe\r\nCSeq: %d %s\r\nContact: <sip:trunk@%s:%d>\r\n%sContent-Length: %d\r\n\r\n%s",
 			method, e.ip, callerPort, e.ip, trunkPort, cseq, route, e.ip, e.ip, c.fromTag, c.id, cseq, method, e.ip, trunkPort, extra, len(body), body)
 	}
-	// a new call of the caller to the FIPS code: "up" when it reaches the trunk (which then refuses it, so it holds nothing), else the status
+	code := "48201"
+	if kind == "limit-code" {
+		code = "48000"
+	}
+	// a new call of the caller to the code: "up" when it reaches the trunk (which then refuses it, so it holds nothing), else the status
 	dialCode := func(id string) string {
 		n := &call{id: id, fromTag: "f" + id, ip: e.ip}
-		e.caller.send(sbcPort, n.request("INVITE", fmt.Sprintf("sip:48201@%s:%d", e.ip, sbcPort), "", 1, nil, ""))
+		e.caller.send(sbcPort, n.request("INVITE", fmt.Sprintf("sip:%s@%s:%d", code, e.ip, sbcPort), "", 1, nil, ""))
 		if inv := e.trunk.recvMatching(3*time.Second, func(m string) bool { return isRequest("INVITE")(m) && strings.Contains(m, id+"@probe") }); inv != "" {
 			e.trunk.send(sbcPort, fixLength(strings.ReplaceAll(reply(inv, "486 Busy Here", "t"+id, false), "TRUNKIP", e.ip)))
 			e.caller.recvMatching(3*time.Second, isStatus("486"))

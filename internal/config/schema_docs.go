@@ -176,11 +176,11 @@ var fieldDocs = map[string]fieldDoc{
 		Choices: []string{"sbc", "peer"},
 	},
 	"trunks[].transfer_codes": {
-		Help:    "Transfer targets of a psap trunk that count as emergency destinations when the transfer call comes back through the SBC (refer_to sbc). Digits, *, # and +; X is any digit; a trailing . is one or more digits.",
+		Help:    "Transfer targets of a psap trunk that count as emergency destinations when the transfer call comes back through the SBC (refer_to sbc). Digits, *, # and +; X is any digit; a trailing . is one or more digits. A county FIPS code (five digits: state or territory, then county) needs no entry; list other forms here, such as prefixes and star codes.",
 		Example: `["*9XXXXX"]`,
 	},
 	"trunks[].psap": {
-		Help:    "Marks this trunk as a 911 center (PSAP). On an emergency call that this trunk answered, its REFER is passed on (with attended transfer and location headers), and the transfer call is spared the rate limits and may use the emergency reserve. It never goes over a license or trunk limit unless it dials an emergency number. The transfer call otherwise runs under the receiving side's permissions. Needs refer pass.",
+		Help:    "Marks this trunk as a 911 center (PSAP). On an emergency call that this trunk answered, its REFER is passed on (with attended transfer and location headers), and the transfer call is spared the rate limits and may use the emergency reserve. It goes over a license or trunk limit only when it dials an emergency number, or when the transfer asked for on an emergency call named a county FIPS code or one of transfer_codes. The transfer call otherwise runs under the receiving side's permissions. Needs refer pass.",
 		Example: `true`,
 	},
 	"trunks[].lost_uris": {
@@ -275,6 +275,10 @@ var fieldDocs = map[string]fieldDoc{
 	"security.limits.shared_memory_mb": {
 		Help:    "The shared memory of the signalling service in megabytes (call slots, transactions, dialogs, counters), 64 to 8192. 0 means the default of 256.",
 		Example: `256`,
+	},
+	"security.limits.max_refers_per_call": {
+		Help:    "How many transfer requests (REFER) of one call are passed on, on trunks with refer pass; the next is refused with 403 and the call goes on. 1 to 100; 0 means the default of 10.",
+		Example: `10`,
 	},
 	"security.allow_clear_srtp_keys": {
 		Help:    "When on, SDES keys may cross a signalling that is not encrypted. Off by default: an SDP with a key line from a caller on UDP or TCP is refused. For a lab or load test only; the keys can be read on the wire.",

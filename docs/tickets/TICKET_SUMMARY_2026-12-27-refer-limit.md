@@ -2,24 +2,27 @@
 
 ## Description
 
-Owner decision of 2026-12-27: a 911 transfer may go over a limit only when it is both a `REFER` and a FIPS code; without both, the limit holds.
-The ESInet holds a call only until the PSAP answers; a call goes back to it only by such a `REFER`. The code was checked against this.
+Owner decisions of 2026-12-27: a 911 transfer may go over a limit only when it is both a `REFER` and a FIPS code; a county FIPS code is recognised
+by its form; the number of `REFER`s of one call is configurable.
 
 ## Acceptance Criteria
 
 - A `REFER` with a FIPS code from the 911 center is never refused by a call limit.
-- A transfer call goes over a limit only for a 911 center's `REFER` with a listed code.
-- An `INVITE` with such a code and no `REFER`, an attended transfer, and a `REFER` from a trunk that is no 911 center stay bound by the limits.
+- A transfer call goes over a limit only for a 911 center's `REFER` on an emergency call naming a county FIPS code or a listed code.
+- An `INVITE` with such a code and no `REFER`, an attended transfer, a call that is no emergency call and a `REFER` from a trunk that is no 911
+  center stay bound by the limits.
+- `security.limits.max_refers_per_call`: default 10, 1 to 100, in the API, CLI and web editor; unset renders as before.
+- Rate limits of recognised transfer calls are unchanged.
 
 ## Work Implemented
 
-- No change of behaviour: the code agrees with the rule, with FIPS codes being those in the 911 center's `transfer_codes`.
-- Unit tests in `internal/render/refer_limit_test.go`, each seen to fail when the behaviour it covers is weakened.
-- Live tests in `internal/render/refer_integration_test.go` and probe scenarios `limit-fips` and `limit-plain` in `test/siprobe/refer.go`.
-- A table of the transfer paths in `docs/design/refer.md`.
+- County FIPS codes (state or territory from the Census list, county not 000) count without being listed; `transfer_codes` stays for other forms.
+- The new setting, in the schema, `docs/CONFIG.md` and the export format (`v1_full_before_refers.json` keeps the older document importable).
+- Unit tests (`internal/render/refer_limit_test.go`, `internal/config/refer_test.go`) and live tests (`refer_integration_test.go`).
+- `docs/design/refer.md`: the transfer paths, which codes count and what that opens.
 
 ## Testing Needed
 
 - `make integration`: the new live tests were written, compiled and linted, and have not been run.
-- With `refer_to: "sbc"`, a FIPS code that is not in `transfer_codes` is bound by the limits. Owner to confirm that listing the codes is wanted.
+- Check the setting in the web editor and the CLI on a host.
 - No live test with a real PSAP or ESInet.

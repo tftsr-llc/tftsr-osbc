@@ -17,9 +17,12 @@ import (
 // asks is a trunk with refer "pass". The Refer-To is written anew at the SBC's own address, so that the transfer call is a new call under every rule. Nothing
 // here ends a call: every refusal answers the one request, before the dialog module sees it.
 
+// countyFIPS is a five-digit county code: the state or territory (the U.S. Census Bureau's ANSI/FIPS list, national_state2020.txt: 01-56 without
+// 03, 07, 14, 43 and 52, then 60, 66, 69, 72, 74, 78) and the county, not 000. From a 911 center's REFER on an emergency call it counts as a FIPS code
+// without being listed (owner decision, 2026-12-27).
+const countyFIPS = "(0[1245689]|1[0-35-9]|[23][0-9]|4[0-24-9]|5[013-6]|6[069]|7[248])([0-9][0-9][1-9]|[0-9][1-9]0|[1-9]00)"
+
 const (
-	// maxRefers is how many REFERs of one call are passed on.
-	maxRefers = 10
 	// maxReferMessage and maxSipfrag bound what is read of a REFER and of a NOTIFY body; a 911 center's REFER on an emergency call may carry a location.
 	maxReferMessage          = 8192
 	maxEmergencyReferMessage = 16384
@@ -170,6 +173,9 @@ func referGate(c config.Config, emergency string) string {
 		}
 	}
 	peers.WriteString(peerForCaller(c))
+	if referPSAP(c) {
+		fmt.Fprintf(&codes, "\tif ($var(rpe) == 1 && $var(rnum) =~ \"^%s$\") {\n\t\t$var(rdest) = 1;\n\t}\n", countyFIPS)
+	}
 	var psap strings.Builder
 	for _, t := range sortedTrunks(c) {
 		if t.PSAP && t.ReferPolicy() == config.ReferPass {
@@ -323,7 +329,7 @@ route[REFER_GATE] {
 		$var(rwhy) = "Refer-To is not a plain address";
 		route(REFER_NO);
 	}
-	# an emergency destination: an emergency number, or a code listed for the 911 center
+	# an emergency destination: an emergency number, or for the 911 center a code listed for it or a county FIPS code on an emergency call
 	$var(rdest) = 0;
 	if ($var(rnum) =~ "^[+]?(%[3]s)$") {
 		$var(rdest) = 1;
@@ -375,7 +381,7 @@ route[REFER_GATE] {
 		route(REFER_NO);
 	}
 }
-`, maxSipfrag, maxReferMessage, emergency, maxRefers, psap.String(), maxEmergencyReferMessage, peers.String(), codes.String())
+`, maxSipfrag, maxReferMessage, emergency, c.Security.Limits.MaxRefers(), psap.String(), maxEmergencyReferMessage, peers.String(), codes.String())
 }
 
 func referRewrite(c config.Config) string {

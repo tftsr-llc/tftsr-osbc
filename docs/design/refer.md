@@ -180,8 +180,8 @@ The recognised call:
   then counted, logged and marked like any call to that number (a real 911 call from that side cannot be told apart from it);
 - is handled as a call with a strong emergency marker (with an `emergency` section): it may use the trunk's emergency reserve, is routed as marked calls are (route
   table first, then the rules), and, unanswered, rings until a side ends it;
-- **does not go over a paid limit** (license, `max_calls` beyond the reserve) unless it dials an emergency number or one of the PSAP trunk's
-  `transfer_codes`, by the owner's rule "emergency marker and emergency destination". A transfer to a fire or EMS number that is neither is therefore
+- **does not go over a paid limit** (license, `max_calls` beyond the reserve) unless it dials an emergency number, a county FIPS code or one of
+  the PSAP trunk's `transfer_codes` ([below](#transfers-and-the-call-limits)), by the owner's rule "emergency marker and emergency destination". A transfer to a fire or EMS number that is neither is therefore
   refused at a full license or trunk, as a marked call to an ordinary number is. An attended transfer's call counts as no emergency destination.
 
 If it is not recognised (later than 60 seconds, another source address, a far end that rewrote the number), it is an ordinary new call.
@@ -189,15 +189,25 @@ If it is not recognised (later than 60 seconds, another source address, a far en
 ### Transfers and the call limits
 
 Owner rule of 2026-12-27: a 911 transfer goes over a license or trunk limit only when it is both a `REFER` and a FIPS code; without both, the limit
-holds. The SBC knows a FIPS code only from the 911 center's `transfer_codes` (for example `48XXX` for the county codes of one state). The limits are
-the license's number of calls and `max_calls`; a `REFER` is a request inside a call and is asked about neither.
+holds. The limits are the license's number of calls and `max_calls`; a `REFER` is a request inside a call and is asked about neither.
+
+**What counts as a FIPS code.** On an emergency call that the 911 center answered, a `Refer-To` user of exactly five digits: a state or territory
+code of the U.S. Census Bureau's [ANSI/FIPS list](https://www2.census.gov/geo/docs/reference/codes2020/national_state2020.txt) (01 to 56 without 03,
+07, 14, 43 and 52, then 60, 66, 69, 72, 74 and 78) and a county from 001 to 999. Only the form is checked, not that the county exists. The list
+defines the codes of states and counties; **no published standard was found for how a transfer code is dialled**, so a site whose ESInet uses another
+form (a prefix, a star code) lists it in the trunk's `transfer_codes`.
+
+**What this opens.** Any five-digit number of that form, not only a real transfer code: an internal extension such as 48201 looks the same. With
+`refer_to: "sbc"`, a 911 center can name one on an emergency call, and the call the other side then places to it goes over the limit, one call for
+each `REFER`, up to `security.limits.max_refers_per_call` for each emergency call. Nobody else gets this: it needs the `REFER` of a `psap` trunk
+that answered a verified emergency call, and the `INVITE` within 60 seconds from the side that received it. Dialling the number alone does not.
 
 | Path | New call through the SBC | Can a call limit refuse it |
 |---|---|---|
 | `REFER` with a FIPS code from the 911 center, performed by the peer (the default) | no | no: no call slot is needed |
 | `REFER` with another target from the 911 center, performed by the peer | no | no; a call the far side places afterwards is an ordinary new call |
-| the same `REFER` with `refer_to: "sbc"`, code listed in `transfer_codes` | yes | no under a paid license and at `max_calls`; the free tier and a trial stay hard |
-| the same, code not listed | yes | yes |
+| the same `REFER` with `refer_to: "sbc"`, county FIPS code or a code in `transfer_codes`, emergency call | yes | no under a paid license and at `max_calls`; the free tier and a trial stay hard |
+| the same, any other target, or a call that is no emergency call | yes | yes |
 | the same, to 911 or one of `emergency.numbers` | yes | no, as any call to that number (a call to 911 is always routed) |
 | attended transfer (`Replaces`) | yes | yes (unless it dials an emergency number) |
 | `INVITE` to a FIPS code with no `REFER` | yes | yes, unless the code is itself a configured emergency number |
@@ -220,7 +230,7 @@ the audit trail like every commit.
 
 ### Limits
 
-- at most 10 `REFER`s of one call are forwarded (then `403`);
+- at most `security.limits.max_refers_per_call` `REFER`s of one call are forwarded (default 10, 1 to 100; then `403`);
 - a `REFER` with a body, or longer than 8192 bytes, is refused (a PSAP's on an emergency call: see above); a `NOTIFY` body over 4096 bytes and an
   `Event` over 128 bytes are refused;
 - the new call is bounded by the ordinary limits (CPS, CAC, license).
