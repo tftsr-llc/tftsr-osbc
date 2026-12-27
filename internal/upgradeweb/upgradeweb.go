@@ -89,6 +89,13 @@ type Request struct {
 	// DrainWaitSeconds is how long an apply waits for calls to end (0: the tool's default); DropCalls ends the calls left when the wait is over.
 	DrainWaitSeconds int  `json:"drain_wait_seconds,omitempty"`
 	DropCalls        bool `json:"drop_calls,omitempty"`
+	// ForceAccepted is the phrase that a person typed to force an apply (upgrade.ForcePhrase); empty: not forced.
+	ForceAccepted string `json:"force_accepted,omitempty"`
+}
+
+// forceOK says whether the force of a request is one that is taken: none, or an apply with its phrase.
+func (r Request) forceOK() bool {
+	return r.ForceAccepted == "" || r.Op == OpApply && r.ForceAccepted == upgrade.ForcePhrase
 }
 
 // Status is what the helper says of the last request, for people to read.
@@ -313,6 +320,9 @@ func (s *Stager) Ask(r Request) (string, error) {
 	}
 	if r.DrainWaitSeconds < 0 || r.DrainWaitSeconds > MaxDrainWait {
 		return "", fmt.Errorf("upgradeweb: the wait for calls is 0 to %d seconds", MaxDrainWait)
+	}
+	if !r.forceOK() {
+		return "", errors.New("upgradeweb: an upgrade is forced only with its phrase")
 	}
 	m, err := s.Medium()
 	if err != nil {
@@ -539,6 +549,9 @@ func Handle(dir string, env Env) error {
 		if req.DropCalls {
 			args = append(args, "-drop-calls")
 		}
+		if req.ForceAccepted != "" {
+			args = append(args, "-force", "-accept", req.ForceAccepted)
+		}
 	}
 	out, err := env.Run(args)
 	st.Test = strings.Contains(out, upgrade.TestMark)
@@ -588,7 +601,7 @@ func readRequest(root *os.Root, name string, owner int) (Request, error) {
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return Request{}, errors.New("upgradeweb: the request has data after its document")
 	}
-	if !idRE.MatchString(r.ID) || !shaRE.MatchString(r.SHA256) || (r.Op != OpVerify && r.Op != OpApply) || r.DrainWaitSeconds < 0 || r.DrainWaitSeconds > MaxDrainWait {
+	if !idRE.MatchString(r.ID) || !shaRE.MatchString(r.SHA256) || (r.Op != OpVerify && r.Op != OpApply) || r.DrainWaitSeconds < 0 || r.DrainWaitSeconds > MaxDrainWait || !r.forceOK() {
 		return Request{}, errors.New("upgradeweb: the request is not one this helper takes")
 	}
 	return r, nil

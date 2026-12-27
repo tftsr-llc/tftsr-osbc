@@ -27,6 +27,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/installer"
 	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sshkey"
+	"github.com/tftsr-llc/tftsr-osbc/internal/upgrade"
 )
 
 const (
@@ -330,7 +331,7 @@ func (s *session) line(l string) int {
 		return 1
 	}
 	if call.Args["anyway"] != "" {
-		if q.Phrase, err = s.phrase(); err != nil {
+		if q.Phrase, err = s.phrase(c); err != nil {
 			s.say("%v", err)
 			return 1
 		}
@@ -339,11 +340,16 @@ func (s *session) line(l string) int {
 }
 
 // phrase asks for what allows a command to cut live audio. Nothing typed is a command without it, which is refused when it would cut any and says the phrase.
-func (s *session) phrase() (string, error) {
+func (s *session) phrase(c *console.Command) (string, error) {
 	if s.echoOff == nil {
 		return "", errors.New("this command asks for something that is typed: use a terminal (ssh -t)")
 	}
-	s.say("If calls would lose their audio, type the phrase that the refusal named, between its quotation marks; otherwise press Enter.")
+	if strings.HasPrefix(c.Name, "upgrade apply ") { // a forced upgrade: the risks come before the phrase, also when the warning was skipped with confirm
+		s.say("%s", upgrade.ForceRisks())
+		s.say("Press Enter to do nothing.")
+	} else {
+		s.say("If calls would lose their audio, type the phrase that the refusal named, between its quotation marks; otherwise press Enter.")
+	}
 	a, err := s.prompt("Phrase: ")
 	if err == nil && s.settle(s.calm) {
 		return "", errBehind

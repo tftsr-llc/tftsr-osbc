@@ -30,6 +30,7 @@ func AsAPI(ctx context.Context, what, phrase string, out io.Writer) error {
 		}
 		r := upgradeweb.Request{Op: op, SHA256: m.SHA256}
 		if op == upgradeweb.OpApply {
+			r.ForceAccepted = phrase
 			r.DrainWaitSeconds = 1800
 		}
 		id, err := s.Ask(r)

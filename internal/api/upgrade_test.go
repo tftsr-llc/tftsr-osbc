@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tftsr-llc/tftsr-osbc/internal/upgrade"
 	"github.com/tftsr-llc/tftsr-osbc/internal/upgradeweb"
 )
 
@@ -206,5 +207,48 @@ func TestNoUpgradeWhileAChangeOfTheConsoleIsNotFinished(t *testing.T) {
 	why = ""
 	if r := h.do("POST", "/v1/upgrade/apply", tok, ask); r.status != 200 {
 		t.Errorf("%d %s", r.status, r.body)
+	}
+}
+
+// A forced upgrade from the web interface needs the risks accepted with their phrase, and the record says who accepted them.
+func TestAForcedUpgradeFromTheWebNeedsTheRisksAccepted(t *testing.T) {
+	h, dir := upgradeHarness(t, "standby")
+	tok := h.login("alice")
+	sha := stageImage(t, h, tok, []byte("image"))
+	ask := map[string]any{"sha256": sha, "confirm": "UPGRADE THIS NODE", "force": true}
+	for _, said := range []string{"", "UPGRADE THIS NODE", "hunter2"} {
+		ask["confirm_force"] = said
+		r := h.do("POST", "/v1/upgrade/apply", tok, ask)
+		if r.status != 409 || r.errCode(t) != "force_not_accepted" || !strings.Contains(string(r.body), "911") || !strings.Contains(string(r.body), upgrade.ForcePhrase) {
+			t.Fatalf("%q: %d %s", said, r.status, r.body)
+		}
+		if e := h.records(1)[0]; e.Detail["force_confirmed"] != "" {
+			t.Fatalf("what was typed is in the record: %+v", e)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, upgradeweb.RequestFile)); err == nil {
+		t.Fatal("a request was left although the risks were not accepted")
+	}
+	ask["confirm_force"] = upgrade.ForcePhrase
+	r := h.do("POST", "/v1/upgrade/apply", tok, ask)
+	if e := h.records(1)[0]; r.status != 200 || e.Detail["forced"] != "true" || e.Detail["force_confirmed"] != upgrade.ForcePhrase || e.Actor != "alice" || e.Source == "" {
+		t.Fatalf("%d %s %+v", r.status, r.body, e)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, upgradeweb.RequestFile)) //nolint:gosec // a test
+	if err != nil || !strings.Contains(string(b), upgrade.ForcePhrase) {
+		t.Fatalf("%v %s", err, b)
+	}
+}
+
+func TestAnUpgradeFromTheWebIsNotForcedUnlessAsked(t *testing.T) {
+	h, dir := upgradeHarness(t, "standby")
+	tok := h.login("alice")
+	sha := stageImage(t, h, tok, []byte("image"))
+	if r := h.do("POST", "/v1/upgrade/apply", tok, map[string]any{"sha256": sha, "confirm": "UPGRADE THIS NODE", "confirm_force": upgrade.ForcePhrase}); r.status != 200 {
+		t.Fatalf("%d %s", r.status, r.body)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, upgradeweb.RequestFile)) //nolint:gosec // a test
+	if err != nil || strings.Contains(string(b), "force") {
+		t.Fatalf("%v %s", err, b)
 	}
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/cli"
 	"github.com/tftsr-llc/tftsr-osbc/internal/console"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
+	"github.com/tftsr-llc/tftsr-osbc/internal/upgrade"
 )
 
 const key = "SHA256:abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ"
@@ -465,5 +466,23 @@ func TestAnywayAsksForThePhraseThatAllowsAudioToBeCut(t *testing.T) {
 	s.echoOff = func() (func(), error) { return func() {}, nil }
 	if code := s.line("poweroff anyway"); code != 0 || len(f.got) != 1 || f.got[0].Phrase != phrase || f.got[0].Secret != "" {
 		t.Fatalf("%d %+v", code, f.got)
+	}
+}
+
+// A forced upgrade shows its risks before it asks for the phrase, also on a line that ends in confirm.
+func TestAForcedUpgradeShowsItsRisksBeforeThePhrase(t *testing.T) {
+	for _, c := range []struct{ line, in string }{{"upgrade apply usb anyway", "y\n" + upgrade.ForcePhrase + "\n"}, {"upgrade apply upload anyway confirm", upgrade.ForcePhrase + "\n"}} {
+		f := &fake{role: "admin"}
+		s, out := f.session(t, c.in, how{})
+		s.role, s.term = "admin", true
+		s.echoOff = func() (func(), error) { return func() {}, nil }
+		if code := s.line(c.line); code != 0 || len(f.got) != 1 || f.got[0].Phrase != upgrade.ForcePhrase {
+			t.Fatalf("%q: %d %+v", c.line, code, f.got)
+		}
+		said := out.String()
+		risks, asked := strings.Index(said, "911 calls"), strings.Index(said, "Phrase: ")
+		if risks < 0 || asked < risks || !strings.Contains(said, upgrade.ForcePhrase) || strings.Contains(said, "If calls would lose their audio") {
+			t.Errorf("%q: %s", c.line, said)
+		}
 	}
 }

@@ -388,3 +388,32 @@ func TestHelperRefusesAnImageOverTheCapOrWithoutRoomForTheCopy(t *testing.T) {
 		t.Errorf("no room: %+v mounted %v", st, f.mounted)
 	}
 }
+
+// A forced upgrade is passed on with the phrase that was typed; osbc-upgrade judges it. Nothing else is passed in its place.
+func TestHelperPassesAForcedUpgradeWithTheTypedPhraseOnly(t *testing.T) {
+	d := newSpool(t)
+	f, _ := newFake(t)
+	stage(t, d, []byte("img"), "apply", func(r *Request) { r.ForceAccepted = upgrade.ForcePhrase })
+	if err := Handle(d, f.env); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"apply", "-iso", f.env.MountPoint, "-force", "-accept", upgrade.ForcePhrase}
+	if len(f.ran) != 1 || !slices.Equal(f.ran[0], want) {
+		t.Errorf("ran %q", f.ran)
+	}
+	for op, said := range map[string]string{"apply": "-drop-calls", "verify": upgrade.ForcePhrase} {
+		d := newSpool(t)
+		f, _ := newFake(t)
+		stage(t, d, []byte("img"), "verify", nil)
+		if err := Handle(d, f.env); err != nil {
+			t.Fatal(err)
+		}
+		m, err := (&Stager{Dir: d}).Medium()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := (&Stager{Dir: d}).Ask(Request{Op: op, SHA256: m.SHA256, ForceAccepted: said}); err == nil {
+			t.Errorf("%s with %q was taken", op, said)
+		}
+	}
+}

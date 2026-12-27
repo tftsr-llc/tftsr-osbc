@@ -54,6 +54,8 @@ type options struct {
 	ConfigDir string
 	DrainWait time.Duration
 	DropCalls bool // end the calls that are left when the wait is over; without it the upgrade stops
+	// Force goes on although it is not known whether the media relay carries audio: a person accepted the risks (upgrade.ForcePhrase)
+	Force bool
 	// Leftovers asks about sessions of the media relay without a call record that carry audio; nil: the relay of this host is asked
 	Leftovers func() relay.Leftovers
 	Run       upgrade.Run
@@ -135,6 +137,7 @@ func newEnv(o options) upgrade.Env {
 		// A session of the media relay without a call record is in no count: the restart of the relay would cut it too, so it is waited for while it carries
 		// audio, and whenever that is not known
 		var unknownSince time.Time
+		passed := false // a forced upgrade said once that it goes on
 		count := func() (int, error) {
 			select {
 			case <-stop:
@@ -151,11 +154,26 @@ func newEnv(o options) upgrade.Env {
 				unknownSince = time.Time{}
 				return left.Sessions, nil
 			}
+			if o.Force {
+				// what was seen with audio before the count was cut short is known; the rest is what the person accepted
+				if left.Known > 0 {
+					return left.Known, nil
+				}
+				if !passed {
+					passed = true
+					env.Audit("upgrade-forced-past-unknown-audio")
+				}
+				return 0, nil
+			}
 			if unknownSince.IsZero() {
 				unknownSince = o.Now()
 			}
 			if o.Now().Sub(unknownSince) >= unknownWait {
-				return 0, fmt.Errorf("no call is up, and it has not been known for %d minutes whether sessions of the media relay without a call record carry audio: the upgrade gives up rather than go on refusing calls", int(unknownWait/time.Minute))
+				err := fmt.Errorf("no call is up, and it has not been known for %d minutes whether sessions of the media relay without a call record carry audio: the upgrade gives up rather than go on refusing calls", int(unknownWait/time.Minute))
+				if left.Known == 0 {
+					err = upgrade.RelayUnknown(err)
+				}
+				return 0, err
 			}
 			return 1, nil
 		}
@@ -169,8 +187,10 @@ func newEnv(o options) upgrade.Env {
 		}
 		if err != nil && !errors.Is(err, upgrade.ErrCalls) && !errors.Is(err, errStopped) {
 			switch {
+			case left.Sessions < 0 && left.Known > 0:
+				err = fmt.Errorf("upgrade: %d sessions of the media relay without a call record still carry audio", left.Known)
 			case left.Sessions < 0:
-				err = errors.New("upgrade: it is not known whether sessions of the media relay without a call record carry audio")
+				err = upgrade.RelayUnknown(errors.New("upgrade: it is not known whether sessions of the media relay without a call record carry audio"))
 			case left.Sessions > 0:
 				err = fmt.Errorf("upgrade: %d sessions of the media relay without a call record still carry audio", left.Sessions)
 			}

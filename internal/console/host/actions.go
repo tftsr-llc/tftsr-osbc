@@ -24,6 +24,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 	"github.com/tftsr-llc/tftsr-osbc/internal/shutdown"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
+	"github.com/tftsr-llc/tftsr-osbc/internal/upgrade"
 	"github.com/tftsr-llc/tftsr-osbc/internal/upgradeweb"
 )
 
@@ -640,10 +641,26 @@ func upgradeStatus(ctx context.Context, j *job) error {
 	return nil
 }
 
-func upgradeArgs(op, dir string) []string {
+// forcedUpgrade says whether a call is a forced upgrade: it needs the phrase of its risks (upgrade.ForcePhrase).
+func forcedUpgrade(call console.Call) bool {
+	return strings.HasPrefix(call.Command.Name, "upgrade apply ") && call.Args["anyway"] != ""
+}
+
+// accepted is the phrase that the person typed to force this upgrade, checked before the command ran; empty: not forced.
+func (j *job) accepted() string {
+	if j.args["anyway"] != "" {
+		return upgrade.ForcePhrase
+	}
+	return ""
+}
+
+func upgradeArgs(op, dir, accepted string) []string {
 	args := []string{op, "-iso", dir}
 	if op == "apply" {
 		args = append(args, "-drain-wait", "30m")
+		if accepted != "" {
+			args = append(args, "-force", "-accept", accepted)
+		}
 	}
 	return args
 }
@@ -655,16 +672,24 @@ func upgradeUSB(op string) func(context.Context, *job) error {
 			return err
 		}
 		return j.withMedium(ctx, dev, true, func(dir string) error {
-			return j.Run(ctx, Proc{Prog: "osbc-upgrade", Args: upgradeArgs(op, dir), Out: j.out, Actor: j.who.plain, Limit: longRun})
+			return j.Run(ctx, Proc{Prog: "osbc-upgrade", Args: upgradeArgs(op, dir, j.accepted()), Out: j.out, Actor: j.who.plain, Limit: longRun})
 		})
 	}
+}
+
+func asAPIUpgrade(op, accepted string) []string {
+	args := []string{"as-api", "upgrade-" + op}
+	if accepted != "" {
+		args = append(args, accepted)
+	}
+	return args
 }
 
 // upgradeUpload asks the helper of the web upgrade, the way the management service does and as its user, and shows what it says.
 func upgradeUpload(op string) func(context.Context, *job) error {
 	return func(ctx context.Context, j *job) error {
 		var id strings.Builder
-		if err := j.Run(ctx, Proc{Prog: "helper", Args: []string{"as-api", "upgrade-" + op}, Out: &id, User: "osbc", Limit: time.Minute}); err != nil {
+		if err := j.Run(ctx, Proc{Prog: "helper", Args: asAPIUpgrade(op, j.accepted()), Out: &id, User: "osbc", Limit: time.Minute}); err != nil {
 			return errors.New(strings.TrimSpace(id.String()))
 		}
 		want := strings.TrimSpace(id.String())
