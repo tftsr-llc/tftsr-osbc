@@ -4,7 +4,7 @@
 # The context is packaging/. x86_64 only, like the appliance.
 ARG APPLIANCE_IMAGE=osbc-appliance:dev
 ARG KAMAILIO_IMAGE=osbc-kamailio:dev
-ARG RPMS_IMAGE=harbor.tftsr.com/osbc-build/osbc-rpms@sha256:a4229e7eee3739cc3aaf9adab3550f5efe958bf033d4995042427ef604541d3c
+ARG RPMS_IMAGE=harbor.tftsr.com/osbc-build/osbc-rpms@sha256:9736f00ae3007fb750cc8a58f78ec0151964e14100cfd9476daaaafa23fe7066
 
 FROM ${RPMS_IMAGE} AS rpms
 
@@ -17,15 +17,15 @@ COPY rpm-keys /tmp/osbc-rpms/rpm-keys
 COPY rpms/install.sh /tmp/osbc-rpms/install.sh
 RUN --mount=type=bind,from=rpms,target=/snap RPMS_STRICT="${RPMS_STRICT}" sh /tmp/osbc-rpms/install.sh iso && rm -rf /tmp/osbc-rpms
 
-# The packages of the product, and nothing of the operating system. Every one must be the very package that is installed in the image: the kept release of a new
-# system is what its first upgrade goes back to.
+# The packages an upgrade moves (internal/upgrade: the product's, and the libraries of a relay with transcoding), and nothing else of the operating system. Every one
+# must be the very package that is installed in the image: the kept release of a new system is what its first upgrade goes back to.
 FROM tools AS repo-build
 COPY osbc/out/ rtpengine/out/ /in/
 RUN --mount=type=bind,from=rpms,target=/snap --mount=type=bind,from=appliance,target=/image set -eu; \
     mkdir -p /repo; \
-    cp /in/osbc-[0-9]*.rpm /in/ngcp-rtpengine-[0-9]*.rpm /in/ngcp-rtpengine-kmod-src-[0-9]*.rpm /repo/; \
-    for p in kamailio kamailio-tls kamailio-http_client; do cp "/snap/repo/$(rpm --root /image -q "$p").rpm" /repo/; done; \
-    [ "$(ls /repo | wc -l)" -eq 6 ]; \
+    cp /in/osbc-[0-9]*.rpm /in/ngcp-rtpengine-[0-9]*.rpm /in/ngcp-rtpengine-kmod-src-[0-9]*.rpm /in/osbc-ffmpeg-libs-[0-9]*.rpm /repo/; \
+    for p in kamailio kamailio-tls kamailio-http_client spandsp bcg729 libtiff libjpeg-turbo libwebp jbigkit-libs; do cp "/snap/repo/$(rpm --root /image -q "$p").rpm" /repo/; done; \
+    [ "$(ls /repo | wc -l)" -eq 13 ]; \
     for f in /repo/*.rpm; do \
         want="$(rpm -qp --nosignature --qf '%{NAME} %{SHA256HEADER}' "$f")"; \
         [ "$(rpm --root /image -q --qf '%{NAME} %{SHA256HEADER}' "${want%% *}")" = "$want" ] || { echo "$f is not the package that is installed in the image: build both again" >&2; exit 1; }; \
