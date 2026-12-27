@@ -235,7 +235,7 @@ func apply(iso string, keys []ed25519.PublicKey, host, arch string, env Env) err
 	if err != nil {
 		return refuse(refusal("rpm", err))
 	}
-	if err := sameVersions(have, prevWant); err != nil {
+	if err := keptIsInstalled(have, prevWant); err != nil {
 		return refuse(refusal("previous", fmt.Errorf("upgrade: the kept copy is not what is installed: %w", err)))
 	}
 	// it stays while the journal says that the upgrade did not end; every other way out of here lifts it
@@ -285,6 +285,16 @@ func apply(iso string, keys []ed25519.PublicKey, host, arch string, env Env) err
 	if err != nil {
 		return back(err)
 	}
+	// "upgrade" never lowers: a library that is newer than the medium's (left by a way back, say) is brought to the medium's version
+	if other := differing(have, pick(want, Libraries)); len(other) > 0 {
+		if _, err := env.Run("env", dnfArgs("distro-sync", filepath.Join(staging, RepoDir), other)...); err != nil {
+			return back(fmt.Errorf("the package transaction of the libraries failed: %w", err))
+		}
+		env.Sync()
+		if have, err = installedVersions(env); err != nil {
+			return back(err)
+		}
+	}
 	env.Audit("upgrade-installed-after", "packages="+listVersions(pick(have, Packages)), "libraries="+listVersions(pick(have, Libraries))) // two values: one is cut
 	if err := sameVersions(have, want); err != nil {
 		return back(fmt.Errorf("the installed packages are not those of the medium: %w", err))
@@ -308,6 +318,26 @@ func apply(iso string, keys []ed25519.PublicKey, host, arch string, env Env) err
 		return back(errors.New("the new release cannot be recorded as healthy"))
 	}
 	return finish(env, m.Version)
+}
+
+// keptIsInstalled says whether the kept release is what runs: the six packages at its versions, and each library it holds installed. A library may have another
+// version: the tool of a release before transcoding moves the six alone, and leaves a library that an earlier try installed. An upgrade moves the libraries in either
+// direction, and its way back takes those of the kept release.
+func keptIsInstalled(have, kept map[string]string) error {
+	if err := sameVersions(have, pick(kept, Packages)); err != nil {
+		return err
+	}
+	for _, n := range names(pick(kept, Libraries)) {
+		if have[n] == "" {
+			return fmt.Errorf("%s is not installed", n)
+		}
+	}
+	return nil
+}
+
+// differing are the packages of want that are installed at another version.
+func differing(have, want map[string]string) []string {
+	return slices.DeleteFunc(names(want), func(n string) bool { return have[n] == "" || have[n] == want[n] })
 }
 
 // wholeLibraries installs the libraries of the medium again when one is damaged. One that was on the host before (left by a way back) can have the version of the medium
@@ -567,6 +597,12 @@ func pick(m map[string]string, names []string) map[string]string {
 		}
 	}
 	return out
+}
+
+// PackageName is the package that a file of a release folder is, when it is one that an upgrade moves.
+func PackageName(file string) (string, bool) {
+	name, _, ok := parseRPMName(path.Base(file))
+	return name, ok
 }
 
 // parseRPMName reads name and version-release from the file name of one of the packages of Packages or Libraries: <name>-<version>-<release>.<arch>.rpm.

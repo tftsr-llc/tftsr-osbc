@@ -49,7 +49,15 @@ BuildRequires:  gperf perl-IPC-Cmd perl-podlators libatomic ncurses-devel pandoc
 BuildRequires:  osbc-ffmpeg-devel spandsp-devel bcg729-devel
 
 # the relay's codec libraries from OSBC's own folder (its run path); everything else it links is required by soname
-Requires:       osbc-ffmpeg-libs%{?_isa}
+# The codec libraries, at least at the versions of this build, which are the ones on the media: an upgrade by the tool of an earlier release names the six packages
+# alone, and takes a newer library because the relay requires it (docs/UPGRADE.md).
+Requires:       osbc-ffmpeg-libs%{?_isa} >= %(rpm -q --qf '%%{VERSION}-%%{RELEASE}' osbc-ffmpeg-libs)
+Requires:       spandsp%{?_isa} >= %(rpm -q --qf '%%{VERSION}-%%{RELEASE}' spandsp)
+Requires:       bcg729%{?_isa} >= %(rpm -q --qf '%%{VERSION}-%%{RELEASE}' bcg729)
+Requires:       libtiff%{?_isa} >= %(rpm -q --qf '%%{VERSION}-%%{RELEASE}' libtiff)
+Requires:       libjpeg-turbo%{?_isa} >= %(rpm -q --qf '%%{VERSION}-%%{RELEASE}' libjpeg-turbo)
+Requires:       libwebp%{?_isa} >= %(rpm -q --qf '%%{VERSION}-%%{RELEASE}' libwebp)
+Requires:       jbigkit-libs%{?_isa} >= %(rpm -q --qf '%%{VERSION}-%%{RELEASE}' jbigkit-libs)
 # systemd-sysusers (run from the pre scriptlet) comes from systemd.
 Requires(pre):  systemd
 Requires:       perl-Config-Tiny

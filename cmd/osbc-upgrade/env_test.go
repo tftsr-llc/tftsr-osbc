@@ -739,8 +739,8 @@ func TestReinstallTakesTheEmptiedSettingsAwayFirst(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	r.partial = map[string]string{"rpm -V osbc kamailio ": "S.5......  c " + conf + "\nS.5......  c " + kept + "\n"}
-	r.errs["rpm -V osbc kamailio "] = errors.New("exit status 2")
+	r.partial = map[string]string{"rpm -V osbc": "S.5......  c " + conf + "\nS.5......  c " + kept + "\n"}
+	r.errs["rpm -V osbc"] = errors.New("exit status 2")
 	if err := r.env(false).Reinstall([]string{"/x/osbc-1.0.0-1.x86_64.rpm"}); err != nil {
 		t.Fatal(err)
 	}
@@ -751,6 +751,27 @@ func TestReinstallTakesTheEmptiedSettingsAwayFirst(t *testing.T) {
 		t.Error("a setting of the operator was taken away")
 	}
 	if r.idx("env SYSTEMD_OFFLINE=1 rpm -U --force --nosignature /x/osbc-1.0.0-1.x86_64.rpm") < 0 {
+		t.Errorf("%v", r.log)
+	}
+}
+
+// What is taken away is put back by the packages that are installed again, and only by those: a library has no settings, and reinstalling one must not cost
+// the settings of the others.
+func TestReinstallLeavesTheSettingsOfPackagesItDoesNotInstall(t *testing.T) {
+	r := newEnvRig(t)
+	conf := filepath.Join(r.root, "emptied.conf")
+	if err := os.WriteFile(conf, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.partial = map[string]string{"rpm -V": "S.5......  c " + conf + "\n"}
+	r.errs["rpm -V"] = errors.New("exit status 2")
+	if err := r.env(false).Reinstall([]string{"/x/spandsp-0.0.6-13.el9.x86_64.rpm", "/x/libtiff-4.4.0-18.el9.x86_64.rpm"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(conf); err != nil {
+		t.Error("a setting of a package that is not installed again was taken away")
+	}
+	if r.idx("env SYSTEMD_OFFLINE=1 rpm -U --force --nosignature /x/spandsp") < 0 {
 		t.Errorf("%v", r.log)
 	}
 }

@@ -143,12 +143,67 @@ func TestANewerLibraryReachesTheNodeAndGoesBack(t *testing.T) {
 	}
 }
 
-func TestLibrariesThatAreNotThoseOfTheKeptReleaseRefuse(t *testing.T) {
+// A run of the tool of an earlier release moves the six packages alone: the kept release then holds newer libraries than the host has. That does not refuse the next
+// upgrade: it moves the libraries, and its way back takes those of the kept release.
+func TestLibrariesAtOtherVersionsThanTheKeptReleaseDoNotRefuse(t *testing.T) {
+	setup := func() *host {
+		h := newHost(t)
+		h.runs(t, withLibraries("2.0.0-1", "6.1.4-1", "26.3.1.4-1", "2.0-2"))
+		h.iso.carry(t, withLibraries("2.1.0-1", "6.1.5-1", "26.3.1.5-1", "2.0-3"))
+		for _, n := range Libraries {
+			h.installed[n] = "2.0-1"
+		}
+		return h
+	}
+	h := setup()
+	if err := h.apply(); err != nil {
+		t.Fatal(err, h.log)
+	}
+	if h.installed["spandsp"] != "2.0-3" {
+		t.Errorf("%v", h.installed)
+	}
+	h = setup()
+	h.healthy = []bool{false, true}
+	if err := h.apply(); err == nil || !h.auditHas("rollback-done") || h.installed["spandsp"] != "2.0-2" {
+		t.Errorf("%v %v %v", err, h.installed, h.log)
+	}
+}
+
+func TestALibraryOfTheKeptReleaseThatIsNotInstalledRefuses(t *testing.T) {
 	h := newHost(t)
 	h.runs(t, withLibraries("2.0.0-1", "6.1.4-1", "26.3.1.4-1", "2.0-1"))
 	h.iso.carry(t, withLibraries("2.1.0-1", "6.1.5-1", "26.3.1.5-1", "2.0-1"))
-	h.installed["spandsp"] = "1.9-1"
+	delete(h.installed, "spandsp")
 	if err := h.apply(); err == nil || h.idx("quiesce") >= 0 {
+		t.Errorf("%v %v", err, h.log)
+	}
+}
+
+// A library left by a way back, or of a release that was built with a newer one, can be newer than the medium's: an upgrade does not lower it, so it is synced.
+func TestALibraryThatIsNewerThanTheMediumsIsLowered(t *testing.T) {
+	setup := func() *host {
+		h := transcoding(t)
+		for _, n := range Libraries {
+			h.installed[n] = "3.0-1"
+		}
+		return h
+	}
+	h := setup()
+	if err := h.apply(); err != nil {
+		t.Fatal(err, h.log)
+	}
+	for _, n := range Libraries {
+		if h.installed[n] != "2.0-1" {
+			t.Errorf("%s is %q", n, h.installed[n])
+		}
+	}
+	sync := h.command("dnf distro-sync")
+	if !strings.Contains(sync, " spandsp") || strings.Contains(sync, " osbc ") || strings.Contains(sync, " ngcp-rtpengine") {
+		t.Errorf("only the libraries are synced: %q", sync)
+	}
+	h = setup()
+	h.fail["dnf distro-sync"] = errors.New("no")
+	if err := h.apply(); err == nil || h.idx("check") >= 0 {
 		t.Errorf("%v %v", err, h.log)
 	}
 }
@@ -283,5 +338,27 @@ func TestTheLibrariesAreOnTheInstallMedium(t *testing.T) {
 	// "osbc-*.rpm" would take the codec libraries for the package osbc
 	if build := read("iso/build.sh"); !strings.Contains(build, "echo osbc-[0-9]*.rpm") {
 		t.Error("iso/build.sh does not tell the package osbc from the other packages whose names begin so")
+	}
+}
+
+// The tool of an earlier release names the six packages alone. The relay requires each library at least at the version it was built with, which is the medium's, so
+// that tool moves them too.
+func TestTheRelayRequiresTheLibrariesAtTheVersionsItWasBuiltWith(t *testing.T) {
+	spec, err := os.ReadFile("../../packaging/rtpengine/rtpengine.spec")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range Libraries {
+		want := "\nRequires:       " + n + "%{?_isa} >= %(rpm -q --qf '%%{VERSION}-%%{RELEASE}' " + n + ")\n"
+		if !strings.Contains(string(spec), want) {
+			t.Errorf("the relay does not require %s at its version", n)
+		}
+	}
+	current, err := os.ReadFile("../../packaging/rtpengine/rpm-current.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(current), `"${here}/../rpms.lock"`) != 2 {
+		t.Error("a relay built with other libraries is taken for current")
 	}
 }

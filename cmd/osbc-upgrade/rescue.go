@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/upgrade"
@@ -184,9 +185,19 @@ func verifyPackages(o options, packages []string) (damaged bool, emptied []strin
 
 // reinstall installs the packages over whatever is there, in one transaction: also over a newer one, the same one, or two at once.
 func reinstall(o options, rpms []string) error {
-	_, emptied, err := verifyPackages(o, upgrade.Packages) // the libraries have no settings
-	if err != nil {
-		return err
+	// only the settings of what is installed here again: one that is taken away and belongs to another package would stay away. The libraries have none.
+	var again []string
+	for _, n := range upgrade.Packages {
+		if slices.ContainsFunc(rpms, func(p string) bool { got, ok := upgrade.PackageName(p); return ok && got == n }) {
+			again = append(again, n)
+		}
+	}
+	var emptied []string
+	if len(again) > 0 {
+		var err error
+		if _, emptied, err = verifyPackages(o, again); err != nil {
+			return err
+		}
 	}
 	for _, p := range emptied { // the package manager keeps a setting that is there
 		if err := os.Remove(p); err != nil {

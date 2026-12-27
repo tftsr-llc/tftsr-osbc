@@ -180,7 +180,8 @@ func (h *host) env() Env {
 				have := repoVersions(h.t, repo)
 				for _, n := range named { // only what is named moves; upgrade leaves a named package that is not installed alone
 					v, ok := have[n]
-					if !ok || n == h.skip || verb == "upgrade" && h.installed[n] == "" {
+					// upgrade never lowers (the versions of these tests sort as text); distro-sync goes either way
+					if !ok || n == h.skip || verb == "upgrade" && (h.installed[n] == "" || v < h.installed[n]) {
 						continue
 					}
 					h.installed[n] = v

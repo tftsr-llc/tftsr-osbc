@@ -41,3 +41,5 @@ Design: [transcoding.md](../design/transcoding.md).
 - Upgrades now move the relay's libraries too (`osbc-ffmpeg-libs`, `spandsp`, `bcg729`, `libtiff`, `libjpeg-turbo`, `libwebp`, `jbigkit-libs`), and the
   media holds them (13 packages). Unit tests only. Not run: the ISO build, and on a lab SBC an upgrade from a release without them, its way back, and the
   next upgrade after that. A fixed `osbc-ffmpeg-libs` needs a higher release number in `osbc-ffmpeg.spec`, or an upgrade does not take it.
+- After review: library versions that differ from the kept release no longer refuse an upgrade, a newer installed library is lowered, the relay requires
+  each library at least at its build version (`rpm -q` in the spec: not built yet), and a change of the FFmpeg build must raise its release.
