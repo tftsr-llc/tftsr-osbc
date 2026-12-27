@@ -277,8 +277,8 @@ func TestAnEndWhileTheCallIsLookedUpKeepsTheCallUnrecorded(t *testing.T) {
 	}
 }
 
-// joinDial starts the call, and a second start of it while the first one's dial stands. It gives what the second one got.
-func joinDial(t *testing.T, f *fake, s *Service, r Request) (Status, error) {
+// joinDial starts the call, and a second start of it (r) while the first one's dial stands. It gives what the second one got.
+func joinDial(t *testing.T, f *fake, s *Service, first, r Request) (Status, error) {
 	t.Helper()
 	type answer struct {
 		st  Status
@@ -293,7 +293,7 @@ func joinDial(t *testing.T, f *fake, s *Service, r Request) (Status, error) {
 		}()
 		time.Sleep(50 * time.Millisecond) // for the second start to reach the entry
 	}
-	_, _ = s.Start(context.Background(), r)
+	_, _ = s.Start(context.Background(), first)
 	a := <-joined
 	return a.st, a.err
 }
@@ -304,17 +304,21 @@ func TestAStartThatJoinsAFailedDialGetsItsError(t *testing.T) {
 	for name, tc := range map[string]struct {
 		dial, want error
 		emergency  bool
+		ordinary   bool // the start that dials is no emergency, the one that joins it is
 	}{
 		"cannot tell":               {dial: errCannotTell, want: errCannotTell},
 		"no server":                 {dial: errors.New("refused"), want: ErrNoServer},
 		"emergency goes on":         {dial: ErrMedia, emergency: true},
+		"emergency joins ordinary":  {dial: ErrPorts, emergency: true, ordinary: true},
 		"emergency with no audio":   {dial: ErrNoAudio, emergency: true, want: ErrNoAudio},
 		"a dial that records works": {},
 	} {
 		f := &fake{err: tc.dial}
 		r := req()
 		r.Emergency = tc.emergency
-		st, err := joinDial(t, f, newService(f, &alarms), r)
+		first := r
+		first.Emergency = r.Emergency && !tc.ordinary
+		st, err := joinDial(t, f, newService(f, &alarms), first, r)
 		if !errors.Is(err, tc.want) || (tc.want == nil && err != nil) || st.Recording != (tc.dial == nil) {
 			t.Errorf("%s: %+v %v", name, st, err)
 		}
