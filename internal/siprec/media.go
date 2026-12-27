@@ -27,6 +27,9 @@ var ErrNoSession = errors.New("siprec: the media relay holds no session for the 
 // while its node was failing (its BYE was lost) stays so until its dialog ends.
 var ErrNoAudio = errors.New("siprec: the call has carried no audio since this node took it over")
 
+// errCannotTell is the ErrNoAudio of a first look at a side the relay names no codec of: a look lookApart later tells.
+var errCannotTell = fmt.Errorf("%w (or it is too soon to tell)", ErrNoAudio)
+
 // nothingToRecord says whether an error means that there is no audio to record now, as opposed to audio that is not recorded.
 func nothingToRecord(err error) bool {
 	return errors.Is(err, ErrNoSession) || errors.Is(err, ErrNoAudio)
@@ -420,7 +423,10 @@ func (s *Subscriber) codecsOf(ctx context.Context, callID string, ses session, t
 		unsure = unsure || maybe
 	}
 	// a side that may have audio with no name is not described by the other before the next look has told
-	if unsure && !slices.Contains(names, unnamed) || names[0] == "" && names[1] == "" {
+	if unsure && !slices.Contains(names, unnamed) {
+		return nil, errCannotTell
+	}
+	if names[0] == "" && names[1] == "" {
 		return nil, ErrNoAudio
 	}
 	var declared [2][]codecLine

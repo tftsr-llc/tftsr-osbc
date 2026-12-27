@@ -464,6 +464,12 @@
         "max_cps": 20,
         "cps_burst": 40,
         "redirects": "block",
+        "refer": "pass",
+        "psap": true,
+        "refer_to": "peer",
+        "transfer_codes": [
+          "*9XXXXX"
+        ],
         "lost_uris": [
           "sip:psap@esrp.example.com"
         ],
