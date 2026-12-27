@@ -22,7 +22,7 @@ func TestOnlyA911CentreOnTheCalleeSideTransfersAnEmergencyCall(t *testing.T) {
 	g := scriptPart(t, mustRender(t, psapBase())["kamailio.cfg"], "route[REFER_GATE]")
 	wantIn(t, "script", g,
 		"$var(rpsap) = 0;",
-		`if ($var(rask) == 0 && $dlg_var(trunk_id) =~ "^carrier-a$") {`,
+		`$dlg_var(trunk_id) =~ "^carrier-a$") {`,
 		"if ($var(rem) == 1 && $var(rpsap) != 1) {",
 	)
 	if strings.Contains(g, `"^pbx$"`) {
@@ -55,7 +55,7 @@ func TestTheTransferCallIsRecognisedOnceAndGoesOverNoPaidLimit(t *testing.T) {
 	}
 	flood := scriptPart(t, m, "route[FLOOD]")
 	take, retx := strings.Index(flood, "route(XFER_TAKE);"), strings.Index(flood, "t_lookup_request()")
-	skip, class := strings.Index(flood, "if (isflagset(8)) {"), strings.Index(flood, "route(EMERGENCY);")
+	skip, class := strings.Index(flood, "if (isflagset(8) && $var(g911) != 1) {"), strings.Index(flood, "route(EMERGENCY);")
 	if take < 0 || take > retx || skip < retx || skip > class {
 		t.Errorf("XFER_TAKE must come before the retransmission check, and the marked call return before the limits (%d %d %d %d):\n%s", take, retx, skip, class, flood)
 	}
@@ -198,7 +198,7 @@ func TestReplacesComparesTheLink(t *testing.T) {
 // The early return for a recognised transfer call leaves no variable of the message before.
 func TestTheEarlyReturnSetsTheEmergencyVariables(t *testing.T) {
 	flood := scriptPart(t, mustRender(t, psapBase())["kamailio.cfg"], "route[FLOOD]")
-	i := strings.Index(flood, "if (isflagset(8)) {")
+	i := strings.Index(flood, "if (isflagset(8) && $var(g911) != 1) {")
 	if i < 0 {
 		t.Fatalf("no early return:\n%s", flood)
 	}
@@ -243,4 +243,66 @@ func TestEveryExpectedTransferCallEndsOnItsOwn(t *testing.T) {
 func TestTheCallsAReplacesNamesAreKeptAsLongAsTheCallSlots(t *testing.T) {
 	m := mustRender(t, psapBase())["kamailio.cfg"]
 	wantIn(t, "script", m, fmt.Sprintf(`htable", "xdlg=>size=14;autoexpire=%d;`, neverSeconds))
+}
+
+// An attended transfer's call goes to the replaced call's trunk alone: a rule its number matches gives it no further destination, and no hand-over to
+// the default trunk of the location routing.
+func TestTheReplacingCallCannotLeaveTheReplacedCallsTrunk(t *testing.T) {
+	c := psapBase()
+	c.Routing = []config.RoutingRule{{Name: "list", Prefix: "1555", To: []string{"carrier-a", "pbx"}}}
+	d := routeBody(t, mustRender(t, c), "DISPATCH")
+	i := strings.Index(d, "if ($avp(xrt) != $null) {")
+	if i < 0 {
+		t.Fatal("no xrt block")
+	}
+	block, _, _ := strings.Cut(d[i:], "\n\t}\n")
+	for n := 1; n <= routeSlots; n++ {
+		wantIn(t, "xrt", block, fmt.Sprintf(`$var(rn%d) = "";`, n))
+	}
+}
+
+// An INVITE that replaces a call the SBC holds may only replace, with or without an expected transfer call (late, from another address, a retry), and a
+// retry after an authentication challenge is still the transfer call.
+func TestAReplacingCallMayOnlyReplaceAndARetryIsStillExpected(t *testing.T) {
+	r := scriptPart(t, mustRender(t, psapBase())["kamailio.cfg"], "route[XFER_TAKE]")
+	wantIn(t, "take", r,
+		`if ($hdr(Replaces) != $null && $sht(xdlg=>$(hdr(Replaces){s.select,0,;}{s.trim}{s.md5})) != $null) {`,
+		`$var(xr) = "t|" + $(ci{s.md5}) + $(ft{s.md5}) + "|" + $var(xk);`,
+		`$(cs{s.int}) > $(var(xo){s.select,0,/}{s.int}) && $(var(xo){s.select,1,/}{s.int}) < 3`,
+	)
+	if strings.Index(r, "sht(xdlg=>") > strings.Index(r, "return;") {
+		t.Errorf("the protection must not depend on an expected call:\n%s", r)
+	}
+}
+
+// With several listeners an expected call is known by the link it comes in on too. Not with the topology hidden: the Refer-To then names one address.
+func TestAnExpectedCallIsKnownByItsLink(t *testing.T) {
+	c := psapBase()
+	c.Listen.Addresses = []string{"198.51.100.10"}
+	c.Trunks[1].Sources = []string{"203.0.113.9"}
+	m := mustRender(t, c)["kamailio.cfg"]
+	keep := scriptPart(t, m, "route[XFER_KEEP]")
+	wantIn(t, "keep", keep, `$sht(xfer=>p|203.0.113.5@`+c.Trunks[0].Local(c.Listen)+`|$var(xkey))`,
+		`$sht(xfer=>p|$dlg_var(caller_ip)@$dlg_var(cri)|$var(xkey))`)
+	wantIn(t, "take", scriptPart(t, m, "route[XFER_TAKE]"), `$var(xk) = $si + "@" + $Ri + "|" + $var(xkey);`)
+	c.TopologyHiding = &config.TopologyHiding{}
+	m = mustRender(t, c)["kamailio.cfg"]
+	wantIn(t, "take", scriptPart(t, m, "route[XFER_TAKE]"), `$var(xk) = $si + "|" + $var(xkey);`)
+}
+
+// A real call to an emergency number is counted, logged and marked as one, whether or not it was also an expected transfer call.
+func TestAnEmergencyNumberDialledIsNeverSpared(t *testing.T) {
+	wantIn(t, "flood", scriptPart(t, mustRender(t, psapBase())["kamailio.cfg"], "route[FLOOD]"), "if (isflagset(8) && $var(g911) != 1) {")
+}
+
+// A 911 center transfers an emergency call it answered: by the dialog's state too, which a copy of the dialog on the other node has.
+func TestA911CentreTransfersOnlyACallThatIsAnswered(t *testing.T) {
+	g := scriptPart(t, mustRender(t, psapBase())["kamailio.cfg"], "route[REFER_GATE]")
+	wantIn(t, "gate", g, `if ($var(rask) == 0 && ($dlg_var(answered) == "1" || $dlg(state) == 3 || $dlg(state) == 4) && $dlg_var(trunk_id) =~ "^carrier-a$") {`)
+}
+
+// A call routed by location that replaces a call is not handed to the default trunk when its trunk fails.
+func TestTheReplacingCallIsNotHandedToTheDefaultTrunk(t *testing.T) {
+	_, routes := overflowFiles(t, func(c *config.Config) { c.Trunks[0].Refer = config.ReferPass })
+	wantIn(t, "routes", routes, "if ($var(lostcall) == 1 && $avp(xrt) == $null) {\n\t\t\t$var(lovf) = 1;")
 }

@@ -98,6 +98,34 @@ func TestAnAttendedTransferReachesTheReplacedCall(t *testing.T) {
 	}
 }
 
+// The call that replaces one stays on the replaced call's trunk when a rule with a list of destinations matches its number: a destination that says nothing does not move it on.
+func TestTheReplacingCallDoesNotFollowARulesList(t *testing.T) {
+	s := startSBCConfig(t, func(c *config.Config) {
+		referPassTrunk(c)
+		c.Trunks = append(c.Trunks, config.Trunk{Name: "spare", Host: c.Listen.Address, Port: 5091, Transport: "udp", Sources: []string{"203.0.113.50"}})
+		c.Routes = nil
+		c.Routing = []config.RoutingRule{{Name: "list", Prefix: "1555999", To: []string{"carrier-a", "spare"}}, {Name: "us", Prefix: "1", To: []string{"carrier-a"}}}
+	}, nil)
+	got := s.probe("refer:attended-list")
+	for _, w := range []string{"transfer_reached=true", "spare_reached=false", "call_up=true"} {
+		if !strings.Contains(got, w) {
+			t.Errorf("%q does not hold: %q", w, got)
+		}
+	}
+}
+
+// A transfer call that is challenged and sent again is still the transfer call, and another INVITE that replaces the same call may only replace.
+func TestARetriedTransferCallMayStillOnlyReplace(t *testing.T) {
+	got := startSBCConfig(t, referPassTrunk, nil).probe("refer:attended-retry")
+	for _, w := range []string{
+		"transfer_reached=true", "retry_reached=true retry_require=replaces", "other_reached=true other_require=replaces", "call_up=true",
+	} {
+		if !strings.Contains(got, w) {
+			t.Errorf("%q does not hold: %q", w, got)
+		}
+	}
+}
+
 // The default refuses with 405 and the call goes on.
 func TestReferIsRefusedByDefaultAndTheCallGoesOn(t *testing.T) {
 	got := startSBC(t, nil).probe("refer:number")

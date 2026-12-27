@@ -139,8 +139,11 @@ a replaced call whose other side shares its address with a second trunk is refus
 The calls are noted in the table `xdlg` (`Call-ID` digest to the parties) from answer to end, replicated to the peer node.
 
 The transfer call, an `INVITE` with that `Replaces` from the side the `REFER` went to, goes to the trunk of the replaced call, whatever its number,
-and alone (no parallel ringing, no list of further destinations). The SBC adds `Require: replaces`, so a far end that does not find the call refuses
-it (RFC 3891) and it never becomes a new call to a number the sender chose. The other limits are those of a new call. The replaced call is ended by
+and alone (no parallel ringing, no list of further destinations, no hand-over to the location routing's default trunk). The SBC adds `Require: replaces`, so a far end that does not find the call refuses
+it (RFC 3891) and it never becomes a new call to a number the sender chose. The same header is added to every new `INVITE` of a trusted source whose
+`Replaces` names a call the SBC holds, expected or not (later than 60 seconds, another address): such a call is never refused by the SBC for it, but it
+is routed by its number, so it succeeds only on the trunk that holds the replaced call. An `INVITE` whose `Replaces` names a call that has ended and is
+not expected is left as sent. The other limits are those of a new call. The replaced call is ended by
 the far end's own `BYE`, never by the SBC.
 
 An emergency call may be named as the replaced call only by a PSAP.
@@ -156,17 +159,24 @@ On a PSAP's transfer of an emergency call, `Refer-To` may name 911 or another em
 `Call-Info`; the `REFER` may carry a PIDF-LO body (`application/pidf+xml`) and be up to 16384 bytes. A body of the `REFER` is for the party that
 receives it: only what that party puts in its own `INVITE` reaches the next one. Headers of the transfer call cross unchanged like any call's.
 
+Which side answered is read from the dialog (the `answered` mark, or its state, which a copy of the dialog on the peer node has): a call that is not
+answered is not transferred by the 911 center.
+
 **How the transfer call is known** (`refer_to: "sbc"`, and attended transfer). When the SBC passes such a `REFER` it notes, on its side, the address(es) the `REFER` goes to and the number (or
 the digest of the replaced `Call-ID`) it named, for 60 seconds and one `INVITE` for each `REFER` (each ends on its own, so a later transfer to the same number does not keep an
 earlier one), however many addresses that side has; a repeat of that one request (same `Call-ID`, From
-tag, `CSeq`, branch and Via sender) is the only other `INVITE` given the same answer (table `xfer`, replicated). Nothing the `INVITE`
+tag, `CSeq`, branch and Via sender) is given the same answer, and so are up to three further tries of the same call (same `Call-ID`, From tag and
+source address, a higher `CSeq`), as after an authentication challenge; no other `INVITE` is (table `xfer`, replicated). With several listeners and no
+`topology_hiding`, the listener the `INVITE` comes in on has to be that side's too (with `topology_hiding` the `Refer-To` names one address, so only
+the source address is compared). Nothing the `INVITE`
 says about itself counts, so it cannot be forged: it needs the source address of that trunk, a PSAP's `REFER` on a verified emergency, and the
 number. "Verified" means the original call dialled an emergency number, was routed by LoST, or carried a marker from a source allowed to mark; a
 marker anyone can write gives no priority.
 
 The recognised call:
 
-- is not counted against `max_cps`, the unknown/trusted rate limits or the emergency rate bound;
+- is not counted against `max_cps`, the unknown/trusted rate limits or the emergency rate bound. **Except when it dials an emergency number**: it is
+  then counted, logged and marked like any call to that number (a real 911 call from that side cannot be told apart from it);
 - is handled as a call with a strong emergency marker (with an `emergency` section): it may use the trunk's emergency reserve, is routed as marked calls are (route
   table first, then the rules), and, unanswered, rings until a side ends it;
 - **does not go over a paid limit** (license, `max_calls` beyond the reserve) unless it dials an emergency number or one of the PSAP trunk's

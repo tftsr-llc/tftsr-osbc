@@ -173,7 +173,8 @@ func referGate(c config.Config, emergency string) string {
 	var psap strings.Builder
 	for _, t := range sortedTrunks(c) {
 		if t.PSAP && t.ReferPolicy() == config.ReferPass {
-			fmt.Fprintf(&psap, "\tif ($var(rask) == 0 && $dlg_var(trunk_id) =~ \"^%s$\") {\n\t\t$var(rpsap) = 1;\n\t}\n", regexp.QuoteMeta(t.Name))
+			// answered: the variable set at the answer, or the dialog's state, which a copy of the dialog on the other node has
+			fmt.Fprintf(&psap, "\tif ($var(rask) == 0 && ($dlg_var(answered) == \"1\" || $dlg(state) == 3 || $dlg(state) == 4) && $dlg_var(trunk_id) =~ \"^%s$\") {\n\t\t$var(rpsap) = 1;\n\t}\n", regexp.QuoteMeta(t.Name))
 		}
 	}
 	return fmt.Sprintf(`
@@ -599,11 +600,25 @@ func sideGroups(c config.Config) map[string]string {
 // first and a "." at the end. The entry's own expiry is renewed by every write, so it is the times in it that count.
 func referTokens(c config.Config) string {
 	group := sideGroups(c)
+	// With several listeners an address is known on its link only. Not with the topology hidden: the Refer-To then names the one mask address, and which
+	// listener the transfer call comes in on is not this side's link to tell.
+	byLink := len(c.Listen.All()) > 1 && c.TopologyHiding == nil
+	at := func(link string) string {
+		if byLink {
+			return "@" + link
+		}
+		return ""
+	}
 	addresses := map[string][]string{}
+	keys := map[string][]string{} // the same, as the expected call is noted under
 	for _, t := range sortedTrunks(c) {
 		for _, ip := range sourcesOf(t) {
-			if g := group[t.Name]; !slices.Contains(addresses[g], ip) {
+			g := group[t.Name]
+			if !slices.Contains(addresses[g], ip) {
 				addresses[g] = append(addresses[g], ip)
+			}
+			if k := ip + at(t.Local(c.Listen)); !slices.Contains(keys[g], k) {
+				keys[g] = append(keys[g], k)
 			}
 		}
 	}
@@ -611,12 +626,12 @@ func referTokens(c config.Config) string {
 	b.WriteString("\n# route[XFER_KEEP]: $var(xkey) and $var(xv) (\"<priority>|<trunk or ->|<destination>\") for the side the REFER goes to; each of its addresses\n# names the side.\nroute[XFER_KEEP] {\n")
 	side := func(test, g string) {
 		fmt.Fprintf(&b, "\t\tif (%s) {\n\t\t\t$var(xside) = \"g:%s\";\n", test, g)
-		for _, ip := range addresses[g] {
-			fmt.Fprintf(&b, "\t\t\t$sht(xfer=>p|%s|$var(xkey)) = $var(xside);\n", ip)
+		for _, k := range keys[g] {
+			fmt.Fprintf(&b, "\t\t\t$sht(xfer=>p|%s|$var(xkey)) = $var(xside);\n", k)
 		}
 		b.WriteString("\t\t}\n")
 	}
-	b.WriteString("\tif ($var(rc) == 0) {\n\t\t$var(xside) = \"a:\" + $dlg_var(caller_ip);\n\t\t$sht(xfer=>p|$dlg_var(caller_ip)|$var(xkey)) = $var(xside);\n")
+	b.WriteString("\tif ($var(rc) == 0) {\n\t\t$var(xside) = \"a:\" + $dlg_var(caller_ip);\n\t\t$sht(xfer=>p|$dlg_var(caller_ip)" + at("$dlg_var(cri)") + "|$var(xkey)) = $var(xside);\n")
 	for _, g := range slices.Sorted(maps.Keys(addresses)) {
 		tests := make([]string, len(addresses[g]))
 		for i, ip := range addresses[g] {
@@ -630,7 +645,11 @@ func referTokens(c config.Config) string {
 			side(fmt.Sprintf("$dlg_var(trunk_id) =~ \"^%s$\"", regexp.QuoteMeta(t.Name)), g)
 		}
 	}
-	b.WriteString("\t\tif ($dlg_var(trunk_dyn) == 1 && $dlg_var(trunk_ip) != $null) {\n\t\t\t$sht(xfer=>p|$dlg_var(trunk_ip)|$var(xkey)) = $var(xside);\n\t\t}\n\t}\n\troute(XFER_ADD);\n}\n")
+	b.WriteString("\t\tif ($dlg_var(trunk_dyn) == 1 && $dlg_var(trunk_ip) != $null) {\n\t\t\t$sht(xfer=>p|$dlg_var(trunk_ip)" + at("$dlg_var(tloc)") + "|$var(xkey)) = $var(xside);\n\t\t}\n\t}\n\troute(XFER_ADD);\n}\n")
+	linked := ""
+	if byLink {
+		linked = ` "@" + $Ri +`
+	}
 	b.WriteString(`
 # route[XFER_ADD]: one more call is expected under the side and $var(xkey) (two transfers to one number may be under way).
 route[XFER_ADD] {
@@ -663,8 +682,15 @@ route[XFER_PRUNE] {
 }
 
 # route[XFER_TAKE]: a new INVITE of a trusted source: is it a transfer call that is expected? A retransmission of the same request (Call-ID, From tag, CSeq,
-# branch and sender) gets the answer its first copy got, and nothing else does.
+# branch and sender) gets the answer its first copy got. So do up to three further tries of the same call (Call-ID, From tag and sender, a higher CSeq), as
+# after an authentication challenge; nothing else does.
 route[XFER_TAKE] {
+	# a call that replaces one this SBC holds may only replace (RFC 3891), expected or not (late, another address): it never becomes a new call to a number
+	$var(xheld) = 0;
+	if ($hdr(Replaces) != $null && $sht(xdlg=>$(hdr(Replaces){s.select,0,;}{s.trim}{s.md5})) != $null) {
+		$var(xheld) = 1;
+		append_hf("Require: replaces\r\n");
+	}
 	$var(xkey) = "";
 	if ($hdr(Replaces) != $null) {
 		$var(xkey) = "r:" + $(hdr(Replaces){s.select,0,;}{s.trim}{s.md5});
@@ -674,7 +700,7 @@ route[XFER_TAKE] {
 	if ($var(xkey) == "" || $via0(branch) == $null) {
 		return;
 	}
-	$var(xk) = $si + "|" + $var(xkey);
+	$var(xk) = $si +` + linked + ` "|" + $var(xkey);
 	if ($sht(xfer=>p|$var(xk)) == $null) {
 		return;
 	}
@@ -682,10 +708,20 @@ route[XFER_TAKE] {
 	$var(xs) = $var(xs) + "|" + $var(xkey);
 	$var(xb) = $via0(branch) + " " + $via0(host) + " " + $via0(port);
 	$var(xm) = "b|" + $(ci{s.md5}) + $(ft{s.md5}) + $cs + "|" + $(var(xb){s.md5}) + "|" + $var(xk);
+	$var(xr) = "t|" + $(ci{s.md5}) + $(ft{s.md5}) + "|" + $var(xk);
 	$var(xv) = "";
 	sht_lock("xferlk=>$var(xs)");
 	if ($sht(xfer=>$var(xm)) != $null) {
 		$var(xv) = "" + $sht(xfer=>$var(xm));
+	} else if ($sht(xfer=>$var(xr)) != $null) {
+		# another try of a call that was recognised: "<CSeq>/<tries>/<value>"; it takes no other token
+		$var(xo) = "" + $sht(xfer=>$var(xr));
+		if ($(cs{s.int}) > $(var(xo){s.select,0,/}{s.int}) && $(var(xo){s.select,1,/}{s.int}) < 3) {
+			$var(xv) = $(var(xo){s.select,2,/});
+			$var(xtry) = $(var(xo){s.select,1,/}{s.int}) + 1;
+			$sht(xfer=>$var(xr)) = "" + $cs + "/" + $var(xtry) + "/" + $var(xv);
+			$sht(xfer=>$var(xm)) = $var(xv);
+		}
 	} else if ($sht(xfer=>c|$var(xs)) != $null) {
 		$var(xl) = "" + $sht(xfer=>c|$var(xs));
 		route(XFER_PRUNE);
@@ -696,6 +732,7 @@ route[XFER_TAKE] {
 			$var(xlen) = $(var(xe){s.len}) + 1;
 			$var(xl) = $(var(xl){s.substr,$var(xlen),0});
 			$sht(xfer=>$var(xm)) = $var(xv);
+			$sht(xfer=>$var(xr)) = "" + $cs + "/0/" + $var(xv);
 		}
 		if ($var(xl) == ".") {
 			$sht(xfer=>c|$var(xs)) = $null;
@@ -711,8 +748,8 @@ route[XFER_TAKE] {
 	if ($var(xto) != "-") {
 		$avp(xrt) = $var(xto);
 	}
-	# a call that replaces one replaces it or fails (RFC 3891): it never becomes a new call to the number the REFER's sender chose
-	if ($hdr(Replaces) != $null) {
+	# an expected call whose replaced call has ended meanwhile: it replaces or fails all the same
+	if ($hdr(Replaces) != $null && $var(xheld) == 0) {
 		append_hf("Require: replaces\r\n");
 	}
 	if ($(var(xv){s.select,0,|}) == "1") {

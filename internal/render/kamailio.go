@@ -607,10 +607,8 @@ route[FLOOD] {
 	route(GUARANTEE);
 {{- if .PSAP}}
 	# The call of a 911 center's transfer of an emergency call: known, once, so it is spared the limits below as an emergency call is.
-	if (isflagset(8)) {
-		if ($var(g911) == 1) {
-			setflag(5);
-		}
+	# One that dials an emergency number is counted, logged and marked like any call to it.
+	if (isflagset(8) && $var(g911) != 1) {
 		# what route[EMERGENCY] would have set, and is read later: nothing is left of the message before
 		$var(emerg) = {{if .Emergency}}1{{else}}0{{end}};
 		$var(strong) = 0;
@@ -5062,7 +5060,11 @@ func routes(c config.Config) string {
 		}
 		b.WriteString("\tif ($avp(xrt) != $null) {\n\t\t$var(rt) = $avp(xrt);\n")
 		if listFailover(c) {
-			b.WriteString("\t\t$var(rset) = \"\";\n") // to that trunk only
+			// to that trunk only: none of the destinations of a rule its number matched follows
+			b.WriteString("\t\t$var(rset) = \"\";\n")
+			for i := 1; i <= routeSlots; i++ {
+				fmt.Fprintf(&b, "\t\t$var(rn%d) = \"\";\n", i)
+			}
 		}
 		if forkOn(c) {
 			b.WriteString("\t\t$var(fork) = 0;\n")
@@ -5357,7 +5359,11 @@ func trunkBlock(c config.Config, t config.Trunk) string {
 	fmt.Fprintf(&b, "\tif ($var(rt) =~ \"^%s$\") {\n", t.Name) // a pattern, not ==: the value is a name, and == turns it into a number
 	if overflowTrunk(c, t) {
 		// A call routed by location that goes here may be handed to the default trunk later, when this one fails after the INVITE was sent.
-		b.WriteString("\t\tif ($var(lostcall) == 1) {\n\t\t\t$var(lovf) = 1;\n\t\t}\n")
+		stays := ""
+		if referOn(c) {
+			stays = " && $avp(xrt) == $null" // a call that replaces one stays on its trunk
+		}
+		fmt.Fprintf(&b, "\t\tif ($var(lostcall) == 1%s) {\n\t\t\t$var(lovf) = 1;\n\t\t}\n", stays)
 	}
 	// The trunk must see its own address in the Request-URI, not the SBC's.
 	b.WriteString(numberCall(c, t.Name))

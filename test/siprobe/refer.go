@@ -10,7 +10,7 @@ import (
 
 // refer is a call the trunk (the callee, a PBX) answers and then transfers: it sends a REFER, the caller reports progress with a NOTIFY, and the call is
 // hung up. kind picks the headers of the REFER (and for "emergency" marks the call, for "notify-nul" spoils the NOTIFY's Event). The result says what each side got;
-// "replay" is a 911 call transferred back through the SBC, followed by the transfer call and a second INVITE that shares only its branch; "expiry" is the same with a second REFER 4 s after the first, and the two INVITEs 4 s after that. "fips" is a 911 call (the caller is the ESInet, the trunk the PSAP) transferred with a code the ESInet looks up. "attended" holds a second call with the trunk and transfers the first onto it (Replaces); the caller then places the transfer call. A leak is the address of the network behind the trunk (10.1.2.3) anywhere in the REFER the caller got.
+// "replay" is a 911 call transferred back through the SBC, followed by the transfer call and a second INVITE that shares only its branch; "expiry" is the same with a second REFER 4 s after the first, and the two INVITEs 4 s after that. "fips" is a 911 call (the caller is the ESInet, the trunk the PSAP) transferred with a code the ESInet looks up. "attended" holds a second call with the trunk and transfers the first onto it (Replaces); the caller then places the transfer call. "attended-list" is "attended" where the trunk says nothing to the transfer call and a spare destination listens on port 5091. "attended-retry" is "attended" where the trunk challenges the transfer call (401), the caller sends it again, and another call that replaces the same one follows. A leak is the address of the network behind the trunk (10.1.2.3) anywhere in the REFER the caller got.
 func (e *env) refer(kind string) string {
 	mark := func(m string) string { return m }
 	if kind == "emergency" {
@@ -42,8 +42,19 @@ func (e *env) refer(kind string) string {
 		"nul-by":         plain + "Referred-By: <sip:pbxuser@10.1.2.3>\x00x\r\n",
 		"upper":          "Refer-To: <SIP:15559990000@10.1.2.3>\r\nReferred-By: <Sip:pbxuser@10.1.2.3>\r\n",
 	}[kind]
+	if kind == "attended-list" || kind == "attended-retry" {
+		transfer = to("<sip:15559990000@10.1.2.3?Replaces=rf2%40probe%3Bto-tag%3Dfrf2%3Bfrom-tag%3Dttrf2>")
+	}
+	attended := strings.HasPrefix(kind, "attended")
+	var spare *peer
+	if kind == "attended-list" {
+		var err error
+		if spare, err = listen(e.ip, e.ip, 5091); err != nil {
+			return "FAIL listen"
+		}
+	}
 	route := headers(e.lastTrunkInvite, "Record-Route")[0]
-	if kind == "attended" {
+	if attended {
 		if _, _, ok := e.establishWith("rf2", func(m string) string { return m }); !ok {
 			return "FAIL establish-second"
 		}
@@ -65,7 +76,7 @@ func (e *env) refer(kind string) string {
 	status := e.trunk.recvMatching(3*time.Second, func(m string) bool { return strings.HasPrefix(m, "SIP/2.0 ") && strings.Contains(m, "CSeq: 10 REFER") })
 	res += " status=" + strings.ReplaceAll(firstLine(status), " ", "_")
 
-	if kind == "attended" && got != "" {
+	if attended && got != "" {
 		// the transfer call of the caller: it reaches the trunk that holds the replaced call, and can only replace
 		t := &call{id: "rf3", fromTag: "frf3", ip: e.ip}
 		e.caller.send(sbcPort, t.request("INVITE", fmt.Sprintf("sip:15559990000@%s:%d", e.ip, sbcPort), "", 1, nil, "Replaces: rf2@probe;to-tag=frf2;from-tag=ttrf2\r\n"))
@@ -73,7 +84,34 @@ func (e *env) refer(kind string) string {
 		res += fmt.Sprintf(" transfer_reached=%v", inv != "")
 		if inv != "" {
 			res += fmt.Sprintf(" require=%s replaces=%s", strings.Join(headers(inv, "Require"), "|"), strings.Join(headers(inv, "Replaces"), "|"))
-			e.trunk.send(sbcPort, fixLength(strings.ReplaceAll(reply(inv, "486 Busy Here", "ttrf3", false), "TRUNKIP", e.ip)))
+			answer := map[string]string{"attended": "486 Busy Here", "attended-retry": "401 Unauthorized"}[kind]
+			if answer != "" {
+				e.trunk.send(sbcPort, fixLength(strings.ReplaceAll(reply(inv, answer, "ttrf3", false), "TRUNKIP", e.ip)))
+			}
+		}
+		if spare != nil {
+			// longer than the 3 s a destination has to say anything before a call moves on
+			res += fmt.Sprintf(" spare_reached=%v", spare.recvMatching(5*time.Second, isRequest("INVITE")) != "")
+			if inv != "" {
+				e.trunk.send(sbcPort, fixLength(strings.ReplaceAll(reply(inv, "486 Busy Here", "ttrf3", false), "TRUNKIP", e.ip)))
+			}
+		}
+		if kind == "attended-retry" && inv != "" {
+			e.caller.recvMatching(3*time.Second, isStatus("401"))
+			const replaces = "Replaces: rf2@probe;to-tag=frf2;from-tag=ttrf2\r\n"
+			other := &call{id: "rf5", fromTag: "frf5", ip: e.ip}
+			for _, next := range []struct {
+				name string
+				c    *call
+				cseq int
+			}{{"retry", t, 2}, {"other", other, 1}} {
+				e.caller.send(sbcPort, next.c.request("INVITE", fmt.Sprintf("sip:15559990000@%s:%d", e.ip, sbcPort), "", next.cseq, nil, replaces))
+				again := e.trunk.recvMatching(3*time.Second, func(m string) bool { return isRequest("INVITE")(m) && strings.Contains(m, next.c.id+"@probe") })
+				res += fmt.Sprintf(" %[1]s_reached=%[2]v %[1]s_require=%[3]s", next.name, again != "", strings.Join(headers(again, "Require"), "|"))
+				if again != "" {
+					e.trunk.send(sbcPort, fixLength(strings.ReplaceAll(reply(again, "486 Busy Here", "ttrf"+next.name, false), "TRUNKIP", e.ip)))
+				}
+			}
 		}
 	}
 

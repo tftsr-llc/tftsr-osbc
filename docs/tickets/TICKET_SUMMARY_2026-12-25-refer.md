@@ -35,6 +35,14 @@ Design: [REFER](../design/refer.md).
 - A recognised transfer call now has all of a strong emergency marker, so unanswered it rings until a side ends it (preemption, the reason it did not, is gone).
 - The calls a `Replaces` may name are kept as long as the call slots, not for `timers.max_call_seconds` (calls now go on past it).
 
+### After the second security review (no critical or high finding)
+
+- A transfer call that replaces a call stays on that call's trunk: a routing rule's destination list and the location routing's default trunk no longer apply to it.
+- Every `INVITE` whose `Replaces` names a call the SBC holds gets `Require: replaces`; a challenged and retried transfer call is still recognised (three further tries). Chosen over refusing such an `INVITE`, which could block a legitimate transfer of a 911 call.
+- With several listeners (and no `topology_hiding`) an expected call is known by its listener as well as its source address.
+- A call that dials an emergency number is counted, logged and marked like any other, also when it was an expected transfer call.
+- A 911 center transfers an emergency call only once it is answered.
+
 ### Security review
 
 An independent security review of the first commit asked for changes, made since: the user is extracted whatever the case of the scheme (a
@@ -51,12 +59,14 @@ Done: unit tests; `make lint`; `kamailio -c` on the rendered files (one listener
 and `Event` expressions evaluated in Kamailio against accepted and refused values, and the `Replaces` and address-header expressions too.
 
 Run after the merge: the tests of `internal/render/refer_integration_test.go` on the lab image (all pass, with
-`TestAnExpectedTransferCallIsNotKeptByALaterRefer`, new).
+`TestAnExpectedTransferCallIsNotKeptByALaterRefer`, `TestTheReplacingCallDoesNotFollowARulesList` and
+`TestARetriedTransferCallMayStillOnlyReplace`, new).
 
 Not run (to run later):
 
 - The full `make integration`.
-- Not covered by any test yet: a `REFER` from the caller's side, the priority of a PSAP's transfer call at a full trunk or rate limit, a pair takeover, a real phone or PBX and a real carrier.
+- Not covered by any test yet: a `REFER` from the caller's side, the priority of a PSAP's transfer call at a full trunk or rate limit, a pair takeover, several listeners with an expected transfer call, a transfer call that dials an emergency number, a real phone or PBX and a real carrier.
+- Left as is: a transfer code that is not an emergency number is taken by whichever `INVITE` from that side dials it first; the two cannot be told apart.
 
 ## Open Questions
 
