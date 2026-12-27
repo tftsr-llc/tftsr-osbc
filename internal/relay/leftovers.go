@@ -27,6 +27,15 @@ type Leftovers struct {
 // in the time of ctx gives -1. The sessions are listed before the dialogs, so that a call set up meanwhile is not taken for a leftover; a listing of
 // dialogs that fails leaves every session one.
 func CountLeftovers(ctx context.Context, rl Relay, dialogs func(context.Context) (map[string]bool, error), now time.Time) Leftovers {
+	return CountLeftoversListed(ctx, rl, func(ctx context.Context) (map[string]bool, time.Time, error) {
+		held, err := dialogs(ctx)
+		return held, time.Time{}, err
+	}, now)
+}
+
+// CountLeftoversListed is CountLeftovers with a listing of the dialogs that was made at `at` (the published one, not asked now): a session that was
+// created after it is of a call set up since, which has a dialog that the listing cannot name. A zero time says that the listing is of now.
+func CountLeftoversListed(ctx context.Context, rl Relay, listing func(context.Context) (ids map[string]bool, at time.Time, err error), now time.Time) Leftovers {
 	unknown := Leftovers{Sessions: -1}
 	ids, err := rl.List(ctx)
 	if err != nil || len(ids) >= listLimit {
@@ -35,9 +44,9 @@ func CountLeftovers(ctx context.Context, rl Relay, dialogs func(context.Context)
 	if len(ids) == 0 {
 		return Leftovers{}
 	}
-	held, err := dialogs(ctx)
+	held, at, err := listing(ctx)
 	if err != nil {
-		held = nil
+		held, at = nil, time.Time{}
 	}
 	var l Leftovers
 	var failed []string
@@ -51,6 +60,9 @@ func CountLeftovers(ctx context.Context, rl Relay, dialogs func(context.Context)
 		}
 		if err != nil {
 			failed = append(failed, id)
+			continue
+		}
+		if !at.IsZero() && s.Created.After(at) && s.plausible(now) {
 			continue
 		}
 		if s.PacketKnown && !s.Created.IsZero() && s.plausible(now) && (s.LastPacket.IsZero() || now.Sub(s.LastPacket) >= RecentAudio) {

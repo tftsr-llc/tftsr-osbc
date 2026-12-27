@@ -424,7 +424,11 @@ The number of calls is the one the signalling service published at most 90 secon
 
 **What cannot ask.** `systemctl stop osbc-ha`, `reboot` or `poweroff` from a root shell, the power button, a hypervisor shutdown, a restart of a unit after a crash, and the automatic revert of a commit that was not confirmed have nobody to ask. They behave as before: the active node waits 10 seconds at most for the standby to have the media and then goes on. Nothing here delays or blocks a shutdown.
 
-**Where no phrase is asked for although such a session carries audio.** The automatic paths above; the hand-over that new HA settings take by themselves; `ha switchover` (it counts calls with a record only); and an upgrade that waits for the calls to end (console `upgrade apply`, `upgrade.apply` without `drop_calls`), which counts dialogs.
+**The switchover.** `ha switchover` (console, web page, REST, also asked on the standby) and the hand-over that new HA settings take by themselves ask the same question on the active node. The HA service asks its own relay (4 seconds; a longer answer, or none, is an unknown number). It has no way to the signalling service, so it takes the dialogs from the published list, which is up to half a minute old: a session made after the list was is taken for a call set up since, not for one without a record. When the list cannot be read or is stale, every session counts as one without. New settings are held while such a session carries audio, also with no call up, and go on by themselves when it is silent.
+
+**An upgrade that waits for the calls** (console `upgrade apply`, `upgrade.apply`) waits for these sessions too, when no call is left, and does so on any node that is not the standby of a healthy pair, also when the signalling service does not run. An unknown number is waited for like a call. At the end of the wait the upgrade stops and says why, unless the calls that are left are to be dropped (`-drop-calls`, `drop_calls`): whoever chose that was asked for the phrase when they chose, about these sessions too. A root shell that runs `osbc-upgrade apply -drop-calls` is asked nothing, as for calls.
+
+**Where no phrase is asked for although such a session carries audio.** The automatic paths above, and `osbc-upgrade apply -drop-calls` typed in a root shell.
 
 **What it cannot do.** A session that was never written before the active node failed is gone, and with it the audio of that call. After a takeover the journal of the new active node says how many calls that are up have no session.
 

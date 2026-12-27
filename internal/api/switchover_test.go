@@ -7,6 +7,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 )
 
 func TestOnlyAnAdministratorAsksForASwitchoverAndItIsAudited(t *testing.T) {
@@ -91,6 +93,10 @@ func TestASwitchoverThatCostsCallsTheirAudioIsConfirmedWithThePhraseAndAudited(t
 	}
 	if a := h.auditText(); !strings.Contains(a, "3 CALLS LOSE THEIR AUDIO") || !strings.Contains(a, "alice") {
 		t.Errorf("%s", a)
+	}
+	// a session of an emergency call without a call record asks for the 911 phrase (ha.AudioLoss)
+	if res := h.do("POST", "/v1/ha/switchover", tok, map[string]string{"confirm": relay.ConfirmReleaseEmergency}); res.status != 200 || got != relay.ConfirmReleaseEmergency {
+		t.Errorf("%d %s %q", res.status, res.body, got)
 	}
 	if res := h.do("POST", "/v1/ha/switchover", h.login("oscar"), map[string]string{"confirm": "3 CALLS LOSE THEIR AUDIO"}); res.status != 403 {
 		t.Errorf("%d", res.status)

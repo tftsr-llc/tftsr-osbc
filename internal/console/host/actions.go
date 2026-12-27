@@ -505,7 +505,7 @@ func haSwitchover(ctx context.Context, j *job) error { return askSwitchover(ctx,
 
 // haSwitchoverAnyway is haSwitchover with the phrase that the refusal named and a person typed. It is recorded as the API records it.
 func haSwitchoverAnyway(ctx context.Context, j *job) error {
-	if !ha.IsSwitchoverPhrase(j.secret) {
+	if !ha.IsAudioPhrase(j.secret) {
 		return errors.New("that is not the phrase that the refusal of ha switchover named: nothing was done")
 	}
 	j.found("confirmed", j.secret)

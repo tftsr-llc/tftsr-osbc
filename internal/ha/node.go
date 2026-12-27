@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 )
 
 // Peers is what the node knows of its peer (the heartbeat tracker): what it says and whether it is heard, and a way to tell the tracker that the gateway was lost.
@@ -61,6 +63,8 @@ type Node struct {
 	Quiesced func() bool
 	// CallsUp is how many calls are up on this node (nil, or false: not known). With none, new settings are not held back for the audio of any.
 	CallsUp func() (int, bool)
+	// Leftovers asks the media relay of this node about sessions without a call record that carry audio (relay.CountLeftovers); nil: there are none.
+	Leftovers func(context.Context) relay.Leftovers
 	// Memory remembers across restarts that the two nodes of this pair have heard each other: before that no peer is powered off (nil: it is known only while this
 	// process has heard the peer).
 	Memory PairMemory

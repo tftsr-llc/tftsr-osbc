@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 )
 
 // activeRig is a node that has the role, with a standby that can take it.
@@ -64,11 +66,11 @@ func TestAStandbyThatStopsReportingIsNotComparedAndOneThatNeverDidDoesNotHoldAnU
 	if m := r.n.Pair().Media; m == nil || m.State != MediaNotCompared {
 		t.Errorf("%+v", m)
 	}
-	if err := r.n.mediaHolds(""); err != nil {
+	if err := r.n.mediaHolds("", relay.Leftovers{}); err != nil {
 		t.Errorf("an older standby: %v", err)
 	}
 	r.n.SetPeerMedia(true, 0, 0)
-	if err := r.n.mediaHolds(""); err != nil {
+	if err := r.n.mediaHolds("", relay.Leftovers{}); err != nil {
 		t.Errorf("complete: %v", err)
 	}
 	r.n.SetPeerMedia(false, 0, 0)

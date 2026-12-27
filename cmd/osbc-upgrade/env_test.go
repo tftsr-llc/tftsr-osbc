@@ -21,6 +21,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/deploy"
 	"github.com/tftsr-llc/tftsr-osbc/internal/freeze"
 	"github.com/tftsr-llc/tftsr-osbc/internal/maint"
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 	"github.com/tftsr-llc/tftsr-osbc/internal/upgrade"
 )
 
@@ -90,6 +91,7 @@ func (r *rig) env(dropCalls bool) upgrade.Env { return newEnv(r.options(dropCall
 func (r *rig) options(dropCalls bool) options {
 	return options{
 		Root: r.root, StageRoot: r.stage, ConfigDir: r.cfg, DrainWait: time.Minute, DropCalls: dropCalls,
+		Leftovers: func() relay.Leftovers { return relay.Leftovers{} },
 		RunInput: func(name string, input []byte, args ...string) ([]byte, error) {
 			r.stdin = input
 			return r.run(name, args...)
@@ -380,7 +382,7 @@ func TestTheWaitForTheCallsCanBeStopped(t *testing.T) {
 	for _, drop := range []bool{false, true} {
 		r := newEnvRig(t)
 		r.calls = 3
-		env := newEnv(options{Root: r.root, StageRoot: r.stage, ConfigDir: r.cfg, DrainWait: time.Hour, DropCalls: drop, Run: r.run, Now: func() time.Time { return r.now }, Out: &r.out,
+		env := newEnv(options{Root: r.root, StageRoot: r.stage, ConfigDir: r.cfg, DrainWait: time.Hour, DropCalls: drop, Run: r.run, Leftovers: func() relay.Leftovers { return relay.Leftovers{} }, Now: func() time.Time { return r.now }, Out: &r.out,
 			RPC: func(string, ...any) ([]any, error) {
 				return []any{"dialog:active_dialogs = 3", "dialog:early_dialogs = 0"}, nil
 			},
@@ -399,7 +401,7 @@ func TestTheWaitForTheCallsCanBeStopped(t *testing.T) {
 
 func TestAStopDuringTheLastLookAtTheCallsCounts(t *testing.T) {
 	r := newEnvRig(t)
-	env := newEnv(options{Root: r.root, StageRoot: r.stage, ConfigDir: r.cfg, DrainWait: time.Hour, Run: r.run, Now: func() time.Time { return r.now }, Out: &r.out, Sleep: func(time.Duration) {},
+	env := newEnv(options{Root: r.root, StageRoot: r.stage, ConfigDir: r.cfg, DrainWait: time.Hour, Run: r.run, Leftovers: func() relay.Leftovers { return relay.Leftovers{} }, Now: func() time.Time { return r.now }, Out: &r.out, Sleep: func(time.Duration) {},
 		RPC: func(method string, _ ...any) ([]any, error) {
 			if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
 				t.Fatal(err)
