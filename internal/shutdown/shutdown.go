@@ -61,6 +61,9 @@ const (
 	statusSize = 4096
 )
 
+// beat is how often the status is written again while the relay is asked, which can take longer than a status counts (fresh).
+var beat = poll
+
 // Outcome is how a wait ended.
 type Outcome string
 
@@ -170,6 +173,13 @@ func (e Env) Wait(ctx context.Context, limit time.Duration) Result {
 			}
 			e.Say("new calls are taken again, as a person asked; the shutdown is queued and still comes, after the calls that are up or at the limit")
 		}
+		// stamped when it is written: a status that is older than fresh says that no wait runs
+		publish := func() {
+			if err := writeStatus(e.Root, Status{Time: e.Now().UTC(), Since: since.UTC(), Until: until.UTC(), Calls: calls}); err != nil && err.Error() != lastErr {
+				lastErr = err.Error()
+				e.Say("%v", err)
+			}
+		}
 		takes := pair && ha.StandbyTakesOver(node)
 		if !pair || takes {
 			alone = time.Time{}
@@ -185,7 +195,11 @@ func (e Env) Wait(ctx context.Context, limit time.Duration) Result {
 			}
 			loss := ha.HandoverAudioLoss(true, node, calls)
 			if loss.None() { // the standby is compared over the calls with a record only
-				loss = loss.WithLeftovers(true, node, e.Leftovers())
+				left := e.leftovers(ctx, publish)
+				if ctx.Err() != nil || !resumed && CancelledSince(e.Root, start) {
+					continue // said while the relay was asked: it comes before what the relay says
+				}
+				loss, now = loss.WithLeftovers(true, node, left), e.Now()
 			}
 			if loss.None() {
 				e.Say("the standby takes the role with every call: the shutdown goes on")
@@ -218,7 +232,11 @@ func (e Env) Wait(ctx context.Context, limit time.Duration) Result {
 			}
 			var left relay.Leftovers // not asked while calls are counted
 			if calls == 0 {
-				left = e.Leftovers()
+				left = e.leftovers(ctx, publish)
+				if ctx.Err() != nil || !resumed && CancelledSince(e.Root, start) {
+					continue
+				}
+				now = e.Now()
 			}
 			if calls == 0 && left.Sessions == 0 && (refusing || resumed) {
 				zeros++
@@ -261,11 +279,27 @@ func (e Env) Wait(ctx context.Context, limit time.Duration) Result {
 			}
 			e.Say("%s; %s left. To go on now: restart anyway, or poweroff anyway%s", what, until.Sub(now).Round(time.Second), keep)
 		}
-		if err := writeStatus(e.Root, Status{Time: now.UTC(), Since: since.UTC(), Until: until.UTC(), Calls: calls}); err != nil && err.Error() != lastErr {
-			lastErr = err.Error()
-			e.Say("%v", err)
-		}
+		publish()
 		e.Sleep(poll)
+	}
+}
+
+// leftovers asks the relay, and keeps the status of the wait fresh until it has answered. When ctx ends first, the answer is not waited for.
+func (e Env) leftovers(ctx context.Context, publish func()) relay.Leftovers {
+	publish()
+	answer := make(chan relay.Leftovers, 1)
+	go func() { answer <- e.Leftovers() }()
+	t := time.NewTicker(beat)
+	defer t.Stop()
+	for {
+		select {
+		case l := <-answer:
+			return l
+		case <-ctx.Done():
+			return relay.Leftovers{Sessions: -1}
+		case <-t.C:
+			publish()
+		}
 	}
 }
 
