@@ -100,3 +100,41 @@ func TestASlowAnswerOfTheRelayIsNotTheSettleTime(t *testing.T) {
 		t.Fatalf("%+v after %s, asked %d times, the calls last looked at after %s", r, took, asked, looked)
 	}
 }
+
+// The settle time starts when the refusal is in force, not when it is asked for: a refusal that takes long (the maintenance lock, a signalling service
+// that answers late) does not stand in for it.
+func TestASlowRefusalIsNotTheSettleTime(t *testing.T) {
+	m := newSBC(t, 0)
+	refuse := m.env.Refuse
+	var inForce time.Time
+	m.env.Refuse = func() error {
+		if inForce.IsZero() {
+			m.now = m.now.Add(20 * time.Second)
+			inForce = m.now
+		}
+		return refuse()
+	}
+	var looked time.Time
+	m.env.Calls = func() int { looked = m.now; return 0 }
+	if r, _ := m.wait(t, time.Minute); r.Outcome != Drained || looked.Sub(inForce) < settle {
+		t.Fatalf("%+v, the calls last looked at %s after the refusal was in force", r, looked.Sub(inForce))
+	}
+}
+
+// A count of the calls may be taken at any moment of the asking, so a count that takes long to answer is not settle time either.
+func TestASlowCountOfTheCallsIsNotTheSettleTime(t *testing.T) {
+	m := newSBC(t, 0)
+	start := m.now
+	var asked time.Duration // when the last count was asked for
+	n := 0
+	m.env.Calls = func() int {
+		asked = m.now.Sub(start)
+		if n++; n == 2 {
+			m.now = m.now.Add(20 * time.Second)
+		}
+		return 0
+	}
+	if r, _ := m.wait(t, time.Minute); r.Outcome != Drained || asked < settle {
+		t.Fatalf("%+v, the calls last asked for after %s", r, asked)
+	}
+}

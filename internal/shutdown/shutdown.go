@@ -160,9 +160,9 @@ func (e Env) Wait(ctx context.Context, limit time.Duration) Result {
 		if pair && node.Role == "standby" {
 			return end(Standby, 0)
 		}
+		read := e.Now() // before the count, which may be taken at any moment of the asking
 		calls := e.Calls()
 		now := e.Now()
-		read := now // when the calls were counted: now moves on when the relay is asked
 		if !resumed && CancelledSince(e.Root, start) {
 			if !e.Stopping {
 				e.Say("cancelled: nothing is restarted or powered off, and new calls are taken as before")
@@ -227,7 +227,7 @@ func (e Env) Wait(ctx context.Context, limit time.Duration) Result {
 						e.Say("new calls are not refused yet: %v", err)
 					}
 				} else if !refusing {
-					refusing, refusedAt = true, now
+					refusing, refusedAt = true, e.Now() // in force from now: the refusal itself may take long
 					e.Say("new calls are refused, emergency (911) calls included: the other side takes another route")
 				}
 			}
