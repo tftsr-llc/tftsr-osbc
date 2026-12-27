@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -649,13 +650,32 @@ func TestDamagedIsAFileOfThePackagesThatIsNotWhatItWasMadeAs(t *testing.T) {
 			all = append(all, "osbc 1.1.0-1")
 		}
 		r.outs["rpm -q "] = strings.Join(all, "\n") + "\n"
-		if got, err := r.env(false).Damaged(); err != nil || got != c.want {
+		if got, err := r.env(false).Damaged(upgrade.Packages); err != nil || got != c.want {
 			t.Errorf("%s: %v %v", name, got, err)
 		}
 	}
 	r.errs["rpm -V osbc kamailio "] = fail // it failed and said nothing
-	if _, err := r.env(false).Damaged(); err == nil {
+	if _, err := r.env(false).Damaged(upgrade.Packages); err == nil {
 		t.Error("a check that failed without a word was taken for an answer")
+	}
+}
+
+// The libraries are looked at when the caller names them, and one that is not there counts.
+func TestDamagedLooksAtThePackagesItIsGiven(t *testing.T) {
+	r := newEnvRig(t)
+	names := append(slices.Clone(upgrade.Packages), "spandsp")
+	r.outs["rpm -q "] = strings.Join(names, "\n") + "\n"
+	if got, err := r.env(false).Damaged(names); err != nil || got {
+		t.Errorf("%v %v", got, err)
+	}
+	for _, c := range []string{"rpm -q --qf %{NAME}\\n " + strings.Join(names, " "), "rpm -V " + strings.Join(names, " ")} {
+		if r.idx(c) < 0 {
+			t.Errorf("not asked %q: %v", c, r.log)
+		}
+	}
+	r.outs["rpm -q "] = strings.Join(upgrade.Packages, "\n") + "\n"
+	if got, err := r.env(false).Damaged(names); err != nil || !got {
+		t.Errorf("a library that is not there: %v %v", got, err)
 	}
 }
 

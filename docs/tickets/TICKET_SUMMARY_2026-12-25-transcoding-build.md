@@ -38,6 +38,6 @@ Design: [transcoding.md](../design/transcoding.md).
 - After the merge of main and the forced upgrade (2026-12-27, relay release 8: the keep-session patch next to the two transcoding patches): the relay has
   not been built. `make integration` must build it and run everything, the recording tests included: the recording legs were never run against a relay
   with transcoding.
-- Open: an upgrade moves only the six packages of `internal/upgrade` (`Packages`), and the repository of the media holds only those. `osbc-ffmpeg-libs`
-  (ours), `spandsp` and `bcg729` are in neither, so an upgrade from a release without them cannot install the new relay, and a later FFmpeg fix would not
-  reach an installed node. Settle this before the first release with transcoding.
+- Upgrades now move the relay's libraries too (`osbc-ffmpeg-libs`, `spandsp`, `bcg729`, `libtiff`, `libjpeg-turbo`, `libwebp`, `jbigkit-libs`), and the
+  media holds them (13 packages). Unit tests only. Not run: the ISO build, and on a lab SBC an upgrade from a release without them, its way back, and the
+  next upgrade after that. A fixed `osbc-ffmpeg-libs` needs a higher release number in `osbc-ffmpeg.spec`, or an upgrade does not take it.

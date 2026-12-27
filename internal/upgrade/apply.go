@@ -3,7 +3,6 @@
 package upgrade
 
 import (
-	"bytes"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
@@ -22,9 +21,14 @@ import (
 	"syscall"
 )
 
-// Packages are the packages an upgrade moves, by the name the package manager has for them (a name that a package only provides is not found by a query). All of them are on
-// every host: a query for one that is not installed fails.
+// Packages are the packages every release has, by the name the package manager has for them (a name that a package only provides is not found by a query). All of them are on
+// every host: a query for one that is not installed fails. An upgrade moves them and Libraries.
 var Packages = []string{"osbc", "kamailio", "kamailio-http_client", "kamailio-tls", "ngcp-rtpengine", "ngcp-rtpengine-kmod-src"}
+
+// Libraries are what a media relay with transcoding needs beyond an image of a release without it: our codec libraries, the two codec libraries of the system and
+// what spandsp brings with it. An upgrade moves them with Packages. A release holds all of them or, from before transcoding, none; a host that runs an earlier release, or
+// that went back to one, may have none, all or some of them installed.
+var Libraries = []string{"osbc-ffmpeg-libs", "spandsp", "bcg729", "libtiff", "libjpeg-turbo", "libwebp", "jbigkit-libs"}
 
 const (
 	stagingDir   = "staging"
@@ -67,9 +71,9 @@ type Env struct {
 	Settle        func() error // puts the ownership, the folders and the enabled units of the host right, after every package transaction
 	Running       func() (Services, error)
 	Restart       func(was Services) error
-	Sync          func()               // makes everything that was written durable: the package manager does not
-	Rescue        func(on bool) error  // puts a copy of this program and a unit for the boot outside of the packages, or takes them away
-	Damaged       func() (bool, error) // whether a file of the installed packages is not what the package has
+	Sync          func()                                // makes everything that was written durable: the package manager does not
+	Rescue        func(on bool) error                   // puts a copy of this program and a unit for the boot outside of the packages, or takes them away
+	Damaged       func(packages []string) (bool, error) // whether one of these is not installed, or a file of one is not what the package has
 	Reinstall     func(rpms []string) error
 	Health        func() error // the service is up, its configuration is clean, and a self-test call went through
 	// Audit records an event; every value is "key=value" with no message text of an error that carries paths or command output.
@@ -271,7 +275,9 @@ func apply(iso string, keys []ed25519.PublicKey, host, arch string, env Env) err
 		return stop("state", errors.New("the intent of the upgrade cannot be made durable"))
 	}
 	back := func(cause error) error { return rollback(env, prevDir, prev, prevWant, was, cause) }
-	if _, err := env.Run("env", dnfArgs("upgrade", filepath.Join(staging, RepoDir), names(want))...); err != nil {
+	// a library that is not installed is not named: it comes because the relay requires it
+	moved := slices.DeleteFunc(names(want), func(n string) bool { return slices.Contains(Libraries, n) && have[n] == "" })
+	if _, err := env.Run("env", dnfArgs("upgrade", filepath.Join(staging, RepoDir), moved)...); err != nil {
 		return back(fmt.Errorf("the package transaction failed: %w", err))
 	}
 	env.Sync()
@@ -279,9 +285,12 @@ func apply(iso string, keys []ed25519.PublicKey, host, arch string, env Env) err
 	if err != nil {
 		return back(err)
 	}
-	env.Audit("upgrade-installed-after", "packages="+listVersions(have))
+	env.Audit("upgrade-installed-after", "packages="+listVersions(pick(have, Packages)), "libraries="+listVersions(pick(have, Libraries))) // two values: one is cut
 	if err := sameVersions(have, want); err != nil {
 		return back(fmt.Errorf("the installed packages are not those of the medium: %w", err))
+	}
+	if err := wholeLibraries(env, staging, m, names(pick(want, Libraries))); err != nil {
+		return back(err)
 	}
 	if err := env.Settle(); err != nil {
 		return back(fmt.Errorf("the host is not set up for the new release: %w", err))
@@ -299,6 +308,31 @@ func apply(iso string, keys []ed25519.PublicKey, host, arch string, env Env) err
 		return back(errors.New("the new release cannot be recorded as healthy"))
 	}
 	return finish(env, m.Version)
+}
+
+// wholeLibraries installs the libraries of the medium again when one is damaged. One that was on the host before (left by a way back) can have the version of the medium
+// and empty files, after a power loss: the transaction then does nothing with it.
+func wholeLibraries(env Env, staging string, m Manifest, libs []string) error {
+	if len(libs) == 0 {
+		return nil
+	}
+	damaged, err := env.Damaged(libs)
+	if err == nil && damaged {
+		rpms := slices.DeleteFunc(keptRPMs(staging, m), func(p string) bool {
+			n, _, _ := parseRPMName(filepath.Base(p))
+			return !slices.Contains(libs, n)
+		})
+		if err = env.Reinstall(rpms); err == nil {
+			env.Sync()
+			if damaged, err = env.Damaged(libs); err == nil && damaged {
+				err = errors.New("still damaged")
+			}
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("the libraries of the media relay are not whole: %w", err)
+	}
+	return nil
 }
 
 // unfreeze lets the configuration be changed again, unless the upgrade did not end.
@@ -378,11 +412,11 @@ func Recover(keys []ed25519.PublicKey, env Env) error {
 	return nil
 }
 
-// keptRPMs are the files of the six packages in a kept release.
+// keptRPMs are the files of the packages and libraries in a release folder.
 func keptRPMs(dir string, m Manifest) []string {
 	var rpms []string
 	for _, f := range m.Files {
-		if n, _, ok := parseRPMName(path.Base(f.Path)); ok && slices.Contains(Packages, n) {
+		if n, _, ok := parseRPMName(path.Base(f.Path)); ok && moves(n) {
 			rpms = append(rpms, filepath.Join(dir, filepath.FromSlash(f.Path)))
 		}
 	}
@@ -409,14 +443,21 @@ func Repair(keys []ed25519.PublicKey, env Env) (again bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	damaged, err := env.Damaged()
+	// what is looked at is what can be put back: a library that the kept release does not hold must not keep the services down
+	prev, perr := openPrevious(env.StageRoot, keys)
+	kept := Packages
+	if perr == nil {
+		if have, err := nevras(prev.Files); err == nil {
+			kept = append(slices.Clone(Packages), names(pick(have, Libraries))...)
+		}
+	}
+	damaged, err := env.Damaged(kept)
 	if err != nil || !damaged {
 		return false, err
 	}
 	env.Audit("repair-start", "to="+j.From)
-	prev, err := openPrevious(env.StageRoot, keys)
-	if err != nil {
-		return false, fmt.Errorf("upgrade: there is no verified copy of the release to repair the host with: %w", err)
+	if perr != nil {
+		return false, fmt.Errorf("upgrade: there is no verified copy of the release to repair the host with: %w", perr)
 	}
 	if j.Repairs >= maxRepairs {
 		env.Audit("repair-failed", "error=too many times")
@@ -431,7 +472,7 @@ func Repair(keys []ed25519.PublicKey, env Env) (again bool, err error) {
 		return false, fmt.Errorf("upgrade: the packages could not be installed again: %w", err)
 	}
 	env.Sync()
-	if damaged, err := env.Damaged(); err != nil || damaged {
+	if damaged, err := env.Damaged(kept); err != nil || damaged {
 		env.Audit("repair-failed", "error=still damaged")
 		return false, errors.New("upgrade: files of the packages are still damaged after the repair")
 	}
@@ -454,11 +495,11 @@ func restoreRelease(env Env, prevDir string, prev Manifest, prevWant map[string]
 		return "the check of the installed packages", err
 	}
 	// the record can say the kept release while the files are damaged (a power loss): the transaction then did nothing
-	damaged, err := env.Damaged()
+	damaged, err := env.Damaged(names(prevWant))
 	if err == nil && damaged {
 		if err = env.Reinstall(keptRPMs(prevDir, prev)); err == nil {
 			env.Sync()
-			if damaged, err = env.Damaged(); err == nil && damaged {
+			if damaged, err = env.Damaged(names(prevWant)); err == nil && damaged {
 				err = errors.New("files of the packages are still damaged")
 			}
 		}
@@ -512,7 +553,23 @@ func names(m map[string]string) []string {
 	return out
 }
 
-// parseRPMName reads name and version-release from the file name of one of the packages of Packages: <name>-<version>-<release>.<arch>.rpm.
+// moves says whether an upgrade moves this package.
+func moves(name string) bool {
+	return slices.Contains(Packages, name) || slices.Contains(Libraries, name)
+}
+
+// pick is the part of m with the names given.
+func pick(m map[string]string, names []string) map[string]string {
+	out := map[string]string{}
+	for _, n := range names {
+		if v := m[n]; v != "" {
+			out[n] = v
+		}
+	}
+	return out
+}
+
+// parseRPMName reads name and version-release from the file name of one of the packages of Packages or Libraries: <name>-<version>-<release>.<arch>.rpm.
 func parseRPMName(file string) (name, vr string, ok bool) {
 	s, found := strings.CutSuffix(file, ".rpm")
 	if !found || strings.ContainsAny(s, "/\\ ") {
@@ -531,13 +588,10 @@ func parseRPMName(file string) (name, vr string, ok bool) {
 	if ver < 0 {
 		return "", "", false
 	}
-	name = s[:ver]
-	for _, p := range Packages {
-		if name == p {
-			return name, s[ver+1:], true
-		}
+	if name = s[:ver]; !moves(name) {
+		return "", "", false
 	}
-	return "", "", false
+	return name, s[ver+1:], true
 }
 
 // nevras are the versions the rpm files of a repository say: name -> version-release.
@@ -556,12 +610,15 @@ func nevras(files []File) (map[string]string, error) {
 	return out, nil
 }
 
-// whole says whether the packages are all there, and the release is the one of the manifest.
+// whole says whether the packages are all there, the libraries all or none, and the release is the one of the manifest.
 func whole(have map[string]string, version string) bool {
 	for _, p := range Packages {
 		if have[p] == "" {
 			return false
 		}
+	}
+	if n := len(pick(have, Libraries)); n != 0 && n != len(Libraries) {
+		return false
 	}
 	return strings.HasPrefix(have["osbc"], version+"-")
 }
@@ -580,8 +637,13 @@ func installedVersions(env Env) (map[string]string, error) {
 	if err != nil {
 		return nil, errors.New("upgrade: the installed packages cannot be listed")
 	}
+	// -qa lists those that are there and does not fail for the others
+	libs, err := env.Run("rpm", append([]string{"-qa", "--qf", "%{NAME} %{VERSION}-%{RELEASE}\\n"}, Libraries...)...)
+	if err != nil {
+		return nil, errors.New("upgrade: the installed libraries cannot be listed")
+	}
 	out := map[string]string{}
-	for _, l := range strings.Split(string(bytes.TrimSpace(b)), "\n") {
+	for _, l := range strings.Split(string(b)+"\n"+string(libs), "\n") {
 		f := strings.Fields(l)
 		if len(f) == 2 {
 			out[f[0]] = f[1]

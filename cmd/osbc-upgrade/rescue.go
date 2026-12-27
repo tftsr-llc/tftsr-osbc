@@ -152,12 +152,12 @@ func syncFolder(dir string) error {
 
 // verifyPackages asks the package manager which files are not what the packages have. damaged: a program, a unit or another file that nobody changes on purpose, a
 // setting that is there and empty, a package that is not there, or one that is there twice. emptied are those settings.
-func verifyPackages(o options) (damaged bool, emptied []string, err error) {
-	listed, err := o.Run("rpm", append([]string{"-q", "--qf", "%{NAME}\\n"}, upgrade.Packages...)...)
-	if err != nil || len(strings.Split(strings.TrimSpace(string(listed)), "\n")) != len(upgrade.Packages) {
+func verifyPackages(o options, packages []string) (damaged bool, emptied []string, err error) {
+	listed, err := o.Run("rpm", append([]string{"-q", "--qf", "%{NAME}\\n"}, packages...)...)
+	if err != nil || len(strings.Split(strings.TrimSpace(string(listed)), "\n")) != len(packages) {
 		damaged = true
 	}
-	out, err := o.Run("rpm", append([]string{"-V"}, upgrade.Packages...)...)
+	out, err := o.Run("rpm", append([]string{"-V"}, packages...)...)
 	if err != nil && strings.TrimSpace(string(out)) == "" {
 		return false, nil, errors.New("the installed packages cannot be checked")
 	}
@@ -184,7 +184,7 @@ func verifyPackages(o options) (damaged bool, emptied []string, err error) {
 
 // reinstall installs the packages over whatever is there, in one transaction: also over a newer one, the same one, or two at once.
 func reinstall(o options, rpms []string) error {
-	_, emptied, err := verifyPackages(o)
+	_, emptied, err := verifyPackages(o, upgrade.Packages) // the libraries have no settings
 	if err != nil {
 		return err
 	}
@@ -210,6 +210,6 @@ func repairSteps(o options, env *upgrade.Env) {
 		}
 		return err
 	}
-	env.Damaged = func() (bool, error) { d, _, err := verifyPackages(o); return d, err }
+	env.Damaged = func(packages []string) (bool, error) { d, _, err := verifyPackages(o, packages); return d, err }
 	env.Reinstall = func(rpms []string) error { return reinstall(o, rpms) }
 }
