@@ -59,3 +59,20 @@ func TestTheStatusCarriesTheRunningMaintenanceCode(t *testing.T) {
 		t.Errorf("%v", st.Maintenance)
 	}
 }
+
+func TestTheStatusSaysWhenTheReaperFoundThatSessionsDoNotGo(t *testing.T) {
+	for out, want := range map[string]bool{"ExecMainStatus=3\n": true, "ExecMainStatus=0\n": false, "ExecMainStatus=1\n": false, "": false} {
+		st := Collect(func(name string, args ...string) ([]byte, error) {
+			if name != "systemctl" {
+				return nil, errors.New("not asked here")
+			}
+			if strings.Join(args, " ") == "show osbc-reaper -p ExecMainStatus" {
+				return []byte(out), nil
+			}
+			return []byte("LoadState=loaded\nActiveState=active\nNRestarts=0\n"), nil
+		}, time.Now())
+		if st.ReaperStuck != want {
+			t.Errorf("%q: %v", out, st.ReaperStuck)
+		}
+	}
+}

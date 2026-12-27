@@ -383,6 +383,14 @@ func (s *session) secret(a console.Asks) (string, error) {
 		}
 		return a, err
 	}
+	if a == console.AskSwitchover {
+		s.say("Type the phrase that the refusal of ha switchover named, between its quotation marks.")
+		a, err := s.prompt("Phrase: ")
+		if err == nil && s.settle(s.calm) {
+			return "", errBehind
+		}
+		return a, err
+	}
 	s.asked = true
 	hidden := func(p string) (string, error) {
 		back, err := s.echoOff()

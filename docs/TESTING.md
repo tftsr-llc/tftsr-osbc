@@ -50,8 +50,7 @@ image. The tests then run the **real** Kamailio and RTPEngine inside a container
   PIDF part intact, and a refused re-INVITE does not delete the established call's media.
 - **The probes must be able to fail.** For each guard above, a test removes it from the rendered config and requires the
   matching probe to notice (`TestProbeDetects*`), and `TestRTPEngineQueryDistinguishesUnknownCalls` checks that the media
-  query can say "gone". RTPEngine runs with `--delete-delay=0` in tests, otherwise a deleted session lingers for 30 s and
-  media-deletion bugs are invisible.
+  query can say "gone". RTPEngine runs with `delete-delay = 0`, as on an SBC, so a deleted session is gone at once.
 
 Coverage limits, stated plainly: the "other source address" is 127.0.0.1 inside the container (the SBC sees a different
 address, but there is no real second host); the IPv6 listener is only checked with `kamailio -c`, there is no IPv6 call

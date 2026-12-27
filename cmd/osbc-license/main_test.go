@@ -528,7 +528,11 @@ func TestPublishingTellsTheSignallingServiceTheNumberOfCalls(t *testing.T) {
 	var tellErr error
 	old := tellSignalling
 	t.Cleanup(func() { tellSignalling = old })
-	tellSignalling = func(n int, _ time.Duration) error { told = append(told, n); return tellErr }
+	var overs []bool
+	tellSignalling = func(n int, over bool, _ time.Duration) error {
+		told, overs = append(told, n), append(overs, over)
+		return tellErr
+	}
 	publish := func(key ed25519.PublicKey) (int, string) {
 		code, _, errs := runCmd(host, key, now, "publish", "-file", file, "-out", filepath.Join(t.TempDir(), "status.json"), "-clock-dir", t.TempDir(), "-ack-dir", t.TempDir())
 		return code, errs
@@ -542,6 +546,9 @@ func TestPublishingTellsTheSignallingServiceTheNumberOfCalls(t *testing.T) {
 	publish(pub)
 	other, _, _ := ed25519.GenerateKey(rand.Reader)
 	publish(other) // a refused license is the free tier
+	if !slices.Equal(overs, []bool{false, true, false}) {
+		t.Errorf("911 over the number: %v", overs)
+	}
 	if want := []int{license.FreeSessions, 6000, license.FreeSessions}; !slices.Equal(told, want) {
 		t.Errorf("told %v, want %v", told, want)
 	}
@@ -602,10 +609,10 @@ func TestTheNumberOfCallsReachesTheControlSocket(t *testing.T) {
 	old := controlSocket
 	t.Cleanup(func() { controlSocket = old })
 	controlSocket = "unix:" + filepath.Join(dir, "ctl")
-	_ = tellSignalling(6000, time.Second) // the listener gives no answer: that the request arrives is the point
+	_ = tellSignalling(6000, true, time.Second) // the listener gives no answer: that the request arrives is the point
 	select {
 	case got := <-asked:
-		for _, want := range []string{"htable.seti", "lic", "cap"} {
+		for _, want := range []string{"htable.seti", "lic", "over"} {
 			if !strings.Contains(got, want) {
 				t.Errorf("%q not asked: %q", want, got)
 			}
@@ -626,12 +633,13 @@ func TestPushSaysThePublishedNumberOnceTheSignallingServiceAnswers(t *testing.T)
 	oldTell, oldPause, oldWait := tellSignalling, pushPause, pushWait
 	t.Cleanup(func() { tellSignalling, pushPause, pushWait = oldTell, oldPause, oldWait })
 	pushPause, pushWait = time.Millisecond, 5*time.Second
-	tellSignalling = func(n int, _ time.Duration) error {
+	var overs []bool
+	tellSignalling = func(n int, over bool, _ time.Duration) error {
 		if fails > 0 {
 			fails--
 			return errors.New("no socket yet")
 		}
-		told = append(told, n)
+		told, overs = append(told, n), append(overs, over)
 		return nil
 	}
 	// with nothing published there is nothing to say: it does not hold up the start of the service
@@ -640,7 +648,7 @@ func TestPushSaysThePublishedNumberOnceTheSignallingServiceAnswers(t *testing.T)
 		t.Errorf("nothing published: %d %q %v", code, errs, told)
 	}
 	pushPause = time.Millisecond
-	for _, e := range []license.Entitlements{{Edition: "enterprise", MaxSessions: 80}, {Edition: "enterprise", Unlimited: true, MaxSessions: license.UnlimitedSessions}} {
+	for _, e := range []license.Entitlements{{Edition: "enterprise", MaxSessions: 80}, {Edition: "enterprise", Unlimited: true, MaxSessions: license.UnlimitedSessions}, {Edition: license.EditionEvaluation, MaxSessions: 80}} {
 		if err := license.Publish(out, license.Status{State: license.StateActive, Entitlements: e, Expires: now.Add(time.Hour)}, now); err != nil {
 			t.Fatal(err)
 		}
@@ -649,8 +657,8 @@ func TestPushSaysThePublishedNumberOnceTheSignallingServiceAnswers(t *testing.T)
 			t.Errorf("%d %q", code, errs)
 		}
 	}
-	if want := []int{80, 0}; !slices.Equal(told, want) {
-		t.Errorf("told %v, want %v", told, want)
+	if want, over := []int{80, 0, license.FreeSessions}, []bool{true, true, false}; !slices.Equal(told, want) || !slices.Equal(overs, over) {
+		t.Errorf("told %v %v, want %v %v", told, overs, want, over)
 	}
 }
 
@@ -664,7 +672,7 @@ func TestTheStateIsPublishedBeforeTheSignallingServiceIsTold(t *testing.T) {
 	old := tellSignalling
 	t.Cleanup(func() { tellSignalling = old })
 	seen := false
-	tellSignalling = func(int, time.Duration) error { _, err := os.Stat(out); seen = err == nil; return nil }
+	tellSignalling = func(int, bool, time.Duration) error { _, err := os.Stat(out); seen = err == nil; return nil }
 	runCmd(host, pub, time.Now(), "publish", "-file", filepath.Join(dir, "none.lic"), "-out", out, "-clock-dir", t.TempDir(), "-ack-dir", t.TempDir())
 	if !seen {
 		t.Error("told before the state was written")

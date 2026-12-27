@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
+	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
 
 // HeartbeatPort is the UDP port of the heartbeats, on both paths. A node binds it to its own address on each path; the peer's address and this port are where it
@@ -206,9 +208,27 @@ func Assemble(rt Runtime, w Wiring) (*Service, io.Closer, error) {
 		sf.Pair = func() *PairStatus { p := n.Pair(); return &p } // and how it sees its peer
 	}
 	svc := &Service{Node: n, Runner: r, Tick: rt.Heartbeat(), Logf: w.Logf}
+	svc.Media = NewMediaOwner(rt.MediaRelayAddr(), func() Role { return n.State().Role }, n.SetMediaOwned, w.Logf)
 	if pw, err := SessionPassword(w.Key); err == nil { // the key was checked by the tracker, so this holds
-		probe := &SessionProbe{Addr: netip.AddrPortFrom(rt.Link.Peer, SessionDBPort), Password: pw}
+		probe := &SessionProbe{Addr: netip.AddrPortFrom(rt.Link.Peer, SessionDBPort), Password: pw, Fresh: svc.Media.Push}
 		svc.Sessions = probe.Probe
+		svc.SessionSync = &SessionSync{Relay: &relay.Client{Addr: rt.MediaRelayAddr(), TCP: true}, Own: netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), SessionDBPort),
+			Peer: probe.Addr, Password: pw, Role: svc.Media.Role, Push: svc.Media.Push, Found: n.SetSessionsMissing, PeerFound: n.SetPeerMedia, PeerCompares: n.SetPeerCompares, Kept: n.SetSessionsKept, Logf: w.Logf, Now: time.Now,
+			Dialogs: func() (KnownCalls, error) {
+				d, err := sigstatus.ReadDialogs(sigstatus.DialogsFile, time.Now())
+				if err != nil {
+					return KnownCalls{}, err
+				}
+				st, err := sigstatus.Read(sigstatus.DefaultFile, time.Now())
+				if err != nil {
+					return KnownCalls{}, err
+				}
+				out := KnownCalls{IDs: make(map[string]bool, len(d.CallIDs)), Since: st.KamailioSince, At: d.Time}
+				for _, id := range d.CallIDs {
+					out.IDs[id] = true
+				}
+				return out, nil
+			}}
 	}
 	if w.RuntimePath != "" {
 		svc.Settings = &Settings{Path: w.RuntimePath, Loaded: rt}
@@ -216,12 +236,12 @@ func Assemble(rt Runtime, w Wiring) (*Service, io.Closer, error) {
 	if w.Relay != nil {
 		svc.Relay = &Relay{Key: w.Key, Self: rt.NodeID, PeerID: 3 - rt.NodeID, Listen: netip.AddrPortFrom(rt.Link.Local, config.HASyncPort),
 			Peer: netip.AddrPortFrom(rt.Link.Peer, config.HASyncPort), Local: rt.Link.Local, OutSocket: w.Relay.OutSocket, InSocket: w.Relay.InSocket,
-			APIUID: w.Relay.APIUID, Logf: w.Logf, OnSwitchRequest: n.RequestSwitchoverFromPeer}
+			APIUID: w.Relay.APIUID, Logf: w.Logf, OnSwitchRequest: n.RequestSwitchoverFromPeer, OnSwitchConfirmed: n.RequestSwitchoverFromPeerConfirmed}
 	}
 	if w.Control != nil {
 		svc.Control = &Control{Socket: w.Control.Socket, UID: w.Control.UID, Node: n, Logf: w.Logf}
 		if svc.Relay != nil {
-			svc.Control.Forward = svc.Relay.AskPeerSwitch
+			svc.Control.Forward, svc.Control.ForwardConfirmed = svc.Relay.AskPeerSwitch, svc.Relay.AskPeerSwitchConfirmed
 		}
 	}
 	return svc, cs, nil

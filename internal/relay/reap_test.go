@@ -18,7 +18,11 @@ type fakeRelay struct {
 	deleted []string
 	listErr error
 	delErr  map[string]error
+	foreign int  // sessions of the other node
+	deaf    bool // says ok to a delete and keeps the session
 }
+
+func (f *fakeRelay) Foreign(context.Context) (int, error) { return f.foreign, nil }
 
 func (f *fakeRelay) List(context.Context) ([]string, error) {
 	if f.listErr != nil {
@@ -45,6 +49,9 @@ func (f *fakeRelay) Delete(_ context.Context, id string) error {
 		return err
 	}
 	f.deleted = append(f.deleted, id)
+	if f.deaf {
+		return nil
+	}
 	delete(f.calls, id)
 	return nil
 }
@@ -58,7 +65,7 @@ func session(created, signal, packet time.Duration) Session {
 }
 
 func opts(f *fakeRelay, dialogs map[string]bool, derr error) Options {
-	return Options{Relay: f, Dialogs: func(context.Context) (map[string]bool, error) { return dialogs, derr }, Now: func() time.Time { return now }, Idle: time.Hour, MaxDeletes: 100}
+	return Options{Relay: f, Dialogs: func(context.Context) (map[string]bool, error) { return dialogs, derr }, Now: func() time.Time { return now }, Idle: time.Hour, MaxDeletes: 100, Since: ago(1000 * time.Hour)}
 }
 
 func TestASessionWithADialogIsNeverReapedHoweverIdle(t *testing.T) {
@@ -367,5 +374,64 @@ func TestAQueryThatTheRelayDropsIsAskedAgainOnceBeforeASessionIsSkipped(t *testi
 	r, err = Reap(context.Background(), o)
 	if err != nil || r.Skipped != 1 || !strings.Contains(r.FirstSkip, "timeout") {
 		t.Fatalf("%v %+v", err, r)
+	}
+}
+
+// The standby of a pair holds the sessions of the active node, whose calls it may not know: whatever the listing says, none is released there.
+func TestNothingIsReleasedOnARelayThatHoldsSessionsOfTheOtherNode(t *testing.T) {
+	f := &fakeRelay{foreign: 1, calls: map[string]Session{"a": session(9*time.Hour, 9*time.Hour, 9*time.Hour), "b": session(9*time.Hour, 9*time.Hour, 9*time.Hour)}}
+	r, err := Reap(context.Background(), opts(f, map[string]bool{}, nil))
+	if err != nil || len(f.deleted) != 0 || r.Foreign != 1 || r.Listed != 2 {
+		t.Fatalf("%v %+v %v", err, r, f.deleted)
+	}
+}
+
+func TestASessionThatIsStillThereAfterItsReleaseIsCounted(t *testing.T) {
+	f := &fakeRelay{deaf: true, calls: map[string]Session{"a": session(9*time.Hour, 9*time.Hour, 9*time.Hour), "live": session(time.Minute, 0, 0)}}
+	r, err := Reap(context.Background(), opts(f, map[string]bool{"live": true}, nil))
+	if err != nil || r.Deleted != 1 || r.Stuck != 1 {
+		t.Fatalf("%v %+v", err, r)
+	}
+	f.deaf = false
+	if r, err = Reap(context.Background(), opts(f, map[string]bool{"live": true}, nil)); err != nil || r.Deleted != 1 || r.Stuck != 0 {
+		t.Fatalf("%v %+v", err, r)
+	}
+}
+
+func TestTheCountsOfTheRelayAreRead(t *testing.T) {
+	for _, c := range []struct {
+		out          string
+		own, foreign int
+		bad          bool
+	}{
+		{"Current sessions own: 3\nCurrent sessions foreign: 12\nCurrent sessions total: 15\n", 3, 12, false},
+		{"Current sessions own: 18446744073709551615\nCurrent sessions foreign: 1\nCurrent sessions total: 0\n", 0, 1, false}, // one is being loaded
+		{"Current sessions own: 3\n", 0, 0, true},
+		{"", 0, 0, true},
+		{"Current sessions own: 99999999999999999999\nCurrent sessions foreign: 1\n", 0, 0, true},
+	} {
+		own, foreign, err := Counts(context.Background(), func(_ context.Context, body string) (string, error) {
+			if body != "list numsessions" {
+				t.Errorf("asked %q", body)
+			}
+			return c.out, nil
+		})
+		if own != c.own || foreign != c.foreign || (err != nil) != c.bad {
+			t.Errorf("%q: %d %d %v", c.out, own, foreign, err)
+		}
+	}
+}
+
+// No call is dropped but by a person or a BYE: a session without a dialog is released only when the signalling service has run since before it was made, so that it
+// would hold the dialog if the call were up. Otherwise it is kept, and counted for the alarm.
+func TestASessionThatNothingProvesToBeEndedIsKept(t *testing.T) {
+	for name, since := range map[string]time.Time{"the service started after the call": ago(4 * time.Hour), "in the same moment": ago(5 * time.Hour), "it is not known since when": {}} {
+		f := &fakeRelay{calls: map[string]Session{"a": session(5*time.Hour, 5*time.Hour, 5*time.Hour)}}
+		o := opts(f, map[string]bool{}, nil)
+		o.Since = since
+		r, err := Reap(context.Background(), o)
+		if err != nil || len(f.deleted) != 0 || r.Kept != 1 {
+			t.Errorf("%s: %v %+v %v", name, err, r, f.deleted)
+		}
 	}
 }

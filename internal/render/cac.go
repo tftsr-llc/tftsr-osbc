@@ -16,6 +16,9 @@ import (
 // is refused with 503 and counted in the stats table (cac_refused, cac_refused_emergency). The count is read, not reserved, so
 // INVITEs handled at the same instant can exceed the cap by at most the number of Kamailio workers inside the short gap between the read and the set. A retransmission of an INVITE whose call slot is held is not judged again.
 
+// emergencyOverCap says in the script that a call is let in over a trunk's cap.
+const emergencyOverCap = "isflagset(7) || isflagset(5)"
+
 // cappedTrunks returns the trunks with max_calls, in name order.
 func cappedTrunks(c config.Config) []config.Trunk {
 	var out []config.Trunk
@@ -35,15 +38,6 @@ func sortedTrunks(c config.Config) []config.Trunk {
 
 // capProfile names the dialog profile of a capped trunk: the module allows only letters, digits and "_" in a profile name, and a trunk
 // name may hold "-", so the profile is numbered by the trunk's place among the capped trunks.
-func capIndex(c config.Config, t config.Trunk) int {
-	for i, x := range cappedTrunks(c) {
-		if x.Name == t.Name {
-			return i + 1
-		}
-	}
-	return 0
-}
-
 func capProfile(c config.Config, t config.Trunk) string {
 	for i, x := range cappedTrunks(c) {
 		if x.Name == t.Name {
@@ -66,7 +60,7 @@ func capProfiles(c config.Config) string {
 func capSet(c config.Config) string {
 	var b strings.Builder
 	for _, t := range cappedTrunks(c) {
-		fmt.Fprintf(&b, "\tif ($var(trunkid) == \"%s\") {\n\t\tset_dlg_profile(\"%s\");\n%s\t}\n", t.Name, capProfile(c, t), preemptSet(c, t, capIndex(c, t)))
+		fmt.Fprintf(&b, "\tif ($var(trunkid) == \"%s\") {\n\t\tset_dlg_profile(\"%s\");\n\t}\n", t.Name, capProfile(c, t))
 	}
 	return b.String()
 }
@@ -88,15 +82,16 @@ func capCheck(c config.Config, t config.Trunk) string {
 	var b strings.Builder
 	b.WriteString("\t\tif ($var(retx) != 1) {\n")
 	fmt.Fprintf(&b, "\t\tif (get_profile_size(\"%s\", \"$var(capn)\")) {\n", capProfile(c, t))
-	// A call to an emergency number (flag 5) that has nowhere else to go exceeds the cap (where it has somewhere, overflowSnippet moved it on and left the
-	// route): a regular call may have to wait, a call to 911 never does.
-	waive := "isflagset(5)"
+	// An emergency call that has nowhere else to go exceeds the cap (where it has somewhere, overflowSnippet moved it on and left the route): a regular call may have to
+	// wait, a call to 911 never does, and no other call is ended for it. That is a call to an emergency number from a trusted source (flag 5) or one with a strong
+	// marker to an emergency destination (flag 7): a marker alone, on a call to any number, would let a carrier or PBX pass the cap with a header.
+	waive := emergencyOverCap
 	if listFailover(c) {
-		waive += " && " + lastDestination
+		waive = "(" + waive + ") && " + lastDestination
 	}
 	refuse := func(indent, counter string) string {
 		return overflowSnippet(c, t, indent) + fmt.Sprintf("%[1]sif (%[5]s) {\n%[1]s\t$var(sk) = \"cac_exceeded_emergency\";\n%[1]s\troute(STAT_INC);\n%[1]s\troute(LOG_OK_G);\n"+
-			"%[1]s\tif ($var(logok) == 1) {\n%[1]s\t\txlog(\"L_WARN\", \"trunk %[3]s: call to an emergency number goes on over the cap, $var(capn) calls are held (cap %[4]d)\\n\");\n%[1]s\t}\n"+
+			"%[1]s\tif ($var(logok) == 1) {\n%[1]s\t\txlog(\"L_WARN\", \"trunk %[3]s: emergency call goes on over the cap, $var(capn) calls are held (cap %[4]d)\\n\");\n%[1]s\t}\n"+
 			"%[1]s} else {\n%[1]s\t$var(sk) = \"%[2]s\";\n%[1]s\troute(STAT_INC);\n%[1]s\troute(LOG_OK_T);\n"+
 			"%[1]s\tif ($var(logok) == 1) {\n%[1]s\t\txlog(\"L_WARN\", \"trunk %[3]s: call refused, $var(capn) calls are held (cap %[4]d)\\n\");\n%[1]s\t}\n"+
 			"%[1]s\tsl_send_reply(\"503\", \"Service Unavailable\");\n%[1]s\texit;\n%[1]s}\n",
@@ -105,14 +100,6 @@ func capCheck(c config.Config, t config.Trunk) string {
 	if c.Emergency != nil {
 		// An emergency call may use the whole cap; a regular call the cap less the reserve.
 		atCap := refuse("\t\t\t\t\t", "cac_refused_emergency")
-		if t.Preemption {
-			// At the whole cap an emergency call ends a regular call, and is refused with "Emergency Call Failed" only when none can be ended.
-			atCap = preemptCheck(capIndex(c, t), refuse("\t\t\t\t\t\t", "cac_refused_emergency"))
-			if elsewhere := goesElsewhere(c, t); elsewhere != "" {
-				// A call with somewhere else to go that finds nobody to end here goes there.
-				atCap = preemptOrOverflow(capIndex(c, t), elsewhere, refuse("\t\t\t\t\t\t", "cac_refused_emergency"))
-			}
-		}
 		fmt.Fprintf(&b, "\t\t\tif (isflagset(2)) {\n\t\t\t\tif ($var(capn) >= %d) {\n%s\t\t\t\t}\n\t\t\t} else if ($var(capn) >= %d) {\n%s\t\t\t}\n",
 			t.MaxCalls, atCap, t.MaxCalls-t.EmergencyReserved, refuse("\t\t\t\t", "cac_refused"))
 	} else {

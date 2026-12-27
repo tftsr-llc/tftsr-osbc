@@ -93,7 +93,7 @@ Two directory sign-ins are built in, side by side, and you can turn on either or
 
 - Prefix routing and ordered routing rules to UDP, TCP and TLS trunks, with failover, distribution, call admission control, parallel forking and number rules.
 - Every call's media is anchored in RTPEngine, and the SBC refuses any body that would show an address other than its own. Topology hiding of internal addresses, SRTP and mutual TLS.
-- An emergency class for 911 (licensed): exempt from flood limits, its own caps, preemption of regular calls, and a guarantee that the NENA headers and bodies cross unchanged.
+- An emergency class for 911 (licensed): exempt from flood limits, its own caps, a full trunk that lets a 911 call in over its limit without ending another call, and a guarantee that the NENA headers and bodies cross unchanged.
 - LoST routing by location, NENA i3 logging, SIPREC recording to a recording server and an MSRP text relay for text-to-911 (all licensed).
 - An active/standby pair on a floating address, with fencing (IPMI, Redfish or Proxmox), and replication of configuration, alarms, users, dialogs, call slots, media sessions and call history.
 - A web GUI served by `osbc-api`, an AudioCodes-style CLI and a REST API with an OpenAPI document, over one transactional configuration with commit-confirm and rollback.
@@ -122,7 +122,7 @@ Two directory sign-ins are built in, side by side, and you can turn on either or
   private key is unsafe ([CONFIG.md](docs/CONFIG.md)).
 - **Source ACL and flood protection:** deny-by-default allow list, per-source and global INVITE limits with bans for unknown sources, 503 with Retry-After
   for trusted ones, and a budget on every log line a peer can cause ([CONFIG.md](docs/CONFIG.md#security-source-acl-and-flood-limits)).
-- **Emergency class (licensed, `nena`):** an emergency INVITE from a configured trunk is exempt from the INVITE limits and has its own caps; it can preempt regular calls at a trunk's cap
+- **Emergency class (licensed, `nena`):** an emergency INVITE from a configured trunk is exempt from the INVITE limits and has its own caps; it goes over a trunk's cap without ending another call
   (a call that rings first, newest first); and Call-Info, Geolocation, PIDF-LO, P-Asserted-Identity, History-Info, Resource-Priority and every body part cross unchanged ([EMERGENCY.md](docs/EMERGENCY.md)).
 - **LoST routing (licensed, `lost` with `nena`):** an emergency INVITE carrying a location is routed to a trunk chosen by a LoST query (RFC 5222) to the
   agency's ECRF, through the `osbc-lost` sidecar, in a worker group of its own so a slow ECRF never delays media anchoring. A call that cannot be routed by location still connects by way of the default trunk,

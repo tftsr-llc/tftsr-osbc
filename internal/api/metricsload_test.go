@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
 
@@ -86,6 +87,24 @@ func TestTheMetricsCarryThePlaceInThePair(t *testing.T) {
 	for k := range m {
 		if strings.HasPrefix(k, "osbc_ha_") {
 			t.Errorf("%s on a node that is not in a pair", k)
+		}
+	}
+}
+
+func TestTheMetricsAndTheOverviewSayHowManyCallsTheStandbyLacks(t *testing.T) {
+	for _, c := range []struct {
+		media             *ha.PairMedia
+		compared, missing string
+	}{{&ha.PairMedia{State: ha.MediaIncomplete, Missing: 4, Emergency: 1}, "1", "4"}, {&ha.PairMedia{State: ha.MediaComplete}, "1", "0"}, {&ha.PairMedia{State: ha.MediaNotCompared}, "0", ""}, {nil, "", ""}} {
+		mut := func(d *Deps) { d.HAInfo = func() HAInfo { i := pairInfo(); i.Pair.Media = c.media; return i } }
+		h := newHarnessWith(t, mut)
+		m := parseProm(t, string(h.do("GET", "/v1/metrics", h.login("vera"), nil).body))
+		if m["osbc_ha_media_compared"] != c.compared || m["osbc_ha_media_missing_calls"] != c.missing {
+			t.Errorf("%+v: %q %q", c.media, m["osbc_ha_media_compared"], m["osbc_ha_media_missing_calls"])
+		}
+		v, ok := overviewHA(t, mut)["media"].(map[string]any)
+		if ok != (c.media != nil) || ok && v["state"] != c.media.State {
+			t.Errorf("%+v: %v", c.media, v)
 		}
 	}
 }

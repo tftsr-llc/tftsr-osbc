@@ -149,7 +149,7 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `20`,
 	},
 	"trunks[].preemption": {
-		Help:    "When on, an emergency call that finds the trunk at max_calls ends a regular call to make room (newest first, ringing before answered, never an emergency call). Needs max_calls and the emergency class. Off by default: the emergency call is then refused at the cap.",
+		Help:    "No longer has any effect (no call is ever ended for another); the key is still read, so that an older configuration loads. An emergency call with a strong marker to an emergency destination, or to an emergency number from a trusted source, that finds the trunk at max_calls is let in above the limit, and the alarm calls.emergency.overlimit says so.",
 		Example: `true`,
 	},
 	"trunks[].max_cps": {
@@ -225,11 +225,11 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `{"ring_seconds": 300, "max_call_seconds": 43200, "no_progress_seconds": 0}`,
 	},
 	"timers.ring_seconds": {
-		Help:    "How long a call may ring or queue before the SBC gives up on it, 30 to 3600 seconds. 0 means the default of 300. A PSAP may legitimately queue a call far longer than an enterprise.",
+		Help:    "How long a call may ring or queue before the SBC gives up on it, 30 to 3600 seconds. 0 means the default of 300. An unanswered 911 call is not given up on: it rings until a side ends it. A PSAP may legitimately queue a call far longer than an enterprise.",
 		Example: `300`,
 	},
 	"timers.max_call_seconds": {
-		Help:    "The longest an answered call may last, 3600 to 172800 seconds. 0 means the default of 43200 (12 hours). The SBC then sends both ends a BYE. An emergency call gets no BYE: it is dropped at the limit and both ends lose the audio, so long incidents need a larger value.",
+		Help:    "The age at which an answered call is reported as long (alarm calls.long), 3600 to 172800 seconds. 0 means the default of 43200 (12 hours). Nothing happens to the call: it ends with a BYE from a side of it, or when a person ends it.",
 		Example: `43200`,
 	},
 	"timers.no_progress_seconds": {
@@ -512,11 +512,11 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `22`,
 	},
 	"emergency": {
-		Help:    "The emergency class (911/112 style calls), a paid feature that needs the nena entitlement in the licence (without it the SBC refuses a configuration that has this section). Its presence switches it on. An initial INVITE from an eligible address that carries an emergency marker (a urn:service:sos URI, a Resource-Priority of esnet or emergency, Priority: emergency, or one of the numbers) is recognised as an emergency call. It is exempt from the per-source and global INVITE flood limits and the trunk call-rate limit, can use capacity reserved on a trunk, and can preempt a regular call, with caps of its own so the exemption cannot be abused.",
+		Help:    "The emergency class (911/112 style calls), a paid feature that needs the nena entitlement in the licence (without it the SBC refuses a configuration that has this section). Its presence switches it on. An initial INVITE from an eligible address that carries an emergency marker (a urn:service:sos URI, a Resource-Priority of esnet or emergency, Priority: emergency, or one of the numbers) is recognised as an emergency call. It is exempt from the per-source and global INVITE flood limits and the trunk call-rate limit, can use capacity reserved on a trunk, and with a strong marker goes over a full trunk's limit without ending another call, with caps of its own so the exemption cannot be abused.",
 		Example: `{"numbers": ["911"], "max_invite_per_sec": 500, "trusted_from": "trunks"}`,
 	},
 	"emergency.numbers": {
-		Help:    "Dialled numbers (Request-URI users, digits only, 1 to 16 digits, up to 16 of them, for example 911 or 112) that count as emergency calls. Matching is exact: 9111 and +911 are not markers. Number rules may not edit them. A trusted source (a trunk's address or an allowed source) may always dial 911 and these numbers: no routing rule, route gap, flood limit or trunk cap refuses the call (licensing is unchanged: the emergency class with its markers, caps of its own and preemption still needs the nena entitlement).",
+		Help:    "Dialled numbers (Request-URI users, digits only, 1 to 16 digits, up to 16 of them, for example 911 or 112) that count as emergency calls. Matching is exact: 9111 and +911 are not markers. Number rules may not edit them. A trusted source (a trunk's address or an allowed source) may always dial 911 and these numbers: no routing rule, route gap, flood limit or trunk cap refuses the call (licensing is unchanged: the emergency class with its markers and caps of its own still needs the nena entitlement).",
 		Example: `["911", "112"]`,
 	},
 	"emergency.max_invite_per_sec": {

@@ -20,6 +20,8 @@ type Control struct {
 	Svc *Service
 	// Find makes the request for a call (Lookup, on the live service).
 	Find func(callID string) (Request, error)
+	// EndCopies takes away every copy of a call's media that a recording made (Subscriber.EndCopies), and says how many there were. Nil is none.
+	EndCopies func(ctx context.Context, callID string, tags []string) (int, error)
 	// Role is told whether the node is the standby of a pair (PUT /v1/role); nil on a node that is not one of a pair.
 	Role *Role
 }
@@ -27,7 +29,7 @@ type Control struct {
 // StartLimit is the longest a request to record a call waits for the recording servers (one is tried after another).
 const StartLimit = time.Duration(config.SIPRECStartBudgetSeconds) * time.Second
 
-const maxControlBody = 4 << 10
+const maxControlBody = 8 << 10 // a Call-ID of 1024 bytes, each of which JSON may write as six
 
 type startJSON struct {
 	CallID string `json:"call_id"`
@@ -72,18 +74,36 @@ func (c *Control) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		// an administrator's end is kept: a call a rule marks is not recorded again while it stands
 		c.Svc.Hold(id)
-		if err := c.Svc.Stop(r.Context(), id); err != nil {
-			if errors.Is(err, ErrNotRecorded) {
-				fail(w, http.StatusNotFound, "not_recorded", err.Error())
-				return
-			}
+		err := c.Svc.Stop(r.Context(), id)
+		n, cerr := c.endCopies(r.Context(), id)
+		switch {
+		case cerr != nil && (err == nil || errors.Is(err, ErrNotRecorded)):
+			fail(w, http.StatusBadGateway, "end_failed", "siprec: whether the media relay still sends a copy is not known: "+cerr.Error())
+		case errors.Is(err, ErrNotRecorded) && n == 0:
+			fail(w, http.StatusNotFound, "not_recorded", err.Error())
+		case err != nil && !errors.Is(err, ErrNotRecorded):
 			fail(w, http.StatusBadGateway, "end_failed", err.Error()) // the recording is gone from the table; a server may not have answered the BYE
-			return
+		default:
+			w.WriteHeader(http.StatusNoContent)
 		}
-		w.WriteHeader(http.StatusNoContent)
 	default:
 		fail(w, http.StatusNotFound, "path", "not found")
 	}
+}
+
+// endCopies ends the copies the table does not know: those of the node that was active before a takeover, and of an earlier run of this service.
+func (c *Control) endCopies(ctx context.Context, callID string) (int, error) {
+	if c.EndCopies == nil {
+		return 0, nil
+	}
+	req, err := c.Find(callID)
+	if errors.Is(err, ErrNoCall) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return c.EndCopies(ctx, callID, []string{req.FromTag, req.ToTag})
 }
 
 func (c *Control) start(w http.ResponseWriter, r *http.Request) {
@@ -119,6 +139,15 @@ func (c *Control) start(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, ErrLimit):
 		fail(w, http.StatusTooManyRequests, "limit", err.Error())
+		return
+	case nothingToRecord(err):
+		fail(w, http.StatusConflict, "no_audio", err.Error())
+		return
+	case errors.Is(err, ErrPorts):
+		fail(w, http.StatusTooManyRequests, "no_ports", err.Error())
+		return
+	case errors.Is(err, ErrMedia):
+		fail(w, http.StatusBadGateway, "no_media", err.Error())
 		return
 	case errors.Is(err, ErrNoServer):
 		fail(w, http.StatusBadGateway, "no_server", err.Error())

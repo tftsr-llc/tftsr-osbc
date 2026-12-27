@@ -86,7 +86,7 @@ func TestEachMoveStartsTheLifetimeAgain(t *testing.T) {
 		if got := strings.Count(kam, "t_set_max_lifetime(300000, 0);"); got < 1 {
 			t.Errorf("%s: a move does not restart the lifetime", name)
 		}
-		if strings.Contains(mustRender(t, c)["kamailio.cfg"], "t_set_max_lifetime") {
+		if strings.Contains(mustRender(t, c)["kamailio.cfg"], "t_set_max_lifetime(300000") {
 			t.Errorf("%s: the lifetime is touched without the setting", name)
 		}
 	}
@@ -105,21 +105,20 @@ func TestOnlyAnAcceptedProvisionalReplyRestoresTheRingTime(t *testing.T) {
 	}
 }
 
-// Every move starts the ring time again, so the early dialog and the call slot must outlast the most the moves can add: the destinations of a rule, each
+// Every move starts the ring time again, so the call slot must outlast the most the moves can add: the destinations of a rule, each
 // with the limit, a second time for the address before a name moved, and each of the alternates of a trunk with its 3 s.
 func TestTheEarlyDialogAndTheSlotOutlastTheMoves(t *testing.T) {
 	const extra = config.MaxEmergencyChain * (20 + 20 + config.MaxAlternates*3) // seconds, at the most the setting allows
 	kam := mustRender(t, withNoProgress(failingOver(), 20))["kamailio.cfg"]
 	for _, want := range []string{
-		`modparam("dialog", "early_timeout", ` + strconv.Itoa(300+60+extra) + `)`,
 		"$shtex(calls=>$var(ckey)) = " + strconv.Itoa(300+120+extra) + ";",
 	} {
 		if !strings.Contains(kam, want) {
 			t.Errorf("no %q", want)
 		}
 	}
-	if !strings.Contains(mustRender(t, failingOver())["kamailio.cfg"], `"early_timeout", 360)`) {
-		t.Errorf("the early dialog changes without the setting")
+	if !strings.Contains(mustRender(t, failingOver())["kamailio.cfg"], "$shtex(calls=>$var(ckey)) = 420;") {
+		t.Errorf("the slot changes without the setting")
 	}
 }
 

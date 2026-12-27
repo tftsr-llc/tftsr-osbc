@@ -29,10 +29,9 @@ const (
 	cdrCapMaint  = 50  // records a second of calls refused while the SBC is quiesced (from sources that are trusted): a planned quiesce is not a loss
 	cdrDoneCell  = 140 // bytes of shared memory for an entry of the table of the calls that have a record (the key, the cell and the allocator's header)
 
-	cdrCapText     = 64      // source bytes of a number, name or reason in a record (hexadecimal in the value: twice as many characters)
-	cdrCapDU       = 96      // source bytes of the URI a call was sent to
-	cdrCapCallID   = 128     // source bytes of the Call-ID
-	dlgFlagExpired = 1 << 10 // DLG_FLAG_EXPIRED of the dialog module (6.1): the dialog's timer has fired
+	cdrCapText   = 64  // source bytes of a number, name or reason in a record (hexadecimal in the value: twice as many characters)
+	cdrCapDU     = 96  // source bytes of the URI a call was sent to
+	cdrCapCallID = 128 // source bytes of the Call-ID
 
 	// the longest value of the queue in bytes: the numbers, the words and the hexadecimal fields (two characters for each source byte: the reason, the destination,
 	// the Call-ID, and the calling, asserted, called, dialled, ingress, egress and node names), the spaces and the key
@@ -124,11 +123,9 @@ func privateHost(h string) bool {
 
 // cdrOpts is what the routes of the records depend on besides the configuration.
 type cdrOpts struct {
-	MaxCall  int      // the longest an answered call lasts (seconds)
 	EarlySec int      // the longest a call rings (seconds)
 	Numbers  []string // the numbers that are emergency numbers when dialled
-	Preempt  bool
-	Pair     bool // the calls are copied to the other node
+	Pair     bool     // the calls are copied to the other node
 	// what may send a call elsewhere than its INVITE went at first: another address of its trunk; another trunk (an overflow to the default one, a rule's list, a fork)
 	Addresses, Overflow, List, Fork bool
 	Plan                            cdrPlan
@@ -157,7 +154,7 @@ func cdrMoves(o cdrOpts) string {
 // cdrRoutes is the routes of the records.
 func cdrRoutes(c config.Config, o cdrOpts) string {
 	var b strings.Builder
-	maxCall, numbers, preempt, plan := o.MaxCall, o.Numbers, o.Preempt, o.Plan
+	numbers, plan := o.Numbers, o.Plan
 	node := hex.EncodeToString([]byte(cdrNode(c)))
 	b.WriteString(`
 # ---- Call detail records (docs/CDR.md) ----
@@ -376,8 +373,11 @@ route[CDR_OFFER] {
 	$var(cdr_pk) = "p" + $dlg_var(ckey);
 	$sht(cdrl=>$var(cdr_pk)) = $var(cdr_p);
 	$shtex(cdrl=>$var(cdr_pk)) = %d;
+	if (isflagset(3) || isflagset(5)) {
+		$shtex(cdrl=>$var(cdr_pk)) = %d; # an unanswered 911 call may ring as long as any call lasts
+	}
 }
-`, cdrRingLife(o.EarlySec))
+`, cdrRingLife(o.EarlySec), neverSeconds)
 	}
 	b.WriteString(`
 # route[CDR_KNOWN]: $var(cdr_p) is what the dialog of a call that is not known to be answered says for its record, from what was set before its INVITE was sent (the copy on the other
@@ -614,18 +614,7 @@ route[CDR_ANSEND] {
 	$var(cdr_cause) = $var(cdr_who);
 	if ($var(cdr_cause) == "") {
 		$var(cdr_cause) = "sys";
-		if ($var(cdr_ta) != "?") {
-			$var(cdr_dur) = $var(cdr_te) - $(var(cdr_ta){s.int});
-`)
-	// The timer ends a call that has no ACK too, within a minute; and the time of the answer may be of the other node's clock: the dialog says that its timer fired, and the
-	// length only tells the two apart.
-	fmt.Fprintf(&b, "\t\t\tif ($var(cdr_dur) >= %d || ($var(cdr_own) == 1 && $var(cdr_dur) >= %d && ($dlg(dflags) & %d))) {\n\t\t\t\t$var(cdr_cause) = \"limit\";\n\t\t\t}\n\t\t}\n", maxCall-2, maxCall/2, dlgFlagExpired)
-	// the BYE of the cap on the length of a call goes out a little before the cap (route[CAP_CALL])
-	b.WriteString("\t\tif ($sht(capm=>$var(cdr_ck)) != $null) {\n\t\t\t$var(cdr_cause) = \"limit\";\n\t\t}\n")
-	if preempt {
-		b.WriteString("\t\tif ($sht(pvm=>$var(cdr_ck)) != $null) {\n\t\t\t$var(cdr_cause) = \"preempt\";\n\t\t}\n")
-	}
-	b.WriteString(`		if ($sht(cdre=>$var(cdr_ck)) != $null) {
+		if ($sht(cdre=>$var(cdr_ck)) != $null) {
 			$var(cdr_cause) = "endcall";
 		}
 	}

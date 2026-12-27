@@ -1,6 +1,7 @@
 # Installed as /usr/lib/systemd/system/osbc-sigstatus.service. Asks systemd and the signalling service's control socket how the signalling
 # service and the media relay are doing and publishes the answers to /run/osbc-sigstatus/status.json for the management service, which turns
-# them into alarms. It only reads. Run every 30 s by osbc-sigstatus.timer.
+# them into alarms. Run every 30 s by osbc-sigstatus.timer. It only reads, with one exception: on the active node of a pair it has the signalling service
+# remove the unanswered dialogs that have no transaction (copies of the other node's ringing calls; internal/sigstatus/orphan.go).
 #
 # It does not run as root: the control socket belongs to the signalling service's user (mode 0660, group kamailio) and the program on the other
 # end of it is the signalling service, which handles traffic from outside. It runs as the user osbc-sigstatus, in the group kamailio; `systemctl
