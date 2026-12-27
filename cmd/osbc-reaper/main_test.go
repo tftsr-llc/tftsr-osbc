@@ -160,7 +160,7 @@ func TestTheShippedUnitsRunItAsAUserOfItsOwnWithNothingButTheLoopback(t *testing
 	}
 	unit := read("packaging/sbc/osbc-reaper.service")
 	for _, want := range []string{
-		"\nUser=osbc-reaper\n", "\nGroup=osbc-reaper\n", "\nExecStart=/usr/sbin/osbc-reaper\n", "\nCapabilityBoundingSet=\n", "\nNoNewPrivileges=yes\n",
+		"\nUser=osbc-reaper\n", "\nRuntimeDirectory=osbc-reaper\n", "\nRuntimeDirectoryMode=0755\n", "\nRuntimeDirectoryPreserve=yes\n", "\nGroup=osbc-reaper\n", "\nExecStart=/usr/sbin/osbc-reaper\n", "\nCapabilityBoundingSet=\n", "\nNoNewPrivileges=yes\n",
 		"\nIPAddressDeny=any\n", "\nIPAddressAllow=localhost\n", "\nRestrictAddressFamilies=AF_INET AF_INET6\n", "\nRestrictNetworkInterfaces=lo\n", "\nProtectSystem=strict\n", "\nSystemCallFilter=@system-service\n",
 	} {
 		if !strings.Contains(unit, want) {
