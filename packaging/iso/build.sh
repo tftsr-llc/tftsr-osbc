@@ -48,7 +48,7 @@ build --target installer-export --output "type=local,dest=$out" \
 build --target repo --build-arg "APPLIANCE_IMAGE=$pinned" --output "type=local,dest=$out/medium/repo" -f packaging/iso/Containerfile packaging
 package_release=1
 [ "$OSBC_TEST_RELEASE" != 1 ] || package_release=0.test
-[ "$(cd "$out/medium/repo" && echo osbc-*.rpm)" = "osbc-$OSBC_VERSION-$package_release.x86_64.rpm" ] || die "the package osbc is not osbc-$OSBC_VERSION-$package_release"
+[ "$(cd "$out/medium/repo" && echo osbc-[0-9]*.rpm)" = "osbc-$OSBC_VERSION-$package_release.x86_64.rpm" ] || die "the package osbc is not osbc-$OSBC_VERSION-$package_release"
 
 test_mark=
 [ "$OSBC_TEST_RELEASE" != 1 ] || test_mark=-test # in the manifest too: the release key refuses it, and so does a host that runs a release

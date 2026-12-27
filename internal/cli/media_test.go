@@ -4,6 +4,7 @@ package cli
 
 import (
 	"bufio"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -64,7 +65,8 @@ func TestASessionIsListedAndReleasedAtATerminalAfterThePhrase(t *testing.T) {
 			}
 		}
 	}
-	if !strings.Contains(out.String(), "released sos@h") || !strings.Contains(out.String(), "last packet at the release: 5s") {
+	// The age is counted when it is printed, so a slow machine says more than the 5 s the relay answered.
+	if !strings.Contains(out.String(), "released sos@h") || !regexp.MustCompile(`last packet at the release: ([5-9]|[1-5][0-9])s ago`).MatchString(out.String()) {
 		t.Errorf("what was cut is not said:\n%s", out)
 	}
 	if len(h.released) != 2 {
