@@ -24,4 +24,8 @@ qcow2 disk, which also had no public key of the releases: every node made of it 
 - Unit tests are in place; the shell check runs against a made-up tree with a stand-in for `rpm`.
 - Run 2026-12-27 on the tree merged with transcoding, with a throwaway key and version 99.99.99: `make iso`, then `build.sh` in an emulated x86_64 Rocky 9 VM. The finished
   qcow2 passes 59 of 59 checks, keeps 13 packages, and boots in qemu (console login with the seeded key). The labels check passed.
-- On a VM of the qcow2: upgrade it with a newer test medium, and force one failure to see the way back.
+- Upgrade from the qcow2, run 2026-12-27 in qemu (emulated): `setup`, then `upgrade apply usb` with a 99.99.100 test ISO as a disc. The node ran 99.99.100 with active
+  services after a reboot, and `previous/` held the 99.99.100 release.
+- Way back, on a fresh copy of the same node with a fault added to that copy only (`osbc-api` cannot start on 99.99.100): the upgrade rolled back by itself to 99.99.99,
+  services active after a reboot, `previous/` and the configuration unchanged.
+- Not run: a power loss during an upgrade, an upgrade with calls up, a pair, a release signed with the release key, Proxmox or KVM.
