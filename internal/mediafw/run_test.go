@@ -40,7 +40,7 @@ func (h *host) runner() *Runner {
 		State: filepath.Join(h.dir, "state", "addresses.json"), NamesDir: filepath.Join(h.dir, "names.d"), Status: filepath.Join(h.dir, "run", "status.json"),
 		Now: func() hostdns.Clock { return h.clock }, Say: func(string) {},
 		Lookup: func(_ context.Context, name string, family int) hostdns.Result {
-			f := strings.Fields(h.dns[name+" "+string(rune('0'+family))])
+			f := strings.Fields(h.dns[name+" "+strconv.Itoa(family)])
 			if len(f) == 0 {
 				return hostdns.Result{Verdict: hostdns.Gone}
 			}

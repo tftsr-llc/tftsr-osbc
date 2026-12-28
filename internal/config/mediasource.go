@@ -3,10 +3,10 @@
 package config
 
 import (
-	"strconv"
 	"net"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 )
 

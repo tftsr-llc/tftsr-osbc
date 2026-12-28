@@ -28,7 +28,7 @@ func run(args []string, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, usage)
 		return 2
 	}
-	b, err := os.ReadFile(args[0])
+	b, err := os.ReadFile(args[0]) //nolint:gosec // the file is named by the unit
 	var c mediafw.Config
 	if err == nil {
 		err = json.Unmarshal(b, &c)
