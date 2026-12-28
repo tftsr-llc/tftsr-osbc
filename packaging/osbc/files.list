@@ -1,5 +1,8 @@
-# What the package osbc holds (packaging/osbc/osbc.spec): mode, source, target. A source under bin/ is a program built from ./cmd; every other one is a file of this
-# repository. The package owns them all as root:root. The image installs the package, and nothing copies one of these files anywhere else.
+# What the package osbc holds (packaging/osbc/osbc.spec): mode, source, target. A source under bin/ is a program built from ./cmd and kamailio/tm.so is built from
+# Kamailio's source; every other one is a file of this repository. The package owns them all as root:root. The image installs the package, and nothing copies one of these files anywhere else.
+
+# Kamailio's tm module with our patches (packaging/kamailio, GPL-2.0-or-later), built by the image of Kamailio
+0644 kamailio/tm.so /usr/lib64/osbc/kamailio/tm.so
 
 # the programs
 0755 bin/osbc-render /usr/sbin/osbc-render
@@ -7,6 +10,7 @@
 0755 bin/osbc-api /usr/sbin/osbc-api
 0755 bin/osbc-apply /usr/sbin/osbc-apply
 0755 bin/osbc-license /usr/sbin/osbc-license
+0755 bin/osbc-dns /usr/sbin/osbc-dns
 0755 bin/osbc-cli /usr/sbin/osbc-cli
 0755 bin/osbc-sigstatus /usr/sbin/osbc-sigstatus
 0755 bin/osbc-reaper /usr/sbin/osbc-reaper
@@ -64,6 +68,14 @@
 0644 packaging/sbc/osbc-maint.service /usr/lib/systemd/system/osbc-maint.service
 0644 packaging/sbc/osbc-upgrade-recover.service /usr/lib/systemd/system/osbc-upgrade-recover.service
 0644 packaging/sbc/osbc-maint.path /usr/lib/systemd/system/osbc-maint.path
+0644 packaging/sbc/osbc-quiesce.service /usr/lib/systemd/system/osbc-quiesce.service
+0644 packaging/sbc/osbc-shutdown-tidy.service /usr/lib/systemd/system/osbc-shutdown-tidy.service
+0644 packaging/sbc/osbc-shutdown-tidy.timer /usr/lib/systemd/system/osbc-shutdown-tidy.timer
+0644 packaging/sbc/osbc-shutdown-target.conf /usr/lib/systemd/system/reboot.target.d/50-osbc.conf
+0644 packaging/sbc/osbc-shutdown-target.conf /usr/lib/systemd/system/poweroff.target.d/50-osbc.conf
+0644 packaging/sbc/osbc-shutdown-target.conf /usr/lib/systemd/system/halt.target.d/50-osbc.conf
+0644 packaging/sbc/osbc-shutdown-target.conf /usr/lib/systemd/system/kexec.target.d/50-osbc.conf
+0644 packaging/sbc/osbc-session-scope.conf /usr/lib/systemd/system/session-.scope.d/50-osbc.conf
 0644 packaging/sbc/osbc-upgrade-web.service /usr/lib/systemd/system/osbc-upgrade-web.service
 0644 packaging/sbc/osbc-files.service /usr/lib/systemd/system/osbc-files.service
 0644 packaging/sbc/osbc-files-net.service /usr/lib/systemd/system/osbc-files-net.service

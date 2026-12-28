@@ -149,6 +149,10 @@ address of each), and `security.media_networks` too when there are `allowed_sour
 or a classification rule that admits calls. Otherwise the ports stay open to all and the note `media_ports_open` says for whom. An address nobody uses stays open too (note `media_address_unused`). It needs `interfaces` (without them the SBC writes no firewall), and somebody who can send with a false sender address from
 inside such a network is not stopped. An address the relay already sends to is let in even when it is missing from the list, as the answer to an open flow. A recording server's reports (RTCP) come in the same way once the relay has sent it its own.
 
+**A change of `media_networks` is taken at once, by the calls that are up too** (it is a firewall rule, not a part of the call). A party outside the new networks keeps its audio only while the
+kernel knows the flow because the relay also sends to it; one that is heard and is sent nothing loses its audio, and the commit does not ask for the phrase that other changes which cut audio ask
+for. Write the networks while no call is up, or make sure that they hold every party. (Read from the rules, not measured.)
+
 **2. `media_source` tells the relay which address of a call counts:**
 
 | `media_source` | The relay takes a side's packets | Fits | Goes silent |
@@ -190,12 +194,15 @@ resolves to an address that is written for another trunk, the other trunk's choi
 calls, and watch `media.source.unexpected`: with `learned` and `signalled` it also tells of a real party that is refused.
 
 **What is seen.** `osbc-reaper` asks the relay about each call once a minute (`list`, then `query` for one call at a time: about 3 s for 6000 calls) and raises `media.source.unexpected` and `media.source.changed`
-([ALARMS.md](ALARMS.md)), and `media.source.changed.emergency` (major) when it is an emergency call. With `any` the relay does not count packets from a foreign address; it is seen when packets of a second stream number
-(SSRC) come beside those of the first, also when the number changes with every packet. When there are more than 200 calls in doubt in one run, emergency calls are looked at first, and the rest at a later run.
+([ALARMS.md](ALARMS.md)), and `media.source.changed.emergency` (major) when it is an emergency call. **With the relay this product ships, a stranger who sends beside the party of an `any` or `follow` side raises
+nothing:** it does not count packets from a foreign address, and it lists no RTP sources (`ssrc-reporting = none`, so that no answer of it is too large for a datagram, [SDP-LIMITS.md](SDP-LIMITS.md)).
+`unexpected` then tells of what a `learned` or `signalled` side threw away, and `changed` of an address that moved. A relay that lists the sources (not the shipped one) also shows a second stream number
+(SSRC) beside the first, also when the number changes with every packet. When there are more than 200 calls in doubt in one run, emergency calls are looked at first, and the rest at a later run.
 
 **What is not seen:**
 
-- A stranger who copies the stream number (SSRC) of the party while the party sends too.
+- With the shipped relay, anything a stranger adds to an `any` or `follow` side that does not change where the relay sends. With a relay that lists sources, a stranger who copies the stream number (SSRC) of the
+  party while the party sends too.
 - A stranger in the place of a party that has been silent **from the start of the call**: to the relay he looks like a party behind NAT. The same after a re-INVITE that gave the party a new address.
 - What lasts less than about a minute, and anything in RTCP.
 

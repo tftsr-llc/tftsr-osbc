@@ -8,11 +8,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 	"github.com/tftsr-llc/tftsr-osbc/internal/imagesteps"
 	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
@@ -21,6 +23,8 @@ import (
 var now = time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 
 type fakeRelay struct {
+	foreign int
+	deaf    bool // says ok to a delete and keeps the session
 	calls   map[string]relay.Session
 	deleted []string
 }
@@ -37,7 +41,27 @@ func (f *fakeRelay) Query(_ context.Context, id string) (relay.Session, error) {
 }
 func (f *fakeRelay) Delete(_ context.Context, id string) error {
 	f.deleted = append(f.deleted, id)
+	if !f.deaf {
+		delete(f.calls, id)
+	}
 	return nil
+}
+func (f *fakeRelay) Foreign(context.Context) (int, error) { return f.foreign, nil }
+
+func TestASessionThatDoesNotGoIsSaidWithAStatusOfItsOwn(t *testing.T) {
+	args, f := lab(t, []string{"live"}, 10)
+	f.deaf = true
+	if code, _, errs := exec(args, f, 1000); code != sigstatus.ReaperStuck || !strings.Contains(errs, "1 sessions that were released are still in the media relay") {
+		t.Errorf("%d %q", code, errs)
+	}
+}
+
+func TestTheReaperOfAStandbyReleasesNothingAndSaysWhy(t *testing.T) {
+	args, f := lab(t, []string{"live"}, 95)
+	f.foreign = 3
+	if code, out, errs := exec(args, f, 1000); code != 0 || len(f.deleted) != 0 || !strings.Contains(out, "3 of them held for the other node") {
+		t.Errorf("%d %q %q %v", code, out, errs, f.deleted)
+	}
 }
 
 func lab(t *testing.T, dialogs []string, ports int) (args []string, f *fakeRelay) {
@@ -48,7 +72,8 @@ func lab(t *testing.T, dialogs []string, ports int) (args []string, f *fakeRelay
 		t.Fatal(err)
 	}
 	s := filepath.Join(dir, "status.json")
-	st := sigstatus.Status{Version: 1, Time: now.Add(-10 * time.Second), Relay: sigstatus.Service{Present: true, Active: true, State: "active"}}
+	st := sigstatus.Status{Version: 1, Time: now.Add(-10 * time.Second), Relay: sigstatus.Service{Present: true, Active: true, State: "active"},
+		KamailioSince: now.Add(-100 * time.Hour)}
 	if ports >= 0 {
 		st.Ports = &sigstatus.PortUsage{Used: ports, Total: 100, Percent: ports}
 	}
@@ -64,7 +89,7 @@ func lab(t *testing.T, dialogs []string, ports int) (args []string, f *fakeRelay
 	if err := os.WriteFile(conf, []byte("[rtpengine]\nlisten-ng = 127.0.0.1:2223\nlisten-tcp-ng = 127.0.0.1:2223\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return []string{"-dialogs", d, "-status", s, "-relay-conf", conf, "-media-dir", dir}, f
+	return []string{"-dialogs", d, "-status", s, "-relay-conf", conf, "-ha-status", filepath.Join(dir, "no-pair", "status.json"), "-held-out", filepath.Join(dir, "held.json"), "-media-dir", dir}, f
 }
 
 func exec(args []string, f *fakeRelay, euid int) (int, string, string) {
@@ -137,7 +162,7 @@ func TestTheShippedUnitsRunItAsAUserOfItsOwnWithNothingButTheLoopback(t *testing
 	}
 	unit := read("packaging/sbc/osbc-reaper.service")
 	for _, want := range []string{
-		"\nUser=osbc-reaper\n", "\nGroup=osbc-reaper\n", "\nExecStart=/usr/sbin/osbc-reaper\n", "\nCapabilityBoundingSet=\n", "\nNoNewPrivileges=yes\n",
+		"\nUser=osbc-reaper\n", "\nRuntimeDirectory=osbc-reaper\n", "\nRuntimeDirectoryMode=0755\n", "\nRuntimeDirectoryPreserve=yes\n", "\nGroup=osbc-reaper\n", "\nExecStart=/usr/sbin/osbc-reaper\n", "\nCapabilityBoundingSet=\n", "\nNoNewPrivileges=yes\n",
 		"\nIPAddressDeny=any\n", "\nIPAddressAllow=localhost\n", "\nRestrictAddressFamilies=AF_INET AF_INET6\n", "\nRestrictNetworkInterfaces=lo\n", "\nProtectSystem=strict\n", "\nSystemCallFilter=@system-service\n",
 	} {
 		if !strings.Contains(unit, want) {
@@ -296,5 +321,58 @@ func TestTheSourcesOfMediaAreWatchedWithOrWithoutTheDialogs(t *testing.T) {
 	do()
 	if !strings.Contains(se.String(), "not looked at") {
 		t.Errorf("%q", se.String())
+	}
+}
+
+func TestTheReaperKeepsWhatNothingProvesToBeEndedAndSaysSoWithItsStatus(t *testing.T) {
+	me, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair := func(t *testing.T, role string, changed time.Time) string {
+		dir := filepath.Join(t.TempDir(), "ha")
+		if err := os.Mkdir(dir, 0o755); err != nil { //nolint:gosec // like the service's folder
+			t.Fatal(err)
+		}
+		p := filepath.Join(dir, "status.json")
+		sf := &ha.StatusFile{Path: p, Now: func() time.Time { return now }}
+		sf.State = func() ha.State {
+			if role == "active" {
+				return ha.State{Role: ha.Active, Term: 3}
+			}
+			return ha.State{Role: ha.Unknown, Term: 3}
+		}
+		sf.Pair = func() *ha.PairStatus {
+			ps := &ha.PairStatus{Peer: ha.PairPeer{Role: "standby", Quiesced: "no"}, Switchover: ha.PairSwitch{State: "idle"}}
+			if !changed.IsZero() {
+				ps.LastChange = &ha.PairChange{Time: changed, Reason: "this node became active"}
+			}
+			return ps
+		}
+		if err := sf.Sync(nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	for name, c := range map[string]struct {
+		role    string
+		changed time.Time
+		deleted int
+	}{
+		"active since long before":                {"active", now.Add(-50 * time.Hour), 1},
+		"it took the calls over after they began": {"active", now.Add(-time.Minute), 0},
+		"it is not known since when it is active": {"active", time.Time{}, 0},
+		"the role is not known":                   {"unknown", now.Add(-50 * time.Hour), 0},
+	} {
+		args, f := lab(t, []string{"live"}, 10)
+		args = append(args, "-ha-status", pair(t, c.role, c.changed), "-ha-user", me.Username)
+		code, out, errs := exec(args, f, 1000)
+		want := 0
+		if c.deleted == 0 {
+			want = sigstatus.ReaperKept
+		}
+		if code != want || len(f.deleted) != c.deleted {
+			t.Errorf("%s: %d %q %q %v", name, code, out, errs, f.deleted)
+		}
 	}
 }

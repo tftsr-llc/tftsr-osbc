@@ -135,7 +135,7 @@ func TestTheFirewallLetsInTheMediaOfEverybodyTheScriptLetsIn(t *testing.T) {
 								}
 								script := files["kamailio.cfg"] + files["routes.cfg"]
 								for _, h := range []string{"sip.carrier.example", "pbx.example.com"} {
-									if want := host == h || secSource == h; strings.Contains(files["osbc-dns.sh"], h) != want {
+									if want := host == h || secSource == h; strings.Contains(files["osbc-dns.json"], h) != want {
 										t.Fatalf("%s: the resolver asks for %s: %v", name, h, !want)
 									}
 								}

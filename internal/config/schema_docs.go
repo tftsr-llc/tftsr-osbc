@@ -149,7 +149,7 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `20`,
 	},
 	"trunks[].preemption": {
-		Help:    "When on, an emergency call that finds the trunk at max_calls ends a regular call to make room (newest first, ringing before answered, never an emergency call). Needs max_calls and the emergency class. Off by default: the emergency call is then refused at the cap.",
+		Help:    "No longer has any effect (no call is ever ended for another); the key is still read, so that an older configuration loads. An emergency call with a strong marker to an emergency destination, or to an emergency number from a trusted source, that finds the trunk at max_calls is let in above the limit, and the alarm calls.emergency.overlimit says so.",
 		Example: `true`,
 	},
 	"trunks[].max_cps": {
@@ -173,6 +173,24 @@ var fieldDocs = map[string]fieldDoc{
 		Help:    "What the SBC does with a 3xx answer from this trunk: block (the default) refuses it, so the caller gets 502 and never sees a Contact the trunk chose; pass relays it as it is. pass cannot be used with topology_hiding.",
 		Example: `"block"`,
 		Choices: []string{"block", "pass"},
+	},
+	"trunks[].refer": {
+		Help:    "What the SBC does with a REFER (call transfer) this trunk sends inside a call: refuse (the default) answers 405; pass forwards it, and its progress, to the other side, with Refer-To rewritten to the SBC (refer_to says otherwise) so that the transfer call is a new call under the routing and permission rules. The transfer call runs under the permissions of the side that receives the REFER, not of this trunk: pass lets this trunk choose numbers that the other side will then dial. Emergency calls and emergency targets are transferred only for a trunk marked psap.",
+		Example: `"refuse"`,
+		Choices: []string{"refuse", "pass"},
+	},
+	"trunks[].refer_to": {
+		Help:    "Where Refer-To points in a passed REFER from this trunk. sbc: at the SBC, so the transfer call comes back and follows its rules. peer: at the side that receives the REFER, with the target as sent (a 911 transfer code is looked up by the ESInet), so the SBC never sees the transfer call and none of its routing or limits apply. Left out: sbc, except that a psap trunk's transfer of an emergency call goes to the peer.",
+		Example: `"peer"`,
+		Choices: []string{"sbc", "peer"},
+	},
+	"trunks[].transfer_codes": {
+		Help:    "Transfer targets of a psap trunk that count as emergency destinations when the transfer call comes back through the SBC (refer_to sbc). Digits, *, # and +; X is any digit; a trailing . is one or more digits.",
+		Example: `["*9XXXXX"]`,
+	},
+	"trunks[].psap": {
+		Help:    "Marks this trunk as a 911 center (PSAP). On an emergency call that this trunk answered, its REFER is passed on (with attended transfer and location headers), and the transfer call is spared the rate limits and may use the emergency reserve. It never goes over a license or trunk limit unless it dials an emergency number. The transfer call otherwise runs under the receiving side's permissions. Needs refer pass.",
+		Example: `true`,
 	},
 	"trunks[].lost_uris": {
 		Help:    "The service URIs (sip: or sips:) a LoST answer may name this trunk by. Up to 16; no two trunks share one. Needs the lost section.",
@@ -213,19 +231,23 @@ var fieldDocs = map[string]fieldDoc{
 	},
 	"timers": {
 		Help:    "The call-handling time limits. Any value left at 0 or out uses its default.",
-		Example: `{"ring_seconds": 300, "max_call_seconds": 43200, "no_progress_seconds": 0}`,
+		Example: `{"ring_seconds": 300, "max_call_seconds": 43200, "no_progress_seconds": 0, "shutdown_wait_seconds": 900}`,
 	},
 	"timers.ring_seconds": {
-		Help:    "How long a call may ring or queue before the SBC gives up on it, 30 to 3600 seconds. 0 means the default of 300. A PSAP may legitimately queue a call far longer than an enterprise.",
+		Help:    "How long a call may ring or queue before the SBC gives up on it, 30 to 3600 seconds. 0 means the default of 300. An unanswered 911 call is not given up on: it rings until a side ends it. A PSAP may legitimately queue a call far longer than an enterprise.",
 		Example: `300`,
 	},
 	"timers.max_call_seconds": {
-		Help:    "The longest an answered call may last, 3600 to 172800 seconds. 0 means the default of 43200 (12 hours). After it the SBC forgets the call, so long incidents need a larger value.",
+		Help:    "The age at which an answered call is reported as long (alarm calls.long), 3600 to 172800 seconds. 0 means the default of 43200 (12 hours). Nothing happens to the call: it ends with a BYE from a side of it, or when a person ends it.",
 		Example: `43200`,
 	},
 	"timers.no_progress_seconds": {
 		Help:    "How long a destination may answer with nothing but 100 Trying before the SBC moves the call to the next destination (an alternate, a LoST default trunk, the next name of a routing rule). 0 means no limit but the ring time; otherwise 2 to 20 and under ring_seconds. A destination that has sent 180 or 183 keeps the call.",
 		Example: `0`,
+	},
+	"timers.shutdown_wait_seconds": {
+		Help:    "How long a shutdown or reboot that somebody asked for waits at most for the calls that are up (0 means 900, that is 15 minutes; otherwise 60 to 3600). A node of a pair waits until its standby has the media of every call and then hands them over; an SBC on its own refuses new calls, 911 included, with 503 and waits for the calls to end. Calls still up at the limit end with the host. restart anyway and poweroff anyway in the console do not wait.",
+		Example: `900`,
 	},
 	"security": {
 		Help:    "Who may send the SBC calls, and the flood limits that protect it. The defaults are safe: only trunk addresses may send initial INVITEs.",
@@ -512,11 +534,11 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `22`,
 	},
 	"emergency": {
-		Help:    "The emergency class (911/112 style calls), a paid feature that needs the nena entitlement in the licence (without it the SBC refuses a configuration that has this section). Its presence switches it on. An initial INVITE from an eligible address that carries an emergency marker (a urn:service:sos URI, a Resource-Priority of esnet or emergency, Priority: emergency, or one of the numbers) is recognised as an emergency call. It is exempt from the per-source and global INVITE flood limits and the trunk call-rate limit, can use capacity reserved on a trunk, and can preempt a regular call, with caps of its own so the exemption cannot be abused.",
+		Help:    "The emergency class (911/112 style calls), a paid feature that needs the nena entitlement in the licence (without it the SBC refuses a configuration that has this section). Its presence switches it on. An initial INVITE from an eligible address that carries an emergency marker (a urn:service:sos URI, a Resource-Priority of esnet or emergency, Priority: emergency, or one of the numbers) is recognised as an emergency call. It is exempt from the per-source and global INVITE flood limits and the trunk call-rate limit, can use capacity reserved on a trunk, and with a strong marker goes over a full trunk's limit without ending another call, with caps of its own so the exemption cannot be abused.",
 		Example: `{"numbers": ["911"], "max_invite_per_sec": 500, "trusted_from": "trunks"}`,
 	},
 	"emergency.numbers": {
-		Help:    "Dialled numbers (Request-URI users, digits only, 1 to 16 digits, up to 16 of them, for example 911 or 112) that count as emergency calls. Matching is exact: 9111 and +911 are not markers. Number rules may not edit them. A trusted source (a trunk's address or an allowed source) may always dial 911 and these numbers: no routing rule, route gap, flood limit or trunk cap refuses the call (licensing is unchanged: the emergency class with its markers, caps of its own and preemption still needs the nena entitlement).",
+		Help:    "Dialled numbers (Request-URI users, digits only, 1 to 16 digits, up to 16 of them, for example 911 or 112) that count as emergency calls. Matching is exact: 9111 and +911 are not markers. Number rules may not edit them. A trusted source (a trunk's address or an allowed source) may always dial 911 and these numbers: no routing rule, route gap, flood limit or trunk cap refuses the call (licensing is unchanged: the emergency class with its markers and caps of its own still needs the nena entitlement).",
 		Example: `["911", "112"]`,
 	},
 	"emergency.max_invite_per_sec": {

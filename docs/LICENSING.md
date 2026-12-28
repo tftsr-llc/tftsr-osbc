@@ -7,7 +7,7 @@ Modeled on AudioCodes (capacity and feature keys), with a free tier.
 | Tier | Sessions | Time limit | Features |
 |------|----------|------------|----------|
 | Community (no license) | 5 concurrent | none | basic call delivery: trunks, prefix routing, the source ACL and flood limits, TLS/SRTP, GUI, CLI, API, configuration export/import, upgrades. **No 911 features.** |
-| Evaluation | per file | 30 days, once per host | all |
+| Evaluation (the trial) | 5 concurrent, hard | 30 days, once per host | all |
 | Business / PSAP (licensed; `enterprise` in v1 files) | per file | perpetual or subscription | **HA (active/standby pair), SIPREC recording, LoST routing** and every 911 feature (the `nena` set below), transcoding, clustering, WebRTC, more sessions |
 
 **What counts as a 911 feature (paid, flag `nena` unless it has its own flag):** the emergency class (marker detection, exemption from the caps, never banned), preemption, call admission control with reserved capacity for emergency traffic, LoST routing (`lost`), SIPREC (`siprec`), HA (`ha`), mutual TLS with the i3 PKI, the NENA i3 event packages and LogEvents, the MSRP text relay, the synthetic 911 test calls, and multi-address trunks with keep-alive and failover as sold for PSAP use. Each paid feature is its own flag in the license file, so they can be bought separately. Plain proxy behaviour is not a feature and is not gated: the SBC does not rewrite headers and bodies it does not own, so Call-Info, Geolocation and PIDF-LO pass through in every tier, but the free tier makes no 911 promise and has no 911 support commitment.
@@ -21,7 +21,18 @@ Modeled on AudioCodes (capacity and feature keys), with a free tier.
 
 When the grace period ends the host falls back to the free tier: 911 features and Enterprise capacity switch off, an alarm says so, and the same notices continue. **The edition is a closed set, matched exactly: `enterprise` or `evaluation` in v1 files (the code today); v2 files use `business`, `psap`, `evaluation` and `lab` and a v1 `enterprise` file is read as `business`.** Prices and terms are the owner's and are not published in this repository. Anything else is refused when the license is issued, so a typo can never become an Enterprise-class license. **Evaluation licenses get no grace period**: 30 days at most, never perpetual, bound to one host (the signer refuses a host-unbound trial); "once per host" (no back-to-back trials) can only be enforced by the license server, which must keep a record of the hosts that had one. A server should compute `expires = issued_at + 30 days` from one timestamp. The code decides state from the clock it is given, so the caller re-evaluates (the publisher runs at boot, when the file changes and every five minutes) and the clock is guarded: see [Clock rollback](#clock-rollback). The text of the notices is part of the User's Manual.
 
-**Consequence of "no 911 in the free tier" (owner decision):** a host that is on the free tier, or past its grace period, enforces the 5-session cap with no emergency exemption, so a 911 call can be refused for capacity there. The notices above are how an operator learns about it in time. **Migration:** older Enterprise licenses that do not list `nena` lose the 911 flag; the license server must re-issue them with `nena` before any build that gates 911 features ships.
+**911 and the number of licensed calls** (owner decisions, 2026-12-24):
+
+| License | The number of calls | A 911 call over it |
+|---|---|---|
+| Business, PSAP, `enterprise` (v1), their grace period included | per file | **let in**: never refused because of the number |
+| Evaluation (the trial) | **5, hard**, whatever number the file says | refused (503) |
+| Free tier, and any license past its grace or otherwise fallen back to it | 5, hard | refused (503) |
+| Lab | 2 | refused (503), as before |
+
+"A 911 call" for this is a dialled emergency number from a trusted source, or a call with a **strong** marker (the service URN, `Resource-Priority: esnet.*`, a configured number) from an address that may mark **that also goes to an emergency destination** (`urn:service:sos` or an emergency number: a header on a call to any other number passes no limit); a weak marker (`Priority: emergency`, the namespace `emergency`) on a call to another number is refused like a regular call, or anyone who may mark could pass any number. A small number (5 or fewer) is hard also against calls that arrive together: counting and admitting are one step. When a hard number is reached the alarm `license.calls.full` is raised ([MAINTENANCE.md](MAINTENANCE.md#seeing-the-calls) shows the calls).
+
+Under a paid license the call is let in over the number, counted (`license_exceeded_emergency`) and raises the alarm `calls.emergency.overlimit`; it then counts like any call, so regular calls stay refused. This holds on one node and on a pair (each node goes by the license it has itself). What "a 911 call" is here: a dialled `911` (and, with the emergency class, `emergency.numbers`) from a trusted source (a trunk's address or an allowed source); and, where the emergency class is licensed and configured, a call with a strong emergency marker from an address that may mark. No paid feature is switched on for this. A trial's number is the number the host reports everywhere (status, console, `osbc-license show`, SNMP, `osbc_license_sessions_max`): 5, not the file's.
 
 License file format: `base64url(JSON)`, a dot, then `base64url(Ed25519 signature)`. It is verified offline against an
 embedded public key and optionally bound to a host ID. A separate license-server image issues and renews files.
@@ -47,8 +58,8 @@ next commit (the number of calls sooner: see below); a refused file (another iss
 while expired, a `notice`). Not done yet: the alarms and banners listed above (the status, the CLI and the journal carry the notices); the license server.
 
 **The number of calls (enforced 2026-12-08).** The SBC holds no more calls at once than the license allows, counted from the INVITE to the end
-of the call, **emergency calls included**. A call over the number is answered `503` and counted (`license_refused`, or
-`license_refused_emergency`, which raises `emergency.refused`). The number of the license at the last commit is part of the configuration;
+of the call, emergency calls included. A call over the number is answered `503` and counted (`license_refused`, or
+`license_refused_emergency`, which raises `emergency.refused`), **except a 911 call under a paid license** (above). The number of the license at the last commit is part of the configuration;
 the publisher tells the running signalling service the one in force at every run (at boot, when the license file changes and every five
 minutes), and the start of the signalling service pushes the published one (`osbc-license push`), so a license installed or run out needs no commit. A host without a license, or with one that is refused,
 holds **5 calls**. INVITEs handled at the same instant can exceed the number by at most the number of workers. On a pair each node needs

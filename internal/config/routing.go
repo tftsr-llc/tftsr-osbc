@@ -161,6 +161,8 @@ func (c Config) validateMode(r RoutingRule, trunks map[string]Trunk) error {
 			return bad("routing rule %q: trunks %q and %q differ in redirects", r.Name, first.Name, n)
 		case MediaSourceFlags(t.MediaSource) != MediaSourceFlags(first.MediaSource):
 			return bad("routing rule %q: trunks %q and %q differ in media_source", r.Name, first.Name, n)
+		case t.ReferPolicy() != first.ReferPolicy() || t.PSAP != first.PSAP || t.ReferTo != first.ReferTo:
+			return bad("routing rule %q: trunks %q and %q differ in refer", r.Name, first.Name, n)
 		}
 	}
 	return nil

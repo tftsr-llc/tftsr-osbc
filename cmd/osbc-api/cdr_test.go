@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -50,6 +51,31 @@ func TestTheRecordsAreReadFromBothStoresAndOnlyWhileTheyAreKept(t *testing.T) {
 	}
 	if p, _ := cdr.QueryAll(context.Background(), set.stores(), cdr.Filter{}, "", 10); len(p.Records) != 2 {
 		t.Fatalf("%d records", len(p.Records))
+	}
+	// ... and gives the active node its own, not what it was told
+	marks, err := set.own(true)
+	if err != nil || len(marks) != 1 || marks[0].ID != r.ID {
+		t.Fatalf("%v %v", marks, err)
+	}
+	if more, err := set.own(false); err != nil || len(more) != 0 {
+		t.Fatalf("%v %v", more, err)
+	}
+	if recs, err := set.give(marks); err != nil || len(recs) != 1 || recs[0].ID != r.ID {
+		t.Fatalf("%v %v", recs, err)
+	}
+	// the other node says another call under an identifier of this node: this node's record is shown, and the log says so once
+	var logs []string
+	set.logf = func(f string, a ...any) { logs = append(logs, fmt.Sprintf(f, a...)) }
+	if err := set.adopt([]cdr.Record{func() cdr.Record { x := r; x.CallerNumber = "3"; return x }()}); err != nil {
+		t.Fatal(err)
+	}
+	if x, ok, err := cdr.GetAll(context.Background(), set.stores(), r.ID); err != nil || !ok || x.CallerNumber != "1" {
+		t.Fatalf("%+v %v", x, err)
+	}
+	set.maintain()
+	set.maintain()
+	if len(logs) != 1 || !strings.Contains(logs[0], "1 call records of the other node have the identifier") {
+		t.Errorf("the log: %q", logs)
 	}
 	off := false
 	cfg.CDR = &config.CDR{Enabled: &off}

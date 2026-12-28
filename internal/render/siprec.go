@@ -35,6 +35,7 @@ func siprecServiceConfig(c config.Config) (string, error) {
 		Servers: s.Servers, Mode: s.ModeOrDefault(), Parallel: s.Parallel, TimeoutSeconds: s.WaitSeconds(),
 		Control: config.SIPRECControl, NG: ng, Lookup: config.SIPRECLookupSocket,
 		Local: net.JoinHostPort(host, "0"), FromURI: "sip:siprec@" + uriHost, Status: config.SIPRECStatusFile,
+		Pair: c.HA != nil,
 	}
 	sc.Transport = s.Transport
 	if s.Transport == "tls" {

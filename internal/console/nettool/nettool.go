@@ -42,11 +42,13 @@ type Request struct {
 	// Peers are the hosts and networks whose media ports may carry calls: the trunks and this SBC. SIPPorts are the ports they speak SIP on.
 	Peers []string `json:"peers,omitempty"`
 	// NoPeers says that the peers could not be read: no UDP goes to a port that can be one for media.
-	NoPeers  bool   `json:"no_peers,omitempty"`
-	SIPPorts []int  `json:"sip_ports,omitempty"`
-	Protocol string `json:"protocol,omitempty"`
-	Seconds  int    `json:"seconds,omitempty"`
-	Save     bool   `json:"save,omitempty"` // the file is descriptor 3
+	NoPeers bool `json:"no_peers,omitempty"`
+	// Known are the last known addresses of the names (lower case) that no name server answers for now, the one the calls go to first.
+	Known    map[string][]string `json:"known,omitempty"`
+	SIPPorts []int               `json:"sip_ports,omitempty"`
+	Protocol string              `json:"protocol,omitempty"`
+	Seconds  int                 `json:"seconds,omitempty"`
+	Save     bool                `json:"save,omitempty"` // the file is descriptor 3
 }
 
 // Read reads the request, strictly.
@@ -67,6 +69,8 @@ type tool struct {
 	pace, wait time.Duration
 	// dial is set by the tests in the place of a real connection.
 	dial func(ctx context.Context, address string) (net.Conn, error)
+	// unresolved is why the name was not found when its last known address is used
+	unresolved string
 }
 
 func (t *tool) connect(ctx context.Context, address string) (net.Conn, error) {
@@ -142,6 +146,16 @@ func (t *tool) resolver() *net.Resolver {
 	}}
 }
 
+// known gives the last known addresses of a name that does not resolve now.
+func (t *tool) known(host string) (out []netip.Addr) {
+	for _, s := range t.Known[strings.TrimSuffix(strings.ToLower(host), ".")] {
+		if a, err := netip.ParseAddr(s); err == nil {
+			out = append(out, a.Unmap())
+		}
+	}
+	return out
+}
+
 // resolve gives the addresses of the host. A name is told with the address that is used.
 func (t *tool) resolve(ctx context.Context, host string) ([]netip.Addr, error) {
 	if a, err := netip.ParseAddr(host); err == nil {
@@ -152,7 +166,11 @@ func (t *tool) resolve(ctx context.Context, host string) ([]netip.Addr, error) {
 	defer cancel()
 	as, err := r.resolver().LookupNetIP(ctx, "ip", host)
 	if err != nil || len(as) == 0 {
-		return nil, fmt.Errorf("the name %s was not found: %s", host, dnsWhy(err))
+		as = t.known(host) // where the calls go
+		if len(as) == 0 {
+			return nil, fmt.Errorf("the name %s was not found: %s", host, dnsWhy(err))
+		}
+		t.unresolved = dnsWhy(err)
 	}
 	for i := range as {
 		as[i] = as[i].Unmap()
@@ -175,7 +193,10 @@ func (t *tool) reach(ctx context.Context) (netip.Addr, error) {
 	if err != nil {
 		return netip.Addr{}, err
 	}
-	if as[0].String() != t.Host {
+	switch {
+	case t.unresolved != "":
+		t.say("%s: %s. Its last known address, where the calls go, is %s", t.Host, t.unresolved, as[0])
+	case as[0].String() != t.Host:
 		t.say("%s is %s", t.Host, as[0])
 	}
 	return as[0], nil
@@ -278,6 +299,9 @@ func (t *tool) lookup(ctx context.Context) error {
 		return errors.New("there is no such type")
 	}
 	if len(lines) == 0 {
+		if k := t.known(t.Host); len(k) > 0 && t.Record != "name" {
+			return fmt.Errorf("nothing was found: %s. Calls go to its last known address, %s", dnsWhy(err), k[0])
+		}
 		return fmt.Errorf("nothing was found: %s", dnsWhy(err))
 	}
 	for i, l := range lines {

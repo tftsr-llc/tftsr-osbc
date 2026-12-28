@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: AGPL-3.0-only
 #
-# Builds the two images of build inputs that the owner keeps in Harbor (docs/BUILD-INPUTS.md), reproducibly, and prints their tags
+# Builds the images of build inputs that the owner keeps in Harbor (docs/BUILD-INPUTS.md), reproducibly, and prints their tags
 # and digests. It NEVER pushes: the owner does, with the command it prints. CI only pulls them, by digest.
 #
 #   build-input-images.sh modules [OUTDIR]            /vendor, /go.mod, /go.sum from go.mod and go.sum  -> osbc-gomod:go-<12 hex of go.sum>
@@ -22,6 +22,14 @@
 #                                                     git, as a tree; REWRITES packaging/rtpengine-src.lock  -> osbc-rtpengine-src:<tag>
 #   build-input-images.sh rtpengine-src --verify DIGEST   the image holds the tree of the lock, and a fresh clone of the tag gives the same tree and commit
 #
+#   build-input-images.sh ffmpeg-src [OUTDIR]         the FFmpeg release tarball of packaging/rtpengine/Containerfile (ARG FFMPEG_VERSION and FFMPEG_SHA256)
+#                                                     from ffmpeg.org, checked against that hash AND its upstream signature (packaging/ffmpeg-key);
+#                                                     REWRITES packaging/ffmpeg-src.lock  -> osbc-ffmpeg-src:<version>  (needs curl, gpg and gpgv)
+#   build-input-images.sh ffmpeg-src --verify DIGEST  no upstream access: the image holds the locked tarball with a good signature of the pinned key
+#   build-input-images.sh kamailio-src [OUTDIR]       the same for Kamailio (packaging/kamailio/Containerfile, ARG KAMAILIO_TAG and KAMAILIO_COMMIT; the tm module
+#                                                     is rebuilt from it); REWRITES packaging/kamailio-src.lock  -> osbc-kamailio-src:<tag>
+#   build-input-images.sh kamailio-src --verify DIGEST
+#
 # The image is one uncompressed layer with fixed times, owners and modes and sorted names, so the same inputs give the same digest.
 # Needs Go (the version the CI image has), and for --verify the read-only robot in HARBOR_PULL_USER and HARBOR_PULL_PASSWORD.
 # This is the only place that may use the Go proxy, on the owner's machine, with every module checked against go.sum
@@ -29,7 +37,7 @@
 set -eu
 
 what=${1:-}
-[ -n "$what" ] || { sed -n '4,22p' "$0" >&2; exit 2; }
+[ -n "$what" ] || { sed -n '4,29p' "$0" >&2; exit 2; }
 shift
 verify=
 out=
@@ -124,18 +132,23 @@ rpms)
 	echo "packaging/rpms.lock rewritten ($(grep -vc '^#' "$lockfile") RPMs, $(du -sh "$stage" | cut -f1)): review its diff before anything is pushed (git diff packaging/rpms.lock)" >&2
 	pin=rpms
 	;;
-rtpengine-src)
-	repo=osbc-build/osbc-rtpengine-src
-	cf=$here/packaging/rtpengine/Containerfile
-	tagname=$(sed -n 's/^ARG RTPENGINE_TAG=//p' "$cf")
-	commit=$(sed -n 's/^ARG RTPENGINE_COMMIT=//p' "$cf")
-	lockfile=$here/packaging/rtpengine-src.lock
-	[ -n "$tagname" ] && [ -n "$commit" ] || { echo "ARG RTPENGINE_TAG and RTPENGINE_COMMIT are not in $cf" >&2; exit 1; }
+rtpengine-src | kamailio-src)
+	repo=osbc-build/osbc-$what
+	name=${what%-src}
+	case "$name" in
+	rtpengine) prefix=RTPENGINE; label=RTPEngine; url=https://github.com/sipwise/rtpengine.git ;;
+	kamailio) prefix=KAMAILIO; label=Kamailio; url=https://github.com/kamailio/kamailio.git ;;
+	esac
+	cf=$here/packaging/$name/Containerfile
+	tagname=$(sed -n "s/^ARG ${prefix}_TAG=//p" "$cf")
+	commit=$(sed -n "s/^ARG ${prefix}_COMMIT=//p" "$cf")
+	lockfile=$here/packaging/$what.lock
+	[ -n "$tagname" ] && [ -n "$commit" ] || { echo "ARG ${prefix}_TAG and ${prefix}_COMMIT are not in $cf" >&2; exit 1; }
 	tag=$tagname
 	# the tree of the tag, from a fresh clone: no symlinks (an image holds files and folders only; the one upstream has is docs/overview.md), and a
 	# hash of every file with its executable bit
 	make_tree() { # DIR
-		git clone --quiet --branch "$tagname" https://github.com/sipwise/rtpengine.git "$work/clone"
+		git clone --quiet --branch "$tagname" "$url" "$work/clone"
 		got=$(git -C "$work/clone" rev-parse HEAD)
 		[ "$got" = "$commit" ] || { echo "the tag $tagname is commit $got, not $commit: the tag moved, or the Containerfile is wrong" >&2; exit 1; }
 		mkdir -p "$1/src"
@@ -165,9 +178,9 @@ rtpengine-src)
 	stage=$work/src
 	make_tree "$stage"
 	{
-		echo "# The RTPEngine source image (docs/BUILD-INPUTS.md section 7): the tree of the tag, from git, as files. tree_sha256 is the sha256 of the lines"
+		echo "# The $label source image (docs/BUILD-INPUTS.md section 7): the tree of the tag, from git, as files. tree_sha256 is the sha256 of the lines"
 		echo "# \"<sha256 of the file> <x if executable, - if not> <path>\" of every file, in byte order of the path. Written by"
-		echo "# scripts/build-input-images.sh rtpengine-src; do not edit by hand."
+		echo "# scripts/build-input-images.sh $what; do not edit by hand."
 		echo "tag=$tagname"
 		echo "commit=$commit"
 		echo "tree_sha256=$(tree_hash "$stage/src")"
@@ -175,9 +188,56 @@ rtpengine-src)
 		while read -r l; do [ -z "$l" ] || echo "omitted_symlink=$l"; done < "$work/symlinks"
 	} > "$lockfile"
 	digest=$("$tool" build -root "$stage" -out "$out" -tag "$tag" -arch "$arch")
-	pin=rtpengine-src
+	pin=$what
 	;;
-*) echo "usage: build-input-images.sh modules|tools|rpms|rtpengine-src [OUTDIR] | --verify DIGEST" >&2; exit 2 ;;
+ffmpeg-src)
+	repo=osbc-build/osbc-ffmpeg-src
+	cf=$here/packaging/rtpengine/Containerfile
+	version=$(sed -n 's/^ARG FFMPEG_VERSION=//p' "$cf")
+	sha=$(sed -n 's/^ARG FFMPEG_SHA256=//p' "$cf")
+	lockfile=$here/packaging/ffmpeg-src.lock
+	fpr=FCF986EA15E6E293A5644F10B4322F04D67658D8
+	[ -n "$version" ] && [ -n "$sha" ] || { echo "ARG FFMPEG_VERSION and FFMPEG_SHA256 are not in $cf" >&2; exit 1; }
+	tag=$version
+	tarball=ffmpeg-$version.tar.xz
+	# the pinned hash, then a signature of the pinned key and of no other: only the committed key is in this keyring
+	check_tarball() { # DIR
+		[ "$(sha256sum < "$1/$tarball" | cut -d' ' -f1)" = "$sha" ] || { echo "VERIFY FAILED: $tarball is not the pinned tarball (sha256 $sha)" >&2; exit 1; }
+		# gpgv: no agent, no trust database, only the keys of this one keyring
+		gpg --batch --no-autostart --yes -o "$work/ffmpeg-key.gpg" --dearmor "$here/packaging/ffmpeg-key/ffmpeg-devel.asc"
+		status=$(gpgv --status-fd 1 --keyring "$work/ffmpeg-key.gpg" "$1/$tarball.asc" "$1/$tarball") || { echo "VERIFY FAILED: the signature of $tarball does not verify" >&2; exit 1; }
+		# the last field of VALIDSIG is the fingerprint of the primary key
+		[ "$(printf '%s\n' "$status" | awk '$2=="VALIDSIG"{print $NF}')" = "$fpr" ] || { echo "VERIFY FAILED: $tarball is not signed by $fpr" >&2; exit 1; }
+	}
+	if [ -n "$verify" ]; then
+		HARBOR=$work/harbor
+		"$tool" fetch -registry "$registry" -repo "$repo" -digest "$verify" -dest "$HARBOR"
+		[ "$(sed -n 's/^version=//p' "$lockfile")" = "$version" ] && [ "$(sed -n 's/^sha256=//p' "$lockfile")" = "$sha" ] || { echo "VERIFY FAILED: packaging/ffmpeg-src.lock is not of the version and hash of the Containerfile" >&2; exit 1; }
+		[ "$(cat "$HARBOR/VERSION")" = "$version" ] || { echo "VERIFY FAILED: the image's VERSION is not $version" >&2; exit 1; }
+		check_tarball "$HARBOR"
+		digest=$("$tool" build -root "$HARBOR" -out "$out" -tag "$tag" -arch "$arch")
+		[ "$digest" = "$verify" ] || { echo "VERIFY FAILED: the content is right but this script makes $digest of it, not $verify: the image was built another way. Push the image this script makes and pin that digest." >&2; exit 1; }
+		echo "VERIFIED $repo@$verify: $tarball is the pinned one, signed by $fpr, and the digest is the one this script makes"
+		exit 0
+	fi
+	stage=$work/ffmpeg
+	mkdir -p "$stage"
+	for f in "$tarball" "$tarball.asc"; do
+		curl -fsSL --proto '=https' --tlsv1.2 -o "$stage/$f" "https://ffmpeg.org/releases/$f"
+	done
+	check_tarball "$stage"
+	printf '%s\n' "$version" > "$stage/VERSION"
+	{
+		echo "# The FFmpeg source image (docs/BUILD-INPUTS.md section 7): the release tarball and its upstream signature, as published. Written by"
+		echo "# scripts/build-input-images.sh ffmpeg-src after it checked the signature against packaging/ffmpeg-key; do not edit by hand."
+		echo "version=$version"
+		echo "sha256=$sha"
+		echo "signed_by=$fpr"
+	} > "$lockfile"
+	digest=$("$tool" build -root "$stage" -out "$out" -tag "$tag" -arch "$arch")
+	pin=ffmpeg-src
+	;;
+*) echo "usage: build-input-images.sh modules|tools|rpms|rtpengine-src|ffmpeg-src|kamailio-src [OUTDIR] | --verify DIGEST" >&2; exit 2 ;;
 esac
 
 echo "tag:    $tag"
@@ -187,6 +247,6 @@ echo
 echo "To publish (the owner, once; this script never pushes):"
 echo "  skopeo copy --preserve-digests oci:$out:$tag docker://$registry/$repo:$tag"
 case "$what" in modules | tools) pin=$what ;; esac
-echo "Then put the digest in packaging/$pin.digest (and, for modules, the Containerfile; for rpms and rtpengine-src, the Containerfiles and the Makefile: the hygiene tests name what is missing):"
+echo "Then put the digest in packaging/$pin.digest (and, for modules, the Containerfile; for rpms, rtpengine-src, ffmpeg-src and kamailio-src, the Containerfiles and the Makefile: the hygiene tests name what is missing):"
 echo "  image=$registry/$repo"
 echo "  digest=$digest"

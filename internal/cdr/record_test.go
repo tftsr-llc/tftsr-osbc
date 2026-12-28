@@ -189,7 +189,7 @@ func TestTheUnknownDirectionIsInTheSet(t *testing.T) {
 	}
 	rec := r
 	rec.SrcTransport, rec.Src = "udp", "192.0.2.1:5060"
-	if _, err := validPeer(rec, "node2"); err != nil {
+	if _, err := validPeer(rec, "node2", rec.EndTime); err != nil {
 		t.Fatalf("a record of the peer: %v", err)
 	}
 	var b bytes.Buffer

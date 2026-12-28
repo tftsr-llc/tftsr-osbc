@@ -401,7 +401,8 @@
     "timers": {
       "ring_seconds": 120,
       "max_call_seconds": 7200,
-      "no_progress_seconds": 8
+      "no_progress_seconds": 8,
+      "shutdown_wait_seconds": 600
     },
     "tls_contexts": [
       {
@@ -467,6 +468,12 @@
         "max_cps": 20,
         "cps_burst": 40,
         "redirects": "block",
+        "refer": "pass",
+        "psap": true,
+        "refer_to": "peer",
+        "transfer_codes": [
+          "*9XXXXX"
+        ],
         "lost_uris": [
           "sip:psap@esrp.example.com"
         ],

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/netip"
 	"os"
 	"path"
@@ -76,6 +77,8 @@ type Runtime struct {
 	PolicyName    string        `json:"policy"`
 	HeartbeatMS   int           `json:"heartbeat_ms"`
 	DeadMS        int           `json:"dead_ms"`
+	// MediaRelay is the control port of this host's media relay, when it is another one than MediaRelayAddr (the file of every other pair stays as it was).
+	MediaRelay string `json:"media_relay,omitempty"`
 
 	// Policy is PolicyName as the arbiter takes it.
 	Policy FencePolicy `json:"-"`
@@ -86,6 +89,14 @@ func (r Runtime) Heartbeat() time.Duration { return time.Duration(r.HeartbeatMS)
 
 // Dead is how long a path may be silent before it is lost.
 func (r Runtime) Dead() time.Duration { return time.Duration(r.DeadMS) * time.Millisecond }
+
+// MediaRelayAddr is the control port of the media relay of this node.
+func (r Runtime) MediaRelayAddr() string {
+	if r.MediaRelay != "" {
+		return r.MediaRelay
+	}
+	return MediaRelayAddr
+}
 
 // HolderVIPs is the virtual addresses as the holder takes them: the service addresses, then the management address when the pair has one, so that it is
 // taken, announced, checked and released with them, and a standby never holds it.
@@ -119,6 +130,14 @@ func RuntimeFrom(c config.Config) (Runtime, error) {
 		HeartbeatMS: h.Heartbeat(),
 		DeadMS:      h.Dead(),
 		PolicyName:  h.OnFenceFailure,
+	}
+	if host, port, err := net.SplitHostPort(strings.TrimPrefix(c.RTPEngine.Socket, "udp:")); err == nil {
+		if host == "localhost" {
+			host = "127.0.0.1"
+		}
+		if at := net.JoinHostPort(host, port); at != MediaRelayAddr && loopbackPort(at) { // a relay on another host is not this node's
+			r.MediaRelay = at
+		}
 	}
 	for _, s := range h.VIPs {
 		p, err := netip.ParsePrefix(s)
@@ -170,6 +189,12 @@ func RuntimeFrom(c config.Config) (Runtime, error) {
 		return Runtime{}, err
 	}
 	return r, nil
+}
+
+// loopbackPort says whether s is an address and a port of this host's loopback, in the usual form.
+func loopbackPort(s string) bool {
+	a, err := netip.ParseAddrPort(s)
+	return err == nil && a.Addr().IsLoopback() && a.Port() != 0 && a.String() == s
 }
 
 // unicastAddr says an address may be a node's, a peer's, a gateway's or a BMC's: the rule of the configuration (not unspecified, loopback, multicast, link-local,
@@ -311,6 +336,9 @@ func (r *Runtime) check() error {
 		if !runtimeCredRe.MatchString(f.CredentialsFile) || path.Clean(f.CredentialsFile) != f.CredentialsFile || strings.Contains(f.CredentialsFile, "..") {
 			return fmt.Errorf("fence.credentials_file is a file directly in %s", config.HACredentialsFolder)
 		}
+	}
+	if r.MediaRelay != "" && (!loopbackPort(r.MediaRelay) || r.MediaRelay == MediaRelayAddr) {
+		return errors.New("media_relay is an address and a port on the loopback of this host")
 	}
 	switch r.PolicyName {
 	case config.OnFenceFailureHold:

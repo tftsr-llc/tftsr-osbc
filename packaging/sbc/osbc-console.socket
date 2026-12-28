@@ -2,6 +2,10 @@
 # root helper through this socket. Only root and the group of osbcadmin can open it, and the helper answers the user osbcadmin alone. One helper for each command.
 [Unit]
 Description=OSBC console: the commands of osbcadmin
+# a socket that is queued to stop starts nothing: with the default dependencies it is, as soon as a shutdown is, and restart anyway could not be given
+DefaultDependencies=no
+After=sysinit.target
+Before=sockets.target shutdown.target
 
 [Socket]
 ListenStream=/run/osbc-console/helper.sock

@@ -1,0 +1,90 @@
+Local change to sipwise rtpengine mr26.3.1.5 (GPL-3.0, same license as the rest of the package). Not an upstream commit.
+
+A string of the control protocol is at most 99,999 bytes long, and the daemon asserted it: a rewritten SDP that was longer ended the process, and the media of
+every call with it. The SBC keeps its messages from getting there (docs/SDP-LIMITS.md); this is the second line of defence. Such an offer, answer or
+subscription is now refused ("Error rewriting SDP", "Rewritten SDP is too large"), and any other string that is too long is left out of the reply. A reply that is
+too large for a datagram, which the client never got and took for a daemon that is dead, is replaced by an error.
+
+diff --git a/daemon/call_interfaces.c b/daemon/call_interfaces.c
+index 89ef18a..44f08f0 100644
+--- a/daemon/call_interfaces.c
++++ b/daemon/call_interfaces.c
+@@ -686,6 +686,13 @@ static const char *call_offer_answer_ng(ng_command_ctx_t *ctx, const char *addr)
+ 		else
+ 			ret = -1;
+ 
++		if (sdp_out.len > BENCODE_MAX_STR_LEN) {
++			ilog(LOG_ERR, "Rewritten SDP is too large (%zu bytes)", sdp_out.len);
++			ret = -1;
++			str_free_dup(&sdp_out);
++			sdp_out = STR_NULL;
++		}
++
+ 		/* place return output SDP */
+ 		ctx->ngbuf->sdp_out = sdp_out.s;
+ 		ctx->parser_ctx.parser->dict_add_str(output, "sdp", &sdp_out);
+@@ -2285,6 +2292,8 @@ const char *call_subscribe_request_ng(ng_command_ctx_t *ctx) {
+ 	bool ok = sdp_create(&sdp_out, dest_ml, &flags);
+ 	if (!ok)
+ 		return "Failed to create SDP";
++	if (sdp_out.len > BENCODE_MAX_STR_LEN)
++		return "Rewritten SDP is too large";
+ 
+ 	/* place return output SDP */
+ 	ctx->ngbuf->sdp_out = sdp_out.s;
+diff --git a/daemon/control_ng.c b/daemon/control_ng.c
+index d893d29..7bd6dc0 100644
+--- a/daemon/control_ng.c
++++ b/daemon/control_ng.c
+@@ -1016,9 +1016,22 @@ static void control_ng_send(str *cookie, str *body, const endpoint_t *sin, const
+ {
+ 	control_ng_send_generic(cookie, body, sin, NULL, s);
+ }
++// The largest payload of a UDP datagram over IPv4. A reply that does not fit could not be sent, and the client
++// would take the daemon for dead: it is told so in its place.
++#define NG_UDP_MAX 65507
++
+ static void control_ng_send_from(str *cookie, str *body, const endpoint_t *sin, const endpoint_t *from,
+ 		socket_t *s)
+ {
++	static const str too_large_benc = STR_CONST("d6:result5:error12:error-reason23:Reply too large for UDPe");
++	static const str too_large_json = STR_CONST("{\"result\":\"error\",\"error-reason\":\"Reply too large for UDP\"}");
++	str error;
++
++	if (cookie->len + 1 + body->len > NG_UDP_MAX) {
++		ilog(LOG_ERR, "Reply is too large for UDP (%zu bytes)", body->len);
++		error = body->s[0] == '{' ? too_large_json : too_large_benc;
++		body = &error;
++	}
+ 	control_ng_send_generic(cookie, body, sin, from, s);
+ }
+ 
+diff --git a/lib/bencode.c b/lib/bencode.c
+index 9588001..c5d8176 100644
+--- a/lib/bencode.c
++++ b/lib/bencode.c
+@@ -125,7 +125,9 @@ static bencode_item_t *__bencode_string_alloc(arena_t *buf, const void *base,
+ 	bencode_item_t *ret;
+ 	int len_len;
+ 
+-	assert(str_len <= 99999);
++	// the length has room for five digits: a longer string is left out, it must not end the process
++	if (str_len > BENCODE_MAX_STR_LEN)
++		return NULL;
+ 	ret = __bencode_item_alloc(buf, 7);
+ 	if (!ret)
+ 		return NULL;
+diff --git a/lib/bencode.h b/lib/bencode.h
+index 409cd7a..605afdb 100644
+--- a/lib/bencode.h
++++ b/lib/bencode.h
+@@ -8,6 +8,9 @@
+ #include "arena.h"
+ 
+ 
++/* The longest string that can be stored in an object. A longer one is refused: the function returns NULL. */
++#define BENCODE_MAX_STR_LEN 99999
++
+ enum bencode_type;
+ struct bencode_item;
+ struct __bencode_free_list;

@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/netip"
 	"os"
 	"slices"
@@ -33,7 +32,7 @@ func configExportUSB(ctx context.Context, j *job) error {
 	if err := j.Run(ctx, Proc{Prog: "osbc-api", Args: []string{"config", "export"}, Out: &b, User: "osbc", Limit: time.Minute}); err != nil {
 		return errors.New(console.CleanLine(b.String(), 500))
 	}
-	return j.toUSB(ctx, j.fileName("config", ".json"), func(w io.Writer) error { _, err := w.Write(b.Bytes()); return err })
+	return j.toUSB(ctx, j.fileName("config", ".json"), &b, int64(b.Len()), "")
 }
 
 func (j *job) importArgs() []string {

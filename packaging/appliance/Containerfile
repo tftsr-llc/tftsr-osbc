@@ -8,7 +8,7 @@
 ARG PRODUCT_IMAGE
 # The packages come from the owner's RPM snapshot, pinned by digest and mounted at build time (docs/BUILD-INPUTS.md section 7): no repository, no network.
 # Build context: packaging/ (make appliance-image).
-ARG RPMS_IMAGE=harbor.tftsr.com/osbc-build/osbc-rpms@sha256:a4229e7eee3739cc3aaf9adab3550f5efe958bf033d4995042427ef604541d3c
+ARG RPMS_IMAGE=harbor.tftsr.com/osbc-build/osbc-rpms@sha256:9736f00ae3007fb750cc8a58f78ec0151964e14100cfd9476daaaafa23fe7066
 
 FROM ${RPMS_IMAGE} AS rpms
 
@@ -131,7 +131,7 @@ COPY appliance/systemd-journald-osbc-check.conf /usr/lib/systemd/system/systemd-
 COPY appliance/osbc-journal-check appliance/osbc-journal-retention /usr/sbin/
 COPY appliance/osbc-journal-retention.service /usr/lib/systemd/system/
 RUN set -eux; \
-    install -d -m 0755 /etc/systemd/journald.conf.d /etc/osbc-journal; \
+    install -d -m 0755 /etc/systemd/journald.conf.d /etc/osbc-journal /etc/osbc-shutdown; \
     chmod 0755 /usr/sbin/osbc-journal-check /usr/sbin/osbc-journal-retention; \
     chmod 0644 /usr/lib/systemd/system/osbc-journal-retention.service /usr/lib/systemd/system/systemd-journald.service.d/50-osbc-check.conf /usr/lib/systemd/journald.conf.d/99-osbc-enforce.conf
 # The ACLs of the journal are removed at every boot, before the journal is flushed (a machine that was upgraded or restored may have them).
@@ -163,7 +163,7 @@ RUN set -eux; \
 RUN set -eux; \
     case "${OSBC_TEST_ACCESS}" in \
         0) ;; \
-        1) echo "root can log in: this system must never carry real calls" > /etc/osbc/TEST-IMAGE; printf '\n*** OSBC TEST IMAGE: root can log in. It must never carry real calls. ***\n\n' >> /etc/issue ;; \
+        1) echo "root can log in: this system must never carry real calls" > /etc/osbc/TEST-IMAGE ;; \
         *) echo "OSBC_TEST_ACCESS is 0 or 1" >&2; exit 1 ;; \
     esac; \
     /usr/libexec/osbc-console-helper lockdown image; \

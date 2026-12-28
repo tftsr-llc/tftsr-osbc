@@ -3,7 +3,7 @@
 // Package deploy installs the files the renderer produced where the services read them.
 //
 // The renderer returns file names; this package owns the one table that says where each belongs, so the
-// paths written into kamailio.cfg (render.EgressJSPath, render.DNSScriptPath) and the paths files are
+// paths written into kamailio.cfg (render.EgressJSPath, render.DNSNamesPath) and the paths files are
 // installed at cannot drift apart without a test failing.
 package deploy
 
@@ -47,7 +47,8 @@ var targets = map[string]target{
 	"kamailio.cfg":           {path: "etc/kamailio/kamailio.cfg"},
 	"routes.cfg":             {path: "etc/kamailio/routes.cfg"},
 	"osbc-egress.js":         {path: "etc/kamailio/osbc-egress.js"},
-	"osbc-dns.sh":            {path: "etc/kamailio/osbc-dns.sh", optional: true},
+	"osbc-dns.json":          {path: "etc/kamailio/osbc-dns.json", optional: true},
+	"osbc-dns.sh":            {path: "etc/kamailio/osbc-dns.sh", optional: true}, // not written any more: an earlier release's is taken away
 	"kamailio.sysconfig":     {path: "etc/sysconfig/kamailio"},
 	"tls.cfg":                {path: "etc/kamailio/tls.cfg", optional: true},
 	"dispatcher.list":        {path: "etc/kamailio/dispatcher.list", optional: true},
@@ -55,6 +56,7 @@ var targets = map[string]target{
 	"maint.dbtext":           {path: "etc/kamailio/dbtext/osbc_maint", optional: true, keep: true, once: true},            // whether the SBC is quiesced: the operator's, once it is there
 	"osbc.nft":               {path: "etc/osbc-firewall/osbc.nft", optional: true},                                        // the firewall rules of the interface roles; absent without interfaces
 	"journal-retention-days": {path: "etc/osbc-journal/retention_days", optional: true},                                   // how long the journal is kept; absent without a logging section (the image's 30 days apply)
+	render.ShutdownWaitFile:  {path: "etc/osbc-shutdown/wait_seconds", optional: true},                                    // the limit of the wait before a shutdown; absent for the default
 	"valkey.conf":            {path: "etc/valkey/valkey.conf", optional: true, keep: true},                                // the session database of a node of a pair; the package owns the file until a pair is configured
 	"capture-secret.cfg":     {path: "etc/kamailio/capture-secret.cfg", optional: true, group: "kamailio"},                // the password of the capture receivers: Kamailio's group reads it and nobody else
 	"rtpengine.conf":         {path: "etc/rtpengine/rtpengine.conf", optional: true, keep: true, group: "ngcp-rtpengine"}, // holds the password of the session database of a pair, so the relay's group reads it and nobody else. // the relay package owns the file: with a remote relay the file set lacks it and whatever is there stays

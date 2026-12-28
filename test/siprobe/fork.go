@@ -5,7 +5,7 @@ package main
 // Parallel forking (docs/CONFIG.md): the rule for 1555... rings the trunks "one", "two" and "three" at once.
 //
 //	fork-hold:A,B,C  the same, the answered call is left standing until the test says "continue"
-//	fork:A,B,C   what each trunk does with the INVITE it gets: "ok" (200, then ACK and BYE), "silent", "ring" (180 and nothing more), "late" (180 only after the call was answered), or a status code
+//	fork:A,B,C   what each trunk does with the INVITE it gets: "ok" (200, then ACK and BYE), "silent", "ring" (180 and nothing more), "late" (180 only after the call was answered), "late183" (a 183 with media then), "media183" (a 183 with media right before the answer), or a status code
 //
 // The output says which trunks got the INVITE, how the call ended, and which trunks were cancelled.
 
@@ -83,9 +83,9 @@ func (e *env) fork(answers string, hold bool) string {
 		case "silent":
 		case "ring":
 			answer("180 Ringing", "t"+n)
-		case "late": // rings only after the call was answered elsewhere
+		case "late", "late183": // rings only after the call was answered elsewhere
 		case "ok2", "ok3": // answers 200 too, after the first answer ("ok3": and sends it again)
-		case "early": // 183 with media
+		case "early", "media183": // 183 with media; "media183" does not wait for the caller to see it before the answer
 			t.peers[n].send(sbcPort, e.forkEarly(t, n, got[n]))
 		default:
 			answer(a+" Refused", "t"+n)
@@ -102,8 +102,11 @@ func (e *env) fork(answers string, hold bool) string {
 	}
 	ok200 := e.ovStand(t, winner, got[winner], id)
 	for _, n := range seen {
-		if how[n] == "late" {
+		switch how[n] {
+		case "late":
 			t.peers[n].send(sbcPort, e.ovReply(t, n, got[n], "180 Ringing", "t"+n, false))
+		case "late183":
+			t.peers[n].send(sbcPort, e.forkEarly(t, n, got[n]))
 		}
 	}
 	var second []string

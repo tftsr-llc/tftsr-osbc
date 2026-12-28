@@ -41,6 +41,18 @@ func TestTheManagementServiceRunsUnderSystemdFromTheImage(t *testing.T) {
 	if out, err := ex(`i=0; until systemctl is-system-running 2>/dev/null | grep -qE 'running|degraded'; do i=$((i+1)); [ $i -le 60 ] || { systemctl is-system-running; exit 1; }; sleep 1; done`); err != nil {
 		testimage.Missing(t, "systemd did not come up in the container: %v\n%s", err, out)
 	}
+	if emulated(ctx, testimage.Need(t)) {
+		// The emulator reads parts of /proc that ProcSubset=pid hides, so
+		// every program with it dies at start (SIGTRAP). It is opened here
+		// only; on the image's own processor the shipped units run unchanged.
+		t.Log("emulated container: ProcSubset is 'all' for this run")
+		if out, err := ex(`set -e
+mkdir -p /etc/systemd/system/service.d
+printf '[Service]\nProcSubset=all\n' > /etc/systemd/system/service.d/zz-emulation.conf
+systemctl daemon-reload`); err != nil {
+			t.Fatalf("preparing the emulated container: %v\n%s", err, out)
+		}
+	}
 	out, err := ex(`set -eu
 ip=$(hostname -i | cut -d' ' -f1)
 systemd-tmpfiles --create
@@ -336,4 +348,12 @@ systemctl show osbc-license-publish.service -p Result | tr '\n' ' '`)
 		t.Fatalf("the path units must stay active under a burst of requests: %v", err)
 	}
 	t.Log("the kernel of this Docker says the clock is synchronised: the mark was corrected (the rollback half is not run)")
+}
+
+// emulated says the image is built for another processor than the Docker
+// host has.
+func emulated(ctx context.Context, image string) bool {
+	host, herr := exec.CommandContext(ctx, "docker", "version", "--format", "{{.Server.Arch}}").Output()                   //nolint:gosec // constants
+	built, ierr := exec.CommandContext(ctx, "docker", "image", "inspect", "--format", "{{.Architecture}}", image).Output() //nolint:gosec // constants
+	return herr == nil && ierr == nil && strings.TrimSpace(string(host)) != strings.TrimSpace(string(built))
 }

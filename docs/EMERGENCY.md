@@ -6,7 +6,9 @@ The first slice of the 911 work. It is a licensed feature: it needs the `nena` e
 
 **The rule.** An internal source that dials an emergency number gets the call sent outbound, whatever the rest of the configuration says. Think of a hotel PBX: a guest picks up a phone and dials `911`; the call goes to any available trunk and reaches the operator. A routing rule for 911 that is limited to some trunks, a gap in the routes, a flood limit or a full trunk must not be able to make that fail by omission. The guarantee is a safety net, not a design: write a route for 911 (the configuration warns when there is none) so that the choice of trunk is yours.
 
-**This is plain proxy behaviour, not the paid class.** It needs no `emergency` section and no `nena` entitlement, and the free renderer carries it. The licensing rules above are unchanged: markers, the emergency caps, the reserve and preemption stay licensed.
+**This is plain proxy behaviour, not the paid class.** It needs no `emergency` section and no `nena` entitlement, and the free renderer carries it. The licensing rules above are unchanged: markers, the emergency caps, the reserve stay licensed.
+
+**The relay session of such a call** is labelled `osbc-emergency`, as that of a marked emergency call is, so the reaper never releases it ([CONFIG.md](CONFIG.md#the-relay-session-reaper-osbc-reaper)). A call-back from a 911 centre (`Priority: psap-callback` with no emergency mark) is not labelled. No label does not prove that a call is not a 911 call.
 
 **What "internal" is.** The guarantee reads the same trust the SBC already has. A source is internal when it is *trusted*: a trunk's address (its `host` or `sources`, also one a host name resolved to) or an address of `security.allowed_sources`. A source that is neither still gets `403` before anything is read, as for every call. There is no wider-than-/24 rule here (that one limits who may *mark* a call in the paid class, and is unchanged). The SBC has no per-trunk direction, so any trunk is both a source and a destination.
 
@@ -21,7 +23,7 @@ The first slice of the 911 work. It is a licensed feature: it needs the `nena` e
    - A trunk is known by its address. One that has a host name and no `sources`, or that sends from the same address as another trunk, cannot be told apart, and the order stays as it was.
    - If no other trunk can share the media of the source, the call goes to the other trunks and not back to the source at all (before, it went to the source alone).
    - `lost.default_trunk` takes the calls routed by location that get no answer, also those that came from it: the operator chose it.
-4. *Failover.* The call moves on to the next trunk on `408`, `500`, `502`, `503`, `504` and when a trunk does not answer within the no-progress time or cannot be sent to (a name that does not resolve), by the existing failover of routing rules (`failover_on` of the rule that took the call, when it says so). A trunk that is known to be down is skipped while another is left; only TLS trunks and trunks with `alternates` are probed, so for any other trunk that is down each call first waits until it has not answered (about 3 s). A TLS trunk with no verified certificate, a trunk with no address up, a trunk over its rate limit are passed over the same way. A trunk is never a refusal while there is another to try.
+4. *Failover.* The call moves on to the next trunk on `408`, `500`, `502`, `503`, `504` and when a trunk does not answer within the no-progress time or cannot be sent to (a name with no known address), by the existing failover of routing rules (`failover_on` of the rule that took the call, when it says so). A trunk that is known to be down is skipped while another is left; only TLS trunks and trunks with `alternates` are probed, so for any other trunk that is down each call first waits until it has not answered (about 3 s). A TLS trunk with no verified certificate, a trunk with no address up, a trunk over its rate limit are passed over the same way. A trunk is never a refusal while there is another to try.
 5. *Limits.* A call to an emergency number from a trusted source spends neither the per-source nor the global INVITE counter (`security.limits`), and a trunk's `max_cps` does not judge it. At a trunk's `max_calls` it goes on to the next trunk; on the last one it **exceeds the cap** (counted as `cac_exceeded_emergency`), as preemption does for a licensed call; with `preemption` on a trunk, the licensed call still ends a regular call first. Such a call is never ended to make room for another.
 6. *Its own bound.* The exemption has a bound so that a stolen trunk address cannot flood the SBC with calls to 911: the same as the paid class's (`emergency.max_invite_per_sec`, default 500, and the per-source half of it), counted apart. Above it the INVITE gets `503` with `Retry-After: 1` and a critical log line (`emergency_guarantee_refused`, which raises the emergency refusal alarm).
 
@@ -30,7 +32,7 @@ The first slice of the 911 work. It is a licensed feature: it needs the `nena` e
 - The bound of the guarantee is loose by design (500 a second for the node and 250 for one source, as the paid class's defaults; with the `emergency` section its `max_invite_per_sec` values apply): a hostile trusted source can use it, and the per-source counter is keyed by the packet's source address, so inside a wide allowed range a spoofer is held by the node-wide bound only. The calls it admits skip `max_cps` and may exceed `max_calls`. Keep allowed ranges narrow. The paid class's own counters are separate, so the two together can admit twice the cap.
 
 - A source that is not trusted (`403`), and any call that fails the checks every INVITE must pass: a malformed request, a Call-ID of a call that is up (`482`), an SDP the SBC refuses (`488`), a media relay that fails (`503 Media Unavailable`).
-- The license's call limit (`license_refused`) and a quiesced SBC (`maintenance`) still refuse it: an operator decision, not a gap. A TLS trunk's gate and an SBC with no address up for any trunk end in `503` when nothing is left to try.
+- A quiesced SBC (`maintenance`) still refuses it: a person's action. The license's number of calls refuses it in the free tier, under a trial and under a lab license, and **not** under a paid one ([LICENSING.md](LICENSING.md)). A TLS trunk's gate and an SBC with no address up for any trunk end in `503` when nothing is left to try.
 - When every trunk fails, the caller gets the last trunk's answer: the SBC cannot make a trunk answer.
 - A trunk that is the call's own source is not left out of the list: it is the last resort (point 3), and a route or a rule that names it is followed. Name the trunks that carry 911 outbound (a route). Where 911 calls come **in** (an ESInet or a selective router), write a rule for them: `prefix` 911, `from_trunks` the trunk they come from, `to` the call handling system. A rule for everything from that trunk does not take them. Without a rule written for the number, they go to a route for 911, which may lead back to the ESInet, or else to the first other trunk, which may be a carrier. The configuration warns of both (next section).
 - A call that a `parallel` rule or an inbound number rule changes: a parallel rule cannot name an emergency number, and number rules cannot edit one (both are refused by the configuration check).
@@ -72,7 +74,7 @@ An initial INVITE that carries an emergency marker **and comes from an eligible 
 - It has caps of its own. `emergency.max_invite_per_sec` (default 500, 1 to 10000) bounds all emergency INVITEs together: the physical limit that keeps the exemption from being abused with a stolen trunk address. `emergency.max_invite_per_source_per_sec` (default half the cap, at least 1, never above the cap) bounds one source address, so a single eligible source cannot use up the cap of every other trunk. The per-source limit is counted first and is keyed by the configured entry that matched: an address, or an allowed range as a whole (so inside a range all addresses share one sub-limit, and a spoofer cannot create a counter per address). Above either, the INVITE gets `503` with `Retry-After: 1` and a critical log line. Everything that passes the flood stage counts, including a call that is refused later (an unrouted number, a request that fails the sanity checks): `emergency_admitted` means "passed the flood stage", not "was answered".
 - It is never banned (trusted sources never are) and is logged at INFO when admitted. 
 - The log has a budget of 20 lines a second for each of: admitted calls, ignored markers, and refusals (source limit and cap), so none can hide another. Refusals are logged at CRITICAL.
-- Its dialog is flagged (`$dlg_var(emergency) = "1"`) so that preemption (below) and later work (CDR, recording, alarms) can see it.
+- Its dialog is flagged (`$dlg_var(emergency) = "1"`) so that later work (CDR, recording, alarms) can see it.
 - It is counted in the `stats` table (`emergency_admitted`, `emergency_refused_cap`), shown with the metrics (the table itself is not open to an operator). `emergency_admitted` counts calls that passed the emergency caps, not calls that connected: one that a TLS trunk's gate then refuses is also counted in `tls_gate_refused_emergency`.
 
 It changes nothing else: the egress checks, the media policing, the ACL and the dialog checks apply to emergency calls exactly as to any other, and a marker never opens anything for a source that is not eligible.
@@ -87,11 +89,11 @@ A call that is **marked** as an emergency by an eligible source and asks for an 
 4. when nothing fits, a **last try**: the inbound [number rules](CONFIG.md#number_rules-edit-the-number-asked-for-max-128) edit the number once, as they do for an ordinary call, and steps 1 to 3 are gone through once more with the edited number;
 5. to nobody: `404`. An ordinary call from the same trunk to the same number, one that is not marked, would not get through either.
 
-It stays an emergency call on the whole way: its own INVITE limits, the reserve and preemption, and everything else in this document. A `parallel` rule does not ring its trunks at once for such a call: they are tried one after another, in the order of `to`, and the call moves on at the replies of the 911 guarantee (`408`, `500`, `502`, `503`, `504`) or when a trunk does not answer. A call to 911 or to a number of `emergency.numbers` never comes to step 3 or 4.
+It stays an emergency call on the whole way: its own INVITE limits, the reserve, and everything else in this document. A `parallel` rule does not ring its trunks at once for such a call: they are tried one after another, in the order of `to`, and the call moves on at the replies of the 911 guarantee (`408`, `500`, `502`, `503`, `504`) or when a trunk does not answer. A call to 911 or to a number of `emergency.numbers` never comes to step 3 or 4.
 
 **Number rules.** A marked call that a rule or a route takes with the number as dialled keeps that number to the end: neither the inbound nor the outbound rules edit it. A call that only the last try got through goes out as an ordinary call does: the outbound rules of its trunk apply, also when it moves on to another trunk. The number rules never make an emergency number: the configuration check refuses a rule that could, and the script leaves such a number as it was dialled, so the call ends as an ordinary one to that number does.
 
-**What the marker lets through.** A trunk that may mark emergency calls can mark any call. A marked call skips the per-source and the global INVITE limit (`security.limits`) and the `max_cps` of the trunk it goes to, may use the places kept by `emergency_reserved`, and with an `esnet` value in `Resource-Priority` it can end a regular call at a trunk with `preemption`. As marked calls follow the general rules, this now holds at every trunk those rules lead to, not only at the trunks of `routes[]`. What bounds it is `emergency.max_invite_per_source_per_sec`: by default **250 calls a second from one source**, and 500 a second in all. Set both to what the site can really have. Watch the counter `emergency_admitted` (`osbc_signalling_events_total{kind="emergency_admitted"}` in [MONITORING.md](MONITORING.md), or `kamcmd htable.get stats emergency_admitted`), and put an alert on a rate that is not normal for the site: the SBC raises no alarm of its own for calls it let through.
+**What the marker lets through.** A trunk that may mark emergency calls can mark any call. A marked call skips the per-source and the global INVITE limit (`security.limits`) and the `max_cps` of the trunk it goes to, may use the places kept by `emergency_reserved`, and with a strong marker **and an emergency destination** it goes over a trunk's `max_calls` (a marker alone, on a call to any other number, does not: [A full trunk](#a-full-trunk)). As marked calls follow the general rules, this now holds at every trunk those rules lead to, not only at the trunks of `routes[]`. What bounds it is `emergency.max_invite_per_source_per_sec`: by default **250 calls a second from one source**, and 500 a second in all. Set both to what the site can really have. Watch the counter `emergency_admitted` (`osbc_signalling_events_total{kind="emergency_admitted"}` in [MONITORING.md](MONITORING.md), or `kamcmd htable.get stats emergency_admitted`), and put an alert on a rate that is not normal for the site: the SBC raises no alarm of its own for calls it let through.
 
 ## Markers (initial INVITE only; any one is enough; case-insensitive)
 
@@ -102,7 +104,7 @@ It stays an emergency call on the whole way: its own INVITE limits, the reserve 
 
 A marker in a display name, a `Subject` header, a header parameter or the body is not a marker.
 
-**Strong or weak (for preemption, see below):** markers 1 (service URN), 4 (a configured number) and marker 2 with the namespace `esnet` are strong; marker 3 (`Priority: emergency`) and marker 2 with the namespace `emergency` are weak.
+**Strong or weak:** markers 1 (service URN), 4 (a configured number) and marker 2 with the namespace `esnet` are strong; marker 3 (`Priority: emergency`) and marker 2 with the namespace `emergency` are weak. **Emergency destination:** the Request-URI is `urn:service:sos` (with any sub-service), a number of `emergency.numbers`, or a built-in emergency number dialled from a trusted source. Going over a limit needs both a strong marker and an emergency destination ([A full trunk](#a-full-trunk)).
 
 ## Who may mark
 
@@ -182,6 +184,8 @@ anchor the media on the relay. The script has no statement that edits any header
   two-group short form (`x=10.1`), and a host name outside a candidate, are not refused.
 - A body of 32000 bytes or more, or an SDP in a method that is not an offer or an answer (INFO, BYE, OPTIONS: 415), or SDP the checks cannot read with
   certainty (an encoded part, two SDP parts, more than three levels of multipart, more than 16 parts): refused, the call or the request is not relayed.
+- A call with more than 10 media sections, or whose description would become too large in the media relay, is refused; an **emergency** call is carried with its first
+  sections, the first active audio always among them, and the others are declined ([SDP-LIMITS.md](SDP-LIMITS.md)).
 
 **Limits of the guarantee (stated, not hidden).**
 - A trunk's 200 that is sent again (the first copy was lost) is replayed from a copy the SBC keeps in shared memory for the life of the call. The trunk's
@@ -190,7 +194,11 @@ anchor the media on the relay. The script has no statement that edits any header
   and the `emergency.refused` alarm, for an emergency call). The size is that of the body as relayed, after the media relay rewrote it. A larger answer to a
   re-INVITE is relayed and not kept, so that its retransmission carries no media. Lowering it saves shared memory and refuses calls whose
   answer is larger, emergency calls included, so lower it only for a trunk whose answers are known to be small.
-- `SUBSCRIBE`, `NOTIFY`, `REFER` and `MESSAGE` are refused (405): location rebid by SUBSCRIBE and the i3 event packages are not carried yet (separate roadmap items).
+- `SUBSCRIBE` and `MESSAGE` are refused (405): location rebid by SUBSCRIBE and the i3 event packages are not carried yet (separate roadmap items). `REFER` and its
+  `NOTIFY` are refused (405) unless a trunk has `refer: "pass"`, and even then an emergency call is transferred, or an emergency number named, only by a `psap: true` trunk that answered the call
+  ([REFER](design/refer.md)).
+- A PSAP trunk (`refer: "pass"`, `psap: true`) transfers a 911 call with a FIPS code to the ESInet it arrived from: the code crosses as sent, the SBC does
+  not route it, and the call stays up until a `BYE` ([example](design/refer.md#where-refer-to-points-refer_to)).
 - The SBC does not parse or validate the PIDF-LO or the EmergencyCallData documents, and does not check that a `cid:` in `Geolocation` or `Call-Info` names a part that exists.
 - Live scenarios run over UDP; TCP and TLS use the same script and the same body checks, with the framing of the transport. Failover of a call to a second trunk
   address resends the same request (not covered by a live header comparison yet).
@@ -210,18 +218,47 @@ epilogue handling out each make a test fail). Run with `make integration`.
 
 DSCP marking, SIPREC, the alarms and CDR fields (separate items, see [ROADMAP.md](ROADMAP.md)). A `urn:service:sos` Request-URI is routed only with a `lost` section (see [LOST.md](LOST.md)); without one it is refused, as the Request-URI is not the SBC's own address.
 
-## Preemption (per trunk, off by default)
+## An unanswered 911 call
 
-A trunk with `"preemption": true` (it needs `max_calls` and the emergency class; [CONFIG.md](CONFIG.md)) lets an emergency call that finds the trunk at `max_calls` end a regular call to make room. Without it the emergency call is refused at the cap with the plain 503, as before.
+A 911 call (a dialled emergency number from a trusted source, or a strong marker) **rings until the caller or the answering side ends it** (owner decision, 2026-12-24): `ring_seconds` does not end it, a queue can hold it for hours. Any other call, a weakly marked one included, is answered 408 at `ring_seconds`. Technically the transaction is given about 74 hours, the longest the SIP server's timers can count (owner decision, 2026-12-25: accepted). A person can end a stuck one (`calls list` shows it with its source and how long it has rung; `calls end` with its Call-ID, or with a source address and the confirmation, sends the CANCEL); it counts against the license like any call. The alarm `calls.ringing.long` counts, by source, the calls that have rung for more than 10 minutes.
 
-- **Who may trigger it (strong and weak markers).** Only a **strong** marker lets an emergency call end another call: the service URN (`urn:service:sos`, with or without a sub-service), `Resource-Priority` with the namespace `esnet`, or a dialled emergency number from `emergency.numbers`. The **weak** markers are `Priority: emergency` and the `Resource-Priority` namespace `emergency`: a call known only by them keeps its emergency routing, its exemptions and the reserved capacity, but never ends another call. At the cap it is refused as without preemption (the plain `503 Service Unavailable`, counted in `cac_refused_emergency`; not the "Emergency Call Failed" answer, which is for a call that was allowed to preempt and found nothing). A call with a weak and a strong marker preempts (all `Resource-Priority` lines are read, up to three). The source rules above (who may mark) are unchanged.
-- **Who may be ended:** regular calls to that trunk, in two tiers. The **ordinary tier** is every regular call; the newest call that rings goes first, then the newest answered one. The **last-resort tier** holds a call that bears a strong marker but comes from a source that may not mark (an allowed source, say): it gets no emergency treatment and no reserved capacity, but it is ended only when no ordinary call is left (ringing first, then answered, newest first), so a forged marker only delays an emergency call's preemption of other calls, and never blocks it. An emergency call from an eligible source is never registered in either tier, and the kill checks the dialog's own emergency flag once more. Ending a last-resort call is counted in `preempt_lastresort` (as well as in `preempt_early` or, for an answered call, `preempt_established`; counted once the CANCEL has succeeded, or once the BYE of an answered call is queued) and logged at WARNING, at most once a minute for a trunk, with the trunk's name and nothing taken from the request. Because a marker costs nothing to forge, keep `max_calls` below the carrier's channel limit and do not count on the last-resort tier for room.
-- **When:** only when the emergency call is about to be relayed, the last step before the Record-Route and the relay. An INVITE that is refused earlier (a quiesced SBC, the license's call limit, a Call-ID of a call that is up (482), a TLS gate, a dialog that could not be made, the SDP and body checks (488), the media relay failing (503 Media Unavailable), a bad realm or a send socket that cannot be set: the gate is not run for a call the relay will refuse) ends no call, and a retransmission of the INVITE is absorbed by the call slot, so one INVITE ends at most one call. If nothing can be ended, the call's media session is freed, the 503 is sent, and the slot is freed last (a retransmission in between is still absorbed). Only a failure of the relay itself (`t_relay`) can still follow a call that was ended.
-- **Order:** a call that rings before an answered one, and the newest first inside each. A ringing call is cancelled toward the trunk (CANCEL; the trunk's 487 reaches the caller). An answered call gets a BYE on both legs carrying `Reason: preemption ;cause=3 ;text="Generic Preemption"` (RFC 4411 section 5: the protocol is `preemption`, cause 3 is the generic one; cause 2 means a reserved resource was preempted, which a call limit is not). The text names nothing of the SBC. The CANCEL carries no Reason (the transaction module builds it and the script has no hook on it).
-- **The emergency call goes on at once.** It never waits for the place: the count may exceed `max_calls` until the victim's dialog has ended. The BYE of an answered call is sent by a timer that runs ten times a second, so it is at most 100 ms behind the INVITE. **Set `max_calls` below the number of channels the carrier allows** on the trunk: the emergency call is relayed at once, and the carrier answers it with 503 if its own limit is already reached while the victim's BYE is on its way (a regular call would then have been ended and the emergency call still fail). Several emergency calls arriving together may end more regular calls than they need (each looks at a count that the earlier victims have not yet left).
-- **Nothing to end** (only emergency calls, or none of the calls can be reached): the call's slot is freed and it gets `503 Emergency Call Failed` with `Retry-After: 1`, counted in `cac_refused_emergency` and `preempt_failed`, logged at CRITICAL (with the usual log budget).
-- **Counters** (`stats` table): `preempt_unregistered` (a regular call left out of the list, see Limits), `preempt_early` (a ringing call cancelled), `preempt_established` (counted when the BYE of an answered call has been sent; a victim whose dialog could not be found is logged and not counted), `preempt_failed`. Alarms and CDR fields are separate items.
-- **Limits:** the list is kept in shared memory per trunk (an entry expires with its call slot; a call whose Call-ID is over 255 bytes is not in the list). Choosing a victim reads the whole list of the trunk. Under HA the list and the dialogs are copied by DMQ, so the standby can preempt after a failover; the call counter that orders the list is not copied, so a node with no counter starts it from the highest number in the copied list, and a node whose counter is behind (a failback to a node that kept running) skips every number already in use (64 tries, then the call is left out of the list and logged). Both are tested by changing the counter on one node, not on a pair. Over TCP and TLS the script is the same; the live test runs over UDP.
+**After a takeover.** The other node of a pair holds a copy of each ringing call, with no transaction: it can never be answered or cancelled there. The active node removes such copies once they are a minute old (`osbc-sigstatus`, every 30 s; never on the standby), and `calls end` removes one under the same rule (at least a minute old, no transaction: it waits for that). Removal sends nothing on the wire and changes this node's tables only and frees the license place and the call entry. A media session of the call that the relay holds stays: `osbc-reaper` releases a session only when its call is proven to be ended, and one made before the node took the calls over (or before the signalling service started) is not, so it keeps its ports until the relay is restarted (alarm `media.sessions.unproven`) or an administrator releases it (`media release`, [MAINTENANCE.md](MAINTENANCE.md#releasing-a-media-session-without-a-call)).
+
+A cancelled call is always released: where the far end answers neither the CANCEL nor the call, the SBC gives the caller the 487 itself, 10 to 30 s later.
+
+With several destinations (the names of a routing rule, the default trunk of a location overflow, a trunk's alternate addresses, the address a trunk's name had before):
+
+| This destination | A further one is listed | It is the last one |
+|---|---|---|
+| sends nothing at all | the next after 3 s | 408: a request with no reply at all has failed (about 30 s, SIP's own limit; 3 s where the SBC had already moved the call to it from another address) |
+| sends only `100 Trying` | the next after `no_progress_seconds`; with it off (the default) this one keeps the call, without limit | keeps the call, without limit |
+| sends `180`, `182` or `183` | keeps the call, without limit: a call that rang is not sent elsewhere | keeps the call, without limit |
+| refuses it | as for any call (408, 503 and the rule's replies move it on) | the caller gets the refusal |
+
+Two exceptions. A trunk's second or later address that sends only `100`, with a further address still listed and `no_progress_seconds` set, is given up on at `ring_seconds`, as before. And a destination that sent only `100` and was given up on after `no_progress_seconds` is not come back to: if every destination listed after it then turns out unable to take the call (down, not verified, a name that does not resolve), the call ends 408.
+
+## A full trunk
+
+**No call is ever ended to make room for another.** An emergency call that has a strong marker **and goes to an emergency destination** (the service URN or an emergency number; a number dialled from a trusted source is both), that finds its trunk at `max_calls` goes to the next trunk where the call has one, and on the last one is **let in above the limit**. It is counted in `cac_exceeded_emergency`, logged, and raises the alarm `calls.emergency.overlimit`. A carrier that enforces its own limit may still refuse it: keep `max_calls` below the carrier's number of channels.
+
+A call with only a **weak** marker (`Priority: emergency`, the namespace `emergency`), or with a marker of any strength **to a number that is no emergency destination** (`Resource-Priority: esnet.1` on a call to a premium or international number, say), keeps the emergency routing, exemptions and reserve but does not go over the limit (plain 503): anyone who may mark could otherwise pass any limit with a header (owner decision, 2026-12-25). So at a cap, an `esnet`-marked call to a destination that is no emergency destination (a PSAP transferring a call to a 10-digit number, say) is refused. The license's number of calls is another limit: under a paid license it never refuses a strongly marked call to an emergency destination or a dialled emergency number (any other is refused); in the free tier, a trial and a lab license it does ([LICENSING.md](LICENSING.md)).
+
+The former `preemption` setting of a trunk still loads and has no effect.
+
+## What can still refuse a 911 call
+
+"A 911 call" here is a dialled emergency number from a trusted source, or a call of the emergency class with a strong marker to an emergency destination. Not refused for: the number of calls of a paid license, a trunk's rate (`max_cps`), the INVITE limits of regular calls, a ban (a trusted address is never banned), a trunk's `max_calls` (but see the first line below).
+
+| Refusal | Why it stays |
+|---|---|
+| a full trunk, or the number of calls of a paid license, for a call with only a **weak** marker (`Priority: emergency`, namespace `emergency`) or with a marker to a number that is no emergency destination | anyone who may mark could pass any limit |
+| more than the per-second bounds of emergency calls: one source (250 by default) and the node (500), for marked calls and for the dialled number | protection against floods |
+| a source that is not a trunk or an allowed source (403), or a banned unknown address | the access list |
+| the media relay has no free port or does not answer (503 `Media Unavailable`) | there is nothing to carry the audio with: watch `media.ports.high` |
+| the signalling service has no memory for the call, or no free TCP or TLS connection | resources |
+| the number of calls of the free tier, a trial (5) or a lab license (2) | those are hard limits ([LICENSING.md](LICENSING.md)) |
+| a quiesced SBC | a person asked for it |
+| no trunk can be used: no address up, a TLS trunk without a verified certificate | there is nowhere to send it |
 
 ## Trunks with several addresses
 
@@ -231,14 +268,12 @@ A trunk with alternates may spread calls over its addresses (`distribution`: rou
 
 A silent call, an answered call with no voice and no background noise, is not a dead call. NENA-STA-020.2-2026 (9-1-1 call processing) has the
 call taker interrogate every silent call (TTY/TDD first, then text or real-time text where the agency has them) and leaves what follows to the
-PSAP's own policy. The SBC therefore **never releases an emergency call because the media went quiet**. The signalling ends it (a BYE from
-either side) or, at the last, the cap on its length (`timers.max_call_seconds`, 12 h by default).
+PSAP's own policy. The SBC therefore **never releases a call because the media went quiet, or because of its age**. A call, an emergency call or not, ends
+with a BYE from any side of it or when a person ends it ([MAINTENANCE.md](MAINTENANCE.md#ending-one-call)). A call older than `timers.max_call_seconds`
+(12 h by default) raises the alarm `calls.long` and goes on.
 
-The media relay cannot be given a timeout for one call, and it removes a call only when none of its streams has had a packet for its `timeout`
-(its `silent-timeout` for streams on hold or inactive). Silence on both sides, a muted call taker with a caller whose phone sends nothing, or a
-hold, is what the relay's own default of 60 s cut. The SBC renders both timeouts as the longest call it allows plus five minutes, so the relay
-never drops the session of a call that is still up, and a hard `final-timeout` above anything a call can do bounds a session nothing released. A relay
-on another host is configured where it runs: set the same values there (the packaged file keeps one hour).
+The media relay is rendered with `timeout` and `silent-timeout` of ten years and no `final-timeout`, so it drops the session of no call ([CONFIG.md](CONFIG.md)).
+A relay on another host is configured where it runs: set the same values there (the packaged file does).
 
 Not built yet: an alarm after a period without media on an emergency call (a broken path, not a silent caller), and an optional inactivity
 release for calls that are not emergency calls ([ROADMAP.md](ROADMAP.md)).

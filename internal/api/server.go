@@ -26,10 +26,12 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/cdr"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/crl"
+	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 	"github.com/tftsr-llc/tftsr-osbc/internal/i3log/service"
 	"github.com/tftsr-llc/tftsr-osbc/internal/metricshist"
 	"github.com/tftsr-llc/tftsr-osbc/internal/msrp"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ocsp"
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 	"github.com/tftsr-llc/tftsr-osbc/internal/siprec"
 	"github.com/tftsr-llc/tftsr-osbc/internal/snmpagent"
@@ -87,6 +89,7 @@ type Route struct {
 	Auth        AuthMode
 	Permission  auth.Permission // for AuthPermission
 	Request     any             // a zero value of the request body's type, nil for none
+	NoBody      bool            // the body may be left out: it is then the zero value
 	Response    any             // a zero value of the response body's type, nil for none (204)
 	Status      int             // the success status, 200 when zero
 	Audited     bool            // every call, success or failure, is an audit record
@@ -185,6 +188,10 @@ type Deps struct {
 	AuditForward func() ForwardStatus
 	// License, when set, says where the host's license stands (shown by the status route).
 	License func() LicenseStatus
+	// Calls, when set, gives the published list of the calls that are up (osbc-sigstatus); an error says there is no current one.
+	Calls func() (sigstatus.Dialogs, error)
+	// HeldSessions, when set, gives the published list of the media relay's sessions without a dialog that stay (osbc-reaper).
+	HeldSessions func() (relay.HeldList, error)
 	// Signalling, when set, gives the published state of the signalling service and the media relay (osbc-sigstatus); an error says there is
 	// no current one. TLSTrunks, when set, names the TLS trunks of the running configuration.
 	Signalling func() (sigstatus.Status, error)
@@ -219,6 +226,8 @@ type Deps struct {
 	// MSRP, when set, gives the status of the MSRP relay and whether the running configuration has one: the msrp.* alarms and metrics.
 	MSRP      func() (st msrp.Status, configured bool, err error)
 	TLSTrunks func() []string
+	// NamedHosts, when set, gives the host names of the running configuration that calls go to or may come from: the alarms of DNS.
+	NamedHosts func() []NamedHost
 	// GrafanaURL, when set, gives monitoring.grafana_url of the running configuration (empty when there is none): the dashboards route says it, so that the page knows where the
 	// Grafana is. It is checked again before it is given on.
 	GrafanaURL func() string
@@ -273,6 +282,10 @@ type Deps struct {
 	Maintenance *Maintenance
 	// Switchover, when set, asks the HA service of this node to hand the role to the standby (a *SwitchRefused is its refusal with the reason).
 	Switchover func(ctx context.Context) error
+	// AudioAtRisk, when set, is what a restart of the media relay of this node would cost in live audio now.
+	AudioAtRisk func() ha.AudioLoss
+	// SwitchoverConfirmed is Switchover with the phrase that a person typed, which the refusal named: calls lose their audio by it.
+	SwitchoverConfirmed func(ctx context.Context, phrase string) error
 	// Takeover, when set, tells the HA service of this node, a standby, that a person said that the other node is powered off (refusals as for Switchover).
 	Takeover func(ctx context.Context) error
 	// PeerMaintenance, when set, asks the standby of the pair, through the HA service's relay, to quiesce (with the answer code) or to resume: action is "quiesce" or
@@ -510,7 +523,7 @@ func New(d Deps) (*Server, error) {
 	if d.diskStatfs != nil {
 		s.disk.statfs = d.diskStatfs
 	}
-	s.routes = append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(s.baseRoutes(), s.mibRoutes()...), s.sshKeyRoutes()...), append(s.adminKeyRoutes(), s.consoleFileRoutes()...)...), s.alarmRoutes()...), s.metricsRoutes()...), s.historyRoutes()...), s.dashboardRoutes()...), s.maintenanceRoutes()...), s.peerMaintenanceRoutes()...), s.cdrRoutes()...), s.traceRoutes()...), s.freezeRoutes()...), s.recordingRoutes()...), s.haRoutes()...), s.overviewRoutes()...), s.upgradeRoutes()...), append(s.filesRoutes(), s.supportRoutes()...)...), s.ssoRoutes()...), d.Extra...)
+	s.routes = append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(s.baseRoutes(), s.mibRoutes()...), s.sshKeyRoutes()...), append(s.adminKeyRoutes(), s.consoleFileRoutes()...)...), s.alarmRoutes()...), s.metricsRoutes()...), s.historyRoutes()...), s.dashboardRoutes()...), append(s.maintenanceRoutes(), s.mediaSessionRoutes()...)...), s.peerMaintenanceRoutes()...), s.cdrRoutes()...), s.traceRoutes()...), s.freezeRoutes()...), s.recordingRoutes()...), s.haRoutes()...), s.overviewRoutes()...), s.upgradeRoutes()...), append(s.filesRoutes(), s.supportRoutes()...)...), s.ssoRoutes()...), d.Extra...)
 	seen := map[string]bool{}
 	for _, rt := range s.routes {
 		if err := checkRoute(rt); err != nil {
@@ -856,6 +869,9 @@ func decode(w http.ResponseWriter, r *http.Request, rt Route) (any, *Error) {
 			return nil, errf(http.StatusBadRequest, "invalid", "this route takes no body")
 		}
 		return nil, nil
+	}
+	if rt.NoBody && r.ContentLength == 0 && len(r.TransferEncoding) == 0 {
+		return newValue(rt.Request), nil
 	}
 	if !contentTypeIsJSON(r) {
 		return nil, errf(http.StatusUnsupportedMediaType, "unsupported_media_type", "the body must be application/json")

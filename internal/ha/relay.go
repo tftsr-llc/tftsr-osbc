@@ -46,6 +46,8 @@ type Relay struct {
 	// OnSwitchRequest is what the node does with the request of its peer's standby to be handed the role (Node.RequestSwitchoverFromPeer). It is answered here, by
 	// the HA service, and never goes to the management service. Nil: the request is refused.
 	OnSwitchRequest func() error
+	// OnSwitchConfirmed is OnSwitchRequest with the phrase that a person typed on the standby (Node.RequestSwitchoverFromPeerConfirmed).
+	OnSwitchConfirmed func(phrase string) error
 }
 
 // switchRequestMsg is the request of a standby to the active node to hand over the role. It carries nothing: who sends it is proved by the key of the pair (the
@@ -54,9 +56,16 @@ type Relay struct {
 var switchRequestMsg = []byte("osbc-ha/switchover-request/v1")
 
 // AskPeerSwitch asks the peer, which should be the active node, to hand the role to this node. A refusal is a *SyncRefused with its reason.
-func (r *Relay) AskPeerSwitch(ctx context.Context) error {
+func (r *Relay) AskPeerSwitch(ctx context.Context) error { return r.AskPeerSwitchConfirmed(ctx, "") }
+
+// AskPeerSwitchConfirmed is AskPeerSwitch with the phrase that a person typed (empty: none, and the request is the one that every version knows).
+func (r *Relay) AskPeerSwitchConfirmed(ctx context.Context, phrase string) error {
+	msg := switchRequestMsg
+	if phrase != "" {
+		msg = append(append([]byte{}, msg...), " "+phrase...)
+	}
 	client := &SyncClient{Key: r.Key, Self: r.Self, PeerID: r.PeerID, Peer: r.Peer, Local: r.Local, Timeout: forwardWait - time.Second}
-	_, err := client.Call(ctx, switchRequestMsg)
+	_, err := client.Call(ctx, msg)
 	var re *SyncRefused
 	switch {
 	case err == nil, errors.As(err, &re):
@@ -114,7 +123,7 @@ func (r *Relay) Run(ctx context.Context) error {
 	client := &SyncClient{Key: r.Key, Self: r.Self, PeerID: r.PeerID, Peer: r.Peer, Local: r.Local, Timeout: defaultClientTime}
 	out := &LocalServer{UID: r.APIUID, HandleTimeout: forwardHandler, Logf: r.Logf,
 		Handle: func(ctx context.Context, req []byte) ([]byte, error) {
-			if bytes.Equal(req, switchRequestMsg) {
+			if bytes.HasPrefix(req, switchRequestMsg) {
 				return nil, errors.New("this request is the HA service's own") // the management service does not send it through here
 			}
 			ans, err := client.Call(ctx, req)
@@ -130,11 +139,18 @@ func (r *Relay) Run(ctx context.Context) error {
 		}}
 	in := &SyncServer{Key: r.Key, Self: r.Self, PeerID: r.PeerID, Peer: r.Peer.Addr(), Logf: r.Logf, HandleTimeout: defaultHandleTime,
 		Handle: func(ctx context.Context, req []byte) ([]byte, error) {
-			if bytes.Equal(req, switchRequestMsg) {
-				if r.OnSwitchRequest == nil {
+			if phrase, ok := bytes.CutPrefix(req, switchRequestMsg); ok && (len(phrase) == 0 || phrase[0] == ' ' && len(phrase) <= maxPhrase) {
+				ask := r.OnSwitchRequest
+				if len(phrase) > 0 {
+					ask = nil
+					if r.OnSwitchConfirmed != nil {
+						ask = func() error { return r.OnSwitchConfirmed(string(phrase[1:])) }
+					}
+				}
+				if ask == nil {
 					return nil, errors.New("this node does not take a request for a switchover")
 				}
-				if err := r.OnSwitchRequest(); err != nil {
+				if err := ask(); err != nil {
 					rl.err(fmt.Errorf("node %d asked for a switchover and was refused: %w", r.PeerID, err))
 					return nil, err
 				}

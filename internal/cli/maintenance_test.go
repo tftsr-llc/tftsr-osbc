@@ -11,19 +11,28 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/api"
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
 	"github.com/tftsr-llc/tftsr-osbc/internal/maint"
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 )
 
 type helper struct {
-	rec    maint.Record
-	forced int
+	released []string
+	ended    []string
+	rec      maint.Record
+	forced   int
 }
 
 func (h *helper) Quiesce(code int) error {
 	h.rec = maint.Record{Code: code, Since: time.Now()}
 	return nil
 }
-func (h *helper) Resume() error { h.rec = maint.Record{}; return nil }
-func (h *helper) Force() error  { h.forced++; return nil }
+func (h *helper) Resume() error          { h.rec = maint.Record{}; return nil }
+func (h *helper) Force() error           { h.forced++; return nil }
+func (h *helper) EndSource(string) error { return nil }
+
+func (h *helper) EndCall(id string) error {
+	h.ended = append(h.ended, id)
+	return nil
+}
 
 // The owner's requirement: the quiesce, its answer code and the cancel are there on the command line.
 func TestAnAdministratorQuiescesFromTheCommandLine(t *testing.T) {
@@ -64,3 +73,10 @@ func TestAnAdministratorQuiescesFromTheCommandLine(t *testing.T) {
 		t.Errorf("quiesced without a yes: %d", h.rec.Code)
 	}
 }
+
+func (h *helper) ReleaseSession(id, confirm, seen string) (time.Time, error) {
+	h.released = append(h.released, id+" "+confirm+" "+seen)
+	return time.Now().Add(-5 * time.Second), nil
+}
+
+func (h *helper) Leftovers() (relay.Leftovers, error) { return relay.Leftovers{}, nil }

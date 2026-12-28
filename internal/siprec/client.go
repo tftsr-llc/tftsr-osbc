@@ -74,6 +74,12 @@ func (c *ControlClient) do(ctx context.Context, method, path string, body any, o
 			return ErrNoServer
 		case "limit":
 			return ErrLimit
+		case "no_audio":
+			return ErrNoAudio
+		case "no_ports":
+			return ErrPorts
+		case "no_media":
+			return ErrMedia
 		}
 		return errors.New("siprec: " + clean(f.Error))
 	}

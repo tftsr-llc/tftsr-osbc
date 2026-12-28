@@ -18,7 +18,7 @@
 | REST API + OpenAPI | Go API | M1+ | [~] built, OpenAPI document generated from the route table |
 | HA active/standby (licensed `ha`, Enterprise) | own HA service `osbc-ha` (no keepalived), fencing, replication | M4 | [~] built; encrypted HA link, fence against a real BMC and TLS/SRTP failover runs open |
 | Licensing + license server | license package | M4 | [~] |
-| Emergency class: identification, cap exemption, preemption | Kamailio dialog/htable + config engine | M2 | [~] identification and cap exemption built, preemption first slice (2026-12-10); see [gap analysis](AUDIOCODES-GAP-ANALYSIS.md) |
+| Emergency class: identification, cap exemption, preemption | Kamailio dialog/htable + config engine | M2 | [~] identification and cap exemption built, preemption removed (no call is ended for another; over the limit instead) (2026-12-10); see [gap analysis](AUDIOCODES-GAP-ANALYSIS.md) |
 | Classification rules, multi-address trunks with keep-alive and failover | Kamailio dispatcher + config engine | M1/M2 | [~] multi-address trunks with failover built |
 | CAC with reserved capacity | dialog profiles, htable | M2 | [x] |
 | NIC roles, per-NIC routing, nftables per role | config engine, nftables | M1/M4 | [~] built; the encrypted HA link open |

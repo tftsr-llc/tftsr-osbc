@@ -445,13 +445,27 @@ func TestMediaSourceOfRTCP(t *testing.T) {
 	}
 }
 
-// The watch with the real relay: it tells a second sender and an address that changed, and nothing about calls that are in order. Two kinds of stranger it does not
-// see (docs/NETWORK.md says so): one who copies the party's number (SSRC), and one in the place of a party that has been silent from the start.
+// The watch with the relay as this product ships it: it tells what a held side threw away and an address that changed, and nothing about calls that are in order.
+// The shipped configuration lists no RTP sources (ssrc-reporting = none, docs/SDP-LIMITS.md), so with media_source any a second sender beside the party is not seen.
 func TestTheWatchOverTheSourcesOfMedia(t *testing.T) {
 	if !mediaRig(t) {
 		return
 	}
-	ng, _, _ := rigRelay(t, 0)
+	watchTheSources(t, "refused")
+}
+
+// With a relay that lists the sources of a stream a second sender is told too. Two kinds of stranger it does not see (docs/NETWORK.md says so): one who copies the
+// party's number (SSRC), and one in the place of a party that has been silent from the start.
+func TestTheWatchWithARelayThatListsTheSources(t *testing.T) {
+	if !mediaRig(t) {
+		return
+	}
+	watchTheSources(t, "intruded refused rotating", "--ssrc-reporting=full")
+}
+
+func watchTheSources(t *testing.T, unexpected string, relayArgs ...string) {
+	t.Helper()
+	ng, _, _ := rigRelay(t, 0, relayArgs...)
 	calls := map[string]*mediaCall{}
 	for id, mode := range map[string]string{"good": "", "nat": "", "intruded": "", "copied": "", "rotating": "", "first": "", "sos": "", "refused": config.MediaSourceSignalled,
 		"roams": config.MediaSourceFollow, "moves": ""} {
@@ -549,8 +563,8 @@ func TestTheWatchOverTheSourcesOfMedia(t *testing.T) {
 	refused := st.Seen["refused"].Streams["ft/1"].Errors
 	talk("refused", "refused", func(s MediaStream) bool { return s.Errors-refused >= mediaRefused })
 	st = look(st)
-	if got := names(st.Unexpected); got != "intruded refused rotating" {
-		t.Errorf("a stranger sends into intruded, refused and rotating: %q", got)
+	if got := names(st.Unexpected); got != unexpected {
+		t.Errorf("a stranger sends into intruded, refused and rotating, of which %q are to be told: %q", unexpected, got)
 	}
 	if got := names(st.Changed); got != "roams sos" {
 		t.Errorf("the address of roams and sos changed: %q", got)

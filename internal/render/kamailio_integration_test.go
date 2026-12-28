@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/hostdns"
 	"github.com/tftsr-llc/tftsr-osbc/internal/license"
 	"github.com/tftsr-llc/tftsr-osbc/internal/testimage"
 )
@@ -124,6 +125,10 @@ type sbc struct {
 	capped bool
 	// noLabCapture keeps the lab capture feed out of this SBC's configuration: the tests of load and floods are exempt (capture_harness_integration_test.go)
 	noLabCapture bool
+	// kamailio is the command that starts the signalling service (startKamailio)
+	kamailio string
+	// ready says that the signalling service answers, for a configuration the usual OPTIONS cannot reach
+	ready func() bool
 	// captureKeys are the passwords of the capture receivers the host read (Runtime.CaptureKeys)
 	captureKeys map[string]string
 }
@@ -133,22 +138,24 @@ func (s *sbc) exec(args ...string) (string, error) {
 	return run(60*time.Second, "", nil, "docker", append([]string{"exec", s.name}, args...)...)
 }
 
-// startRTPEngine starts the media relay. --delete-delay=0 makes deletions visible immediately
-// (the default keeps a deleted session for 30 s).
+// startRTPEngine starts the media relay.
 func (s *sbc) startRTPEngine() {
 	s.t.Helper()
 	// the relay runs on the configuration the renderer produced (its interface lines come from media_addresses), as on an SBC
-	if out, err := run(30*time.Second, "", nil, "docker", "exec", "-d", s.name, "rtpengine", "--config-file=/work/rtpengine.conf", "--delete-delay=0", "--foreground", "--log-stderr"); err != nil {
+	if out, err := run(30*time.Second, "", nil, "docker", "exec", "-d", s.name, "sh", "-c",
+		"exec rtpengine --config-file=/work/rtpengine.conf --foreground --log-stderr >/tmp/rtpengine.log 2>&1"); err != nil {
 		s.t.Fatalf("starting rtpengine: %v\n%s", err, out)
 	}
 	// Kamailio's module tests the relay once at start and again only after a few seconds: a relay that is not yet listening when Kamailio starts leaves the
-	// first calls without a proxy ("no available proxies"). So the relay's control port (UDP 22222, 0x56CE) is waited for.
-	for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+	// first calls without a proxy ("no available proxies"). So the relay's control port (UDP 22222, 0x56CE) is waited for. It listens after half a second, and after ten
+	// where the emulated image gets a twentieth of a processor: the limit is for a busy machine.
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(100 * time.Millisecond) {
 		if out, err := s.exec("sh", "-c", "grep -q ':56CE ' /proc/net/udp /proc/net/udp6 && echo listening"); err == nil && strings.Contains(out, "listening") {
 			return
 		}
 		if time.Now().After(deadline) {
-			s.t.Fatal("rtpengine never listened on its control port")
+			out, _ := s.exec("sh", "-c", "grep -l rtpengine /proc/[0-9]*/comm || echo it does not run; tail -n 20 /tmp/rtpengine.log")
+			s.t.Fatalf("rtpengine never listened on its control port\n%s", out)
 		}
 	}
 }
@@ -323,7 +330,7 @@ func newSBCWith(t *testing.T, dockerArgs ...string) *sbc {
 
 	// Build the probe for Linux, same architecture as the host's Docker VM.
 	if out, err := run(120*time.Second, root, append(os.Environ(), "GOOS=linux", "CGO_ENABLED=0"),
-		"go", "build", "-o", filepath.Join(dir, "siprobe"), "./test/siprobe"); err != nil {
+		"go", "build", "-o", dir+string(filepath.Separator), "./test/siprobe", "./cmd/osbc-dns"); err != nil {
 		t.Fatalf("building siprobe: %v\n%s", err, out)
 	}
 
@@ -388,7 +395,7 @@ func (s *sbc) boot(cfg func(*config.Config), post func(Files), prep func(dir, ip
 	}
 	// the checker is installed under /etc/kamailio on a real SBC; here it sits next to the config
 	files["kamailio.cfg"] = strings.ReplaceAll(files["kamailio.cfg"], EgressJSPath, "/work/osbc-egress.js")
-	files["routes.cfg"] = strings.ReplaceAll(files["routes.cfg"], DNSScriptPath, "/work/osbc-dns.sh")
+	files["routes.cfg"] = strings.NewReplacer(DNSNamesPath, "/work/osbc-dns.json", DNSProgram, "/work/osbc-dns").Replace(files["routes.cfg"])
 	// the certificates and the profiles that name them sit in the work directory too
 	files["kamailio.cfg"] = strings.ReplaceAll(files["kamailio.cfg"], TLSConfigPath, "/work/tls.cfg")
 	files["kamailio.cfg"] = strings.ReplaceAll(files["kamailio.cfg"], "/etc/osbc/tls/", "/work/tls/") // the files a capture feed's probe reads
@@ -425,14 +432,32 @@ func (s *sbc) boot(cfg func(*config.Config), post func(Files), prep func(dir, ip
 			t.Fatal(err)
 		}
 	}
-	if out, err := s.exec("mkdir", "-p", "/run/kamailio"); err != nil {
+	// (the second is where the resolver keeps the addresses it found: systemd-tmpfiles makes it on an SBC)
+	if out, err := s.exec("mkdir", "-p", "/run/kamailio", filepath.Dir(hostdns.StatePath)); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	s.startRTPEngine()
-	if out, err := run(30*time.Second, "", nil, "docker", "exec", "-d", s.name, "sh", "-c", "ulimit -c unlimited; kamailio -m "+strconv.Itoa(c.Security.Limits.SharedMemory())+" -M "+strconv.Itoa(config.PrivateMemoryMB)+" -DD -E -w /work -f /work/kamailio.cfg >/work/kamailio.log 2>&1"); err != nil {
-		t.Fatalf("starting kamailio: %v\n%s", err, out)
+	s.kamailio = "ulimit -c unlimited; kamailio -m " + strconv.Itoa(c.Security.Limits.SharedMemory()) + " -M " + strconv.Itoa(config.PrivateMemoryMB) + " -DD -E -w /work -f /work/kamailio.cfg >>/work/kamailio.log 2>&1"
+	s.startKamailio(quiesced)
+}
+
+// launchKamailio starts the signalling service of the rendered files and does not wait for it: for a test in which a probe holds the port the question needs.
+func (s *sbc) launchKamailio() {
+	s.t.Helper()
+	if out, err := run(30*time.Second, "", nil, "docker", "exec", "-d", s.name, "sh", "-c", s.kamailio); err != nil {
+		s.t.Fatalf("starting kamailio: %v\n%s", err, out)
 	}
+}
+
+// startKamailio starts the signalling service of the rendered files and waits until it answers.
+func (s *sbc) startKamailio(quiesced bool) {
+	t := s.t
+	t.Helper()
+	s.launchKamailio()
 	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(500 * time.Millisecond) {
+		if s.ready != nil && s.ready() {
+			return
+		}
 		// a table that quiesces from the start answers OPTIONS with the refusal
 		if out, err := s.exec("/work/siprobe", s.ip, "options"); err == nil && (strings.Contains(out, "RESULT SIP/2.0 200") || quiesced && strings.Contains(out, "RESULT SIP/2.0 ")) {
 			return
@@ -440,6 +465,15 @@ func (s *sbc) boot(cfg func(*config.Config), post func(Files), prep func(dir, ip
 		if time.Now().After(deadline) {
 			t.Fatal("kamailio never answered OPTIONS")
 		}
+	}
+}
+
+// stopKamailio ends the signalling service and waits until its processes are gone.
+func (s *sbc) stopKamailio() {
+	s.t.Helper()
+	if out, err := s.exec("sh", "-c", `gone() { for d in /proc/[0-9]*; do read -r c < $d/comm && [ "$c" = kamailio ] && [ "$1" ] && kill -TERM ${d#/proc/}; [ "$c" = kamailio ] && left=1; done 2>/dev/null; [ -z "$left" ]; }
+left=; gone kill; for i in $(seq 100); do left=; gone && exit 0; sleep 0.1; done; exit 1`); err != nil {
+		s.t.Fatalf("stopping kamailio: %v\n%s", err, out)
 	}
 }
 
@@ -1113,12 +1147,21 @@ func TestProbeDetectsCaseInsensitiveCookie(t *testing.T) {
 	}
 }
 
+// sendToTheName takes the check of the trunk's name out and sends calls to the name itself, which is in no table: the relay of the INVITE fails.
+func sendToTheName(t *testing.T, f Files, hostPort string) {
+	t.Helper()
+	host, port, _ := strings.Cut(hostPort, ":")
+	weakenRoutes(t, f, `$du = "sip:" + $var(dnsa) + ":`+port, `$du = "sip:`+hostPort)
+	weakenRoutes(t, f, `$var(dnsa) =~ "^-$"`, "false")
+	weakenRoutes(t, f, "$sht(dnsname=>"+host+") == $null", "false")
+}
+
 func TestAnUnresolvableTrunkReleasesTheMediaSession(t *testing.T) {
 	cfg := func(c *config.Config) {
 		c.Trunks = append(c.Trunks, config.Trunk{Name: "nohost", Host: "nohost.invalid", Port: 5060, Transport: "udp"})
 		c.Routes = append(c.Routes, config.Route{Name: "nohost", Prefix: "2", Trunk: "nohost"})
 	}
-	s := startSBCConfig(t, cfg, nil)
+	s := startSBCConfig(t, cfg, func(f Files) { sendToTheName(t, f, "nohost.invalid:5060") })
 	got := s.probe("unresolvable")
 	if strings.HasPrefix(got, "SIP/2.0 100") || got == "" {
 		t.Fatalf("an unresolvable trunk must produce an error response, got %q", got)
@@ -1138,6 +1181,7 @@ func TestProbeDetectsMediaLeakOnRelayFailure(t *testing.T) {
 		c.Routes = append(c.Routes, config.Route{Name: "nohost", Prefix: "2", Trunk: "nohost"})
 	}
 	s := startSBCConfig(t, cfg, func(f Files) {
+		sendToTheName(t, f, "nohost.invalid:5060")
 		weaken(t, f, `if (isflagset(1)) {
 				rtpengine_delete();`, `if (isflagset(1)) {
 				$var(noop) = 0;`)
@@ -1591,15 +1635,15 @@ func TestProbeDetectsControlByteInFromDisplayName(t *testing.T) {
 	}
 }
 
-// The packaged file is what a relay on another host gets: its silence timeouts stay far above a normal pause (the 60 s default deleted the
-// session of an answered call with no RTP, an inactive hold or an open line). The rendered values for a relay on this host are tested in
+// The packaged file is what a relay on another host gets: it ends no session for silence (the 60 s default deleted the session of an answered
+// call with no RTP, an inactive hold or an open line). The rendered values for a relay on this host are tested in
 // rtpengine_test.go.
 func TestThePackagedRelayFileKeepsLongSilenceTimeouts(t *testing.T) {
 	b, err := os.ReadFile("../../packaging/rtpengine/rtpengine.conf")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"timeout = 3600", "silent-timeout = 3600"} {
+	for _, want := range []string{"\ntimeout = 315360000", "\nsilent-timeout = 315360000"} {
 		if !strings.Contains(string(b), want) {
 			t.Errorf("rtpengine.conf must contain %q", want)
 		}
@@ -1733,7 +1777,7 @@ func TestADialogEndedByTheNoACKTimerReleasesItsLateOfferMedia(t *testing.T) {
 	if testing.Short() {
 		t.Skip("takes about three minutes")
 	}
-	s := startSBC(t, nil)
+	s := startSBC(t, shortNoACK(t))
 	result := s.probeAsyncFor(260*time.Second, "lateoffer-noack")
 	s.waitFor("answered", 20*time.Second)
 	time.Sleep(175 * time.Second) // noack_timeout 60 s plus the 90 s sweep
@@ -1802,6 +1846,7 @@ func TestProbeDetectsALateOfferSessionSurvivingTheNoACKTimer(t *testing.T) {
 		t.Skip("takes about three minutes")
 	}
 	s := startSBC(t, func(f Files) {
+		shortNoACK(t)(f)
 		weaken(t, f, `if ($dlg_var(media) == "2" && $dlg_var(m_tag) != $null) {`, "if (false) {")
 	})
 	result := s.probeAsyncFor(260*time.Second, "lateoffer-noack")
@@ -2711,13 +2756,18 @@ func TestARetransmittedInviteIsNotCountedAgain(t *testing.T) {
 	if got := startSBCConfig(t, cfg, nil).probe("retransmit-after-burst"); got != "x_got_503=false" {
 		t.Fatalf("an admitted INVITE's retransmission must reach the transaction, not a 503, got %q", got)
 	}
-	w := startSBCConfig(t, cfg, func(f Files) {
-		weaken(t, f, "if (t_lookup_request() > 0) {", "if (false) {")
-		weaken(t, f, "if ($via0(branch) != $null && $sht(calls=>$var(fk)) != $null && $sht(calls=>$var(fk)) == $via0(branch)) {", "if (false) {")
-	})
-	if got := w.probe("retransmit-after-burst"); got != "x_got_503=true" {
-		t.Fatalf("probe failed to detect retransmissions being counted, got %q", got)
+	// the counters are per second: on a loaded machine the SBC may read the burst in two of them, and refuses nothing then
+	got := ""
+	for range 4 {
+		w := startSBCConfig(t, cfg, func(f Files) {
+			weaken(t, f, "if (t_lookup_request() > 0) {", "if (false) {")
+			weaken(t, f, "if ($via0(branch) != $null && $sht(calls=>$var(fk)) != $null && $sht(calls=>$var(fk)) == $via0(branch)) {", "if (false) {")
+		})
+		if got = w.probe("retransmit-after-burst"); got == "x_got_503=true" {
+			return
+		}
 	}
+	t.Fatalf("probe failed to detect retransmissions being counted, got %q", got)
 }
 
 func TestStrangersInsideDialogsAreBannedToo(t *testing.T) {
@@ -2796,7 +2846,7 @@ func TestAHostNameInTheAllowListIsTrustedByItsAddress(t *testing.T) {
 		t.Fatalf("an address the allowed host name resolves to must be routed, got %q", got)
 	}
 	w := startSBCConfig(t, cfg, func(f Files) {
-		f["osbc-dns.sh"] = strings.ReplaceAll(f["osbc-dns.sh"], "localhost", "nonexistent.invalid")
+		f["osbc-dns.json"] = strings.ReplaceAll(f["osbc-dns.json"], "localhost", "nonexistent.invalid")
 	})
 	time.Sleep(5 * time.Second)
 	if got := w.probe("acl-invite"); !strings.Contains(got, `resp="SIP/2.0 403`) {
@@ -2814,8 +2864,7 @@ func TestEveryAddressOfAHostNameIsTrustedAndAnUnresolvedNameIsRetried(t *testing
 		t.Fatalf("%v\n%s", err, out)
 	}
 	time.Sleep(5 * time.Second)
-	// both addresses of the name must be in the table (getent lists 127.0.0.1 first, so the probe alone proves
-	// nothing about the second)
+	// both addresses of the name must be in the table (the probe alone proves nothing about the second)
 	dump := s.kamcmd("htable.dump", "dnstrusted")
 	if !strings.Contains(dump, "10.9.9.1") || !strings.Contains(dump, "127.0.0.1") {
 		t.Fatalf("every address of the name must be stored, the table holds:\n%s", dump)
@@ -3422,4 +3471,29 @@ func TestRenderedConfigOfANodeOfAPairPassesKamailioCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkWithKamailio(t, f)
+}
+
+// shortNoACK brings back a timer for a missing ACK, which the shipped script has none of: what is left of a dialog that the timer of the dialog module ends.
+func shortNoACK(t *testing.T) func(Files) {
+	return func(f Files) {
+		weaken(t, f, `modparam("dialog", "noack_timeout", 315360000)`, `modparam("dialog", "noack_timeout", 60)`)
+	}
+}
+
+// An answered call whose ACK never comes is not ended by the SBC: the side that answered sends a BYE itself (RFC 3261 13.3.1.4), and until then its media stays.
+func TestACallWithoutAnACKIsNotEndedByTheSBC(t *testing.T) {
+	if testing.Short() {
+		t.Skip("takes about three minutes")
+	}
+	s := startSBC(t, nil)
+	result := s.probeAsyncFor(260*time.Second, "lateoffer-noack")
+	s.waitFor("answered", 20*time.Second)
+	time.Sleep(175 * time.Second)
+	if n := len(s.dialogStates()); n != 1 || s.callSlots() != 1 {
+		t.Errorf("%d dialogs, %d slots", n, s.callSlots())
+	}
+	s.signal("go")
+	if got := result(); got != "calls=1" {
+		t.Errorf("the media of the call: %q", got)
+	}
 }

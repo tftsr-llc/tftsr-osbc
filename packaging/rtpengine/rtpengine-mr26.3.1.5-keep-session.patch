@@ -1,0 +1,146 @@
+Local change to sipwise rtpengine mr26.3.1.5 (GPL-3.0, same license as the rest of the package). Not an upstream commit.
+
+The standby of a pair loads every session that the active node writes to the session database. For a new version of a session it already holds, it ended the
+session first and loaded the new version then, and when a port of the new version was taken on the standby ("already engaged", often the port of a recording's
+copy, not of the call) the load failed and the call was lost there: after a takeover it had no audio. The version that was there is now kept in memory while the
+new one is loaded, and put back when that fails.
+
+diff --git a/daemon/redis.c b/daemon/redis.c
+index 52bc70c..1e73154 100644
+--- a/daemon/redis.c
++++ b/daemon/redis.c
+@@ -115,7 +115,8 @@ static cond_t redis_ports_release_cond = COND_STATIC_INIT;
+ static int redis_ports_release_balance = 0; // negative = releasers, positive = allocators
+ 
+ static int redis_check_conn(struct redis *r);
+-static void json_restore_call(struct redis *r, const str *id, bool foreign);
++static bool json_restore_call(struct redis *r, const str *id, bool foreign, const str *record);
++static str redis_encode_foreign(call_t *c);
+ static int redis_connect(struct redis *r, int wait, bool resolve);
+ static int json_build_ssrc(struct call_media *, parser_arg arg);
+ 
+@@ -404,6 +405,7 @@ void on_redis_notification(redisAsyncContext *actx, void *reply, void *privdata)
+ 	call_t *c = NULL;
+ 	str callid;
+ 	str keyspace_id;
++	str kept = STR_NULL;
+ 
+ 	if (!rtpe_redis_notify) {
+ 		rlog(LOG_ERROR, "A redis notification has been received but no redis_notify database found");
+@@ -464,6 +466,8 @@ void on_redis_notification(redisAsyncContext *actx, void *reply, void *privdata)
+ 			if (IS_FOREIGN_CALL(c)) {
+ 				c->redis_hosted_db = rtpe_redis_write->db; // don't delete from foreign DB
+ 				// redis_notify->lock is held
++				// the ports of the version we have must be free before the new one can be loaded
++				kept = redis_encode_foreign(c);
+ 				redis_ports_release_push(true);
+ 				redis_do_delete(c, rtpe_redis_write);
+ 				call_destroy(c);
+@@ -480,7 +484,11 @@ void on_redis_notification(redisAsyncContext *actx, void *reply, void *privdata)
+ 	        mutex_unlock(&r->lock);
+ 
+ 		// unlock before restoring calls to avoid deadlock in case err happens
+-		json_restore_call(r, &callid, true);
++		if (!json_restore_call(r, &callid, true, NULL) && kept.len) {
++			// a port of the new version is taken here: the call is worth more in the version we had than not at all
++			if (json_restore_call(r, &callid, true, &kept))
++				rlog(LOG_WARN, "Redis-Notifier: Kept the previous version of call: " STR_FORMAT "\n", STR_FMT(&callid));
++		}
+ 
+ 	        mutex_lock(&r->lock);
+ 	}
+@@ -508,6 +516,7 @@ err:
+ 		obj_put(c);
+ 
+ 	mutex_unlock(&r->lock);
++	g_free(kept.s);
+ 	release_closed_sockets();
+ 	log_info_reset();
+ }
+@@ -2302,8 +2311,10 @@ static void redis_parsed_record_free(struct redis_parsed_record *p) {
+ 		arena_free(&p->benc);
+ }
+ 
+-static void json_restore_call(struct redis *r, const str *callid, bool foreign) {
+-	redisReply* rr_jsonStr;
++// loads from the given record, or from Redis if there is none; returns false if the call could not be loaded
++static bool json_restore_call(struct redis *r, const str *callid, bool foreign, const str *record) {
++	redisReply* rr_jsonStr = NULL;
++	str rec = STR_NULL;
+ 	struct redis_hash call;
+ 	struct redis_list tags, sfds, streams, medias, maps;
+ 	call_t *c = NULL;
+@@ -2315,20 +2326,26 @@ static void json_restore_call(struct redis *r, const str *callid, bool foreign)
+ 	atomic64 a64;
+ 	struct redis_parsed_record parsed = {0};
+ 
+-	mutex_lock(&r->lock);
+-	rr_jsonStr = redis_get(r, REDIS_REPLY_STRING, "GET " PB, PBSTR(callid));
+-	mutex_unlock(&r->lock);
++	if (record)
++		rec = *record;
++	else {
++		mutex_lock(&r->lock);
++		rr_jsonStr = redis_get(r, REDIS_REPLY_STRING, "GET " PB, PBSTR(callid));
++		mutex_unlock(&r->lock);
++		if (rr_jsonStr)
++			rec = STR_LEN(rr_jsonStr->str, rr_jsonStr->len);
++	}
+ 
+ 	bool must_release_pop = true;
+ 	redis_ports_release_push(false);
+ 
+ 	err = "could not retrieve JSON data from redis";
+-	if (!rr_jsonStr)
++	if (!rec.s)
+ 		goto err1;
+ 
+ 	parser_arg root = {0};
+ 
+-	err = redis_parse_record(&STR_LEN(rr_jsonStr->str, rr_jsonStr->len), &root, &parsed);
++	err = redis_parse_record(&rec, &root, &parsed);
+ 	if (err)
+ 		goto err1;
+ 
+@@ -2511,6 +2528,7 @@ err1:
+ 	if (must_release_pop)
+ 		redis_ports_release_pop(false);
+ 	log_info_reset();
++	return err == NULL;
+ }
+ 
+ struct thread_ctx {
+@@ -2532,7 +2550,7 @@ static void restore_thread(void *call_p, void *ctx_p) {
+ 	mutex_unlock(&ctx->r_m);
+ 
+ 	rtpe_now = now_us();
+-	json_restore_call(r, &callid, ctx->foreign);
++	json_restore_call(r, &callid, ctx->foreign, NULL);
+ 
+ 	mutex_lock(&ctx->r_m);
+ 	g_queue_push_tail(&ctx->r_q, r);
+@@ -3576,6 +3594,24 @@ out:
+ }
+ 
+ 
++// the record of a call as it is now, to be freed with g_free
++static str redis_encode_foreign(call_t *c) {
++	ng_parser_ctx_t ctx;
++	arena_t bbuf;
++	void *to_free = NULL;
++
++	redis_format_parsers[rtpe_config.redis_format]->init(&ctx, &bbuf);
++	rwlock_lock_r(&c->master_lock);
++	str result = redis_encode_json(&ctx, c, &to_free);
++	str ret = result.len ? STR_LEN(g_malloc(result.len), result.len) : STR_NULL;
++	if (ret.len)
++		memcpy(ret.s, result.s, result.len);
++	rwlock_unlock_r(&c->master_lock);
++	g_free(to_free);
++	arena_free(ctx.buffer);
++	return ret;
++}
++
+ void redis_update_onekey(call_t *c, struct redis *r) {
+ 	unsigned int redis_expires_s;
+ 

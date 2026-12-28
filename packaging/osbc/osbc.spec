@@ -11,11 +11,13 @@ Name:           osbc
 Version:        %{osbc_version}
 Release:        %{osbc_release}
 Summary:        Session border controller: management, configuration and helper services
-License:        AGPL-3.0-only
+# the tm module of Kamailio in it (/usr/lib64/osbc/kamailio/tm.so) is GPL-2.0-or-later
+License:        AGPL-3.0-only AND GPL-2.0-or-later
 URL:            https://github.com/tftsr-llc/tftsr-osbc
 
 Requires:       /bin/sh, coreutils, diffutils, findutils, grep, systemd
-Requires:       kamailio, kamailio-tls, kamailio-http_client, ngcp-rtpengine, ngcp-rtpengine-kmod-src
+# kamailio = 6.1.5-0.el9.rocky: its tm module in this package is built for that build alone
+Requires:       kamailio = 6.1.5-0.el9.rocky, kamailio-tls, kamailio-http_client, ngcp-rtpengine, ngcp-rtpengine-kmod-src
 Requires:       NetworkManager, chrony, nftables, valkey
 # the users below join groups of these packages, and files are given to them
 Requires(pre):  /bin/sh, shadow-utils, systemd, kamailio
@@ -30,6 +32,16 @@ grep -v '^#' "$tree/packaging/osbc/files.list" | while read -r mode src dst; do
 	install -D -p -m "$mode" "$tree/$src" "%{buildroot}$dst"
 	echo "%%attr($mode,root,root) $dst"
 done > files.rpm
+# what the screen above the login says of this system: the product and its version, which every upgrade changes with the package. SSH greets with the product alone: the version
+# would tell everybody on the network what to try
+case "%{osbc_release}" in
+1) shown="%{osbc_version}" ;;
+0.test) shown="%{osbc_version} (a test build)" ;;
+*) shown="%{osbc_version} (a development build)" ;;
+esac
+install -d %{buildroot}/etc/issue.d %{buildroot}/usr/share/osbc
+printf 'Version         %%s\n\n' "$shown" > %{buildroot}/etc/issue.d/osbc.issue
+echo 'OSBC Session Border Controller' > %{buildroot}/usr/share/osbc/ssh-banner
 install -d %{buildroot}/usr/share/osbc/console-home %{buildroot}/etc/osbc/tls %{buildroot}/etc/systemd/system/osbc-msrp.socket.d %{buildroot}/etc/systemd/system/osbc-lost.service.d
 
 # The users have fixed ids, at the low end of the system range and away from where packages are given theirs, so that the state they own keeps its owner whatever the order
@@ -94,9 +106,13 @@ fi
 %files -f files.rpm
 %dir %attr(0755,root,root) /usr/share/osbc
 %dir %attr(0755,root,root) /usr/share/osbc/mibs
+%attr(0644,root,root) /etc/issue.d/osbc.issue
+%attr(0644,root,root) /usr/share/osbc/ssh-banner
 # the home of osbcadmin: empty, and not theirs
 %dir %attr(0755,root,root) /usr/share/osbc/console-home
 %dir %attr(0755,root,root) /usr/share/licenses/osbc
+%dir %attr(0755,root,root) /usr/lib64/osbc
+%dir %attr(0755,root,root) /usr/lib64/osbc/kamailio
 # where the operator places certificates and private keys: readable by root and the group of the signalling service only
 %dir %attr(0710,root,kamailio) /etc/osbc
 %dir %attr(0750,root,kamailio) /etc/osbc/tls

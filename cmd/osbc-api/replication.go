@@ -26,6 +26,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/freeze"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 	"github.com/tftsr-llc/tftsr-osbc/internal/replica"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
@@ -45,6 +46,11 @@ type replicationOpts struct {
 	maint       *api.Maintenance                                    // this node's own maintenance helper, which carries out the quiesce or resume the active node asks of the standby; nil: none is carried out
 	cdrSource   func(afterEnd int64, max int) ([]cdr.Record, error) // the records of calls this node made that ended at or after the time, oldest first; nil keeps them out of the replication
 	cdrAdopt    func(recs []cdr.Record) error                       // takes the records the active node tells (adoptPeerCDRs); nil refuses them
+	cdrWalk     func() *cdr.Walk                                    // starts a look at the records this node made, newest first; nil: the history is told from the oldest on
+	cdrLack     func(marks []cdr.Mark) ([]bool, error)              // says which records of the active node this node lacks; nil: it does not know the question
+	cdrOld      func(recs []cdr.Record) error                       // takes those
+	cdrOwn      func(start bool) ([]cdr.Mark, error)                // the marks of the records this node made, a part at a time, for the active node; nil: it does not know the question
+	cdrGive     func(marks []cdr.Mark) ([]cdr.Record, error)        // ... and the records
 	freeze      *freeze.Gate                                        // hears the release of the other node and tells this one's; nil: neither
 	uidOf       func(name string) (int, error)
 	logf        func(format string, args ...any)
@@ -491,10 +497,15 @@ func startReplication(ctx context.Context, cs *cfgstore.Store, o replicationOpts
 		cs.SetAlarmAdopter(adoptAlarmState(o.alarms))
 	}
 	if o.cdrSource != nil {
-		snd.CDR = o.cdrSource
+		snd.CDR, snd.CDRHistory = o.cdrSource, o.cdrWalk
 	}
 	if o.cdrAdopt != nil {
 		cs.SetCDRAdopter(o.cdrAdopt)
+		cs.SetCDRHistory(o.cdrLack, o.cdrOld)
+		snd.CDRLack, snd.CDRAdopt = o.cdrLack, o.cdrOld
+	}
+	if o.cdrOwn != nil {
+		cs.SetCDRSource(o.cdrOwn, o.cdrGive)
 	}
 	var watch *replica.CallWatch
 	if o.dialogs != nil {
@@ -578,6 +589,27 @@ func overviewRoleOf(running func() (config.Config, bool), role func() (string, e
 		}
 		r, err := role()
 		return r, true, err
+	}
+}
+
+// audioAtRiskOf is what a restart of the media relay would cost now: every call that is up, and every session without a call record that carries audio
+// (leftovers asks the maintenance helper; nil: the host has none), unless this node is the standby of a pair.
+func audioAtRiskOf(running func() (config.Config, bool), read func() (ha.NodeStatus, error), sigFile string, leftovers func() relay.Leftovers) func() ha.AudioLoss {
+	return func() ha.AudioLoss {
+		c, ok := running()
+		if !ok {
+			return ha.AudioLoss{} // nothing runs: there is no call
+		}
+		node, err := read()
+		if err != nil {
+			node = ha.NodeStatus{}
+		}
+		pair := c.HA != nil
+		loss := ha.RelayRestartAudioLoss(pair, node, ha.CallsUp(sigFile, time.Now()))
+		if leftovers == nil || pair && node.Role == "standby" {
+			return loss
+		}
+		return loss.WithLeftovers(pair, node, leftovers())
 	}
 }
 

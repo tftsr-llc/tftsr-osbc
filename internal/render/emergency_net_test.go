@@ -175,18 +175,6 @@ func TestTheRateLimitOfATrunkDoesNotRefuseACallToAnEmergencyNumber(t *testing.T)
 	}
 }
 
-func TestAGuaranteedCallIsNeverAVictimOfPreemption(t *testing.T) {
-	c := cappedEmergency()
-	c.Trunks[0].Preemption = true
-	k := mustRender(t, c)["kamailio.cfg"]
-	if !strings.Contains(k, "if (!isflagset(2) && !isflagset(5)) {") {
-		t.Error("a call to an emergency number must not be registered as a call that may be ended")
-	}
-	if !regexp.MustCompile(`(?s)route\[PREEMPT_GATE\].*if \(isflagset\(5\)\) \{[^}]*return;`).MatchString(k) {
-		t.Error("a guaranteed call that finds nothing to end goes on, over the cap, instead of being refused")
-	}
-}
-
 func TestWithoutAnyTrunkNothingIsAddedAndTheScriptStillRenders(t *testing.T) {
 	c := base()
 	c.Trunks, c.Routes = nil, nil

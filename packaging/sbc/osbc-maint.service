@@ -1,13 +1,19 @@
 # Installed as /usr/lib/systemd/system/osbc-maint.service. The root helper of maintenance (docs/MAINTENANCE.md): it takes the quiesce
 # or resume request the unprivileged service left in /var/spool/osbc-maint, saves the state, tells the signalling service through its
 # control socket and writes the answer back. It has a spool of its own so that it never waits behind an apply. Started by
-# osbc-maint.path; it is never enabled by itself.
+# osbc-maint.path; it is never enabled by itself. It also releases a session of the media relay that a person chose (MAINTENANCE.md), and for that it
+# has IPv4 on the loopback (127.0.0.0/8) in the network of the host. That reaches every service that listens there, not only the relay's control port (the
+# unit cannot be limited to one port), and the abstract unix sockets of the host.
 [Unit]
 Description=OSBC maintenance helper (quiesce and resume)
+# it can be started while a shutdown waits for calls
+DefaultDependencies=no
+After=sysinit.target basic.target
 
 [Service]
 Type=oneshot
-# osbc: the spool; kamailio: the control socket of the signalling service (root with no capability is bound by its mode)
+# osbc: the spool; kamailio: the control socket of the signalling service (root with no capability is bound by its mode). The relay's configuration,
+# which names its control port, is owned by root and read as its owner
 SupplementaryGroups=osbc kamailio
 ExecStart=/usr/sbin/osbc-maint run -spool /var/spool/osbc-maint -owner osbc
 # one request takes about 100 s at the very worst (the waits for the locks and for the service to confirm, and as much again to take a
@@ -20,11 +26,14 @@ AmbientCapabilities=
 NoNewPrivileges=yes
 SystemCallFilter=@system-service
 SystemCallErrorNumber=EPERM
+# to the local loopback only (the relay's control port; its protocol has no authentication), and it can listen on nothing
 IPAddressDeny=any
-PrivateNetwork=yes
+IPAddressAllow=127.0.0.0/8
+RestrictNetworkInterfaces=lo
+SocketBindDeny=any
 ProtectSystem=strict
 # "-": a directory that has gone must not keep the unit from starting, since a resume still has the running service to tell
-ReadWritePaths=-/etc/kamailio/dbtext /var/spool/osbc-maint -/var/lib/osbc-maint
+ReadWritePaths=-/etc/kamailio/dbtext /var/spool/osbc-maint -/var/lib/osbc-maint -/run/osbc-shutdown
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
@@ -42,5 +51,5 @@ LockPersonality=yes
 MemoryDenyWriteExecute=yes
 RemoveIPC=yes
 PrivateIPC=yes
-RestrictAddressFamilies=AF_UNIX
+RestrictAddressFamilies=AF_UNIX AF_INET
 SystemCallArchitectures=native

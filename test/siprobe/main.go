@@ -29,6 +29,8 @@
 //	nena-final-<code>  the trunk refuses with a final answer that carries Geolocation-Error and other i3 headers (424, 486, 480, 603)
 //	topology         a call between a caller and a trunk that each have internal addresses (a second Via, a Record-Route, a Contact): prints what each side saw of the
 //	                 other's (topology.go)
+//	replay-from-stranger  a call to 911, and a copy of its INVITE from an address that is no trunk (replay.go)
+//	topology-proxies, topology-quoted  the same call with three proxies in front of the caller, and with one whose name holds a comma (topology.go)
 //	topology-contacts  the same call with a Contact that is more than one, in a request and in its answers (topology.go)
 //	topology-forged  the same call, then requests with masked values that were made up, and requests that name a victim (topology.go)
 //	reinvite-reject  a re-INVITE the trunk refuses must not delete the call's media session
@@ -72,7 +74,9 @@
 //	routable-invite  initial INVITE for a routable number; prints the first response line
 //
 // lost-*, fake-sidecar:*   LoST routing, see lost.go
+// moved-*  a call that goes on through the other node of a pair, see moved.go
 // msrp-*   MSRP calls through the relay, see msrp.go
+// silent-dns, named-*, dns-sink   host names and a name server that does not answer, see silentdns.go
 //
 // The attacker is this tool bound to 127.0.0.1, so the SBC sees a different source address.
 package main
@@ -283,10 +287,12 @@ func reply(req, status, toTag string, record bool) string {
 }
 
 type env struct {
+	trunkLate                      time.Duration // how much later than usual the trunk gets the INVITE (another was tried first)
 	ip                             string
 	caller, trunk, victim, attack  *peer
 	lastOK200Anchored              bool
 	estFail                        string // the step of establish that did not happen
+	topoRR                         string // the Record-Route lines of the caller of the topology call, in place of the one it has
 	trunkNoCL                      bool   // the trunk's answers of the topology scenarios carry no Content-Length
 	lastTrunkInvite, lastCaller200 string // the INVITE the trunk received, and the 200 the caller received, of the last call established
 	lastTrunkMsg                   string // the last message the trunk sent, verbatim (what an on-path attacker could replay)
@@ -325,7 +331,7 @@ func (e *env) establish(id string) (c *call, rr string, ok bool) {
 func (e *env) establishWith(id string, tweak func(string) string) (c *call, rr string, ok bool) {
 	c = &call{id: id, fromTag: "f" + id, ip: e.ip}
 	e.caller.send(sbcPort, tweak(c.request("INVITE", fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), "", 1, nil, "")))
-	inv := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
+	inv := e.trunk.recvMatching(3*time.Second+e.trunkLate, isRequest("INVITE"))
 	if inv == "" {
 		e.estFail = "the trunk got no INVITE"
 		return c, "", false
@@ -869,6 +875,11 @@ func (e *env) trunkBye() string {
 	if !ok {
 		return "FAIL establish"
 	}
+	return e.trunkHangsUp(c, rr)
+}
+
+// trunkHangsUp ends an established call from the trunk's side.
+func (e *env) trunkHangsUp(c *call, rr string) string {
 	bye := fmt.Sprintf("BYE sip:caller@%s:%d SIP/2.0\r\nVia: SIP/2.0/UDP %s:%d;rport;branch=z9hG4bKtrunkbye\r\nMax-Forwards: 70\r\nRoute: %s\r\n"+
 		"From: <sip:callee@%s>;tag=tt%s\r\nTo: <sip:caller@%s>;tag=%s\r\nCall-ID: %s@probe\r\nCSeq: 50 BYE\r\nContent-Length: 0\r\n\r\n",
 		e.ip, callerPort, e.ip, trunkPort, rr, e.ip, c.id, e.ip, c.fromTag, c.id)
@@ -884,7 +895,7 @@ func (e *env) trunkBye() string {
 	return "OK"
 }
 
-func signal(name string) { _ = os.WriteFile(workDir+"/"+name, []byte("1"), 0o600) }
+func signal(name string) { _ = os.WriteFile(workDir+"/"+name, []byte("1"), 0o600) } //nolint:gosec // every name is a constant of this program
 
 func waitFor(name string, d time.Duration) bool {
 	for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
@@ -2914,12 +2925,24 @@ func main() {
 		fmt.Fprintln(os.Stderr, fakeSidecar(mode))
 		os.Exit(1)
 	}
+	if os.Args[2] == "dns-sink" { // binds no SIP port either: it stands beside the scenarios
+		fmt.Println("RESULT " + dnsSink())
+		return
+	}
 	e, err := newEnv(os.Args[1])
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 	var res string
+	if res, ok := e.limitScenario(os.Args[2]); ok {
+		fmt.Println("RESULT " + res)
+		return
+	}
+	if res, ok := e.silentScenario(os.Args[2]); ok {
+		fmt.Println("RESULT " + res)
+		return
+	}
 	if res, ok := e.lostScenario(os.Args[2]); ok {
 		fmt.Println("RESULT " + res)
 		return
@@ -2938,6 +2961,10 @@ func main() {
 	}
 	if res, ok := e.forkScenario(os.Args[2]); ok {
 		fmt.Println("RESULT " + res)
+		return
+	}
+	if kind, ok := strings.CutPrefix(os.Args[2], "refer:"); ok {
+		fmt.Println("RESULT " + e.refer(kind))
 		return
 	}
 	if res, ok := e.numberScenario(os.Args[2]); ok {
@@ -2961,10 +2988,18 @@ func main() {
 		fmt.Println("RESULT " + e.mediaSource(number))
 		return
 	}
-	if rest, ok := strings.CutPrefix(os.Args[2], "codec-call:"); ok { // codec-call:OFFER:ANSWER, see codec.go
+	if rest, ok := strings.CutPrefix(strings.TrimPrefix(os.Args[2], "hold-"), "codec-call:"); ok { // codec-call:OFFER:ANSWER, see codec.go
 		offer, rest, _ := strings.Cut(rest, ":")
 		answer, reinvite, _ := strings.Cut(rest, ":")
-		fmt.Println("RESULT " + e.codecCall(offer, answer, reinvite))
+		fmt.Println("RESULT " + e.codecCall(offer, answer, reinvite, strings.HasPrefix(os.Args[2], "hold-")))
+		return
+	}
+	if rest, ok := strings.CutPrefix(os.Args[2], "record-call:"); ok { // record-call:OFFER:ANSWER:TAKES, see record.go
+		p := strings.Split(rest, ":")
+		if len(p) != 3 {
+			os.Exit(2)
+		}
+		fmt.Println("RESULT " + e.recordCall(p[0], p[1], p[2]))
 		return
 	}
 	if count, ok := strings.CutPrefix(os.Args[2], "hold-many:"); ok {
@@ -2998,24 +3033,6 @@ func main() {
 		res = e.cac()
 	case "preempt":
 		res = e.preempt()
-	case "preempt-quiesce", "preempt-license", "preempt-loop", "preempt-retx":
-		res = e.preemptRefused(strings.TrimPrefix(os.Args[2], "preempt-"))
-	case "preempt-marker-priority", "preempt-marker-rph-emergency", "preempt-marker-number", "preempt-marker-rph", "preempt-marker-rph-list", "preempt-marker-both", "preempt-marker-weak-then-strong":
-		res = e.preemptMarker(strings.TrimPrefix(os.Args[2], "preempt-marker-"))
-	case "preempt-late-sdp2", "preempt-late-leak", "preempt-late-garbage", "preempt-late-rtpengine":
-		res = e.preemptLate(strings.TrimPrefix(os.Args[2], "preempt-late-"))
-	case "preempt-lastresort":
-		res = e.preemptLastResort()
-	case "preempt-protect-911":
-		res = e.preemptProtect("number")
-	case "preempt-tiers":
-		res = e.preemptTiers()
-	case "preempt-protect":
-		res = e.preemptProtect("rph")
-	case "preempt-seqstale":
-		res = e.preemptSeqStale()
-	case "preempt-seq":
-		res = e.preemptSeq()
 	case "cps":
 		res = e.cps()
 	case "cps-replay":
@@ -3024,6 +3041,15 @@ func main() {
 		res = e.redirect()
 	case "redirect-reinvite":
 		res = e.redirectReinvite()
+	case "topology-proxies": // three proxies in front of the caller, two of them in one line
+		p := "<sip:" + topoCallerProxy
+		e.topoRR = "Record-Route: " + p + ";lr>\r\nRecord-Route: " + p + ":5061;lr>, " + p + ":5062;lr>\r\n"
+		res = e.topologyCall()
+	case "topology-quoted": // a proxy with a name that holds a comma and an escaped quote
+		e.topoRR = "Record-Route: \"a, \\\"b\\\", c\" <sip:" + topoCallerProxy + ";lr>\r\n"
+		res = e.topologyCall()
+	case "replay-from-stranger":
+		res = e.replayed()
 	case "topology":
 		res = e.topologyCall()
 	case "topology-contacts":
@@ -3049,6 +3075,25 @@ func main() {
 		res = e.freshAbuse()
 	case "hold-call":
 		res = e.holdCall()
+	case "moved-caller", "moved-trunk", "moved-sbc", "moved-back-caller", "moved-back-sbc", "moved-reinvite":
+		res = e.movedCall(strings.TrimPrefix(os.Args[2], "moved-"))
+	case "moved-far-caller", "moved-far-trunk", "moved-far-reinvite":
+		res = e.movedFar(strings.TrimPrefix(os.Args[2], "moved-far-"))
+	case "moved-late-caller", "moved-late-trunk", "moved-late-sbc":
+		res = e.movedLate(strings.TrimPrefix(os.Args[2], "moved-late-"))
+	case "ring-held":
+		res = e.ringHeld()
+	case "moved-preempt":
+		res = e.movedPreempt()
+	case "moved-regular-sbc":
+		e.trunkLate = time.Second
+		res = e.movedCall("sbc")
+	case "relay-late":
+		res = e.relaySession("ml1@probe", "ttml1")
+	case "moved-named-sbc":
+		res = e.movedNamed()
+	case "moved-ringing":
+		res = e.movedRinging()
 	case "many-calls":
 		res = e.manyCalls(400)
 	case "call-media":
@@ -3097,6 +3142,17 @@ func main() {
 		res = e.answerNamesAnotherCall()
 	case "license-cap":
 		res = e.licenseCap()
+	case "long-ring-cancel":
+		res = e.longRingCancel()
+	case "long-ring-number", "long-ring-marker", "long-ring-regular", "long-ring-number-100", "long-ring-marker-far", "long-ring-number-far", "long-ring-regular-far":
+		kind, rest, _ := strings.Cut(strings.TrimPrefix(os.Args[2], "long-ring-"), "-")
+		first := "180 Ringing"
+		if rest == "100" {
+			first = "100 Trying"
+		}
+		res = e.longRing(kind, first, rest == "far")
+	case "license-burst":
+		res = e.licenseBurst()
 	case "shared-call-id":
 		res = e.sharedCallID()
 	case "late-offer-call-sbc":
@@ -3147,6 +3203,10 @@ func main() {
 		res = e.tlsConnLimit()
 	case "tls-trunk":
 		res = e.tlsTrunk("trunk")
+	case "tls-back":
+		res = e.tlsBack()
+	case "tls-old", "tls-old-other":
+		res = e.tlsOld(map[string]string{"tls-old": "trunk", "tls-old-other": "other-trunk"}[os.Args[2]])
 	case "tls-alt":
 		res = e.tlsAlt()
 	case "tls-alt-none":
@@ -3520,8 +3580,8 @@ func (e *env) dialogEndMedia() string {
 	return fmt.Sprintf("before=%s after=%s", before, ngCount())
 }
 
-// licenseCap holds the five calls of the free tier, then tries more: a regular and an emergency one, one after a call has ended, and some
-// after the license publisher's push of another bound.
+// licenseCap holds the five calls of the free tier, then tries more: a regular one, one after a call has ended, some after the license publisher's push of another
+// bound, and then, with the number far exceeded, calls of 911 (a marker, and the dialled number) and a regular one. Each is answered or says the code it got.
 func (e *env) licenseCap() string {
 	plain := func(m string) string { return m }
 	emergency := func(m string) string { return addHeader(m, "Resource-Priority: esnet.1") }
@@ -3548,7 +3608,7 @@ func (e *env) licenseCap() string {
 			return "FAIL establish " + id
 		}
 	}
-	res := "sixth=" + attempt("lc6", plain) + " emergency=" + attempt("lc7", emergency)
+	res := "sixth=" + attempt("lc6", plain)
 	res += " bye=" + e.byeWorks(first, rr)
 	time.Sleep(500 * time.Millisecond)
 	res += " after-bye=" + attempt("lc8", plain)
@@ -3556,7 +3616,29 @@ func (e *env) licenseCap() string {
 	res += " pushed-6=" + attempt("lc9", plain) + "," + attempt("lc10", plain)
 	push("0")
 	res += " pushed-none=" + attempt("lc11", plain)
+	push("1")
+	weak := func(m string) string { return addHeader(m, "Priority: emergency") }
+	res += " weak=" + attempt("lc15", weak) + " emergency=" + attempt("lc12", emergency) + " number=" + attempt("lc13", dial911) + " regular=" + attempt("lc14", plain)
 	return res
+}
+
+// licenseBurst sends forty calls at once and counts those that reach the trunk.
+func (e *env) licenseBurst() string {
+	invites := make([]string, 40)
+	for i := range invites {
+		id := fmt.Sprintf("lb%d", i)
+		invites[i] = e.rawInvite(&call{id: id, fromTag: "f" + id, ip: e.ip})
+	}
+	for _, m := range invites {
+		e.caller.send(sbcPort, m)
+	}
+	seen := map[string]bool{}
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); {
+		if m := e.trunk.recvMatching(500*time.Millisecond, isRequest("INVITE")); m != "" {
+			seen[headers(m, "Call-ID")[0]] = true
+		}
+	}
+	return fmt.Sprintf("admitted=%d", len(seen))
 }
 
 // largeAnswer is retransmit200 with an answer whose SDP is about size bytes: what each copy of the 200 the caller gets carries. "media" counts those with the

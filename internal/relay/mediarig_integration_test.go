@@ -98,10 +98,11 @@ func rigSessionDB(t *testing.T) {
 }
 
 // rigRelay starts the relay of a node (1 or 2) of a pair, or of a single SBC (0), with the options the renderer gives it that matter here.
-func rigRelay(t *testing.T, node int) (ng *Client, kill func(), log func() string) {
+func rigRelay(t *testing.T, node int, extra ...string) (ng *Client, kill func(), log func() string) {
 	t.Helper()
 	args := []string{"--foreground", "--log-stderr", "--log-level=6", "--table=-1", "--interface=127.0.0.1", "--listen-ng=127.0.0.1:22222", "--listen-tcp-ng=127.0.0.1:22222",
 		"--port-min=20000", "--port-max=27999", "--timeout=3600", "--silent-timeout=3600", "--delete-delay=0"}
+	args = append(args, extra...)
 	if node != 0 {
 		args = append(args, "--redis=127.0.0.1:6379/"+strconv.Itoa(node), "--redis-write=127.0.0.1:6379/"+strconv.Itoa(3-node), "--subscribe-keyspace="+strconv.Itoa(node), "--no-redis-required")
 	}

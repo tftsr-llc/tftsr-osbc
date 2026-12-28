@@ -5,6 +5,7 @@ package maint
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -53,7 +54,7 @@ func (h *Helper) Force() error {
 		}
 		left, unreached := 0, 0
 		for i, d := range dialogs {
-			there, err := h.endCall(d, rec.Code, byed)
+			there, err := h.endCall("force", d, false, func() error { return h.stillQuiesced(rec.Code) }, byed)
 			if err != nil {
 				return err
 			}
@@ -75,6 +76,104 @@ func (h *Helper) Force() error {
 		}
 		if !time.Now().Before(end) {
 			return fmt.Errorf("maint: %d calls are still there after %s (and %d listed ones were not looked at in the last round): look at the status, and force again", max(left, count), limit, unreached)
+		}
+		h.Sleep(pause)
+	}
+}
+
+// maxCallID is the longest Call-ID the signalling service takes.
+const maxCallID = 1024
+
+// EndCall ends the calls with one Call-ID, emergency calls included, because a person asks: a BYE to both sides of an answered call, a CANCEL of one that rings.
+// It is the only way to end a call that no side will end (no call is ended by time). It needs no quiesce; the standby of a pair refuses, its calls being copies.
+func (h *Helper) EndCall(callID string) error {
+	if callID == "" || len(callID) > maxCallID {
+		return refusal{"that is no Call-ID"}
+	}
+	return h.end("end call", "there is no call with that Call-ID", false, false, func(d sigstatus.Dialog) bool { return d.CallID == callID })
+}
+
+// EndSource ends every call that is ringing from one address when the command is given, emergency calls included, because a person asks: a source that rings
+// the SBC with calls that no side will end holds places for as long as they ring. An answered call is a conversation and is left (no BYE is ever sent), and so
+// is a call that arrives after the command.
+func (h *Helper) EndSource(address string) error {
+	want, err := netip.ParseAddr(address)
+	if err != nil {
+		return refusal{"that is no IP address"}
+	}
+	if err := h.notStandby(); err != nil {
+		return err
+	}
+	dialogs, err := sigstatus.ListDialogs(h.RPC)
+	if err != nil {
+		return fmt.Errorf("maint: the calls could not be listed: %w", err)
+	}
+	ringing := map[[2]int64]bool{} // the calls of this command, found once
+	for _, d := range dialogs {
+		state, _, source, err := h.state(d)
+		if err != nil {
+			return fmt.Errorf("maint: a call could not be read: %w", err)
+		}
+		if from, perr := netip.ParseAddr(source); (state == 1 || state == 2) && perr == nil && from == want {
+			ringing[[2]int64{d.Entry, d.ID}] = true
+		}
+	}
+	none := "there is no ringing call from that address"
+	if len(ringing) == 0 {
+		return refusal{none}
+	}
+	return h.end("end source", none, true, true, func(d sigstatus.Dialog) bool { return ringing[[2]int64{d.Entry, d.ID}] })
+}
+
+func (h *Helper) notStandby() error {
+	if h.Standby() {
+		return refusal{"this SBC is the standby of a pair: end the call on the active node"}
+	}
+	return nil
+}
+
+// end ends the dialogs that match, until none is left or the time is up. With ringingOnly, one that has been answered meanwhile is left. found says
+// that calls were already seen.
+func (h *Helper) end(what, none string, ringingOnly, found bool, match func(sigstatus.Dialog) bool) error {
+	guard := h.notStandby
+	if err := guard(); err != nil {
+		return err
+	}
+	limit := h.ForceBudget
+	if limit == 0 {
+		limit = forceBudget
+	}
+	end := time.Now().Add(limit)
+	byed := map[[2]int64]time.Time{}
+	for {
+		dialogs, err := sigstatus.ListDialogs(h.RPC)
+		if err != nil {
+			return fmt.Errorf("maint: the calls could not be listed: %w", err)
+		}
+		left := 0
+		for _, d := range dialogs {
+			if !match(d) {
+				continue
+			}
+			there, err := h.endCall(what, d, ringingOnly, guard, byed)
+			if err != nil {
+				return err
+			}
+			if there {
+				left++
+				found = true
+			} else if len(byed) > 0 {
+				found = true
+			}
+		}
+		if left == 0 {
+			if !found {
+				return refusal{none}
+			}
+			return nil
+		}
+		if !time.Now().Before(end) {
+			return fmt.Errorf("maint: %d calls are still there after %s: look at the status, and ask again", left, limit)
 		}
 		h.Sleep(pause)
 	}
@@ -110,14 +209,14 @@ func (h *Helper) logf(format string, a ...any) {
 // answered with all of them. The one meant is the one with the same numbers. The CSeq
 // of the INVITE is in a variable of the dialog (init_cseq); the CSeq of the caller is another one after a PRACK or an UPDATE, and is
 // tried when there is no such variable.
-func (h *Helper) state(d sigstatus.Dialog) (state int64, cseqs []string, err error) {
+func (h *Helper) state(d sigstatus.Dialog) (state int64, cseqs []string, source string, err error) {
 	args := []any{d.CallID}
 	if d.FromTag != "" { // a caller of the old kind has none
 		args = append(args, d.FromTag)
 	}
 	values, err := h.RPC("dlg.dlg_list", args...)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, "", err
 	}
 	for _, v := range values {
 		s, _ := v.(binrpc.Struct)
@@ -126,6 +225,9 @@ func (h *Helper) state(d sigstatus.Dialog) (state int64, cseqs []string, err err
 		}
 		for _, m := range s.Struct("variables") {
 			one, _ := m.Value.(binrpc.Struct)
+			if a := one.String("caller_ip"); a != "" {
+				source = a
+			}
 			if c := one.String("init_cseq"); c != "" {
 				cseqs = append(cseqs, c)
 			}
@@ -133,18 +235,18 @@ func (h *Helper) state(d sigstatus.Dialog) (state int64, cseqs []string, err err
 		if c := s.Struct("caller").String("cseq"); c != "" && !slices.Contains(cseqs, c) {
 			cseqs = append(cseqs, c)
 		}
-		return s.Int("state"), cseqs, nil
+		return s.Int("state"), cseqs, source, nil
 	}
-	return 0, nil, nil
+	return 0, nil, "", nil
 }
 
 // endCall sends what ends one call, by its state, and says whether the call may still be there: only a dialog that is seen to have
 // ended is not (one that is not found is looked for in the next listing). An error is a reason to stop the force; a call that cannot be
 // ended is not one.
-func (h *Helper) endCall(d sigstatus.Dialog, code int, byed map[[2]int64]time.Time) (there bool, stop error) {
-	state, cseqs, err := h.state(d)
+func (h *Helper) endCall(what string, d sigstatus.Dialog, ringingOnly bool, guard func() error, byed map[[2]int64]time.Time) (there bool, stop error) {
+	state, cseqs, _, err := h.state(d)
 	if err != nil {
-		h.logf("force: call %q: %v", d.CallID, err)
+		h.logf("%s: call %q: %v", what, d.CallID, err)
 		return true, nil
 	}
 	switch state {
@@ -152,16 +254,46 @@ func (h *Helper) endCall(d sigstatus.Dialog, code int, byed map[[2]int64]time.Ti
 		return true, nil
 	case 5:
 		return false, nil
+	case 3, 4:
+		if ringingOnly { // answered meanwhile: a conversation is never sent a BYE by a command about ringing calls
+			return false, nil
+		}
 	}
-	if err := h.stillQuiesced(code); err != nil {
+	if err := guard(); err != nil {
 		return true, err
 	}
 	switch state {
 	case 1, 2: // not answered yet
+		noTransaction := len(cseqs) > 0
 		for _, cseq := range cseqs {
-			if _, err := h.RPC("tm.cancel", d.CallID, cseq); err == nil {
-				h.logf("force: call %q: CANCEL asked", d.CallID)
+			_, err := h.RPC("tm.cancel", d.CallID, cseq)
+			var fault *binrpc.Fault
+			if err != nil && (!errors.As(err, &fault) || !strings.Contains(fault.Reason, "not found")) {
+				noTransaction = false
+			}
+			if err == nil {
+				noTransaction = false
+				h.logf("%s: call %q: CANCEL asked", what, d.CallID)
+				// Noted once, as the script notes a caller's CANCEL (event_route[htable:expired:cxl]): a far end that is silent would keep a 911 call for good. Each
+				// note starts its wait again, so it is not repeated.
+				if key := [2]int64{-1 - d.Entry, d.ID}; byed[key].IsZero() { // apart from the BYEs: a call answered meanwhile is sent one at once
+					if _, err := h.RPC("htable.sets", "cxl", d.CallID, cseq); err == nil {
+						byed[key] = time.Now()
+					}
+				}
 				break
+			}
+		}
+		if noTransaction { // a copy of the other node's ringing call: there is nothing to cancel, the dialog itself is removed
+			// Asked once (each request starts its wait again), and only of a dialog old enough: a new call has its dialog before its transaction.
+			if asked := [2]int64{d.Entry, -1 - d.ID}; byed[asked].IsZero() {
+				switch err := sigstatus.RemoveOrphan(h.RPC, d, h.Now()); {
+				case err == nil:
+					byed[asked] = time.Now()
+					h.logf("%s: call %q: no transaction, removal asked", what, d.CallID)
+				case !errors.Is(err, sigstatus.ErrNotOrphan):
+					h.logf("%s: call %q: %v", what, d.CallID, err)
+				}
 			}
 		}
 		h.Sleep(time.Second / forceRate)
@@ -175,11 +307,11 @@ func (h *Helper) endCall(d sigstatus.Dialog, code int, byed map[[2]int64]time.Ti
 			if err == nil {
 				byed[key] = time.Now()
 			}
-			h.logf("force: call %q: BYE asked: %v", d.CallID, errOrOK(err))
+			h.logf("%s: call %q: BYE asked: %v", what, d.CallID, errOrOK(err))
 			h.Sleep(time.Second / forceRate)
 		}
 	default:
-		h.logf("force: call %q: a state that is not known: %d", d.CallID, state)
+		h.logf("%s: call %q: a state that is not known: %d", what, d.CallID, state)
 	}
 	return true, nil
 }

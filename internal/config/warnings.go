@@ -38,6 +38,10 @@ const (
 	WarnMediaUnused = "media_address_unused"
 	// WarnMediaFollow: media_source follow, which fits a party behind NAT only.
 	WarnMediaFollow = "media_source_follow"
+	// WarnRelayByName: the media relay has a host name, which the signalling service itself looks up.
+	WarnRelayByName = "media_relay_by_name"
+	// WarnReferUnknownSource: a trunk that does not pass transfers has no known address, so it cannot be told from a transferring trunk at the same one.
+	WarnReferUnknownSource = "refer_unknown_source"
 	// WarnHACrash: the dead time of a pair is so short that the other node powers a node off whose HA service has only crashed and is on its way back.
 	WarnHACrash = "ha_dead_time_short"
 )
@@ -189,11 +193,40 @@ func anySource(r RoutingRule) bool { return len(r.FromTrunks)+len(r.FromRules) =
 
 // Warnings are what is legal in the configuration but worth a person's eye; they never stop it from being used.
 func (c Config) Warnings() []Warning {
-	out := c.emergencyWarnings()
+	out := append(c.relayWarnings(), c.emergencyWarnings()...)
+	out = append(out, c.referWarnings()...)
 	if c.HA != nil {
 		out = append(out, c.HA.warnings()...)
 	}
 	return append(out, c.mediaWarnings()...)
+}
+
+func (c Config) relayWarnings() []Warning {
+	host, _, _ := strings.Cut(strings.TrimPrefix(c.RTPEngine.Socket, "udp:"), ":")
+	if host == "" || strings.EqualFold(host, "localhost") || net.ParseIP(host) != nil {
+		return nil
+	}
+	return []Warning{{Code: WarnRelayByName, Level: LevelWarning,
+		Text: "The media relay is given by a host name: the signalling service looks it up when it starts, and may ask a name server for other names too. Each name server that does not answer holds a process that handles calls for a second.",
+		Do:   "Enter the address of the media relay in rtpengine.socket."}}
+}
+
+func (c Config) referWarnings() []Warning {
+	if !slices.ContainsFunc(c.Trunks, func(t Trunk) bool { return t.ReferPolicy() == ReferPass }) {
+		return nil
+	}
+	var names []string
+	for _, t := range c.Trunks {
+		if t.ReferPolicy() == ReferRefuse && len(t.StaticAddresses()) == 0 {
+			names = append(names, t.Name)
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	return []Warning{{Code: WarnReferUnknownSource, Level: LevelWarning,
+		Text: "Trunks that do not pass transfers are named by a host name and list no sources: " + strings.Join(names, ", ") + ". If one sends from the address of a trunk that passes transfers, its calls may transfer too.",
+		Do:   "List the sources of these trunks."}}
 }
 
 // emergencyWarnings are the ones about emergency calls. A configuration with fewer than two trunks has none: there is no choice to make for an emergency call.

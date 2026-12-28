@@ -946,7 +946,7 @@ export function nodeLines(ha, calls) {
     mine: { title: 'This node', rows: [
       { label: 'Role', value: rw, level: roleLevel(rw) }, takes(mine.taking_calls, rw), quiet(mine.quiesced),
       { label: 'Calls up', value: rw === 'STANDBY' && callsText !== 'not known' && calls > 0 ? `${callsText} (copies of the active node's)` : callsText, level: 'none' },
-      { label: 'Holds the service address', value: holds || 'not known', level: holds === 'yes' ? 'ok' : holds === null ? 'unknown' : 'none' },
+      { label: 'Holds the service address', value: holds || 'not known', level: holds === 'yes' ? 'ok' : holds === null ? 'unknown' : 'none' }, mediaRow(h0),
     ] },
     peer: { title: 'Peer', rows: [
       { label: 'Role', value: pw, level: roleLevel(pw) }, { label: 'State', value: pstate, level: peerStateLevel(peer.state) },
@@ -985,6 +985,25 @@ export function switchoverPlan(ha) {
       button: 'Switch over: hand the active role to this node…', confirm: `Make ${me} the active node? ${other}, now active, becomes the standby. Calls that are up are not kept.` };
   }
   return { available: false, intro: `The role of ${me} is not known now (${role === 'UNKNOWN' ? 'the HA service has not said' : role.toLowerCase()}): a switchover is not offered until it is.` };
+}
+
+// The phrase that a refused switchover names (calls would lose their audio), or null: any other refusal has no way around it here.
+export function switchoverPhrase(body) {
+  const m = /confirm with "(CALLS MAY LOSE THEIR AUDIO|1 CALL LOSES ITS AUDIO|[0-9]{1,6} CALLS LOSE THEIR AUDIO|CUT THE 911 AUDIO IF IN USE)"/.exec(isObj(body) && isObj(body.error) && typeof body.error.message === 'string' ? body.error.message : '');
+  return m ? m[1] : null;
+}
+
+// The phrase that a commit or a rollback refused because it would cut live audio names, or null.
+export function audioPhrase(body) {
+  return isObj(body) && isObj(body.error) && body.error.code === 'audio_at_risk' ? switchoverPhrase(body) : null;
+}
+
+// Whether the standby has the media of every call that is up, as a row of the pair.
+export function mediaRow(ha) {
+  const m = isObj(ha) && isObj(ha.media) ? ha.media : {};
+  if (m.state === 'complete') return { label: 'Media of the calls', value: 'on both nodes', level: 'ok' };
+  if (m.state === 'incomplete' && Number.isInteger(m.missing) && m.missing > 0) return { label: 'Media of the calls', value: `${m.missing} missing on the standby: no audio after a takeover`, level: 'bad' };
+  return { label: 'Media of the calls', value: 'not compared', level: 'unknown' };
 }
 
 // How a switchover that was asked ends, read from the answers of /v1/overview. `plan` is switchoverPlan of the node when it was asked. Not done: still waiting.
@@ -1072,6 +1091,12 @@ export function recordingsWhy(alarms, calls) {
   const active = isObj(alarms) && Array.isArray(alarms.active) ? alarms.active : [];
   if (!(calls > 0) || !active.some(a => isObj(a) && a.id === 'siprec.no_server')) return '';
   return `${calls} calls are up but none is recorded: no recording server answered (alarm siprec.no_server). Check that the recording servers in the SIPREC section are reachable from this node.`;
+}
+
+// What is wrong with the sound of a recording that stands: the call uses a codec that no recording server took. '' when nothing is known to be.
+export function recordingSound(rec) {
+  const codec = isObj(rec) ? plain(rec.unheard_codec, 64) : '';
+  return codec ? `may have no sound: the call uses the codec ${codec}, which the recording server did not take` : '';
 }
 
 export function recordingsPlace(ha) {
@@ -1188,6 +1213,24 @@ export function chunkRanges(size, piece) {
 export const APPLY_PHRASE = 'UPGRADE THIS NODE';
 export const APPLY_DROP_PHRASE = 'UPGRADE THIS NODE AND END CALLS';
 export const applyPhrase = dropCalls => (dropCalls ? APPLY_DROP_PHRASE : APPLY_PHRASE);
+
+// A forced upgrade: what the person reads and types (the same as internal/upgrade/force.go).
+export const FORCE_UPGRADE_PHRASE = 'CUT ANY 911 AUDIO AND UPGRADE';
+export const FORCE_UPGRADE_RISKS = [
+  'FORCED UPGRADE. Read these risks before you accept them:',
+  '- It cannot be known whether calls, including 911 calls, have audio right now: the media relay does not say.',
+  '- Restarting the media relay cuts whatever audio it carries, 911 calls included.',
+  '- New calls, 911 included, are refused while the upgrade runs.',
+  '- Calls that are counted as up, and sessions of the media relay known to have recent audio, are still waited for.',
+  '- If you also chose to end the calls that are left after the wait, they are ENDED then, 911 calls included.',
+  '- When it ends, and also if the upgrade does not complete, check that the SBC and its audio work: make a test call.',
+];
+
+// What the page sends to start an upgrade. forcePhrase: what was typed for a forced one, or null when it was not chosen.
+export function applyBody(sha256, confirm, minutes, dropCalls, forcePhrase) {
+  const body = { sha256, confirm, drain_wait_seconds: minutes * 60, drop_calls: dropCalls };
+  return forcePhrase === null ? body : { ...body, force: true, confirm_force: forcePhrase };
+}
 
 // What the helper last did, in words.
 export function upgradeStatusText(st) {
@@ -1936,6 +1979,9 @@ export function cdrDuration(seconds, answered) {
   const p = n => String(n).padStart(2, '0');
   return `${p(Math.floor(seconds / 3600))}:${p(Math.floor(seconds / 60) % 60)}:${p(seconds % 60)}`;
 }
+
+// the text of a field, or that the SBC that wrote the record did not have it (docs/CDR.md): an empty or zero value there is not a value
+export function cdrKnown(rec, field, text) { return isObj(rec) && Array.isArray(rec.unknown) && rec.unknown.includes(field) ? 'not known' : text; }
 
 // the trunk the table shows: where an inbound call came from, else where the call went
 export function cdrTrunkOf(rec) {

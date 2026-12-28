@@ -4,7 +4,7 @@
 import { h, warningNotices, table, download } from './dom.js';
 import { mibButtons } from './mibs.js';
 import { PREFILL_EXAMPLES } from './preview.js';
-import { commitWarning, addsAPair, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, errorText, formatTime, startValue, newItem, placeholderOf, isOpen, toggleOpen, plain, bytesToBase64, schemaKey, fileField, uploadTarget, uploadedText, certStatus, hiddenField, fieldVisible, listedPath, pruneFence, hostIdentity, parentChoices, nicChoices, referenceField, referenceNames, referenceOptions, bmcNetworkRead, freezeNote, LIFT_PHRASE } from './lib.js';
+import { commitWarning, addsAPair, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, errorText, formatTime, startValue, newItem, placeholderOf, isOpen, toggleOpen, plain, bytesToBase64, schemaKey, fileField, uploadTarget, uploadedText, certStatus, hiddenField, fieldVisible, listedPath, pruneFence, hostIdentity, parentChoices, nicChoices, referenceField, referenceNames, referenceOptions, bmcNetworkRead, freezeNote, LIFT_PHRASE, audioPhrase } from './lib.js';
 
 const TABS = [['edit', 'Edit'], ['review', 'Review and commit'], ['history', 'History'], ['transfer', 'Export and import']];
 
@@ -497,15 +497,36 @@ async function reviewTab(ctx, box, banner) {
         if (page.dirty && !doIt.dataset.sure) { doIt.dataset.sure = '1'; msg.replaceChildren(notice('error', 'There are unsaved changes in the form, which this commit does not include. Press Commit now again to commit the saved candidate as it is.')); return; }
         doIt.disabled = true;
         msg.replaceChildren(notice('notice', 'Committing: the configuration is checked and the services restarted. This can take a minute.'));
+        const done = r => { page.draft = null; page.warning = commitWarning(r.body); page.tab = 'history'; ctx.redraw(); };
         const r = await ctx.api('POST', '/v1/config/commit', {}, body);
         doIt.disabled = false;
-        if (r.status === 200 && r.body) { page.draft = null; page.warning = commitWarning(r.body); page.tab = 'history'; ctx.redraw(); } else msg.replaceChildren(notice('error', errorText(r.status, r.body)));
+        if (r.status === 200 && r.body) done(r);
+        else if (audioPhrase(r.body)) askAudio(ctx, msg, '/v1/config/commit', body, r, 'Commit all the same', done);
+        else msg.replaceChildren(notice('error', errorText(r.status, r.body)));
       },
     },
   }, 'Commit now');
   confirmPanel.append(h('p', null, 'Committing restarts the signalling service: calls in progress are dropped. ', 'If you give a time, the SBC goes back to the earlier configuration by itself unless you confirm in that time.'), doIt, ' ', h('button', { type: 'button', class: 'secondary', on: { click: () => { confirmPanel.hidden = true; } } }, 'Cancel'));
   const start = h('button', { type: 'button', on: { click: () => { confirmPanel.hidden = false; } } }, 'Commit…');
   box.append(h('div', { class: 'field' }, label('Go back by itself after this many seconds unless confirmed (optional)', 'cs'), secs), start, confirmPanel, msg);
+}
+
+// The refusal of a change that would cut live audio, with the box for the phrase it names. The service checks what is typed, and asks again when the count grew.
+export function askAudio(ctx, box, path, body, refused, label, done) {
+  const need = audioPhrase(refused.body);
+  const phrase = h('input', { type: 'text', id: 'audio-phrase', autocomplete: 'off' });
+  const go = h('button', {
+    type: 'button', class: 'danger', on: {
+      click: async () => {
+        go.disabled = true;
+        const r = await ctx.api('POST', path, {}, { ...body, confirm_audio: phrase.value });
+        if (r.status === 200 && r.body) done(r);
+        else if (audioPhrase(r.body)) askAudio(ctx, box, path, body, r, label, done);
+        else { go.disabled = false; box.replaceChildren(notice('error', errorText(r.status, r.body))); }
+      },
+    },
+  }, label);
+  box.replaceChildren(notice('error', errorText(refused.status, refused.body)), h('div', { class: 'toolbar' }, h('label', { for: 'audio-phrase' }, `Type ${need} to allow it`), phrase, go));
 }
 
 async function historyTab(ctx, box, banner, versions) {
@@ -528,8 +549,11 @@ function rollButton(ctx, n, msg) {
           type: 'button', on: {
             click: async () => {
               go.disabled = true;
+              const done = a => { page.draft = null; page.warning = commitWarning(a.body); ctx.redraw(); };
               const r = await ctx.api('POST', '/v1/config/rollback', {}, { version: n });
-              if (r.status === 200) { page.draft = null; page.warning = commitWarning(r.body); ctx.redraw(); } else { go.disabled = false; msg.replaceChildren(notice('error', errorText(r.status, r.body))); }
+              if (r.status === 200) done(r);
+              else if (audioPhrase(r.body)) askAudio(ctx, msg, '/v1/config/rollback', { version: n }, r, `Roll back to version ${n} all the same`, done);
+              else { go.disabled = false; msg.replaceChildren(notice('error', errorText(r.status, r.body))); }
             },
           },
         }, `Roll back to version ${n} now`);
