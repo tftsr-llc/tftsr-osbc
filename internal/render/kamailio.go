@@ -45,6 +45,9 @@ const moveApplyTmpl = `{{define "progressCond"}}{{if or .LoSTOverflow .RouteFail
 	$dlg_var(trunk_id) = $var(trunkid);
 	$dlg_var(trunk_dyn) = $var(trunkdyn);
 	$dlg_var(trunk_ip) = $null;
+{{- if .ProxyDest}}
+	$dlg_var(dsmoved) = $null;
+{{- end}}
 {{- if .CAC}}
 {{.CapSet}}
 {{- end}}
@@ -3843,6 +3846,9 @@ route[FORK_WIN] {
 	$dlg_var(trunk_id) = $var(trunkid);
 	$dlg_var(trunk_dyn) = $var(trunkdyn);
 	$dlg_var(trunk_ip) = $null;
+{{- if .ProxyDest}}
+	$dlg_var(dsmoved) = $null;
+{{- end}}
 {{- if .CAC}}
 {{.CapSet}}
 {{- end}}

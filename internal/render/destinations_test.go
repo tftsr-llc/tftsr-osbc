@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"text/template"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 )
@@ -238,5 +239,20 @@ func TestALateReplyOfALeftDestinationIsNotLearned(t *testing.T) {
 	plain.Trunks[0].SendToProxySets = false
 	if strings.Contains(script(t, plain), "dsmoved") {
 		t.Error("the choice off changes the script")
+	}
+}
+
+// A call moved to another trunk learns that trunk's address: the mark of a move inside the old one goes.
+func TestAMoveToAnotherTrunkClearsTheLateReplyMark(t *testing.T) {
+	tmpl := template.Must(template.New("t").Parse(moveApplyTmpl))
+	const clear = "$dlg_var(dsmoved) = $null;"
+	for _, dest := range []bool{true, false} {
+		var out strings.Builder
+		if err := tmpl.ExecuteTemplate(&out, "moveApply", map[string]any{"ProxyDest": dest}); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(out.String(), clear) != dest {
+			t.Errorf("destinations %v:\n%s", dest, out.String())
+		}
 	}
 }
