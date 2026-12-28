@@ -307,6 +307,20 @@
             "address": "sip.carrier.example.net"
           }
         ]
+      },
+      {
+        "name": "gateway-nodes",
+        "elements": [
+          {
+            "address": "203.0.113.200",
+            "ports": [
+              "5060"
+            ],
+            "protocols": [
+              "sip-udp"
+            ]
+          }
+        ]
       }
     ],
     "routes": [
@@ -539,6 +553,16 @@
           "PCMU",
           "PCMA"
         ]
+      },
+      {
+        "name": "gateway",
+        "host": "203.0.113.199",
+        "port": 5060,
+        "transport": "udp",
+        "proxy_sets": [
+          "gateway-nodes"
+        ],
+        "send_to_proxy_sets": true
       }
     ]
   }

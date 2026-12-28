@@ -401,6 +401,8 @@ type Trunk struct {
 	MediaFromSIP bool `json:"media_from_sip_addresses,omitempty"`
 	// ProxySets names the proxy sets (trusted.go) whose elements are trusted for this trunk's traffic, beside its own addresses.
 	ProxySets []string `json:"proxy_sets,omitempty"`
+	// SendToProxySets has calls sent to the elements of the proxy sets too, after the trunk's own addresses (destinations.go). Off by default.
+	SendToProxySets bool `json:"send_to_proxy_sets,omitempty"`
 }
 
 // Redirect policies.
@@ -732,6 +734,9 @@ func (c Config) Validate() error {
 		trunks[t.Name] = true
 	}
 	if err := c.validateProxySets(); err != nil {
+		return err
+	}
+	if err := c.validateProxyDestinations(); err != nil {
 		return err
 	}
 	if err := c.validateMediaLinks(); err != nil {

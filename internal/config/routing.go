@@ -143,8 +143,8 @@ func (c Config) validateMode(r RoutingRule, trunks map[string]Trunk) error {
 	for _, n := range r.To {
 		t := trunks[n]
 		switch {
-		case len(t.Alternates) > 0:
-			return bad("routing rule %q: trunk %q has alternates, which a parallel rule cannot use", r.Name, n)
+		case len(c.WithDestinations(t).Alternates) > 0:
+			return bad("routing rule %q: trunk %q has alternates or send_to_proxy_sets, which a parallel rule cannot use", r.Name, n)
 		case t.MSRP:
 			return bad("routing rule %q: trunk %q carries msrp, which a parallel rule cannot use", r.Name, n)
 		case t.Record:

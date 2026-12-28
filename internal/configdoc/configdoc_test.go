@@ -104,6 +104,9 @@ func full() config.Config {
 	c.TopologyHiding = &config.TopologyHiding{MaskAddress: c.Listen.Address}
 	c.ProxySets = []config.ProxySet{{Name: "carrier-nodes", Elements: []config.ProxyElement{{Address: "203.0.113.128/28", Ports: []string{"5060", "16384-32767"}, Protocols: []string{"sip-udp", "rtp"}}, {Address: "sip.carrier.example.net"}}}}
 	c.Trunks[0].ProxySets = []string{"carrier-nodes"}
+	// a trunk that sends calls to its proxy sets (the others have a weighted distribution or a parallel rule, which it cannot have)
+	c.ProxySets = append(c.ProxySets, config.ProxySet{Name: "gateway-nodes", Elements: []config.ProxyElement{{Address: "203.0.113.200", Ports: []string{"5060"}, Protocols: []string{"sip-udp"}}}})
+	c.Trunks = append(c.Trunks, config.Trunk{Name: "gateway", Host: "203.0.113.199", Port: 5060, Transport: "udp", ProxySets: []string{"gateway-nodes"}, SendToProxySets: true})
 	return c
 }
 

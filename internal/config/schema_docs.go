@@ -149,7 +149,7 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `20`,
 	},
 	"proxy_sets": {
-		Help:    "Named lists of trusted addresses. A trunk that names a set (trunks[].proxy_sets) takes SIP from its elements as from its own addresses: calls, in-dialog requests and replies. A set only adds trust: an element never takes away what the trunk's host, alternates or sources already trust. No call is sent to an element. A change holds for the calls that are up too: taking an element out refuses that party's later requests.",
+		Help:    "Named lists of trusted addresses. A trunk that names a set (trunks[].proxy_sets) takes SIP from its elements as from its own addresses: calls, in-dialog requests and replies. A set only adds trust: an element never takes away what the trunk's host, alternates or sources already trust. Calls are sent to elements only for a trunk with send_to_proxy_sets. A change holds for the calls that are up too: taking an element out refuses that party's later requests (on a trunk with send_to_proxy_sets the address that answered a call stays accepted for it).",
 		Example: `[{"name": "carrier-a-nodes", "elements": [{"address": "203.0.113.16/28"}, {"address": "sip.carrier.example", "ports": ["5060"], "protocols": ["sip-udp"]}]}]`,
 	},
 	"proxy_sets[].name": {
@@ -177,6 +177,10 @@ var fieldDocs = map[string]fieldDoc{
 	"trunks[].proxy_sets": {
 		Help:    "The names of the proxy sets whose elements are trusted for this trunk, beside its host, alternates and sources. Up to 8.",
 		Example: `["carrier-a-nodes"]`,
+	},
+	"trunks[].send_to_proxy_sets": {
+		Help:    "When on, calls to this trunk are sent to elements of its proxy sets too. They are tried after its host and alternates, probed, and failed over in the same way. An element takes calls only when it is one IP address or host name with exactly one port and only one SIP protocol, the trunk's transport. Needs an IP address as the trunk's host, tls_server_name on a TLS trunk, and no weighted distribution; at most 7 elements and alternates together. See docs/CONFIG.md.",
+		Example: `true`,
 	},
 	"trunks[].preemption": {
 		Help:    "No longer has any effect (no call is ever ended for another); the key is still read, so that an older configuration loads. An emergency call with a strong marker to an emergency destination, or to an emergency number from a trusted source, that finds the trunk at max_calls is let in above the limit, and the alarm calls.emergency.overlimit says so.",

@@ -653,7 +653,7 @@ func (c Config) trunkReachableFrom(t Trunk, local, what string) error {
 		return nil
 	}
 	hosts := []string{t.Host}
-	for _, a := range t.Alternates {
+	for _, a := range c.WithDestinations(t).Alternates {
 		hosts = append(hosts, a.Host)
 	}
 	for _, h := range hosts {
