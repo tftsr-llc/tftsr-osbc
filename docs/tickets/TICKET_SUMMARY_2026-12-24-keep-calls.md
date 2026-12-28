@@ -34,7 +34,7 @@ Nearly every commit restarts Kamailio. Until now the calls that were up lost the
 ### For the release notes
 
 - A commit no longer drops calls that are up. A commit can take up to 20 seconds longer, and with emergency calls two and a half minutes, because it waits for calls that are being set up.
-- An SBC for 6,000 calls with SRTP, topology hiding, records and i3 logging needs `security.limits.shared_memory_mb` 640 to keep all of them through a restart; the default of 256 keeps about 3,000 of them.
+- An SBC for 6,000 calls with SRTP, topology hiding, records and i3 logging needs `security.limits.shared_memory_mb` 640 to keep all of them through a restart; the default of 256 keeps about 2,800 of them.
 - The first restart after the upgrade from an older release still loses the calls that are up: drain the node first.
 - A commit still harms: calls that are being set up when the wait is over; the audio of all calls, when the media relay restarts (they stay up until a party hangs up); text and recordings, when their services restart; calls at a listening address or port that the commit closes; callers on TCP or TLS that do not listen at their Contact (they are not told when the other side hangs up).
 
@@ -51,6 +51,7 @@ Open:
 - The peers' host names that the script resolved (`dnspeer`) are not made again on a node alone: a BYE to a peer whose Contact is such a name may not reach it until the name is resolved again.
 - The review of `577921bb` of the follow-on branch was never done, and this merge has had no independent security review.
 - Uncommitted work in the worktree of the follow-on branch (a local session database for a single node, so a restarted relay reloads its sessions) is not part of this.
+- On a pair, the copy that the other node holds of a call that was cut while it rang stays counted until a person ends it (`early_timeout` is as long as any call, on `main` too).
 - The first restart after the upgrade from a release without this still loses the calls. A call that is not answered is cut by a restart, also a 911 call that has rung longer than the wait.
 
 ## Testing Needed

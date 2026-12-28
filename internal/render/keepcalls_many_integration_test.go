@@ -76,13 +76,16 @@ func savedCalls(n int, heavy bool, ip string, age time.Duration) (dialogs, vars 
 				"t_ct": "sip:" + ip + ":5060", "t_rrt": "<sip:proxy1.example.org;lr;did=712.ea92>,<sip:proxy2.example.org;lr;did=712.ea92>,", "t_rrc": "<sip:edge1.example.org;lr;did=712.ea92>,<sip:edge2.example.org;lr;did=712.ea92>,",
 				"t_rr":  "<sip:" + ip + ":5061;transport=tls;r2=on;lr=on;did=712.ea92>,<sip:" + ip + ";r2=on;lr=on;did=712.ea92>,<sip:proxy1.example.org;lr;did=712.ea92>,",
 				"t_via": "SIP/2.0/UDP " + ip + ":5070;branch=z9hG4bK" + ckey + ";received=" + ip + ";rport=5070,SIP/2.0/UDP edge1.example.org;branch=z9hG4bK" + ckey + ",", "t_cseq": "1",
-				"lostc": "1", "lovf": "1", "oru": "sip:911@" + ip,
+				"lovf": "1", "oru": "sip:911@" + ip,
 			} {
 				kv[k] = x
 			}
 		}
 		if i%10 == 0 {
 			kv["emergency"], kv["urgent"] = "1", "1"
+			if heavy {
+				kv["lostc"] = "1" // routed by location: every such call is an emergency
+			}
 		}
 		keys := make([]string, 0, len(kv))
 		for k := range kv {
@@ -178,8 +181,8 @@ func TestThousandsOfCallsComeBackWhole(t *testing.T) {
 	}
 }
 
-// The relay was started again with thousands of calls up: every one is ended, within the time the unit has for its start (systemd's 90 s).
-func TestThousandsOfCallsWithoutAudioAreEnded(t *testing.T) {
+// The relay was started again with thousands of calls up: every one comes back without its audio and none is ended, within the time the unit has for its start (systemd's 90 s).
+func TestThousandsOfCallsWithoutAudioAreKept(t *testing.T) {
 	const n = 6000
 	s := newSBC(t)
 	s.boot(nil, nil, nil)
@@ -208,10 +211,12 @@ func TestThousandsOfCallsWithoutAudioAreEnded(t *testing.T) {
 	s.keepcalls("confirm")
 	took := time.Since(begin)
 	r := s.restored()
-	if r.Calls != 0 || r.LeftOut != n || r.Problem == "" || took > 60*time.Second {
+	if r.Calls != n || r.LeftOut != 0 || r.Silent != n || r.Problem != "" || took > 60*time.Second {
 		t.Errorf("%+v after %v", r, took)
 	}
-	// nobody answers the BYEs here: the calls end when they are given up
-	wait(t, 90*time.Second, "every call ends", func() bool { return s.licensedCalls() == "0" })
-	t.Logf("the start took %v, and the calls were over after %v", took.Round(100*time.Millisecond), time.Since(begin).Round(time.Second))
+	time.Sleep(20 * time.Second)
+	if got := s.licensedCalls(); got != strconv.Itoa(n) {
+		t.Errorf("%s calls are up, want all %d: nothing ends them", got, n)
+	}
+	t.Logf("the start took %v", took.Round(100*time.Millisecond))
 }

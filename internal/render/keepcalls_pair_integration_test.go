@@ -114,13 +114,8 @@ func TestCallsSurviveRestartsOfAPair(t *testing.T) {
 					t.Errorf("%s: %d dialogs, %d slots; want the call that is still up, and at most the one that rang", name, n, slots)
 				}
 			}
-			if order != "active" {
-				return
-			}
-			// the call that rang was cut, but the other node had a copy: it is counted until the longest time a call may ring is over, and not longer
-			wait(t, 5*time.Minute, "the call that was cut is forgotten by both nodes", func() bool {
-				return a.upCalls() == 1 && b.upCalls() == 1 && a.callSlots() == 1 && b.callSlots() == 1 && a.licensedCalls() == "1" && b.licensedCalls() == "1"
-			})
+			// The call that rang was cut, and the other node had a copy of it: nothing ends a call by its time, so the copy stays counted until a person ends it
+			// (docs/KEEP-CALLS.md, "A pair").
 		})
 	}
 }

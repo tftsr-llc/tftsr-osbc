@@ -149,7 +149,7 @@ At the start a call takes shared memory three times: in the table that was read,
 
 When the memory is full the service comes up all the same, but calls have lost their variables: a request in such a call is refused, and the call counts for the limits until a person ends it.
 So `restore` works out what the calls need, brings back what fits into four fifths of `security.limits.shared_memory_mb`, and says how many it left out. The default of 256 MB has room for all of 6,000
-plain calls and for about 3,000 of the largest. **An SBC that is to keep 6,000 of the largest calls needs 640 MB.** The memory is taken from the machine only when it is used; 4 GB, the smallest machine of
+plain calls and for about 2,800 of the largest. **An SBC that is to keep 6,000 of the largest calls needs 640 MB.** The memory is taken from the machine only when it is used; 4 GB, the smallest machine of
 [SYSTEM-REQUIREMENTS.md](SYSTEM-REQUIREMENTS.md), has room for it (2.9 GB was the most in use with 256 MB, of which 154 MB were used).
 
 When the license, or the limits of the trunks if every trunk has one, allow more calls than the memory brings back, the configuration has the warning `kept_calls_memory`, with the size to set
@@ -186,8 +186,8 @@ With calls up, once for `systemctl restart kamailio` and once for `kill -9` of i
   is on the other one. A host that stops does not begin a wait at all. So the times do not add up: the HA service has 130 seconds for its stop, the signalling service 165, side by side.
 - **A crash of the HA service** does not restart the signalling service, and a restart of the signalling service is no crash of the HA service: its note of a crash (`/run/osbc-ha`) is only its own. For the moment after
   a crash in which no node is active, a wait goes on; it ends when that lasts 10 seconds or the other node is active.
-- A call that was cut while it rang still has a copy on the other node, which gives it back. It is dead, and is counted against the license and the limits until the longest time a call may ring is over
-  (`timers.ring_seconds` plus one to three minutes). It ends by itself.
+- A call that was cut while it rang still has a copy on the other node, which gives it back. It is dead, and it is counted against the license and the limits until a person ends it: nothing ends a call by
+  its time. This is so without keeping calls as well.
 - Two nodes on different releases: a node of the release before keeps nothing of its own and gets its calls from the peer, as before.
 
 Measured with two nodes in containers, nine answered calls: the active node alone, the standby alone, one after the other, both at the same moment, both killed. In all five every request of either side
