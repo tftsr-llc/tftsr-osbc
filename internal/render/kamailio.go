@@ -271,6 +271,8 @@ modparam("dialog", "db_url", "text://{{.KeepDir}}")
 # all rows at once: the text database finds each portion from the beginning again (3000 calls: 10 s instead of 2)
 modparam("dialog", "db_fetch_rows", 0)
 modparam("db_text", "max_result_rows", 4000000)
+# every field of a table is read into this many bytes, and a longer one keeps the whole table from loading (16384 unless set)
+modparam("db_text", "file_buffer_size", {{.ReadBuffer}})
 
 # ---- Timers ------------------------------------------------------------------
 # Units matter: tm timers are in MILLISECONDS (180 would end every INVITE after 180 ms),
@@ -1465,6 +1467,23 @@ request_route {
 			route(UP_LOAD);
 {{- end}}
 			route(INDIALOG_PEER);
+			# A call that was brought back over a restart was set up under another configuration. It changes its media, or is transferred, only between
+			# addresses the running one trusts; its ACK and BYE are always taken (route[KEPT_TRUST]).
+			if ($dlg_var(kept) == "1" && (is_method("INVITE|REFER") || (is_method("UPDATE") && has_body()))) {
+				route(KEPT_TRUST);
+				if ($var(kt) != 1) {
+					route(LOG_OK);
+					if ($var(logok) == 1) {
+						xlog("L_WARN", "call $ci: $rm from $si refused: the call was set up with an address that is not trusted any more; it goes on as it is\n");
+					}
+					if (is_method("REFER")) {
+						sl_send_reply("403", "Forbidden");
+					} else {
+						sl_send_reply("488", "Not Acceptable Here");
+					}
+					exit;
+				}
+			}
 {{- if .Refer}}
 			if (is_method("REFER|NOTIFY")) {
 				route(REFER_GATE);
@@ -4690,6 +4709,9 @@ event_route[dialog:failed] {
 include_file "routes.cfg"
 `))
 
+// ReadBuffer is for the script's text: see keepcalls.ReadBuffer.
+func (mainData) ReadBuffer() int { return keepcalls.ReadBuffer }
+
 // KeepTable is for the script's text: see keepTable.
 func (mainData) KeepTable(name string) string { return keepTable(name) }
 
@@ -5316,6 +5338,7 @@ func routes(c config.Config) string {
 		b.WriteString(memberTests(r.Members, r.Local, "$var(trusted) = 1;"))
 	}
 	b.WriteString("}\n")
+	b.WriteString(addrTrustedRoute(plan, nets, multi))
 	b.WriteString(groupRoute(c, plan))
 	b.WriteString(byRulesRoute(c, plan))
 	b.WriteString(mediaCallerRoute(c, plan))
@@ -5387,12 +5410,15 @@ func routes(c config.Config) string {
 	}
 	b.WriteString("\t# A hostname trunk with no configured sources: the address learned from its first reply.\n")
 	b.WriteString("\tif ($var(trunksrc) == 0 && $dlg_var(trunk_dyn) == 1 && $dlg_var(trunk_ip) != $null && $si == $dlg_var(trunk_ip)) {\n\t\t$var(trunksrc) = 1;\n\t}\n")
+	b.WriteString("\t# A call that was brought back: the address it was sent to, trusted or not, so that its BYE and ACK end it (route[KEPT_TRUST] holds back the rest).\n")
+	b.WriteString("\tif ($var(trunksrc) == 0 && $dlg_var(was_ip) != $null && $si == $dlg_var(was_ip)) {\n\t\t$var(trunksrc) = 1;\n\t}\n")
 	if len(c.Listen.All()) > 1 {
 		// with several listeners the trunk is believed on the address of its own link only: a packet that claims its source address and comes in on
 		// another listener (another link) is not the trunk
 		b.WriteString("\tif ($var(trunksrc) == 1 && $dlg_var(tloc) != $null && $Ri != $dlg_var(tloc)) {\n\t\t$var(trunksrc) = 0;\n\t}\n")
 	}
 	b.WriteString("}\n")
+	b.WriteString(keptTrustRoute(c, trunks, names))
 	b.WriteString(tlsProbeRoutes(c))
 	b.WriteString(failoverProbeRoutes(c, len(tlsTrunks(c)) > 0))
 	b.WriteString(tlsDialogRoute(c))

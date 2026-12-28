@@ -37,7 +37,11 @@ func TestTheStateOfAnAnsweredCallIsMadeAgain(t *testing.T) {
 		}
 	}
 	for _, name := range plan.Tables() {
-		if !strings.Contains(s, "dbmode=0;dbtable=../../../run/osbc-calls/"+name+";") {
+		mode := "0"
+		if name == keepcalls.ExpectTable { // written back when the service ends (and by watch, with htable.store)
+			mode = "1"
+		}
+		if !strings.Contains(s, "dbmode="+mode+";dbtable=../../../run/osbc-calls/"+name+";") {
 			t.Errorf("%s is not read", name)
 		}
 	}
@@ -152,6 +156,45 @@ func TestTheScriptHasNoEmptyRouteWhateverTheTLSTrunks(t *testing.T) {
 			if m := empty.FindString(text); m != "" {
 				t.Errorf("%s: %s has an empty route:\n%s", name, file, m)
 			}
+		}
+	}
+}
+
+// db_text reads a field into a buffer of this size, and one that fills it keeps the whole table from loading.
+func TestTheReadBufferOfTheTablesHoldsEveryFieldThatIsKept(t *testing.T) {
+	f, err := KamailioFor(emergencyConfig(), nenaLicense())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := fmt.Sprintf(`modparam("db_text", "file_buffer_size", %d)`, keepcalls.ReadBuffer); !strings.Contains(f["kamailio.cfg"], want) {
+		t.Errorf("no %s", want)
+	}
+}
+
+// A call that is brought back changes its media, or is transferred, only between addresses the configuration that runs still trusts. Its ACK and BYE are not asked about.
+func TestARestoredCallChangesOnlyBetweenTrustedAddresses(t *testing.T) {
+	c := emergencyConfig()
+	c.Trunks[0].MediaSource = config.MediaSourceSignalled
+	f, err := KamailioFor(c, nenaLicense())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := f["kamailio.cfg"]
+	plan, err := keepcalls.ReadPlan(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s += f["routes.cfg"]
+	if len(plan.All) != len(c.Trunks) || plan.All[0].Name != c.Trunks[0].Name || plan.All[0].Media != config.MediaSourceFlags(config.MediaSourceSignalled) {
+		t.Errorf("%+v", plan.All)
+	}
+	for _, want := range []string{
+		`if ($dlg_var(kept) == "1" && (is_method("INVITE|REFER") || (is_method("UPDATE") && has_body()))) {`,
+		`sl_send_reply("488", "Not Acceptable Here");`,
+		"route[KEPT_TRUST] {", "route[ADDR_TRUSTED] {", "$sht(trusted=>$var(was))", "$si == $dlg_var(was_ip)",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("no %s", want)
 		}
 	}
 }

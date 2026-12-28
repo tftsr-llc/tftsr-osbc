@@ -148,6 +148,20 @@ func (e *env) keepScenario(name string) (string, bool) {
 			out = append(out, strings.Join(sides, "+"))
 		}
 		return strings.Join(out, " "), true
+	case "keep-big": // one call whose answer is some 20 KB
+		e.answerPad = 200
+		c, rr, ok := e.establish("kbig")
+		if !ok {
+			return "FAIL " + e.estFail, true
+		}
+		if len(e.lastCaller200) < 20000 {
+			return "FAIL the answer is short", true
+		}
+		signal("established")
+		if !waitFor("continue", 60*time.Second) {
+			return "FAIL no-continue-signal", true
+		}
+		return e.trunkAsks(keepCall{c, rr}, "BYE", 50), true
 	case "keep-cap":
 		return e.keepCap(), true
 	}

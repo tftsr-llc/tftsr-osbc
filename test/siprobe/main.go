@@ -290,6 +290,7 @@ func reply(req, status, toTag string, record bool) string {
 
 type env struct {
 	trunkLate                      time.Duration // how much later than usual the trunk gets the INVITE (another was tried first)
+	answerPad                      int           // lines of 100 bytes that the trunk adds to its answers
 	ip                             string
 	caller, trunk, victim, attack  *peer
 	lastOK200Anchored              bool
@@ -319,7 +320,11 @@ func newEnv(ip string) (*env, error) {
 }
 
 func (e *env) trunkReply(req, status, tag string, record bool) {
-	e.lastTrunkMsg = fixLength(strings.ReplaceAll(reply(req, status, tag, record), "TRUNKIP", e.ip))
+	e.lastTrunkMsg = reply(req, status, tag, record)
+	if strings.Contains(e.lastTrunkMsg, "m=audio ") {
+		e.lastTrunkMsg += strings.Repeat("a=x-pad:"+strings.Repeat("x", 90)+"\r\n", e.answerPad)
+	}
+	e.lastTrunkMsg = fixLength(strings.ReplaceAll(e.lastTrunkMsg, "TRUNKIP", e.ip))
 	e.trunk.send(sbcPort, e.lastTrunkMsg)
 }
 

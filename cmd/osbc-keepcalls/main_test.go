@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -313,6 +314,7 @@ type aRestart struct {
 	mu    sync.Mutex
 	says  string // systemd, of the relay
 	ended []int
+	asked []string // of the service
 }
 
 const (
@@ -377,6 +379,7 @@ func (r *aRestart) rpc() binrpc.RPC {
 	return func(method string, args ...any) ([]any, error) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
+		r.asked = append(r.asked, strings.TrimSpace(fmt.Sprintln(append([]any{method}, args...)...)))
 		switch method {
 		case "dlg.dump_file":
 			f, err := os.OpenFile(args[0].(string), os.O_WRONLY|os.O_APPEND, 0)
@@ -507,4 +510,46 @@ func TestAStartWithoutCallsDoesNotAskForTheRelay(t *testing.T) {
 	if code, _, _, errs := command(t, keepcalls.Plan{Licensed: "licensed", Relay: f.listen(t)}.Line()+"\n", "restore"); code != 0 || errs != "" || asked != 0 || f.asked != 0 {
 		t.Errorf("exit %d %s; systemd was asked %d times, the relay %d times", code, errs, asked, f.asked)
 	}
+}
+
+// What a kill leaves behind: the copy, with the sessions the relay holds marked in it, and the expected transfers as they are.
+func TestTheCopyNotesWhatTheRelayHoldsAndTheTransfersAreStored(t *testing.T) {
+	r := restarted(t, []string{"kstay@probe", "ktbye@probe"}, nil)
+	r.relay.holds = []string{"kstay@probe"}
+	plan, err := keepcalls.ReadPlan(string(must(os.ReadFile(r.script))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan.Refer = true
+	if err := os.WriteFile(r.script, []byte(plan.Line()+"\n"), 0o600); err != nil { //nolint:gosec // the test's own file
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	var wg sync.WaitGroup
+	wg.Go(func() { r.watch(ctx, r.st, r.rpc()) })
+	marked := func() bool {
+		b, _ := os.ReadFile(filepath.Join(r.dir, "copy"))
+		return strings.Contains(string(b), "#held 3472:11;") && !strings.Contains(string(b), "#held 3177:22;")
+	}
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end) && !marked(); {
+		time.Sleep(50 * time.Millisecond)
+	}
+	time.Sleep(200 * time.Millisecond)
+	stop()
+	wg.Wait()
+	if !marked() {
+		t.Error("the copy does not say what the relay holds")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if i := slices.Index(r.asked, "htable.store xfer"); i < 0 || !slices.Contains(r.asked[i:], "db_text.dump") {
+		t.Errorf("%q", r.asked)
+	}
+}
+
+func must(b []byte, err error) []byte {
+	if err != nil {
+		panic(err)
+	}
+	return b
 }

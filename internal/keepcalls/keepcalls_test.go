@@ -118,7 +118,7 @@ func (f *fixture) restore(p Plan, standby bool, calls int, from string, problem 
 	if got := strings.Count(f.get("dialog"), "\n") - 1; got != calls {
 		f.t.Fatalf("%d calls in the table, want %d", got, calls)
 	}
-	if got := strings.Count(f.get("calls"), ":restored:"); got != calls {
+	if got := strings.Count(f.get("calls"), ":"+slotRestored+":"); got != calls {
 		f.t.Fatalf("%d slots, want %d", got, calls)
 	}
 	return r
@@ -205,7 +205,7 @@ func TestACallThatHasEndedIsNoGhost(t *testing.T) {
 				t.Fatal(err)
 			}
 			f.now = f.now.Add(time.Hour)
-			f.put("copy", copied, 2*time.Second)
+			f.put("copy", marked(copied), 2*time.Second)
 			stop(f)
 			r := f.restore(plan, false, 0, FromNothing, false)
 			if want := map[string]int{"clean": 0, "killed": 1}[name]; r.Ended != want {
@@ -280,7 +280,7 @@ func TestACopyBringsBackOnlyWhatTheRelayStillHolds(t *testing.T) {
 	other := strings.NewReplacer("kstay@probe", "kcbye@probe", "3472", "2702").Replace(copied)
 	ringing := strings.NewReplacer("kstay@probe", "ktbye@probe", "3472", "3177", `"state":4`, `"state":2`).Replace(copied)
 	f := newFixture(t)
-	f.put("copy", copied+other+ringing, 4*time.Second)
+	f.put("copy", marked(copied+other)+ringing, 4*time.Second)
 	f.sessions = []string{"kstay@probe", "ktbye@probe"}
 	if r := f.restore(plan, false, 1, FromCopy, false); r.Ended != 1 {
 		t.Fatalf("%+v", r)
@@ -416,6 +416,7 @@ func TestAStartThatFailsIsTriedAgainAndThenWithoutTheCalls(t *testing.T) {
 func TestACallThatEndedBeforeAStartWasConfirmedDoesNotComeBack(t *testing.T) {
 	f := newFixture(t)
 	f.save(time.Second)
+	f.sessions = []string{"kstay@probe", "ktbye@probe"}
 	f.restore(plan, false, 2, FromSave, false)
 	f.sessions = []string{"ktbye@probe"}
 	if r := f.restore(plan, false, 1, FromSave, false); r.Ended != 1 {
@@ -630,7 +631,7 @@ func TestACopyThatIsNotWholeIsNotTaken(t *testing.T) {
 	}
 	f.put("aside.dialog", "x", asideFor+time.Minute)
 	f.now = f.now.Add(MaxAge + time.Second)
-	if _, err := f.Copy(plan, func(string) error { return errors.New("no") }); err == nil || len(f.names()) != 0 {
+	if _, err := f.Copy(plan, func(string) error { return errors.New("no") }); err == nil || !slices.Equal(f.names(), []string{"copy"}) { // the copy stays until the service answers
 		t.Errorf("left: %v", f.names())
 	}
 }
@@ -981,7 +982,7 @@ func TestARelayThatWasStartedAgainEndsNoCall(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
-			f.put("copy", a+b, 2*time.Second)
+			f.put("copy", marked(a+b), 2*time.Second)
 			c.set(f)
 			from := FromCopy
 			if c.calls+c.over == 0 {
@@ -1238,7 +1239,7 @@ func TestACallTheRelayHoldsAfterAllIsNotCalledSilent(t *testing.T) {
 			if r.Spared(heard); r.Calls != 2 || r.Silent != 2-c.heard {
 				t.Errorf("%+v", r)
 			}
-			if m := f.state(); (len(m.Silent) == 2) != (c.again != nil) || c.again == nil && len(m.Silent) != 0 {
+			if m := f.state(); len(m.Silent) != 2-c.heard {
 				t.Errorf("%+v", m)
 			}
 			if es, _ := filepath.Glob(filepath.Join(f.Dir, fileLook+"*")); len(es) != 0 {
@@ -1331,7 +1332,7 @@ func TestTheRelayIsAskedOnlyForCallsWithAudio(t *testing.T) {
 	a, b := twoCopied(100)
 	f.put("copy", a+strings.ReplaceAll(b, `"media":"1"`, `"media":"0"`), time.Second)
 	f.relayErr = ErrRelayGone
-	if r := f.restore(plan, false, 1, FromCopy, false); r.Silent != 1 || r.Ended != 1 {
+	if r := f.restore(plan, false, 2, FromCopy, false); r.Silent != 1 || r.Ended != 0 {
 		t.Errorf("%+v", r)
 	}
 }
@@ -1375,7 +1376,7 @@ func TestAnOpenQuestionOutlivesARestart(t *testing.T) {
 					f.put("dialog", d, 0)
 					f.put("dialog_vars", v, 0)
 				} else {
-					f.put("copy", a+b, time.Second)
+					f.put("copy", marked(a+b), time.Second)
 				}
 				if f.relayErr, f.sessions = nil, c.holds; c.silent {
 					f.relayErr = errors.New("no answer")

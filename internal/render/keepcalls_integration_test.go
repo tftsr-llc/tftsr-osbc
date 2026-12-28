@@ -603,11 +603,12 @@ func TestCallsGoOnUnderANewConfiguration(t *testing.T) {
 		"topology hiding goes":  {topologyOn, nil, everythingWorks},
 		"topology hiding comes": {nil, topologyOn, everythingWorks},
 		"another name":          {nil, func(c *config.Config) { c.Trunks[0].Name, c.Routes[0].Trunk = "carrier-b", "carrier-b" }, everythingWorks},
-		// a new INVITE of what is now a stranger is refused as such
-		"the trunk is gone": {nil, func(c *config.Config) {
+		// Neither side is trusted any more: a new INVITE is refused as a stranger's, and one that would change the media of a call with 488. The calls stay,
+		// and every BYE is taken.
+		"the trunk has another address": {nil, func(c *config.Config) {
 			c.Trunks[0].Host = "203.0.113.77"
 			c.Security.AllowedSources = nil
-		}, strings.Replace(everythingWorks, "reuse=482", "reuse=403", 1)},
+		}, strings.NewReplacer("reuse=482", "reuse=403", "caller-reinvite=ok+ok", "caller-reinvite=no(488)+ok", "trunk-reinvite=ok+ok", "trunk-reinvite=no(488)+ok").Replace(everythingWorks)},
 		"another port": {nil, func(c *config.Config) { c.Listen.TCPPort = 5066 }, everythingWorks},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -679,6 +680,53 @@ func TestACallThatIsBroughtBackKeepsItsAgeAndItsRecording(t *testing.T) {
 				t.Fatal(got)
 			}
 			wait(t, 10*time.Second, "the call leaves the list", func() bool { ids, _ := siprec.PendingCalls(s.rpc); return len(ids) == 0 })
+		})
+	}
+}
+
+// The kept answer of a call is a field of one of the tables: with db_text's own buffer of 16384 bytes a longer one keeps the whole table from loading.
+func TestACallWithALongAnswerComesBack(t *testing.T) {
+	for _, how := range []string{"TERM", "KILL"} {
+		t.Run(how, func(t *testing.T) {
+			s := startShippedSBC(t, nil)
+			result := s.probeAsyncFor(2*time.Minute, "keep-big")
+			s.waitFor("established", 30*time.Second)
+			if how == "KILL" {
+				s.watchCalls()
+			}
+			s.restartKamailio(how)
+			if r := s.restored(); s.upCalls() != 1 || r.Calls != 1 || r.LeftOut != 0 || r.Problem != "" {
+				t.Errorf("%d calls up; %+v", s.upCalls(), r)
+			}
+			if n := len(s.kamcmd("dlg.list")); n < 20000 {
+				t.Errorf("the answer is not kept: the listing has %d bytes", n)
+			}
+			s.signal("continue")
+			if got := result(); got != "ok" {
+				t.Error(got)
+			}
+		})
+	}
+}
+
+// The call a 911 center sends after a REFER is known by what was noted at the REFER. It arrives within a minute, which may be the minute of a restart.
+func TestExpectedTransfersSurviveARestart(t *testing.T) {
+	for _, how := range []string{"TERM", "KILL"} {
+		t.Run(how, func(t *testing.T) {
+			s := startShippedSBC(t, func(c *config.Config) { c.Trunks[0].Refer = config.ReferPass })
+			const key, value = "c|g:a|n:100", "1999999999/1|-|5;."
+			s.kamcmd("htable.sets", "xfer", key, value)
+			if how == "KILL" {
+				s.watchCalls()
+				wait(t, 30*time.Second, "it is written", func() bool {
+					out, _ := s.exec("cat", "/run/osbc-calls/xfer")
+					return strings.Contains(out, "1999999999")
+				})
+			}
+			s.restartKamailio(how)
+			if out := s.kamcmd("htable.dump", "xfer"); !strings.Contains(out, key) || !strings.Contains(out, value) {
+				t.Errorf("not there any more:\n%s", out)
+			}
 		})
 	}
 }

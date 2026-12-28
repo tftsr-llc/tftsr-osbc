@@ -355,7 +355,8 @@ func (o options) watch(ctx context.Context, st *keepcalls.Store, rpc binrpc.RPC)
 		}
 		if err == nil {
 			// it answers, so it is up: for a start whose own confirmation gave up too early, or did not hear from the relay
-			err = errors.Join(st.Confirm(up), o.settle(ctx, st, plan, up, rpc, 0))
+			// in this order: a confirmation empties the tables, and what is stored after it stays
+			err = errors.Join(st.Confirm(up), o.settle(ctx, st, plan, up, rpc, 0), o.keepForAKill(ctx, st, plan, rpc))
 		}
 		// the service may be down or starting: said once
 		now := ""
@@ -380,6 +381,22 @@ func (o options) watch(ctx context.Context, st *keepcalls.Store, rpc binrpc.RPC)
 		case <-t.C:
 		}
 	}
+}
+
+// keepForAKill completes what a kill leaves behind: the copy says which sessions the relay holds, and the transfers that are expected are written out (at a stop
+// that is not a kill the service does that itself).
+func (o options) keepForAKill(ctx context.Context, st *keepcalls.Store, plan keepcalls.Plan, rpc binrpc.RPC) error {
+	done := sessions(st, plan, func() relayIs { return relayState(ctx) })
+	err := st.Mark(ctx)
+	done()
+	if plan.Refer {
+		_, serr := rpc("htable.store", keepcalls.ExpectTable)
+		if serr == nil {
+			_, serr = rpc("db_text.dump") // the module writes its file only now, or when the service ends
+		}
+		err = errors.Join(err, serr)
+	}
+	return err
 }
 
 func (o options) drain(ctx context.Context, st *keepcalls.Store, rpc binrpc.RPC) error {

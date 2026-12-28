@@ -58,15 +58,29 @@ type VarRow struct {
 	Var    string `json:"var"`
 }
 
+// ExpectTable is the transfers that are expected (route[XFER_KEEP]): the call a 911 center sends after a REFER keeps its place past the limits.
+const ExpectTable = "xfer"
+
+// Configured is a trunk of the configuration that starts, as far as a call that was up under another one asks.
+type Configured struct {
+	Name string `json:"name"`
+	// Learned says that the address of the trunk is the one its first reply came from (no address is written for it).
+	Learned bool `json:"learned,omitempty"`
+	// Media is the words of its media_source.
+	Media string `json:"media,omitempty"`
+}
+
 // Plan is what the configuration that starts wants of the calls that are brought back. The renderer writes it into kamailio.cfg, so that it is always the plan of
 // the script that starts.
 type Plan struct {
 	Licensed string  `json:"licensed"` // the profile every call is counted in
 	Trunks   []Trunk `json:"trunks,omitempty"`
-	Topology bool    `json:"topology,omitempty"`
-	Record   bool    `json:"record,omitempty"`
-	I3       bool    `json:"i3,omitempty"`
-	Pair     bool    `json:"pair,omitempty"`
+	// All is every trunk there is.
+	All      []Configured `json:"all,omitempty"`
+	Topology bool         `json:"topology,omitempty"`
+	Record   bool         `json:"record,omitempty"`
+	I3       bool         `json:"i3,omitempty"`
+	Pair     bool         `json:"pair,omitempty"`
 	// CallState is the variables of an UpTable entry in their order, after the three identifiers of the dialog; "" is a place that stays empty. Empty: the script keeps
 	// no such tables.
 	CallState []string `json:"call_state,omitempty"`
@@ -102,7 +116,7 @@ func (p Plan) Tables() []string {
 		out = append(out, UpTable, AgeTable, LongTable, LiveTable, SourceTable)
 	}
 	if p.Refer {
-		out = append(out, TransferTable)
+		out = append(out, TransferTable, ExpectTable)
 	}
 	for _, r := range p.Rows {
 		if !slices.Contains(out, r.Table) {
@@ -199,8 +213,8 @@ func (p Plan) fit(calls []*Call) (kept []*Call, left int) {
 }
 
 // slotRestored is the value of a slot of a call that was brought back. The slot of a new call holds the branch of its INVITE, so that a repetition of it is absorbed; the
-// INVITE of an answered call is long past, and whatever comes with its Call-ID is another call.
-const slotRestored = "restored"
+// INVITE of an answered call is long past, and whatever comes with its Call-ID is another call. No branch has a space in it.
+const slotRestored = "restored call"
 
 // state is what route[UP_KEEP] and the dialog's start wrote of an answered call. A call that is older than the age at which it is reported is in the list of the long
 // ones at once; the age of a younger one is counted from this start.
@@ -241,6 +255,48 @@ func transferEntry(c *Call, vars map[string]string) string {
 
 func hexa(s string) string { return hex.EncodeToString([]byte(s)) }
 
+// reconfigured marks a call that is brought back, and holds what it has of the old configuration against the one that starts. The script asks the current one
+// whether the addresses of such a call are still trusted before it lets one change the media or transfer the call (route[KEPT_TRUST]).
+//
+// was_ip is the address this SBC sent the call to. Requests from it are taken as the trunk's, trusted or not, so that its BYE and ACK always end the call.
+func (p Plan) reconfigured(vars map[string]string) {
+	was := vars["was_ip"]
+	delete(vars, "was_ip")
+	vars["kept"] = "1"
+	if vars["trunk_dyn"] == "1" && vars["trunk_ip"] != "" {
+		was = vars["trunk_ip"]
+	} else if was == "" {
+		if a, _, _, ok := hostPort(vars["to_trunk"]); ok {
+			was = a.String()
+		}
+	}
+	i := slices.IndexFunc(p.All, func(t Configured) bool { return t.Name == vars["trunk_id"] })
+	if i < 0 {
+		// The trunk has another name or is gone: its requests are taken from that address, as those of a trunk that has only a name (route[TRUNK_SOURCE]).
+		if a, _, _, ok := hostPort(vars["to_trunk"]); ok && vars["trunk_dyn"] != "1" {
+			vars["trunk_dyn"], vars["trunk_ip"] = "1", a.String()
+		}
+		if was != "" {
+			vars["was_ip"] = was
+		}
+		return
+	}
+	t := p.All[i]
+	// the words only speak at the next offer: no audio that flows is touched
+	delete(vars, "tsrc")
+	if t.Media != "" {
+		vars["tsrc"] = t.Media
+	}
+	if t.Learned {
+		return
+	}
+	vars["trunk_dyn"] = "0"
+	delete(vars, "trunk_ip")
+	if was != "" {
+		vars["was_ip"] = was
+	}
+}
+
 // build makes the files Kamailio reads. The tables that belong to a call are made from the call itself and not saved, so they always agree with it; the
 // profiles are those of the configuration that starts.
 func (p Plan) build(calls []*Call) map[string][]byte {
@@ -270,11 +326,7 @@ func (p Plan) build(calls []*Call) map[string][]byte {
 		for k, x := range c.Vars {
 			vars[k] = x
 		}
-		// The trunk may have another name or be gone in this configuration. Its requests are then taken from the address this SBC sent the call to, as from that
-		// of a trunk that has only a name (route[TRUNK_SOURCE]).
-		if a, _, _, ok := hostPort(vars["to_trunk"]); ok && vars["trunk_dyn"] != "1" {
-			vars["trunk_dyn"], vars["trunk_ip"] = "1", a.String()
-		}
+		p.reconfigured(vars)
 		type prof struct {
 			Name string `json:"name"`
 			ID   string `json:"puid"`

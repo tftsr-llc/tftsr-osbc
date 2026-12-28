@@ -43,6 +43,8 @@ type Call struct {
 	ToRoute string            `json:"-"`
 	// silent and doubt are what the media relay says at the start (state.Silent, state.Doubt).
 	silent, doubt bool
+	// had says that the relay held the session of the call: of one in the copy, when the copy was made (Mark); of one that is brought back, at its start.
+	had bool
 }
 
 // The states of a dialog (dlg_hash.h).
@@ -53,6 +55,9 @@ const (
 	hashSize = 4096
 	// maxField is above every field the script lets a call have (a message has at most 64 KB)
 	maxField = 65536
+	// ReadBuffer is db_text's file_buffer_size in the script. Kamailio 6.1.5 reads every field of a table into that many bytes (without its escapes, so they do not
+	// count), and one that fills it keeps the whole table from loading: then no call comes back. Its own default is 16384.
+	ReadBuffer = 2 * maxField
 )
 
 // up says that the call was answered and has not ended.
@@ -92,6 +97,27 @@ func (c *Call) check() error {
 		}
 	}
 	return nil
+}
+
+// shorten drops the answer kept for a repeat when it is too long to be kept: the script then repeats a description without media.
+func (c *Call) shorten() {
+	if len(c.Vars["a_sdp"]) > maxField {
+		delete(c.Vars, "a_sdp")
+	}
+}
+
+// writable says that no field of a table that is made of this call is as long as ReadBuffer. The parts themselves are not (check); the entries that join them may be.
+func (p Plan) writable(c *Call) bool {
+	n := 2 * (len(c.CallID) + len(c.Caller.Tag) + len(c.Callee.Tag))
+	for _, v := range p.CallState {
+		n += 2*len(c.Vars[v]) + 1
+	}
+	for k, v := range c.Vars {
+		if strings.HasPrefix(k, "i3") {
+			n += len(v) + 1
+		}
+	}
+	return n < ReadBuffer-1024 // what else an entry holds is short
 }
 
 // emergencyMarks are the variables that say that a call is to 911, has an emergency marker or was routed as an emergency.
@@ -152,7 +178,7 @@ const (
 		"timeout(int) sflags(int) iflags(int) toroute_name(string,null) req_uri(string) xdata(string,null)"
 	varsHeader    = "id(int,auto) hash_entry(int) hash_id(int) dialog_key(string) dialog_value(string,null)"
 	versionTable  = "id(int,auto) table_name(string) table_version(int)\n1:dialog:7\n2:dialog_vars:1\n"
-	htableHeader  = "id(int,auto) key_name(string) key_type(int) value_type(int) key_value(string) expires(int)"
+	htableHeader  = "id(int,auto) key_name(string) key_type(int) value_type(int) key_value(string) expires(int,null)"
 	maxListedLine = 4 << 20
 )
 
@@ -211,12 +237,22 @@ func parseSaved(dialogs, vars []byte) (calls []*Call, bad int, cut bool, err err
 	return calls, bad + v.bad, cut, nil
 }
 
-// parseCopy reads the listing of dlg.dump_file: a line of JSON a call. A line that is not whole is left out and counted.
+// parseCopy reads the listing of dlg.dump_file: a line of JSON a call, and the lines of Mark. A line that is not whole is left out and counted.
 func parseCopy(b []byte) (calls []*Call, bad int) {
 	sc := bufio.NewScanner(bytes.NewReader(b))
 	sc.Buffer(make([]byte, 0, 65536), maxListedLine)
+	had := map[place]bool{}
 	for sc.Scan() {
 		if len(bytes.TrimSpace(sc.Bytes())) == 0 {
+			continue
+		}
+		if mark, is := bytes.CutPrefix(sc.Bytes(), []byte(heldMark)); is {
+			var at place
+			if s, whole := strings.CutSuffix(string(mark), ";"); whole {
+				if _, err := fmt.Sscanf(s, "%d:%d", &at.Entry, &at.ID); err == nil {
+					had[at] = true
+				}
+			}
 			continue
 		}
 		c := &Call{}
@@ -228,6 +264,9 @@ func parseCopy(b []byte) (calls []*Call, bad int) {
 	}
 	if sc.Err() != nil {
 		bad++
+	}
+	for _, c := range calls {
+		c.had = had[place{c.Entry, c.ID}]
 	}
 	return calls, bad
 }
