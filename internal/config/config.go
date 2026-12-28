@@ -396,6 +396,9 @@ type Trunk struct {
 	// MediaNetworks are the addresses and networks this trunk's media comes from. When everybody who uses the same media address has them, the firewall opens
 	// the media ports of that address to them alone (MediaPeers).
 	MediaNetworks []string `json:"media_networks,omitempty"`
+	// MediaFromSIP states that the trunk's audio comes from its SIP addresses (host, alternates, sources and proxy sets), so that those are let in at the media
+	// ports. A commit needs this or MediaNetworks (MediaUnstated).
+	MediaFromSIP bool `json:"media_from_sip_addresses,omitempty"`
 	// ProxySets names the proxy sets (trusted.go) whose elements are trusted for this trunk's traffic, beside its own addresses.
 	ProxySets []string `json:"proxy_sets,omitempty"`
 }
@@ -1044,6 +1047,8 @@ type Security struct {
 	// MediaSource and MediaNetworks are what a trunk's fields of the same names are, for the calls that come in from a source that is no trunk.
 	MediaSource   string   `json:"media_source,omitempty"`
 	MediaNetworks []string `json:"media_networks,omitempty"`
+	// MediaFromSIP is that of a trunk, for them: their audio comes from the allowed sources and those of the allow rules.
+	MediaFromSIP bool `json:"media_from_sip_addresses,omitempty"`
 }
 
 // Limits are per-second request limits and capacity settings. A zero value means the default.

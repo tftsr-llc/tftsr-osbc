@@ -169,7 +169,7 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `["5060"]`,
 	},
 	"proxy_sets[].elements[].protocols": {
-		Help:    "What the element may send: sip-udp, sip-tcp, sip-tls, rtp (RTP and RTCP), t38, msrp. Left out: all of them. rtp and t38 add the address to the media_networks of the trunks that have some; msrp lets an element that is one address connect to the MSRP relay.",
+		Help:    "What the element may send: sip-udp, sip-tcp, sip-tls, rtp (RTP and RTCP), t38, msrp. Left out: all of them. rtp and t38 let the address in at the media ports of a trunk that says where its audio comes from; msrp lets an element that is one address connect to the MSRP relay.",
 		Example: `["sip-udp", "sip-tls"]`,
 		Choices: []string{"sip-udp", "sip-tcp", "sip-tls", "rtp", "t38", "msrp"},
 		Multi:   true,
@@ -196,8 +196,12 @@ var fieldDocs = map[string]fieldDoc{
 		Choices: []string{"any", "learned", "signalled", "follow"},
 	},
 	"trunks[].media_networks": {
-		Help:    "The one setting that stops every way a stranger outside these networks has to the audio; a network missing from the list costs that audio. List every address and network (CIDR) this trunk's audio comes from: ask the carrier for its media nodes, which often differ from its SIP addresses. The firewall opens the media ports to these networks alone once every trunk on the same media address has a list, and the callers that are no trunk too (security.media_networks); until then nothing is limited and a note says for whom. Up to 64. Elements of its proxy sets that carry rtp or t38 are added to the list.",
+		Help:    "The one setting that stops every way a stranger outside these networks has to the audio; a network missing from the list costs that audio. List every address and network (CIDR) this trunk's audio comes from: ask the carrier for its media nodes, which often differ from its SIP addresses. The firewall opens the media ports to these networks alone once every trunk on the same media address has a list, and the callers that are no trunk too (security.media_networks); until then nothing is limited and a note says for whom. Up to 64. Elements of its proxy sets that carry rtp or t38 are let in too. A commit needs this or media_from_sip_addresses.",
 		Example: `["203.0.113.0/26"]`,
+	},
+	"trunks[].media_from_sip_addresses": {
+		Help:    "Says that this trunk's audio comes from its SIP addresses: host, alternates, sources and proxy sets. Those are then let in at the media ports, host names looked up. A commit needs this or media_networks for every trunk. Where the carrier sends audio from other addresses than its SIP, list them in media_networks: an address that is missing is a call with no audio, an emergency call too.",
+		Example: `true`,
 	},
 	"trunks[].redirects": {
 		Help:    "What the SBC does with a 3xx answer from this trunk: block (the default) refuses it, so the caller gets 502 and never sees a Contact the trunk chose; pass relays it as it is. pass cannot be used with topology_hiding.",
@@ -323,6 +327,10 @@ var fieldDocs = map[string]fieldDoc{
 	"security.media_networks": {
 		Help:    "The one setting that stops every way a stranger outside these networks has to the audio; a network missing from the list costs that audio. List every address and network (CIDR) the audio of callers that are no trunk comes from. The firewall limits the media ports once every trunk on the same media address has media_networks too. Up to 64.",
 		Example: `["192.0.2.0/24"]`,
+	},
+	"security.media_from_sip_addresses": {
+		Help:    "As media_from_sip_addresses of a trunk, for the callers that are no trunk: their audio comes from allowed_sources and the sources of the allow rules. A commit needs this or security.media_networks when such callers may call. Not with an allow rule that has no sources.",
+		Example: `false`,
 	},
 	"security.limits.max_refers_per_call": {
 		Help:    "How many transfer requests (REFER) of one call are passed on, on trunks with refer pass; the next is refused with 403 and the call goes on. 1 to 100; 0 means the default of 10.",

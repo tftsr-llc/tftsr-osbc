@@ -97,6 +97,9 @@ func (c Config) validateMediaSource() error {
 	if err := validMediaNetworks("security", c.Security.MediaNetworks, func(six bool) bool { return (six && v6) || (!six && v4) }); err != nil {
 		return err
 	}
+	if c.Security.MediaFromSIP && slices.ContainsFunc(c.Classification, func(r ClassificationRule) bool { return r.Action == ClassAllow && len(r.Sources) == 0 }) {
+		return bad("security.media_from_sip_addresses needs the sources of every allow rule: a rule that admits by the certificate alone does not say where the audio comes from (use security.media_networks)")
+	}
 	for _, t := range c.Trunks {
 		if !validMediaSource(t.MediaSource) {
 			return bad("trunk %q media_source must be any, learned, signalled or follow", t.Name)
@@ -144,42 +147,162 @@ func (c Config) mediaAt(t Trunk, media string) bool {
 	return slices.ContainsFunc(listeners, func(l string) bool { return c.MediaAddressFor(l) == media })
 }
 
-// MediaPeers are the networks the media at one of the relay's addresses may come from, sorted, none inside another, and what keeps that from being known: trunks
-// and callers that use the address and have no networks. Only when open is empty are the networks all of them; both are empty for an address nobody uses.
-func (c Config) MediaPeers(media string) (networks, open []string) {
-	six := isV6(media)
-	var nets []netip.Prefix
-	add := func(list []string) (some bool) {
-		for _, s := range list {
-			n, _, err := parseSource(s)
-			if err != nil || n == nil || (n.IP.To4() == nil) != six {
-				continue
-			}
-			if p, err := netip.ParsePrefix(n.String()); err == nil {
-				nets, some = append(nets, p), true
+// MediaPeer is what else is let in at a media address beside the networks of MediaPeers: a host name (its addresses, which the media filter looks up) or a
+// network that is let in from some source ports only.
+type MediaPeer struct {
+	Network string
+	Host    string
+	Ports   []PortRange // empty for any
+}
+
+func (p MediaPeer) String() string {
+	s := p.Network + p.Host
+	for k, r := range p.Ports {
+		if k == 0 {
+			s += " ports " + r.String()
+		} else {
+			s += "," + r.String()
+		}
+	}
+	return s
+}
+
+// mediaList gathers what may send media to one address of the relay.
+type mediaList struct {
+	six   bool
+	nets  []netip.Prefix
+	extra []MediaPeer
+	n     int // what was taken since the count was set to 0
+}
+
+func (l *mediaList) network(s string, ports []PortRange) {
+	n, _, err := parseSource(s)
+	if err != nil || n == nil || (n.IP.To4() == nil) != l.six {
+		return
+	}
+	p, err := netip.ParsePrefix(n.String())
+	if err != nil {
+		return
+	}
+	l.n++
+	if len(ports) > 0 {
+		l.add(MediaPeer{Network: p.String(), Ports: ports})
+		return
+	}
+	l.nets = append(l.nets, p)
+}
+
+func (l *mediaList) host(name string, ports []PortRange) {
+	l.n++
+	l.add(MediaPeer{Host: strings.ToLower(name), Ports: ports})
+}
+
+func (l *mediaList) add(p MediaPeer) {
+	if !slices.ContainsFunc(l.extra, func(o MediaPeer) bool { return o.String() == p.String() }) {
+		l.extra = append(l.extra, p)
+	}
+}
+
+// source takes an address, a CIDR or a host name, from any source port.
+func (l *mediaList) source(s string) {
+	if n, host, err := parseSource(s); err == nil && n == nil {
+		l.host(host, nil)
+		return
+	}
+	l.network(s, nil)
+}
+
+// member takes an entry of a proxy set. Its ports are those of its media only when it is not for SIP too: the ports of an element that carries SIP are those of
+// signalling, and media has ports of its own.
+func (l *mediaList) member(m TrustedAddress) {
+	ports := m.Ports
+	if m.Protocols&ProtoSIP != 0 {
+		ports = nil
+	}
+	if m.Host != "" {
+		l.host(m.Host, ports)
+		return
+	}
+	l.network(m.Network.String(), ports)
+}
+
+// mediaStated says whether the trunk says where its audio comes from.
+func (t Trunk) mediaStated() bool { return len(t.MediaNetworks) > 0 || t.MediaFromSIP }
+
+// trunkMedia takes what a trunk that says where its audio comes from lets in.
+func (c Config) trunkMedia(l *mediaList, t Trunk) {
+	for _, s := range t.MediaNetworks {
+		l.network(s, nil)
+	}
+	if t.MediaFromSIP {
+		for _, s := range t.StaticAddresses() {
+			l.network(s, nil)
+		}
+		if t.Host != "" && net.ParseIP(t.Host) == nil {
+			l.host(t.Host, nil)
+		}
+		for _, a := range t.Alternates {
+			l.source(a.Host)
+		}
+	}
+	for _, m := range c.Members(t) {
+		if m.Protocols&ProtoMedia != 0 || t.MediaFromSIP && m.Protocols&ProtoSIP != 0 {
+			l.member(m)
+		}
+	}
+}
+
+// otherMedia takes what security says of the audio of the callers that are no trunk.
+func (c Config) otherMedia(l *mediaList) {
+	for _, s := range c.Security.MediaNetworks {
+		l.network(s, nil)
+	}
+	if !c.Security.MediaFromSIP {
+		return
+	}
+	for _, s := range c.Security.AllowedSources {
+		l.source(s)
+	}
+	for _, r := range c.Classification {
+		if r.Action == ClassAllow {
+			for _, s := range r.Sources {
+				l.source(s)
 			}
 		}
-		return some
 	}
+}
+
+func (c Config) mediaAccess(media string) (mediaList, []string) {
+	l := mediaList{six: isV6(media)}
+	var open []string
 	for _, t := range c.Trunks {
 		if !c.mediaAt(t, media) {
 			continue
 		}
-		if !add(t.MediaNetworks) {
+		l.n = 0
+		if t.mediaStated() {
+			c.trunkMedia(&l, t)
+		}
+		if l.n == 0 {
 			open = append(open, "trunk "+t.Name)
-			continue
-		}
-		// The members of its proxy sets that carry media are let in too. One with a host name cannot be written into the firewall and is left out (a set never
-		// widens the limit: mediaWarnings says it). The ports of an element are those of signalling: media is not limited by source port.
-		for _, m := range c.Members(t) {
-			if m.Protocols&ProtoMedia != 0 && m.Host == "" {
-				add([]string{m.Network.String()})
-			}
 		}
 	}
-	if c.otherCallersAt(media) && !add(c.Security.MediaNetworks) {
-		open = append(open, "the callers that are no trunk (security.media_networks)")
+	if c.otherCallersAt(media) {
+		l.n = 0
+		c.otherMedia(&l)
+		if l.n == 0 {
+			open = append(open, "the callers that are no trunk (security.media_networks)")
+		}
 	}
+	return l, open
+}
+
+// MediaPeers are the networks the media at one of the relay's addresses may come from, from any source port, sorted, none inside another, and what keeps that
+// from being known: trunks and callers that use the address and do not say where their audio comes from. Only when open is empty are the networks, with
+// MediaExtra, all of them; all are empty for an address nobody uses.
+func (c Config) MediaPeers(media string) (networks, open []string) {
+	l, open := c.mediaAccess(media)
+	nets := l.nets
 	slices.SortFunc(nets, func(a, b netip.Prefix) int {
 		if a.Bits() != b.Bits() {
 			return a.Bits() - b.Bits()
@@ -199,17 +322,62 @@ func (c Config) MediaPeers(media string) (networks, open []string) {
 	return networks, open
 }
 
+// MediaExtra is the rest of what MediaPeers lets in: host names and networks limited to source ports, in a fixed order.
+func (c Config) MediaExtra(media string) []MediaPeer {
+	l, _ := c.mediaAccess(media)
+	slices.SortFunc(l.extra, func(a, b MediaPeer) int { return strings.Compare(a.String(), b.String()) })
+	return l.extra
+}
+
+// MediaUnstated names the trunks that do not say where their audio comes from, and security when callers that are no trunk may call and it does not. A commit
+// is refused while there is one; a stored configuration with one still runs, its media ports open as before.
+func (c Config) MediaUnstated() []string {
+	var out []string
+	for _, t := range c.Trunks {
+		if !t.mediaStated() {
+			out = append(out, "trunk "+t.Name)
+		}
+	}
+	if len(c.Security.MediaNetworks) == 0 && !c.Security.MediaFromSIP && slices.ContainsFunc(c.Realms(), c.otherCallersAt) {
+		out = append(out, "security")
+	}
+	return out
+}
+
+// relayElsewhere says whether the media relay is on another host than this one.
+func (c Config) relayElsewhere() bool {
+	host, _, _ := strings.Cut(strings.TrimPrefix(c.RTPEngine.Socket, "udp:"), ":")
+	ip := net.ParseIP(host)
+	return host != "" && !strings.EqualFold(host, "localhost") && (ip == nil || !ip.IsLoopback())
+}
+
 // mediaWarnings tell where media_networks do not limit the ports although somebody wrote them, where learned can fix on a stranger, and where a choice can cost
 // an emergency call its audio.
 func (c Config) mediaWarnings() []Warning {
 	var out []Warning
-	asked := len(c.Security.MediaNetworks) > 0 || slices.ContainsFunc(c.Trunks, func(t Trunk) bool { return len(t.MediaNetworks) > 0 })
+	if unstated := c.MediaUnstated(); len(unstated) > 0 {
+		out = append(out, Warning{Code: WarnMediaNotStated, Level: LevelWarning,
+			Text: "Nothing says where the audio of " + strings.Join(shorten(unstated), ", ") + " comes from, so the media ports they use stay open to every address. The next commit is refused until each says it.",
+			Do:   "Set media_from_sip_addresses where the audio comes from the SIP addresses, else list media_networks (ask the carrier for its media nodes). An address that is missing is a call with no audio, an emergency call too."})
+	}
+	switch {
+	case len(c.Trunks) == 0:
+	case len(c.Interfaces) == 0:
+		out = append(out, Warning{Code: WarnMediaUnfiltered, Level: LevelWarning,
+			Text: "There is no interfaces section, so the SBC installs no firewall: the media ports (10000 to 20000, UDP) accept packets from any address, whatever media_networks and media_from_sip_addresses say, and so do the signalling ports.",
+			Do:   "Add the interfaces section, or limit these ports with a firewall in front of the SBC."})
+	case c.relayElsewhere():
+		out = append(out, Warning{Code: WarnMediaUnfiltered, Level: LevelWarning,
+			Text: "The media relay is on another host: nothing here limits its media ports, which accept packets from any address, whatever media_networks and media_from_sip_addresses say.",
+			Do:   "Limit the media ports with a firewall in front of the relay."})
+	}
+	asked := c.Security.MediaFromSIP || len(c.Security.MediaNetworks) > 0 || slices.ContainsFunc(c.Trunks, Trunk.mediaStated)
 	exposed := map[string]bool{} // media addresses that are open to everybody
 	var why []string
 	unused := false
 	for _, m := range c.Realms() {
 		nets, open := c.MediaPeers(m)
-		unused = unused || len(nets)+len(open) == 0
+		unused = unused || len(nets)+len(open)+len(c.MediaExtra(m)) == 0
 		exposed[m] = len(open) > 0
 		for _, o := range open {
 			if !slices.Contains(why, o) {
@@ -226,17 +394,6 @@ func (c Config) mediaWarnings() []Warning {
 		out = append(out, Warning{Code: WarnMediaUnused, Level: LevelNote,
 			Text: "A media address of the relay is used by no trunk and no caller, so nothing is known about who may send to it: its media ports stay open to every address.",
 			Do:   "Take the address out of rtpengine.media_addresses when nothing else, such as recording, needs it."})
-	}
-	var byName []string
-	for _, t := range c.Trunks {
-		if len(t.MediaNetworks) > 0 && slices.ContainsFunc(c.Members(t), func(m TrustedAddress) bool { return m.Host != "" && m.Protocols&ProtoMedia != 0 }) {
-			byName = append(byName, "trunk "+t.Name)
-		}
-	}
-	if len(byName) > 0 {
-		out = append(out, Warning{Code: WarnMediaProxyName, Level: LevelWarning,
-			Text: "Proxy sets of " + strings.Join(shorten(byName), ", ") + " have host name elements that carry media. A name is not written into the media firewall: media from its addresses is let in only when media_networks lists them, and otherwise the call has no audio.",
-			Do:   "Add the addresses those hosts send media from to media_networks, or take rtp and t38 off the protocols of the element."})
 	}
 	var learned, silencing, followed, follow, untold []string
 	for _, t := range c.Trunks {
