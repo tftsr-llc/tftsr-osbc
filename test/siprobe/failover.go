@@ -27,6 +27,7 @@ type stub struct {
 	mode    atomic.Int32
 	msgs    chan string
 	invites atomic.Int32 // the INVITEs it got (counted whatever the mode)
+	first   atomic.Int64 // when the first of them came, in ns
 }
 
 func (e *env) startStub(p *peer) *stub {
@@ -39,6 +40,10 @@ func (e *env) startStub(p *peer) *stub {
 				return
 			}
 			m := string(buf[:n])
+			if strings.HasPrefix(m, "INVITE ") {
+				s.invites.Add(1)
+				s.first.CompareAndSwap(0, time.Now().UnixNano())
+			}
 			if s.mode.Load() == stubDead {
 				continue
 			}
@@ -52,9 +57,6 @@ func (e *env) startStub(p *peer) *stub {
 				}
 				p.send(sbcPort, fixLength(strings.ReplaceAll(reply(m, status, "", false), "TRUNKIP", e.ip)))
 				continue
-			}
-			if strings.HasPrefix(m, "INVITE ") {
-				s.invites.Add(1)
 			}
 			if strings.HasPrefix(m, "INVITE ") && s.mode.Load() == stubDecline {
 				p.send(sbcPort, fixLength(reply(m, "486 Busy Here", "", false)))
@@ -102,8 +104,12 @@ func nextInvite(pri, sec *stub, d time.Duration) (who string, busy bool, inv str
 // failoverCall places one call and says which addresses saw an INVITE and what the caller was finally told. A refused INVITE
 // (503 from a busy stub) is followed for up to 5 s by the next address's INVITE.
 func (e *env) failoverCall(id string, pri, sec *stub, hangUp bool) string {
+	return e.failoverCallTo("15551234567", id, pri, sec, hangUp)
+}
+
+func (e *env) failoverCallTo(number, id string, pri, sec *stub, hangUp bool) string {
 	c := &call{id: id, fromTag: "f" + id, ip: e.ip}
-	e.caller.send(sbcPort, c.request("INVITE", fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), "", 1, nil, ""))
+	e.caller.send(sbcPort, c.request("INVITE", fmt.Sprintf("sip:%s@%s:%d", number, e.ip, sbcPort), "", 1, nil, ""))
 	var path []string
 	var answered *stub
 	sawRR, anchored := false, false
@@ -205,6 +211,22 @@ func (e *env) lastResort() string {
 	sec.mode.Store(stubDead)
 	time.Sleep(22 * time.Second) // two missed pings 5 s apart, and a margin
 	return e.failoverCall("p1", pri, sec, false)
+}
+
+// lastResort911 places one call to 911 while the trunk's own address says nothing to anything, probes included, and the other address is up: the call is tried at
+// the trunk first and then at the other one.
+func (e *env) lastResort911() string {
+	pri := e.startStub(e.trunk)
+	secPeer, err := listen(e.ip, e.ip, secondTrunkPort)
+	if err != nil {
+		return "error:" + err.Error()
+	}
+	sec := e.startStub(secPeer)
+	pri.mode.Store(stubDead)
+	time.Sleep(22 * time.Second) // two missed pings 5 s apart, and a margin
+	res := e.failoverCallTo("911", "e1", pri, sec, true)
+	at := pri.first.Load()
+	return res + fmt.Sprintf(" trunk_tried_first=%v", at != 0 && at < sec.first.Load())
 }
 
 // distribution places n calls to a trunk of two addresses that decline every call with 486 (nothing is held afterwards, and a 486 does not
