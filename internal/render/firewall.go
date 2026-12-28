@@ -225,25 +225,7 @@ func linkRules(c config.Config, l config.Interface) []string {
 	if l.Gateway6 != "" { // an IPv6 router is expected here; a router advertisement on any other link is not taken (it would give a default route)
 		rules = append(rules, "icmpv6 type nd-router-advert accept")
 	}
-	var own4, own6 []netip.Addr // the link's own addresses: a packet for another address of this host is not for this link (the host accepts it on any link otherwise)
-	for _, a := range l.Addresses {
-		if p, err := netip.ParsePrefix(a); err == nil {
-			if p.Addr().Is4() {
-				own4 = append(own4, p.Addr())
-			} else {
-				own6 = append(own6, p.Addr())
-			}
-		}
-	}
-	for _, s := range c.VirtualAddresses(l) { // on the active node the virtual addresses of the link are its own
-		if a, err := netip.ParseAddr(s); err == nil {
-			if a.Is4() {
-				own4 = append(own4, a)
-			} else {
-				own6 = append(own6, a)
-			}
-		}
-	}
+	own4, own6 := linkAddresses(c, l)
 	switch l.Role {
 	case config.RoleManagement:
 		ports := ports(l.HTTPSPortOrDefault(), l.SSHPortOrDefault())
@@ -262,7 +244,7 @@ func linkRules(c config.Config, l config.Interface) []string {
 		if len(l.Carries) == 0 || carries(l, config.CarriesSignaling) {
 			rules = append(rules, signalingRules(c, own4, own6)...)
 		}
-		if len(l.Carries) == 0 || carries(l, config.CarriesMedia) {
+		if carriesMediaPorts(l) {
 			rules = append(rules, mediaRules(c, own4, own6)...)
 		}
 	case config.RoleHA:
@@ -323,20 +305,27 @@ func signalingRules(c config.Config, own4, own6 []netip.Addr) []string {
 	return out
 }
 
-// mediaRules lets the relay's port range in on the media addresses that are this link's.
+// mediaRules lets the relay's port range in on the media addresses that are this link's: from the known networks when everybody who uses the address has them
+// (media_networks), else from everywhere. A party the relay already sends to is let in before these rules, as an established flow.
 func mediaRules(c config.Config, own4, own6 []netip.Addr) []string {
-	var m4, m6 []string
+	var m4, m6, limited []string
 	for _, s := range c.RTPEngine.MediaAddresses {
 		a, err := netip.ParseAddr(config.CanonicalHost(s))
 		if err != nil {
 			continue
 		}
-		switch {
-		case a.Is4() && contains(own4, a):
-			m4 = append(m4, a.String())
-		case a.Is6() && contains(own6, a):
-			m6 = append(m6, a.String())
+		own, fam, all := own4, "ip", &m4
+		if a.Is6() {
+			own, fam, all = own6, "ip6", &m6
 		}
+		if !contains(own, a) {
+			continue
+		}
+		if nets := mediaLimit(c, a); nets != nil {
+			limited = append(limited, fmt.Sprintf("%s saddr %s %s daddr { %s } udp dport %d-%d accept", fam, set(nets), fam, a, MediaPortMin, MediaPortMax))
+			continue
+		}
+		*all = append(*all, a.String())
 	}
 	var out []string
 	if len(m4) > 0 {
@@ -345,7 +334,7 @@ func mediaRules(c config.Config, own4, own6 []netip.Addr) []string {
 	if len(m6) > 0 {
 		out = append(out, fmt.Sprintf("ip6 daddr %s udp dport %d-%d accept", set(m6), MediaPortMin, MediaPortMax))
 	}
-	return out
+	return append(out, limited...)
 }
 
 func contains(l []netip.Addr, a netip.Addr) bool {
@@ -500,4 +489,90 @@ func spoofGuard(c config.Config, l config.Interface) []string {
 		out = append(out, fmt.Sprintf("%s saddr %s drop", fam, a))
 	}
 	return out
+}
+
+// linkAddresses are the link's own addresses: a packet for another address of this host is not for this link (the host accepts it on any link otherwise).
+func linkAddresses(c config.Config, l config.Interface) (own4, own6 []netip.Addr) {
+	for _, a := range l.Addresses {
+		if p, err := netip.ParsePrefix(a); err == nil {
+			if p.Addr().Is4() {
+				own4 = append(own4, p.Addr())
+			} else {
+				own6 = append(own6, p.Addr())
+			}
+		}
+	}
+	for _, s := range c.VirtualAddresses(l) { // on the active node the virtual addresses of the link are its own
+		if a, err := netip.ParseAddr(s); err == nil {
+			if a.Is4() {
+				own4 = append(own4, a)
+			} else {
+				own6 = append(own6, a)
+			}
+		}
+	}
+	return own4, own6
+}
+
+// carriesMediaPorts says whether the rules of the link let the relay's ports in.
+func carriesMediaPorts(l config.Interface) bool {
+	return l.Role == config.RoleService && (len(l.Carries) == 0 || carries(l, config.CarriesMedia))
+}
+
+// mediaLimit are the networks the rules let reach the relay's ports of a media address, or nil when they let everybody.
+func mediaLimit(c config.Config, a netip.Addr) []string {
+	if nets, open := c.MediaPeers(a.String()); len(open) == 0 && len(nets) > 0 {
+		return nets
+	}
+	return nil
+}
+
+// mediaAccepts says whether the firewall of c lets anybody reach the relay's ports of the media address, and from which networks (nil: from everywhere). A
+// configuration without interfaces has no firewall of ours.
+func mediaAccepts(c config.Config, a netip.Addr) (bool, []string) {
+	if len(c.Interfaces) == 0 {
+		return true, nil
+	}
+	for _, l := range c.Interfaces {
+		if own4, own6 := linkAddresses(c, l); carriesMediaPorts(l) && (contains(own4, a) || contains(own6, a)) {
+			return true, mediaLimit(c, a)
+		}
+	}
+	return false, nil
+}
+
+// NarrowsMedia says whether the firewall of to stops audio that the firewall of from lets reach the relay of this host: media_networks added or narrowed, or
+// anything else that does the same (the last user of a media address without networks is gone). The firewall takes it at once, for the calls that are up too.
+func NarrowsMedia(from, to config.Config) bool {
+	if !LocalRelay(from) {
+		return false
+	}
+	return slices.ContainsFunc(from.RTPEngine.MediaAddresses, func(s string) bool {
+		a, err := netip.ParseAddr(config.CanonicalHost(s))
+		if err != nil {
+			return false
+		}
+		was, old := mediaAccepts(from, a)
+		is, now := mediaAccepts(to, a)
+		switch {
+		case !was:
+			return false
+		case !is:
+			return true
+		case now == nil:
+			return false
+		case old == nil:
+			return true
+		}
+		return slices.ContainsFunc(old, func(n string) bool { return !inside(n, now) })
+	})
+}
+
+// inside says whether the network is within one of the others.
+func inside(network string, others []string) bool {
+	n, err := netip.ParsePrefix(network)
+	return err == nil && slices.ContainsFunc(others, func(s string) bool {
+		o, err := netip.ParsePrefix(s)
+		return err == nil && o.Bits() <= n.Bits() && o.Contains(n.Addr())
+	})
 }

@@ -91,6 +91,8 @@ func full() config.Config {
 	c.SIPREC = &config.SIPREC{Servers: []string{"rec1.example.com:5060", "192.0.2.50:5060"}, Mode: "parallel", Parallel: 2, Transport: "tls", TLSContext: "recorders", TimeoutSeconds: 5}
 	c.Trunks[0].EmergencyRequestURI = config.EmergencyURIRewrite
 	c.Trunks[0].EmergencyByRules = true
+	c.Trunks[0].MediaSource, c.Trunks[0].MediaNetworks = config.MediaSourceSignalled, []string{"203.0.113.64/26"}
+	c.Security.MediaSource, c.Security.MediaNetworks = config.MediaSourceAny, []string{"198.51.100.0/24"}
 	c.I3Logging = &config.I3Logging{ElementID: "sbc1.example.com", AgencyID: "county.example.org", TLSContext: "main", InsecureHTTP: true, SingleServerOK: true, SpoolMaxMB: 4096, MaxAgeHours: 48,
 		Servers: []config.I3LogServer{{URL: "https://log1.example.com/i3", Name: "primary"}, {URL: "http://198.51.100.61/i3"}},
 		Signing: config.I3Signing{Mode: config.I3SignRequire, Key: "/etc/osbc/tls/i3.key", Cert: "/etc/osbc/tls/i3.pem"}}
@@ -1133,6 +1135,17 @@ func TestTheMonitoringSectionTravelsAndIsEmptiedWhenAbsent(t *testing.T) {
 	res, err = Import(mustExport(t, src, []string{"monitoring"}), full(), ImportOptions{})
 	if err != nil || res.Config.Monitoring != nil || !reflect.DeepEqual(res.Cleared, []string{"monitoring"}) {
 		t.Fatalf("%v %v %+v", err, res.Cleared, res.Config.Monitoring)
+	}
+}
+
+func TestAnExportMadeBeforeMediaSourceStillImports(t *testing.T) {
+	raw, err := os.ReadFile("testdata/v1_full_before_mediasource.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := Import(raw, config.Config{}, ImportOptions{IncludeHostBound: true})
+	if err != nil || res.Config.UsesMediaSource() || res.Config.Trunks[0].MediaNetworks != nil || res.Config.Security.MediaNetworks != nil {
+		t.Fatalf("%v %+v", err, res.Config.Security)
 	}
 }
 

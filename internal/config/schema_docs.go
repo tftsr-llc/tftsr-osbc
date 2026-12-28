@@ -160,6 +160,15 @@ var fieldDocs = map[string]fieldDoc{
 		Help:    "How many calls may arrive at once after a quiet time (the size of the bucket). 0 means the same as max_cps. May not be below max_cps, and needs it.",
 		Example: `100`,
 	},
+	"trunks[].media_source": {
+		Help:    "From where the relay takes this trunk's audio. any (the default) works with every peer. Anyone who can reach the media ports can speak into a call, and can take over the audio of a party that is silent (for more than 3 s: the party hears nothing until the next re-INVITE). Write media_networks to prevent this. signalled: only the address and port in its SDP; silent both ways behind NAT. learned: only the first address, until the next re-INVITE; silent both ways when it changes or a stranger sends first, and every re-INVITE opens that chance again. follow: only for a peer behind NAT that changes its address without a re-INVITE; a stranger who sends takes the audio. See docs/NETWORK.md.",
+		Example: `"any"`,
+		Choices: []string{"any", "learned", "signalled", "follow"},
+	},
+	"trunks[].media_networks": {
+		Help:    "The one setting that stops every way a stranger outside these networks has to the audio; a network missing from the list costs that audio. List every address and network (CIDR) this trunk's audio comes from: ask the carrier for its media nodes, which often differ from its SIP addresses. The firewall opens the media ports to these networks alone once every trunk on the same media address has a list, and the callers that are no trunk too (security.media_networks); until then nothing is limited and a note says for whom. Up to 64.",
+		Example: `["203.0.113.0/26"]`,
+	},
 	"trunks[].redirects": {
 		Help:    "What the SBC does with a 3xx answer from this trunk: block (the default) refuses it, so the caller gets 502 and never sees a Contact the trunk chose; pass relays it as it is. pass cannot be used with topology_hiding.",
 		Example: `"block"`,
@@ -275,6 +284,15 @@ var fieldDocs = map[string]fieldDoc{
 	"security.limits.shared_memory_mb": {
 		Help:    "The shared memory of the signalling service in megabytes (call slots, transactions, dialogs, counters), 64 to 8192. 0 means the default of 256.",
 		Example: `256`,
+	},
+	"security.media_source": {
+		Help:    "What media_source of a trunk is, for calls that come in from a source that is no trunk (allowed_sources, classification rules). any (the default) works with every caller, also behind NAT. Anyone who can reach the media ports can speak into a call, and can take over the audio of a party that is silent. Write security.media_networks to prevent this. signalled, learned and follow as for a trunk: follow is only for callers behind NAT whose address changes without a re-INVITE, and signalled silences every caller behind NAT, on an emergency call too. Every trunk with a host name must list its sources for a choice other than any, so that its calls are not taken for those of another caller.",
+		Example: `"any"`,
+		Choices: []string{"any", "learned", "signalled", "follow"},
+	},
+	"security.media_networks": {
+		Help:    "The one setting that stops every way a stranger outside these networks has to the audio; a network missing from the list costs that audio. List every address and network (CIDR) the audio of callers that are no trunk comes from. The firewall limits the media ports once every trunk on the same media address has media_networks too. Up to 64.",
+		Example: `["192.0.2.0/24"]`,
 	},
 	"security.limits.max_refers_per_call": {
 		Help:    "How many transfer requests (REFER) of one call are passed on, on trunks with refer pass; the next is refused with 403 and the call goes on. 1 to 100; 0 means the default of 10.",

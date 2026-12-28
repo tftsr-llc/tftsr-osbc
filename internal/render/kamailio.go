@@ -52,6 +52,10 @@ const moveApplyTmpl = `{{define "progressCond"}}{{if or .LoSTOverflow .RouteFail
 	$dlg_var(smode) = $var(smode);
 	$dlg_var(cflags) = $var(cflags);
 	$dlg_var(codecs) = $var(codecs);
+{{- if .MediaSrc}}
+	# media_source of the trunk: from where the relay takes its media
+	$dlg_var(tsrc) = $var(tsrc);
+{{- end}}
 	# the caller's signalling is not encrypted: no media keys of the SBC's own go to it (see the flags toward the caller)
 	$dlg_var(cplain) = "0";
 {{- if not .ClearKeys}}
@@ -1786,6 +1790,12 @@ request_route {
 	$dlg_var(smode) = $var(smode);
 	$dlg_var(cflags) = $var(cflags);
 	$dlg_var(codecs) = $var(codecs);
+{{- if .MediaSrc}}
+	# media_source: from where the relay takes the media of the trunk and of the caller, for the whole dialog
+	$dlg_var(tsrc) = $var(tsrc);
+	route(MEDIA_CALLER);
+	$dlg_var(csrc) = $var(csrc);
+{{- end}}
 	# the caller's signalling is not encrypted: no media keys of the SBC's own go to it (see the flags toward the caller)
 	$dlg_var(cplain) = "0";
 {{- if not .ClearKeys}}
@@ -2846,6 +2856,16 @@ route[RELAY] {
 	if ($var(ms) != "") {
 		$var(rtpflags) = $var(rtpflags) + " " + $var(ms);
 	}
+{{- if .MediaSrc}}
+	# media_source: the words speak for the side this message comes from
+	$var(msrc) = "" + $dlg_var(tsrc);
+	if ((is_method("INVITE") && !has_totag()) || $ft == $dlg(from_tag)) {
+		$var(msrc) = "" + $dlg_var(csrc);
+	}
+	if ($var(msrc) != "") {
+		$var(rtpflags) = $var(rtpflags) + " " + $var(msrc);
+	}
+{{- end}}
 {{- if .Multi}}
 	# The relay writes the address of its own in the family of the side the SDP goes to: the trunk's local address, or the address the caller's INVITE
 	# came in on (an IPv4 caller and an IPv6 trunk are two families in one call).
@@ -3518,6 +3538,16 @@ onreply_route[MEDIA_REPLY] {
 				if ($dlg_var(emergency) == "1" || $dlg_var(g911) == "1") {
 					$var(rf) = $var(rf) + " label=osbc-emergency";
 				}
+{{- if .MediaSrc}}
+				# media_source, as for a request: a reply comes from the other side than the request did
+				$var(msrc) = "" + $dlg_var(csrc);
+				if ($ft == $dlg(from_tag)) {
+					$var(msrc) = "" + $dlg_var(tsrc);
+				}
+				if ($var(msrc) != "") {
+					$var(rf) = $var(rf) + " " + $var(msrc);
+				}
+{{- end}}
 {{- if .Multi}}
 				if ($dlg_var(tfam) != $null && $dlg_var(tfam) != "") {
 					if ($ft == $dlg(from_tag)) {
@@ -4661,6 +4691,7 @@ type mainData struct {
 	CapUnset                                     string
 	LoSTWorkers, LoSTTimeoutMS, LoSTPlaceSeconds int
 	ByRules                                      bool // a trunk has emergency_by_rules
+	MediaSrc                                     bool // a side of some call has a media_source other than any
 	LoSTURL                                      string
 	MSRP                                         bool     // the MSRP relay is on (docs/MSRP.md)
 	MSRPURL                                      string   // its call interface on the loopback
@@ -4841,6 +4872,7 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	}
 	d.Multi = len(c.Listen.All()) > 1
 	d.Realms = realms(c)
+	d.MediaSrc = c.UsesMediaSource()
 	d.UseTLS, d.TLSConfigPath = c.Listen.TLSPort != 0, TLSConfigPath
 	d.TLSTrunks = len(tlsTrunks(c)) > 0
 	d.OCSP = ocspOn(c)
@@ -5190,6 +5222,7 @@ func routes(c config.Config) string {
 	b.WriteString("}\n")
 	b.WriteString(groupRoute(c, plan))
 	b.WriteString(byRulesRoute(c, plan))
+	b.WriteString(mediaCallerRoute(c, plan))
 	if hasLastTry(c) {
 		b.WriteString("\n# route[BY_NUMBER]: the routing rules and the route table for the number in $rU as it is now; $var(found) is 0 before it.\nroute[BY_NUMBER] {\n" + byNumber(c, plan, lens) + "}\n")
 	}
@@ -5340,6 +5373,9 @@ func dispatchInit(c config.Config) string {
 	if realms(c) {
 		b.WriteString("\t$var(trealm) = \"\";\n") // $var values outlive the message in a worker
 	}
+	if c.UsesMediaSource() {
+		b.WriteString("\t$var(tsrc) = \"\";\n") // as above
+	}
 	if c.MSRP != nil {
 		b.WriteString("\t$var(msrpok) = 0;\n") // a trunk that takes MSRP says so below
 		if c.MSRP.Secure() {
@@ -5402,6 +5438,9 @@ func trunkBlock(c config.Config, t config.Trunk) string {
 	}
 	if f := codecFlags(t); f != "" {
 		fmt.Fprintf(&b, "\t\t$var(cflags) = \"%s\";\n\t\t$var(codecs) = \"%s\";\n", f, codecList(t))
+	}
+	if f := config.MediaSourceFlags(t.MediaSource); f != "" {
+		fmt.Fprintf(&b, "\t\t$var(tsrc) = \"%s\";\n", f)
 	}
 	if c.MSRP != nil && t.MSRP {
 		// the addresses the relay lets connect to the call's session on the trunk's side, and the address of the SBC the trunk knows

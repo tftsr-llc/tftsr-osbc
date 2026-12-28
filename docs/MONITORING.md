@@ -55,6 +55,9 @@ scrape_configs:
 | `osbc_signalling_quiesced` | gauge | | 1 while the signalling service refuses new calls (a quiesce), 0 while it takes them (left out when not known) |
 | `osbc_signalling_memory_used_percent` | gauge | | the share of the signalling service's shared memory in use; at 100 calls fail (left out when it could not be read) |
 | `osbc_media_relay_ports_used_percent` | gauge | | the share of the media relay's ports that are bound (left out when it could not be read, and on a host whose relay is elsewhere) |
+| `osbc_media_source_unexpected_total` | counter | | calls in which audio came from another source than the side is held to, or, with a relay that lists RTP sources (not the shipped one), from more than one (alarm `media.source.unexpected`); left out when there is no current report |
+| `osbc_media_source_changed_total` | counter | | calls whose far media address changed and nothing was signalled (alarms `media.source.changed` and `media.source.changed.emergency`) |
+| `osbc_media_source_watch_incomplete` | gauge | | 1 when the last look did not judge every call (no time left, or more than 200 calls in doubt; emergency calls come first), else 0 |
 | `osbc_ha_active` | gauge | | 1 while this node is the active node of its pair, 0 while it is the standby (only on a node of a pair whose role is known) |
 | `osbc_ha_term` | gauge | | the term this node has in its pair: it grows with each change of the active node (only with `osbc_ha_active`) |
 | `osbc_ha_media_compared` | gauge | | 1 while the media sessions of the two nodes are compared, 0 when it is not known whether the standby has the media of every call (only with `osbc_ha_active`) |

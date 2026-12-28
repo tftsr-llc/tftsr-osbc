@@ -7,10 +7,14 @@
 // A session without a dialog may also be a call that was in progress when the signalling service restarted, and its audio still runs: so only a session
 // that has had no signalling and no media for -idle (an hour) is released, and when 90% of the relay's ports are bound, one that has been quiet for
 // -idle-critical (five minutes): a refusal of a new call, an emergency call too, is worse than the loss of a call nobody is speaking on.
+//
+// It is also the one that looks where the media of each call comes from (relay.WatchMedia), after the release and whatever became of that, and publishes what it
+// saw for the status and the alarms.
 package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -18,6 +22,7 @@ import (
 	"io/fs"
 	"os"
 	"os/user"
+	"path/filepath"
 	"strconv"
 	"time"
 
@@ -42,6 +47,7 @@ func run(args []string, stdout, stderr io.Writer, newRelay func(addr string) rel
 	conf := flags.String("relay-conf", "/etc/rtpengine/rtpengine.conf", "the relay's configuration: its TCP control port (listen-tcp-ng) is the one asked")
 	idle := flags.Duration("idle", time.Hour, "release a session without a dialog that has had no signalling and no media for this long")
 	idleCritical := flags.Duration("idle-critical", 5*time.Minute, "the same, when 90% of the relay's ports are bound")
+	mediaDir := flags.String("media-dir", filepath.Dir(sigstatus.MediaFile), "where the watch over the sources of media keeps its state and publishes its report; empty for no watch")
 	max := flags.Int("max", 500, "release at most this many sessions in one run")
 	haStatus := flags.String("ha-status", "/run/osbc-ha/status.json", "what the HA service published, on a node of a pair (no file: the node is in none)")
 	haUser := flags.String("ha-user", "osbc-ha", "the user of the HA service, whose file -ha-status must be")
@@ -81,6 +87,17 @@ func run(args []string, stdout, stderr io.Writer, newRelay func(addr string) rel
 		out(stderr, "osbc-reaper:", err)
 		return 1
 	}
+	rl := newRelay(addr)
+	if c, ok := rl.(io.Closer); ok { // the real client keeps one connection to the relay for the run
+		defer func() { _ = c.Close() }()
+	}
+	if *mediaDir != "" {
+		defer func() {
+			if err := watchMedia(*mediaDir, rl, now, stderr); err != nil {
+				out(stderr, "osbc-reaper: the sources of media were not looked at:", err)
+			}
+		}()
+	}
 	d, err := sigstatus.ReadDialogs(*dialogs, t)
 	if err != nil {
 		out(stderr, "osbc-reaper: no fresh listing of the dialogs, so no session is released:", err)
@@ -96,10 +113,6 @@ func run(args []string, stdout, stderr io.Writer, newRelay func(addr string) rel
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	rl := newRelay(addr)
-	if c, ok := rl.(io.Closer); ok { // the real client keeps one connection to the relay for the run
-		defer func() { _ = c.Close() }()
-	}
 	since, why := dialogsSince(st, *haStatus, *haUser, t)
 	if why != nil {
 		out(stderr, "osbc-reaper: it is not known which calls the signalling service would hold, so no session is released:", why)
@@ -141,6 +154,47 @@ func run(args []string, stdout, stderr io.Writer, newRelay func(addr string) rel
 		return sigstatus.ReaperKept
 	}
 	return 0
+}
+
+// mediaBudget is the time of the watch: 6000 calls take the relay about 3 s. With the 45 s of the release it stays within the unit's TimeoutStartSec.
+const mediaBudget = 10 * time.Second
+
+// watchMedia looks where the media comes from, with the state of the last run, and publishes the report.
+func watchMedia(dir string, rl relay.Relay, now func() time.Time, stderr io.Writer) error {
+	asker, ok := rl.(relay.MediaAsker)
+	if !ok {
+		return nil
+	}
+	if _, err := os.Stat(dir); err != nil {
+		return err
+	}
+	file := filepath.Join(dir, "state.json")
+	var prev relay.MediaState
+	if b, err := os.ReadFile(file); err == nil { //nolint:gosec // its own file, in its own directory
+		if json.Unmarshal(b, &prev) != nil { // damaged: as if there had been no run
+			prev = relay.MediaState{}
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), mediaBudget)
+	defer cancel()
+	st, err := relay.WatchMedia(ctx, asker, prev, now, nil)
+	if err != nil {
+		return err
+	}
+	b, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(file+".new", b, 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(file+".new", file); err != nil {
+		return err
+	}
+	if st.Incomplete {
+		_, _ = fmt.Fprintf(stderr, "osbc-reaper: not every call was judged for the sources of its media: the time ran out, or more than %d calls were in doubt (emergency calls come first)\n", relay.MediaDoubts)
+	}
+	return sigstatus.PublishMedia(filepath.Join(dir, filepath.Base(sigstatus.MediaFile)), sigstatus.MediaInfo{Version: 1, Time: st.Time, Incomplete: st.Incomplete, Unexpected: st.Unexpected.Report(), Changed: st.Changed.Of(false).Report(), ChangedEmergency: st.Changed.Of(true).Report()})
 }
 
 // dialogsSince is since when the signalling service here would hold the dialog of every call that is up (relay.Options.Since): since it was started, and on a node

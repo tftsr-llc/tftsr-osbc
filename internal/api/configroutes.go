@@ -468,7 +468,11 @@ func (h *configHandlers) commit(c *Call) (any, error) {
 // The hand-over that other changes of the HA settings need is held by the HA service itself.
 func (h *configHandlers) audioAllowed(c *Call, to config.Config, said string) error {
 	run, ok := h.cs.Running()
-	if !ok || !h.cutsAudio(run, to) || c.srv.deps.AudioAtRisk == nil {
+	if !ok || c.srv.deps.AudioAtRisk == nil {
+		return nil
+	}
+	restarts := h.cutsAudio(run, to)
+	if !restarts && !render.NarrowsMedia(run, to) {
 		return nil
 	}
 	loss := c.srv.deps.AudioAtRisk()
@@ -477,7 +481,11 @@ func (h *configHandlers) audioAllowed(c *Call, to config.Config, said string) er
 	}
 	noteAudio(c, loss)
 	if !loss.Confirmed(said) {
-		return errf(http.StatusConflict, "audio_at_risk", "this change restarts the media relay, or changes the addresses of a heartbeat path (the pair is then on one path until the calls end): %s", loss.Refusal())
+		why := "this change restarts the media relay, or changes the addresses of a heartbeat path (the pair is then on one path until the calls end)"
+		if !restarts {
+			why = "this change narrows where the media ports take audio from (media_networks), for the calls that are up too: any of them whose audio comes from elsewhere loses it"
+		}
+		return errf(http.StatusConflict, "audio_at_risk", "%s: %s", why, loss.Refusal())
 	}
 	if ha.IsAudioPhrase(said) {
 		c.Note("confirmed", said)

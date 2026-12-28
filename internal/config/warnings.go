@@ -28,6 +28,18 @@ const (
 	WarnEmergencyElsewhere = "emergency_not_by_rule"
 	// WarnEmergencyNoFallback: an emergency call that fails on its first trunk does not move on to some other trunk.
 	WarnEmergencyNoFallback = "emergency_no_fallback"
+	// WarnMediaPortsOpen: media_networks are written for some, and the media ports stay open to everybody because others have none.
+	WarnMediaPortsOpen = "media_ports_open"
+	// WarnMediaLearnedOpen: media_source learned with ports that are open to everybody.
+	WarnMediaLearnedOpen = "media_learned_open"
+	// WarnMediaEmergency: media_source signalled or follow on the side of a call that can be an emergency call.
+	WarnMediaEmergency = "media_source_emergency"
+	// WarnMediaUnused: media_networks are written, and the ports of a media address nobody uses stay open.
+	WarnMediaUnused = "media_address_unused"
+	// WarnMediaCallerAny: a trunk with a media_source whose incoming calls cannot be told by their address, and get any.
+	WarnMediaCallerAny = "media_source_caller_any"
+	// WarnMediaFollow: media_source follow, which fits a party behind NAT only.
+	WarnMediaFollow = "media_source_follow"
 	// WarnRelayByName: the media relay has a host name, which the signalling service itself looks up.
 	WarnRelayByName = "media_relay_by_name"
 	// WarnReferUnknownSource: a trunk that does not pass transfers has no known address, so it cannot be told from a transferring trunk at the same one.
@@ -188,7 +200,7 @@ func (c Config) Warnings() []Warning {
 	if c.HA != nil {
 		out = append(out, c.HA.warnings()...)
 	}
-	return out
+	return append(out, c.mediaWarnings()...)
 }
 
 func (c Config) relayWarnings() []Warning {

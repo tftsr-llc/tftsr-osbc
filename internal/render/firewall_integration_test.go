@@ -246,3 +246,41 @@ func TestLoadingTheRulesAgainReplacesTheTable(t *testing.T) {
 		t.Errorf("our rules removed another table: %s", out)
 	}
 }
+
+// With the networks of everybody known, the media ports answer them and nobody else; the SIP ports are as they were.
+func TestTheMediaPortsAnswerTheKnownNetworksOnly(t *testing.T) {
+	l := newFirewallLab(t)
+	known, stranger := l.client("svc", "10.213.2.20"), l.client("svc", "10.213.2.30")
+	probed := []string{"udp:5060", "udp:16384", "udp:24001", "udp:65535"}
+	l.docker(append([]string{"exec", "-d", l.sbc, "/work/netprobe", "listen"}, probed...)...)
+	time.Sleep(time.Second)
+	c := nicConfig()
+	c.Listen.Address = "10.213.2.10"
+	c.RTPEngine.MediaAddresses = []string{"10.213.2.10"}
+	c.Interfaces = []config.Interface{
+		{Name: l.devices["mgmt"], Kind: "ethernet", Role: "management", Addresses: []string{"10.213.1.5/24"}, AllowedSources: []string{"10.213.1.20"}},
+		{Name: l.devices["svc"], Kind: "ethernet", Role: "service", Addresses: []string{"10.213.2.10/24"}, Gateway: "10.213.2.1", DefaultRoute: true},
+	}
+	load := func() {
+		files, err := Kamailio(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(l.dir, "osbc.nft"), []byte(files["osbc.nft"]), 0o644); err != nil { //nolint:gosec // a test file read by a container
+			t.Fatal(err)
+		}
+		l.docker("exec", l.sbc, "nft", "-f", "/work/osbc.nft")
+	}
+	all := map[string]bool{"udp:5060": true, "udp:16384": true, "udp:24001": true, "udp:65535": true}
+	load()
+	l.want(stranger, "10.213.2.10", all, probed...)
+	for i := range c.Trunks {
+		c.Trunks[i].MediaNetworks = []string{"10.213.2.20", "10.213.2.16/29"}
+	}
+	load()
+	l.want(known, "10.213.2.10", all, probed...)
+	l.want(stranger, "10.213.2.10", map[string]bool{"udp:5060": true}, probed...)
+	c.Trunks[0].MediaNetworks = nil // one of them is not known: open to all again
+	load()
+	l.want(stranger, "10.213.2.10", all, probed...)
+}

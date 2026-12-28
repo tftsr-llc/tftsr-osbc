@@ -28,14 +28,14 @@ const peerNameLife = 30 * 86400
 
 // callVars is the variables of the dialog in an entry, in their order, after the three identifiers of the dialog. A new one goes at the end: an entry of a release that does not know it
 // is read as if it had none.
-var callVars = []string{"trunk_id", "trunk_dyn", "to_trunk", "trunk_ip", "tsock", "tloc", "tfam", "trealm", "msflags", "smode", "cflags", "codecs", "media", "m_tag"}
+var callVars = []string{"trunk_id", "trunk_dyn", "to_trunk", "trunk_ip", "tsock", "tloc", "tfam", "trealm", "msflags", "smode", "cflags", "codecs", "media", "m_tag", "tsrc", "csrc"}
 
 // callHex says whether the value of a variable is the far side's to choose: it is written in hexadecimal, so it cannot hold the separator.
 func callHex(v string) bool { return v == "m_tag" }
 
 // unusedCallVars is the variables that a configuration does not have.
 func unusedCallVars(d mainData) map[string]bool {
-	return map[string]bool{"tsock": !d.Multi, "tloc": !d.Multi, "tfam": !d.Multi, "trealm": !d.Realms}
+	return map[string]bool{"tsock": !d.Multi, "tloc": !d.Multi, "tfam": !d.Multi, "trealm": !d.Realms, "tsrc": !d.MediaSrc, "csrc": !d.MediaSrc}
 }
 
 // callHead is the tables: what is known of the calls that are up, their ages, and the long ones.

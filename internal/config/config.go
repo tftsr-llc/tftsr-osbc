@@ -389,6 +389,11 @@ type Trunk struct {
 	// EmergencyByRules has the calls from this trunk to a number of emergency.numbers follow the routing rules and routes[] instead of a location lookup (the
 	// lost section must be present). A call for a service URN has no number and is still routed by location.
 	EmergencyByRules bool `json:"emergency_by_rules,omitempty"`
+	// MediaSource says from where the media relay takes this trunk's packets: "any" (the default), "learned", "signalled" or "follow" (see mediasource.go).
+	MediaSource string `json:"media_source,omitempty"`
+	// MediaNetworks are the addresses and networks this trunk's media comes from. When everybody who uses the same media address has them, the firewall opens
+	// the media ports of that address to them alone (MediaPeers).
+	MediaNetworks []string `json:"media_networks,omitempty"`
 }
 
 // Redirect policies.
@@ -722,6 +727,9 @@ func (c Config) Validate() error {
 	if err := c.validateMediaLinks(); err != nil {
 		return err
 	}
+	if err := c.validateMediaSource(); err != nil {
+		return err
+	}
 	if err := c.validateCodecs(); err != nil {
 		return err
 	}
@@ -1026,6 +1034,9 @@ type Security struct {
 	// the SBC offers plain RTP toward a caller or a trunk on such a transport. Only for a lab or a load test (the load generator measures SRTP over UDP); the keys
 	// can be read on the wire.
 	AllowClearSRTPKeys bool `json:"allow_clear_srtp_keys,omitempty"`
+	// MediaSource and MediaNetworks are what a trunk's fields of the same names are, for the calls that come in from a source that is no trunk.
+	MediaSource   string   `json:"media_source,omitempty"`
+	MediaNetworks []string `json:"media_networks,omitempty"`
 }
 
 // Limits are per-second request limits and capacity settings. A zero value means the default.

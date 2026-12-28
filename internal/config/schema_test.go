@@ -182,6 +182,9 @@ func TestSchemaDocsCoverEveryField(t *testing.T) {
 				if len(f.Help) < 25 {
 					t.Errorf("%s: help is missing or too short", q)
 				}
+				if n := len([]rune(f.Help)); n > 700 && strings.Contains(q, "media_") { // the form cuts it there (internal/gui/assets/ui/config.js, helpLine)
+					t.Errorf("%s: help has %d characters, and the form shows 700", q, n)
+				}
 				if len(f.Example) == 0 || !json.Valid(f.Example) {
 					t.Errorf("%s: example is missing or not JSON: %q", q, f.Example)
 				}
