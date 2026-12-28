@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"net"
 	"net/netip"
@@ -40,6 +41,8 @@ const (
 	// forward and one back fit the time of osbc-apply.service.
 	signallingRestartTimeout = 260 * time.Second
 	maxOutput                = 2048
+	// guardTimeout is the limit of the look for 911 calls that still ring (osbc-restart-guard.service, which waits at most keepcalls.LongestWait).
+	guardTimeout = 190 * time.Second
 	// mediaProbeTimeout bounds the question whether the relay runs.
 	mediaProbeTimeout = 10 * time.Second
 )
@@ -47,6 +50,28 @@ const (
 // restartCommand is how the SBC makes Kamailio read a new configuration. Kamailio does not reload its script while it runs, so this
 // restarts the service. The calls that are up go on (docs/KEEP-CALLS.md); its unit waits for those that are being set up.
 var restartCommand = []string{"/usr/bin/systemctl", "restart", "kamailio"}
+
+// ringingCommand has the unit look for 911 calls that still ring, as the user of the signalling service (packaging/sbc/osbc-restart-guard.service).
+var ringingCommand = []string{"/usr/bin/systemctl", "start", "osbc-restart-guard.service"}
+
+// lookForRinging runs that unit and reads what it found.
+func lookForRinging(ctx context.Context) (int, error) {
+	since := time.Now()
+	if err := run(ctx, ringingCommand); err != nil {
+		if errors.Is(err, fs.ErrNotExist) { // there is no systemctl: nothing here can restart a service, so no call is cut
+			return 0, nil
+		}
+		return 0, err
+	}
+	var g keepcalls.Guard
+	if err := keepcalls.ReadJSON(keepcalls.GuardFile, &g); err != nil {
+		return 0, err
+	}
+	if g.Time.Before(since) {
+		return 0, errors.New("osbc-restart-guard.service wrote nothing")
+	}
+	return g.Ringing, nil
+}
 
 // reloadCommand makes Kamailio read its TLS profile again (the unit's ExecReload runs `kamcmd tls.reload`, with the rights the helper has not): calls in
 // progress go on. It is `reload` and not `reload-or-restart`: a unit that cannot reload would be restarted, and one that a person stopped would be started.
@@ -201,6 +226,10 @@ type SystemApplier struct {
 	// RestartReport reads what a restart of the signalling service that began at the time did to the calls. Nil: it is not known.
 	RestartReport func(since time.Time) *keepcalls.Report
 
+	// Ringing waits for the 911 calls that ring, as long as a restart may wait for them, and says how many still do. It is asked before a change that restarts the
+	// signalling service; an error counts as a call that may ring. Nil: nothing is asked (a test).
+	Ringing func(context.Context) (int, error)
+
 	journalFailed atomic.Bool
 	report        atomic.Pointer[keepcalls.Report]
 }
@@ -236,6 +265,7 @@ func NewSystemApplier(root string) *SystemApplier {
 		SIPRECSetup:       func(ctx context.Context) error { return run(ctx, siprecSetupCommand) },
 		SNMPSetup:         func(ctx context.Context) error { return run(ctx, snmpSetupCommand) },
 		RestartReport:     keepcalls.ReadReport,
+		Ringing:           lookForRinging,
 	}
 }
 
@@ -283,8 +313,45 @@ func (a *SystemApplier) Apply(c config.Config) error { return a.applyRun(c, &app
 // but cuts those that ring for more than a minute. The calls are counted again just before the first service is touched.
 func (a *SystemApplier) ApplyIdle(c config.Config) error { return a.applyRun(c, &applyRun{idle: true}) }
 
-// applyRun is one apply: whether it waits for the calls, and whether it left a change of the network to confirm.
-type applyRun struct{ idle, netPending bool }
+// ApplyCutting is Apply for a change that a person has made knowing that a 911 call rings, which the restart then cuts (they typed keepcalls.CutRingingPhrase).
+func (a *SystemApplier) ApplyCutting(c config.Config) error {
+	return a.applyRun(c, &applyRun{cut: true})
+}
+
+// applyRun is one apply: whether it waits for the calls, whether it may cut one that rings, and whether it left a change of the network to confirm.
+type applyRun struct{ idle, cut, netPending bool }
+
+// noneRinging is nil when no 911 call rings that a restart would cut.
+func (a *SystemApplier) noneRinging() error {
+	ctx, cancel := context.WithTimeout(context.Background(), guardTimeout)
+	defer cancel()
+	n, err := a.Ringing(ctx)
+	if err != nil {
+		log.Printf("cfgstore: it cannot be said whether a 911 call rings: %v", err)
+		return &keepcalls.RingingError{Calls: -1}
+	}
+	if n > 0 {
+		return &keepcalls.RingingError{Calls: n}
+	}
+	return nil
+}
+
+// restartsSignalling says whether putting these files in place restarts the signalling service, before anything is touched.
+func restartsSignalling(c config.Config, old, files render.Files) bool {
+	var changed []string
+	for n := range files {
+		if n != maintFile && old[n] != files[n] {
+			changed = append(changed, n)
+		}
+	}
+	for n := range old {
+		if _, still := files[n]; !still && n != maintFile && n != relayFile {
+			changed = append(changed, n)
+		}
+	}
+	sides := sidecars(c)
+	return impactOfChange(servicesChanged(changed, sides, old, files), sides).Signalling
+}
 
 func (a *SystemApplier) applyRun(c config.Config, r *applyRun) error {
 	err := a.apply(c, r)
@@ -546,6 +613,19 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, r *applyR
 	if err != nil {
 		return err
 	}
+	// A 911 call that is ringing is not cut by a change: it is waited for, before the host's network or anything else is touched.
+	ask := a.Ringing != nil && !r.cut
+	if ask {
+		before, err := deploy.Snapshot(a.Root)
+		if err != nil {
+			return err
+		}
+		if restartsSignalling(c, before, files) {
+			if err := a.noneRinging(); err != nil {
+				return err
+			}
+		}
+	}
 	// also for a configuration with no interfaces: a change of the network that waits for its confirmation is undone by it (the revert of a commit
 	// that was made on a configuration with none), and with nothing waiting the host is left alone
 	if a.Network != nil {
@@ -755,6 +835,9 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, r *applyR
 	err = setUp(func(s *sidecar) bool { return s.wanted })
 	if err == nil {
 		err = idle() // the last look before the restart
+	}
+	if err == nil && ask && impact.Signalling {
+		err = a.noneRinging() // one that came while the files were checked and the sidecars set up
 	}
 	if err != nil {
 		err = sideFailed(err)

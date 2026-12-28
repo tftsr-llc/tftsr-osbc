@@ -1011,6 +1011,16 @@ export function audioPhrase(body) {
   return isObj(body) && isObj(body.error) && body.error.code === 'audio_at_risk' ? switchoverPhrase(body) : null;
 }
 
+// What goes over the refusal of a commit or a rollback: the phrase it names and the field of the request it is sent in, or null. It is refused while it would cut
+// live audio, or a 911 call that is still ringing.
+export function cutPhrase(body) {
+  const audio = audioPhrase(body);
+  if (audio) return { field: 'confirm_audio', phrase: audio };
+  const ringing = isObj(body) && isObj(body.error) && body.error.code === 'ringing_911' && typeof body.error.message === 'string'
+    && body.error.message.includes('confirm with "CUT THE RINGING 911 CALL"');
+  return ringing ? { field: 'confirm_ringing', phrase: 'CUT THE RINGING 911 CALL' } : null;
+}
+
 // Whether the standby has the media of every call that is up, as a row of the pair.
 export function mediaRow(ha) {
   const m = isObj(ha) && isObj(ha.media) ? ha.media : {};

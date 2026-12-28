@@ -10,7 +10,9 @@ Nearly every commit restarts Kamailio. Until now the calls that were up lost the
 - It is counted once, keeps its age, has its record, and stays on the list of the recording client. A call that has ended does not come back. A second INVITE with a Call-ID in use is refused.
 - Damaged or old state never keeps the SBC from starting; it is set aside, with an alarm.
 - A planned restart waits for calls that are being set up, longest for emergency calls, and never refuses a call to 911 for it.
-- Before a commit or a rollback the API, the console and the web interface say what it does to the calls and how many there are. Nothing is refused because of it.
+- Before a commit or a rollback the API, the console and the web interface say what it does to the calls and how many there are.
+- No commit or rollback cuts a ringing 911 call unless an administrator types `CUT THE RINGING 911 CALL` (API, `osbc-cli`, web interface, console of the SBC), and that is audited. An automatic revert waits instead and raises `config.revert.waits`.
+- Calls that a restart does not bring back raise `signalling.calls.lost` on every path, also when the service keeps ending.
 - On a pair the standby restarts only when the active node has its calls back. After a failover during a commit the configuration of the active node wins.
 
 ## Work Implemented
@@ -49,12 +51,28 @@ Nearly every commit restarts Kamailio. Until now the calls that were up lost the
 Open:
 
 - The peers' host names that the script resolved (`dnspeer`) are not made again on a node alone: a BYE to a peer whose Contact is such a name may not reach it until the name is resolved again.
-- The review of `577921bb` of the follow-on branch was never done, and this merge has had no independent security review.
+- The review of `577921bb` of the follow-on branch was never done. An independent security review of this branch found seven problems, fixed in `900ef2d2`; the changes made after it (the refusal for a ringing 911 call, the alarm) have had no independent review.
+- A 911 call that begins to ring between the last look and the stop is still cut by the drain after 60 seconds.
+- The host-network revert timer does not look for ringing calls.
 - Uncommitted work in the worktree of the follow-on branch (a local session database for a single node, so a restarted relay reloads its sessions) is not part of this.
 - On a pair, the copy that the other node holds of a call that was cut while it rang stays counted until a person ends it (`early_timeout` is as long as any call, on `main` too).
 - The first restart after the upgrade from a release without this still loses the calls. A call that is not answered is cut by a restart, also a 911 call that has rung longer than the wait.
 
+### Security review fixes (`900ef2d2`)
+
+- The buffer of `db_text` takes the longest field a call writes (a long SDP answer no longer keeps the service from starting).
+- A call without audio, or whose audio the relay never had, is not dropped from the copy or ended.
+- A restored call gives an address no trust it had not; the slot of a restored call cannot be taken for a `Via` branch.
+- Expected transfers are kept through a restart. A stale copy is removed under the lock only.
+
+### Owner's decisions after that
+
+- A commit or rollback waits for a ringing 911 call and is then refused; new unit `osbc-restart-guard.service` (`osbc-keepcalls guard`), API field `confirm_ringing`, error `ringing_911`, console `anyway` with the phrase. A commit can now take up to 30 minutes in the worst case.
+- Lost calls are remembered by the next start (`earlier` in the result) and published while the service is down, so `signalling.calls.lost` holds for an hour on every path.
+- Unanswered calls that are not to 911 are cut after the wait, as before.
+
 ## Testing Needed
+- On the lab pair: a commit while a 911 call rings (refused; forced with the phrase), a commit-confirm that runs out while one rings (`config.revert.waits`, goes back after the answer).
 
 - On the lab pair: a commit with calls up and one ringing, a rollback, a commit that is not confirmed, an upgrade, a `kill -9`, with a real trunk and phones.
 - `ha switchover`, `ha leave` and `restart` in the console while a call rings and a commit waits for it: the role moves at once, the wait ends.

@@ -72,6 +72,8 @@ type CommitRequest struct {
 	ConfirmSeconds int `json:"confirm_seconds,omitempty"`
 	// ConfirmAudio is the phrase that a refusal named (audio_at_risk), typed by the one who commits.
 	ConfirmAudio string `json:"confirm_audio,omitempty"`
+	// ConfirmRinging is the phrase that a refusal named (ringing_911): the commit is made although it cuts a 911 call that is still ringing.
+	ConfirmRinging string `json:"confirm_ringing,omitempty"`
 }
 
 // CommitResponse is the version a commit (or a rollback) made, with the warnings of the configuration that runs now.
@@ -132,6 +134,8 @@ type RollbackRequest struct {
 	Version int `json:"version"`
 	// ConfirmAudio is the phrase that a refusal named (audio_at_risk), typed by the one who goes back.
 	ConfirmAudio string `json:"confirm_audio,omitempty"`
+	// ConfirmRinging is as in CommitRequest.
+	ConfirmRinging string `json:"confirm_ringing,omitempty"`
 }
 
 // VersionsResponse is the history, newest first, with the commit that waits for its confirmation and the reason the last automatic revert
@@ -549,7 +553,7 @@ func (h *configHandlers) commit(c *Call) (any, error) {
 		}
 	}
 	retention := h.retentionDays()
-	v, err := h.cs.Commit(c.P.Name, req.Revision, time.Duration(req.ConfirmSeconds)*time.Second)
+	v, err := h.cs.Commit(c.P.Name, req.Revision, time.Duration(req.ConfirmSeconds)*time.Second, ringingAllowed(c, req.ConfirmRinging)...)
 	h.noteVersion(c, retention, v)
 	if err != nil {
 		if v.N != 0 { // live, but the state could not be written
@@ -621,6 +625,16 @@ func (h *configHandlers) cutsAudio(from, to config.Config) bool {
 	return render.RelayRestarts(from, to) || from.HA != nil && to.HA != nil && (from.HA.Link != to.HA.Link || from.HA.Second != to.HA.Second)
 }
 
+// ringingAllowed is what a person's phrase allows a commit or a rollback to do to a 911 call that is still ringing: cut it, with the phrase of the refusal and
+// nothing else. What was typed goes into the record only when it is that phrase.
+func ringingAllowed(c *Call, said string) []cfgstore.Option {
+	if said != keepcalls.CutRingingPhrase {
+		return nil
+	}
+	c.Note("confirmed_911", said)
+	return []cfgstore.Option{cfgstore.CutRinging()}
+}
+
 // noteAudio puts what an action costs in audio into its record.
 func noteAudio(c *Call, l ha.AudioLoss) {
 	n := func(v int) string {
@@ -651,7 +665,7 @@ func (h *configHandlers) rollback(c *Call) (any, error) {
 		}
 	}
 	retention := h.retentionDays()
-	v, err := h.cs.Rollback(c.P.Name, req.Version)
+	v, err := h.cs.Rollback(c.P.Name, req.Version, ringingAllowed(c, req.ConfirmRinging)...)
 	h.noteVersion(c, retention, v)
 	if err != nil {
 		if v.N != 0 {
@@ -668,7 +682,9 @@ func (h *configHandlers) versions(*Call) (any, error) {
 	if p, ok := h.cs.Pending(); ok {
 		out.Pending = &p
 	}
-	if err := h.cs.RevertError(); err != nil {
+	if why, waits := h.cs.RevertWaiting(); waits {
+		out.RevertError = why
+	} else if err := h.cs.RevertError(); err != nil {
 		// the command output and paths of the failure are in the audit record (audit.read), not for everyone who can read the history
 		out.RevertError = "the last automatic revert failed or was given up: see the audit log (config.revert.failed, config.revert.abandoned)"
 	}
@@ -685,6 +701,10 @@ func configError(err error) (*Error, bool) {
 		return errf(http.StatusPaymentRequired, "not_licensed", "%s", cleanMessage(err.Error(), maxMessage)), true
 	case errors.Is(err, render.ErrNotImplemented):
 		return errf(http.StatusNotImplemented, "not_implemented", "%s", cleanMessage(err.Error(), maxMessage)), true
+	case errors.As(err, new(*keepcalls.RingingError)):
+		var ringing *keepcalls.RingingError
+		errors.As(err, &ringing)
+		return errf(http.StatusConflict, "ringing_911", "%s", ringing.Error()), true
 	case errors.Is(err, cfgstore.ErrApply):
 		return errf(http.StatusUnprocessableEntity, "apply_failed", "%s", trim(cfgstore.ErrApply)), true
 	case errors.Is(err, cfgstore.ErrInvalid):
@@ -735,7 +755,7 @@ func AuditConfigEvents(cs *cfgstore.Store, log *audit.Log, logf func(string, ...
 // configEventResult is the result an audit record of a configuration event carries: a failure of any kind is an error.
 func configEventResult(kind string) string {
 	switch kind {
-	case "revert.failed", "revert.abandoned", "reapply.failed", "replica.failed", "replica.uncertain":
+	case "revert.waits", "revert.failed", "revert.abandoned", "reapply.failed", "replica.failed", "replica.uncertain":
 		return audit.ResultError
 	}
 	return audit.ResultOK

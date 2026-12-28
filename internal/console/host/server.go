@@ -29,6 +29,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/console"
 	"github.com/tftsr-llc/tftsr-osbc/internal/console/spool"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
+	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sshkey"
 	"github.com/tftsr-llc/tftsr-osbc/internal/upgrade"
 )
@@ -92,6 +93,8 @@ type job struct {
 	out    io.Writer
 	left   *journal          // an earlier change that could not be taken back, and that this command may repair
 	more   map[string]string // what the record at the end says besides
+	// cut: the person typed keepcalls.CutRingingPhrase for this command, so what it changes may cut a 911 call that is still ringing.
+	cut bool
 }
 
 // found puts what the command found into its record at the end.
@@ -111,6 +114,9 @@ func (j *job) run(ctx context.Context, prog string, args ...string) error {
 
 // asService runs a program of the management service as its user.
 func (j *job) asService(ctx context.Context, stdin string, limit time.Duration, prog string, args ...string) error {
+	if j.cut && prog == "osbc-api" && len(args) > 1 && args[0] == "config" {
+		args = append(slices.Clone(args), "-cut-ringing")
+	}
 	return j.Run(ctx, Proc{Prog: prog, Args: args, Stdin: stdin, Out: j.out, User: "osbc", Actor: j.who.plain, Limit: limit})
 }
 
@@ -395,14 +401,21 @@ func (e *Env) answer(ctx context.Context, gone <-chan struct{}, q console.Reques
 	case c.Asks == console.AskNothing && q.Secret != "", c.Asks != console.AskNothing && q.Secret == "", !c.Paste && q.Paste != "", c.Paste && q.Paste == "":
 		return refuse("the request of the login program does not fit the command", exitUsage)
 	}
+	said, cut := q.Phrase, false
+	if call.Args["anyway"] != "" {
+		said, cut = ringingPhrase(q.Phrase)
+	}
+	if cut {
+		ev.Detail["confirmed_911"] = keepcalls.CutRingingPhrase
+	}
 	loss := e.audioLoss(ctx, call)
 	if !loss.None() {
 		audioDetail(ev.Detail, loss)
-		if call.Args["anyway"] == "" || !loss.Confirmed(q.Phrase) {
+		if call.Args["anyway"] == "" || !loss.Confirmed(said) {
 			return refuse(fmt.Sprintf("%s\nTo do that here: %s, and type the phrase when it asks.", loss.Refusal(), anywayLine(call)), exitFailed)
 		}
-		if ha.IsAudioPhrase(q.Phrase) { // anything else can be a password in the wrong place
-			ev.Detail["confirmed"] = q.Phrase
+		if ha.IsAudioPhrase(said) { // anything else can be a password in the wrong place
+			ev.Detail["confirmed"] = said
 		}
 	}
 	if forcedUpgrade(call) {
@@ -457,7 +470,7 @@ func (e *Env) answer(ctx context.Context, gone <-chan struct{}, q console.Reques
 	} else {
 		ctx = context.WithoutCancel(ctx) // an upgrade or a commit goes on to its end when the login is lost
 	}
-	j := &job{Env: e, args: call.Args, secret: q.Secret, paste: q.Paste, who: w, source: source, out: out}
+	j := &job{Env: e, args: call.Args, secret: q.Secret, paste: q.Paste, who: w, source: source, out: out, cut: cut}
 	if j.left, err = j.ready(ctx, act); err == nil {
 		err = act.do(ctx, j)
 	}
@@ -470,6 +483,18 @@ func (e *Env) answer(ctx context.Context, gone <-chan struct{}, q console.Reques
 	}
 	e.note(ev)
 	return code
+}
+
+// ringingPhrase takes the phrase for a ringing 911 call out of what was typed at the one question for a phrase: it stands alone, or after the phrase for the audio
+// and "; ". rest is what is left for the other question.
+func ringingPhrase(typed string) (rest string, cut bool) {
+	if typed == keepcalls.CutRingingPhrase {
+		return "", true
+	}
+	if rest, cut = strings.CutSuffix(typed, "; "+keepcalls.CutRingingPhrase); cut {
+		return rest, true
+	}
+	return typed, false
 }
 
 // lastUse remembers when a key was last used, for the list of the keys. It is best effort.

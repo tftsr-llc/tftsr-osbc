@@ -60,7 +60,7 @@ const (
 	certStartGrace = 2 * time.Minute     // a certificate that starts this far ahead or less is valid: the issuer's clock and this one differ a little
 	certWarnBefore = 30 * 24 * time.Hour // a certificate that ends within this is an alarm
 	stuckHold      = 3 * time.Minute     // the state of the reaper is seen between two of its runs, which are a minute apart
-	callsLostHold  = time.Hour           // calls a restart lost keep their alarm this long after it
+	callsLostHold  = keepcalls.LossHold  // calls a restart lost keep their alarm this long after it
 	uncopiedAfter  = 5 * time.Minute     // no copy of the calls for this long is an alarm
 	// changingAfter is how long the signalling service may be stopping (keepcalls.LongestWait) or starting before that is taken for a fault.
 	changingAfter       = 3 * time.Minute
@@ -392,6 +392,9 @@ func (t *sigTracker) conditions(now time.Time, st sigstatus.Status, err error, t
 	managed = append(managed, "signalling.calls.lost", "signalling.calls.silent", "signalling.calls.uncopied")
 	if r := st.Restored; r != nil && r.Problem != "" && now.Sub(r.Time) < callsLostHold {
 		conds = append(conds, alarm.Condition{ID: "signalling.calls.lost", Detail: fmt.Sprintf("%s were left out and %d were kept at the start of %s: %s", keepcalls.Lost(r.LeftOut, r.Unknown), r.Calls, r.Time.UTC().Format("15:04:05Z"), r.Problem)})
+	} else if r != nil && r.Earlier != nil && now.Sub(r.Earlier.Time) < callsLostHold {
+		e := r.Earlier
+		conds = append(conds, alarm.Condition{ID: "signalling.calls.lost", Detail: fmt.Sprintf("%s were left out at a start of %s: %s", keepcalls.Lost(e.LeftOut, e.Unknown), e.Time.UTC().Format("15:04:05Z"), e.Problem)})
 	}
 	if r := st.Restored; r != nil && r.Silent > 0 && now.Sub(r.Time) < callsLostHold {
 		conds = append(conds, alarm.Condition{ID: "signalling.calls.silent", Detail: fmt.Sprintf("%d of the calls kept at the start of %s go on without audio: nothing ends them", r.Silent, r.Time.UTC().Format("15:04:05Z"))})

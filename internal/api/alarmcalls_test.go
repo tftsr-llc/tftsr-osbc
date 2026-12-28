@@ -56,3 +56,26 @@ func TestCallsThatARestartLostAreAnAlarm(t *testing.T) {
 		t.Error(got)
 	}
 }
+
+// A loss of a start before the last one keeps the alarm: the service that keeps ending has started again since.
+func TestALossOfAnEarlierStartIsStillAnAlarm(t *testing.T) {
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	tr := &sigTracker{}
+	st := up()
+	st.Restored = &keepcalls.Result{Time: now.Add(time.Minute), Earlier: &keepcalls.Loss{Time: now, LeftOut: 2, Problem: "it has ended 3 times"}}
+	look := func(at time.Time) (string, string) {
+		c, _ := tr.conditions(at, st, nil, nil)
+		for _, x := range c {
+			if x.ID == "signalling.calls.lost" {
+				return ids(c), x.Detail
+			}
+		}
+		return ids(c), ""
+	}
+	if got, detail := look(now.Add(2 * time.Minute)); !strings.Contains(got, "signalling.calls.lost") || !strings.Contains(detail, "2 calls") || !strings.Contains(detail, "3 times") || !strings.Contains(detail, "12:00:00Z") {
+		t.Error(got, detail)
+	}
+	if got, _ := look(now.Add(61 * time.Minute)); strings.Contains(got, "signalling.calls.lost") {
+		t.Errorf("it never ends: %s", got)
+	}
+}

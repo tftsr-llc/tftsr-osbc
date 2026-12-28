@@ -348,7 +348,8 @@ func (s *session) phrase(c *console.Command) (string, error) {
 		s.say("%s", upgrade.ForceRisks())
 		s.say("Press Enter to do nothing.")
 	} else {
-		s.say("If calls would lose their audio, type the phrase that the refusal named, between its quotation marks; otherwise press Enter.")
+		s.say("If calls would lose their audio, or a ringing 911 call would be cut, type the phrase that the refusal named, between its quotation marks")
+		s.say("(both: the one for the audio, then \"; \", then the one for the ringing call); otherwise press Enter.")
 	}
 	a, err := s.prompt("Phrase: ")
 	if err == nil && s.settle(s.calm) {

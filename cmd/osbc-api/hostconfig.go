@@ -61,6 +61,7 @@ func configCommand(ctx context.Context, args []string, stdin io.Reader, stdout, 
 	fl.StringVar(&h.haCtl, "ha-control-socket", "/run/osbc-ha-sync/control.sock", "the socket on which osbc-ha answers")
 	fl.StringVar(&h.sigFile, "signalling-status", sigstatus.DefaultFile, "the status file of the signalling service, for the number of calls")
 	fl.BoolVar(&h.wait, "wait", false, "a change of the network waits for config confirm, and goes back without it")
+	fl.BoolVar(&h.cut, "cut-ringing", false, "the change may cut a 911 call that is still ringing: the person at the console typed the phrase for it")
 	check := fl.Bool("check", false, "import: say only whether the document would be taken")
 	port := fl.Int("port", 0, "set-web: the port")
 	hostToo := fl.Bool("host-settings", false, "import: take the addresses of the document too")
@@ -85,7 +86,7 @@ func configCommand(ctx context.Context, args []string, stdin io.Reader, stdout, 
 	case "confirm":
 		err = h.settle(ctx, "confirm", func(cs *cfgstore.Store, actor string) error { return cs.Confirm(actor) })
 	case "back":
-		err = h.settle(ctx, "back", func(cs *cfgstore.Store, _ string) error { return cs.RevertNow() })
+		err = h.settle(ctx, "back", func(cs *cfgstore.Store, _ string) error { return cs.RevertNow(h.options()...) })
 	case "load-tls":
 		err = h.loadTLS(ctx)
 	case "rollback":
@@ -114,7 +115,7 @@ func configCommand(ctx context.Context, args []string, stdin io.Reader, stdout, 
 
 type hostConfig struct {
 	state, key, dir, spool, files, haFile, haUser, haCtl, sigFile string
-	wait, dry                                                     bool
+	wait, dry, cut                                                bool
 	stdin                                                         io.Reader
 	stdout, stderr                                                io.Writer
 }
@@ -280,7 +281,11 @@ func (h hostConfig) settle(ctx context.Context, what string, do func(cs *cfgstor
 	}
 	defer st.close()
 	defer func() { _ = cs.Close() }()
-	if err := record(st, ev, nil, do(cs, ev.Actor)); err != nil {
+	var d map[string]string
+	if h.cut {
+		d = map[string]string{"confirmed_911": keepcalls.CutRingingPhrase}
+	}
+	if err := record(st, ev, d, do(cs, ev.Actor)); err != nil {
 		return err
 	}
 	if r := cs.LastRestart(); r != nil {
@@ -338,6 +343,14 @@ func (h hostConfig) loadTLS(ctx context.Context) error {
 	return nil
 }
 
+// options are how the person at the console has a change made.
+func (h hostConfig) options() []cfgstore.Option {
+	if h.cut {
+		return []cfgstore.Option{cfgstore.CutRinging()}
+	}
+	return nil
+}
+
 // commit makes a new configuration of the running one and puts it into force.
 func (h hostConfig) commit(ctx context.Context, what, target string, change func(cs *cfgstore.Store, running config.Config) (config.Config, error)) error {
 	st, cs, ev, err := h.open(ctx, what, target)
@@ -367,8 +380,11 @@ func (h hostConfig) commit(ctx context.Context, what, target string, change func
 	}
 	h.sayImpact(run, c)
 	wait := h.wait && !cfgstore.SameNetwork(c, run)
-	v, warn, err := put(cs, ev.Actor, c, wait)
+	v, warn, err := put(cs, ev.Actor, c, wait, h.options()...)
 	d := map[string]string{}
+	if h.cut {
+		d["confirmed_911"] = keepcalls.CutRingingPhrase
+	}
 	if v.N != 0 {
 		d["version"] = strconv.Itoa(v.N)
 		if wait {
@@ -384,6 +400,10 @@ func (h hostConfig) commit(ctx context.Context, what, target string, change func
 	if err := record(st, ev, d, err); err != nil {
 		if v.N != 0 {
 			err = fmt.Errorf("the configuration is in force as version %d, but: %w", v.N, err)
+		}
+		var ringing *keepcalls.RingingError
+		if errors.As(err, &ringing) {
+			err = fmt.Errorf("%w\nIn the console of the SBC: end the command with the word anyway, and type that phrase when it asks (after the phrase for the audio and \"; \", when that is asked too)", err)
 		}
 		return err
 	}
@@ -404,12 +424,12 @@ func (h hostConfig) commit(ctx context.Context, what, target string, change func
 }
 
 // put commits c. What somebody is editing in the web interface is put back afterwards.
-func put(cs *cfgstore.Store, actor string, c config.Config, wait bool) (v cfgstore.Version, warn string, err error) {
+func put(cs *cfgstore.Store, actor string, c config.Config, wait bool, opts ...cfgstore.Option) (v cfgstore.Version, warn string, err error) {
 	edit, rev, had := cs.Candidate()
 	if rev, err = cs.SetCandidate(actor, rev, c); err != nil {
 		return v, "", err
 	}
-	v, err = cs.Commit(actor, rev, hostConfirm)
+	v, err = cs.Commit(actor, rev, hostConfirm, opts...)
 	if err != nil {
 		err = errors.Join(err, dropCandidate(cs, actor, rev))
 	} else if !wait {

@@ -197,6 +197,12 @@ func (s *Server) SyncAlarms() error {
 		}
 		managed = append(managed, "audit.console.records")
 	}
+	if s.deps.RevertWaiting != nil {
+		if why, waits := s.deps.RevertWaiting(); waits {
+			conds = append(conds, alarm.Condition{ID: "config.revert.waits", Detail: why})
+		}
+		managed = append(managed, "config.revert.waits")
+	}
 	if s.deps.NotTakenBack != nil {
 		if l := s.deps.NotTakenBack(); len(l) > 0 {
 			conds = append(conds, alarm.Condition{ID: "config.takeback.failed", Detail: console.CleanLine(strings.Join(l, " "), 500)})

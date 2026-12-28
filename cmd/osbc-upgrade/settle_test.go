@@ -54,9 +54,9 @@ func TestTheUnitsAreEnabledInOneCall(t *testing.T) {
 }
 
 // A step that is killed for its time is a failed upgrade or, worse, a failed rollback: each has more than a slow and busy host needs. A stop of the management
-// service waits for a change that is being applied (TimeoutStopSec of osbc-api.service, 1680 s).
+// service waits for a change that is being applied (TimeoutStopSec of osbc-api.service, 2040 s).
 func TestTheStepsOfAnUpgradeHaveTime(t *testing.T) {
-	for name, least := range map[string]time.Duration{"osbc-settle": 5 * time.Minute, "kamailio": 5 * time.Minute, "systemctl": 1680*time.Second + time.Second} {
+	for name, least := range map[string]time.Duration{"osbc-settle": 5 * time.Minute, "kamailio": 5 * time.Minute, "systemctl": 2040*time.Second + time.Second} {
 		if got := upgrade.ExecTimeouts[name]; got < least {
 			t.Errorf("%s is stopped after %v", name, got)
 		}

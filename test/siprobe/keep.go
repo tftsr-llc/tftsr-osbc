@@ -112,6 +112,8 @@ func (e *env) keepScenario(name string) (string, bool) {
 			return "error:" + err.Error(), true
 		}
 		return e.keepTCP(&cert, true), true
+	case "keep-sos":
+		return e.keepSOS(), true
 	case "keep-wait":
 		return e.keepWait(), true
 	case "keep-ghost": // one call; the caller hangs up right before the service ends
@@ -398,6 +400,24 @@ func (e *env) keepWait() string {
 		}
 	}
 	return res
+}
+
+// keepSOS: a 911 call that rings until the test says to answer it.
+func (e *env) keepSOS() string {
+	sos := &call{id: "ksos", fromTag: "fksos", ip: e.ip}
+	e.caller.send(sbcPort, sos.request("INVITE", fmt.Sprintf("sip:911@%s:%d", e.ip, sbcPort), "", 1, nil, ""))
+	inv := e.trunk.recvMatching(3*time.Second, forCall(sos.id, isRequest("INVITE")))
+	if inv == "" {
+		return "FAIL the 911 call is not at the trunk"
+	}
+	e.trunkReply(inv, "180 Ringing", "tt"+sos.id, true)
+	signal("established")
+	if !waitFor("continue", 3*time.Minute) {
+		return "FAIL no-continue-signal"
+	}
+	e.trunkReply(inv, "200 OK", "tt"+sos.id, true)
+	ok := e.caller.recvMatching(3*time.Second, forCall(sos.id, isStatus("200")))
+	return fmt.Sprintf("answered=%v", ok != "")
 }
 
 // keepCap: a trunk is full before the restart. After it a regular call is still over the cap, and a call to 911 still ends the newest regular one.

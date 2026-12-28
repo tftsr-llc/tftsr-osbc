@@ -269,6 +269,7 @@ func (j *job) configChange(ctx context.Context, c change) error {
 		}
 		failed = errors.New("the web interface did not answer with this change. show logs api says why")
 	}
+	j.cut = false // the way back is taken by the console itself: nobody has said that it may cut a ringing call
 	conf, was, err := j.takeBack(ctx, w)
 	switch {
 	case err != nil:

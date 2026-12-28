@@ -4,7 +4,7 @@
 import { h, warningNotices, table, download } from './dom.js';
 import { mibButtons } from './mibs.js';
 import { PREFILL_EXAMPLES } from './preview.js';
-import { commitWarning, addsAPair, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, errorText, formatTime, startValue, newItem, placeholderOf, isOpen, toggleOpen, plain, bytesToBase64, schemaKey, fileField, uploadTarget, uploadedText, certStatus, hiddenField, fieldVisible, listedPath, pruneFence, hostIdentity, parentChoices, nicChoices, referenceField, referenceNames, referenceOptions, bmcNetworkRead, freezeNote, LIFT_PHRASE, audioPhrase, impactLines, textLines } from './lib.js';
+import { commitWarning, addsAPair, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, errorText, formatTime, startValue, newItem, placeholderOf, isOpen, toggleOpen, plain, bytesToBase64, schemaKey, fileField, uploadTarget, uploadedText, certStatus, hiddenField, fieldVisible, listedPath, pruneFence, hostIdentity, parentChoices, nicChoices, referenceField, referenceNames, referenceOptions, bmcNetworkRead, freezeNote, LIFT_PHRASE, cutPhrase, impactLines, textLines } from './lib.js';
 
 const TABS = [['edit', 'Edit'], ['review', 'Review and commit'], ['history', 'History'], ['transfer', 'Export and import']];
 
@@ -502,7 +502,7 @@ async function reviewTab(ctx, box, banner) {
         const r = await ctx.api('POST', '/v1/config/commit', {}, body);
         doIt.disabled = false;
         if (r.status === 200 && r.body) done(r);
-        else if (audioPhrase(r.body)) askAudio(ctx, msg, '/v1/config/commit', body, r, 'Commit all the same', done);
+        else if (cutPhrase(r.body)) askAudio(ctx, msg, '/v1/config/commit', body, r, 'Commit all the same', done);
         else msg.replaceChildren(notice('error', errorText(r.status, r.body)));
       },
     },
@@ -519,17 +519,19 @@ async function showImpact(ctx, box, query) {
   box.replaceChildren(...impactLines(r.status, r.body).map(l => h('p', null, l)));
 }
 
-// The refusal of a change that would cut live audio, with the box for the phrase it names. The service checks what is typed, and asks again when the count grew.
+// The refusal of a change that would cut live audio or a ringing 911 call, with the box for the phrase it names. The service checks what is typed, and asks again
+// when the count grew. The phrases typed so far stay with the request.
 export function askAudio(ctx, box, path, body, refused, label, done) {
-  const need = audioPhrase(refused.body);
+  const { field, phrase: need } = cutPhrase(refused.body);
   const phrase = h('input', { type: 'text', id: 'audio-phrase', autocomplete: 'off' });
   const go = h('button', {
     type: 'button', class: 'danger', on: {
       click: async () => {
         go.disabled = true;
-        const r = await ctx.api('POST', path, {}, { ...body, confirm_audio: phrase.value });
+        const sent = { ...body, [field]: phrase.value };
+        const r = await ctx.api('POST', path, {}, sent);
         if (r.status === 200 && r.body) done(r);
-        else if (audioPhrase(r.body)) askAudio(ctx, box, path, body, r, label, done);
+        else if (cutPhrase(r.body)) askAudio(ctx, box, path, sent, r, label, done);
         else { go.disabled = false; box.replaceChildren(notice('error', errorText(r.status, r.body))); }
       },
     },
@@ -562,7 +564,7 @@ function rollButton(ctx, n, msg) {
               const done = a => { page.draft = null; page.calls = textLines(a.body && a.body.calls_text); page.warning = commitWarning(a.body); ctx.redraw(); };
               const r = await ctx.api('POST', '/v1/config/rollback', {}, { version: n });
               if (r.status === 200) done(r);
-              else if (audioPhrase(r.body)) askAudio(ctx, msg, '/v1/config/rollback', { version: n }, r, `Roll back to version ${n} all the same`, done);
+              else if (cutPhrase(r.body)) askAudio(ctx, msg, '/v1/config/rollback', { version: n }, r, `Roll back to version ${n} all the same`, done);
               else { go.disabled = false; msg.replaceChildren(notice('error', errorText(r.status, r.body))); }
             },
           },

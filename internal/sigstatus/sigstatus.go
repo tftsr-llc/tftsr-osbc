@@ -285,10 +285,12 @@ func Collect(run Run, now time.Time) Status {
 		}
 	}
 	st.Lost = collectLost() // the sidecar is a service of its own: it is asked whether or not the signalling service runs
+	calls, restored := keptCalls(now)
+	st.Restored = restored // what the last start lost is said also when the service does not run: one that keeps ending is when calls are lost
 	if !st.Kamailio.Serves() {
 		return st // nothing to ask a service that is not running
 	}
-	st.Calls, st.Restored = keptCalls(now)
+	st.Calls = calls
 	if stats, err := table(run, "stats"); err == nil {
 		st.CountersOK, st.Counters = true, stats
 	}
@@ -331,6 +333,9 @@ func keptCalls(now time.Time) (*keepcalls.Now, *keepcalls.Result) {
 		return n, nil
 	}
 	r.Problem = keepcalls.Clean(r.Problem)
+	if r.Earlier != nil {
+		r.Earlier.Problem = keepcalls.Clean(r.Earlier.Problem)
+	}
 	return n, r
 }
 

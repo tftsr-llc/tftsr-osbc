@@ -92,6 +92,37 @@ type Result struct {
 	// is damaged.
 	Problem string `json:"problem,omitempty"`
 	Unknown bool   `json:"unknown,omitempty"`
+	// Earlier is what a start shortly before this one lost: a service that keeps ending starts again within seconds, and its next start has nothing left to lose.
+	Earlier *Loss `json:"earlier,omitempty"`
+}
+
+// Loss is calls that a start did not bring back, as in Result.
+type Loss struct {
+	Time    time.Time `json:"time"`
+	LeftOut int       `json:"left_out"`
+	Unknown bool      `json:"unknown,omitempty"`
+	Problem string    `json:"problem"`
+}
+
+// LossHold is how long calls that a start lost are said: the alarm signalling.calls.lost stays that long.
+const LossHold = time.Hour
+
+// Carry takes over from the result of the start before what that one lost, or had taken over itself, so that writing this one does not forget it.
+func (r *Result) Carry(before Result) {
+	recent := func(at time.Time) bool { return r.Time.Sub(at) < LossHold }
+	var l *Loss
+	if e := before.Earlier; e != nil && recent(e.Time) {
+		c := *e
+		l = &c
+	}
+	if before.Problem != "" && recent(before.Time) {
+		n := Loss{Time: before.Time, LeftOut: before.LeftOut, Unknown: before.Unknown, Problem: before.Problem}
+		if l != nil {
+			n.LeftOut, n.Unknown = n.LeftOut+l.LeftOut, n.Unknown || l.Unknown
+		}
+		l = &n
+	}
+	r.Earlier = l
 }
 
 // Looked adds what the second look found: calls that had ended, and calls whose audio is gone.
@@ -389,6 +420,8 @@ func (s *Store) find(ctx context.Context, p Plan, prev state, r *Result, next *s
 		}
 		if prev.Script == s.Script && (ours && prev.Held || next.Tries > tries && (!ours || len(prev.Calls) > 0)) {
 			next.Held = true
+			// those of the tables it did not start with; when they are not the ones this program wrote, there may have been others
+			r.LeftOut, r.Unknown = len(prev.Calls), !ours
 			r.Problem = "the signalling service did not start with the calls that were kept: it starts without them"
 			return nil
 		}

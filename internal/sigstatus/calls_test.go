@@ -3,6 +3,7 @@
 package sigstatus
 
 import (
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -44,5 +45,23 @@ func TestTheNumberOfTheCallsIsPublishedWhileItIsCurrent(t *testing.T) {
 	}
 	if strings.Contains(CallsNow, "/run/") {
 		t.Error("the test reads the host's file")
+	}
+}
+
+// What the last start lost is said also while the service does not run: one that keeps ending is exactly when calls are lost, and its alarm must not wait for it.
+func TestWhatAStartLostIsPublishedWhileTheServiceIsDown(t *testing.T) {
+	dir := t.TempDir()
+	now0, res0 := CallsNow, CallsRestored
+	CallsNow, CallsRestored = filepath.Join(dir, "now.json"), filepath.Join(dir, "restored.json")
+	t.Cleanup(func() { CallsNow, CallsRestored = now0, res0 })
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	res := keepcalls.Result{Time: now.Add(-time.Minute), LeftOut: 1, Problem: "p", Earlier: &keepcalls.Loss{Time: now.Add(-2 * time.Minute), LeftOut: 2, Problem: "bad\x1b table"}}
+	if err := keepcalls.WriteJSON(CallsRestored, res); err != nil {
+		t.Fatal(err)
+	}
+	down := func(string, ...string) ([]byte, error) { return nil, errors.New("it does not run") }
+	st := Collect(down, now)
+	if st.Kamailio.Serves() || st.Restored == nil || st.Restored.Earlier == nil || st.Restored.Earlier.Problem != "bad table" || st.Calls != nil {
+		t.Errorf("%+v", st.Restored)
 	}
 }

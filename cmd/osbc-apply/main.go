@@ -123,6 +123,14 @@ type limiter struct {
 
 func (l *limiter) Apply(c config.Config) error { return l.limited(l.file, c, l.inner.Apply) }
 
+// ApplyCutting has the same limit. With an applier that cannot do it, it is an ordinary apply, which refuses as before.
+func (l *limiter) ApplyCutting(c config.Config) error {
+	if a, ok := l.inner.(applyspool.CuttingApplier); ok {
+		return l.limited(l.file, c, a.ApplyCutting)
+	}
+	return l.Apply(c)
+}
+
 // Reapply has a limit of its own: a load must not keep a person's commit waiting, nor a commit the load that drops an ended list.
 func (l *limiter) Reapply(c config.Config) error {
 	r, ok := l.inner.(applyspool.Reapplier)
@@ -144,7 +152,8 @@ func (l *limiter) limited(file string, c config.Config, apply func(config.Config
 		}
 	}
 	err := apply(c)
-	if l.min > 0 {
+	var ringing *keepcalls.RingingError
+	if l.min > 0 && !errors.As(err, &ringing) { // a refusal for a ringing call restarted nothing
 		_ = os.WriteFile(file, []byte(l.now().UTC().Format(time.RFC3339Nano)+"\n"), 0o600)
 	}
 	return err

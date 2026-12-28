@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
 	"io"
 	"os"
 	"os/user"
@@ -631,5 +632,31 @@ func TestALoadAndAnApplyHaveLimitsOfTheirOwn(t *testing.T) {
 	}
 	if err := l.Apply(cfg()); err != nil {
 		t.Errorf("a commit just after a load: %v", err)
+	}
+}
+
+type refusingRinging struct {
+	fake
+	cut int
+}
+
+func (r *refusingRinging) ApplyCutting(config.Config) error { r.cut++; return nil }
+
+// A refusal for a ringing 911 call restarted nothing: the person who types the phrase does not have to wait for the limit.
+func TestARefusalForARingingCallDoesNotCountAgainstTheLimit(t *testing.T) {
+	inner := &refusingRinging{}
+	inner.err = &keepcalls.RingingError{Calls: 1}
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	l := &limiter{inner: inner, file: filepath.Join(t.TempDir(), "last-apply"), min: 10 * time.Second, now: func() time.Time { return now }}
+	var r *keepcalls.RingingError
+	if err := l.Apply(cfg()); !errors.As(err, &r) {
+		t.Fatal(err)
+	}
+	if err := l.ApplyCutting(cfg()); err != nil || inner.cut != 1 {
+		t.Fatalf("%v %d", err, inner.cut)
+	}
+	// the forced one restarted the service, and counts
+	if err := l.ApplyCutting(cfg()); err == nil {
+		t.Error("no limit after a forced apply")
 	}
 }

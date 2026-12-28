@@ -287,6 +287,44 @@ func TestARestartWaitsForCallsThatAreBeingSetUp(t *testing.T) {
 	}
 }
 
+// The look before a change of the configuration, on the running service: a 911 call that rings on is said, the service is not told to refuse new calls, and
+// nothing is done to the call.
+func TestTheLookBeforeAChangeSaysThatA911CallRings(t *testing.T) {
+	s := startSBCConfig(t, func(c *config.Config) {
+		emergencyCfg(8, 200, "")(c)
+		c.Routes = append(c.Routes, config.Route{Name: "emergency", Prefix: "9", Trunk: "carrier-a"})
+	}, nil)
+	result := s.probeAsyncFor(3*time.Minute, "keep-sos")
+	s.waitFor("established", 30*time.Second)
+	look := func() (int, time.Duration) {
+		start := time.Now()
+		// the look waits longer for a 911 call than s.exec does for a command
+		out, err := run(3*time.Minute, "", nil, "docker", "exec", s.name, "sh", "-c", keepcallsCommand("guard")+" -guard /tmp/guard.json 2>&1 && cat /tmp/guard.json")
+		i := strings.LastIndex(out, "{")
+		var g keepcalls.Guard
+		if err == nil && i >= 0 {
+			err = json.Unmarshal([]byte(out[i:]), &g)
+		}
+		if err != nil || i < 0 {
+			t.Fatalf("%v: %s", err, out)
+		}
+		return g.Ringing, time.Since(start)
+	}
+	if n, took := look(); n != 1 || took < keepcalls.UrgentWait-2*time.Second {
+		t.Errorf("%d calls still ring after %v", n, took)
+	}
+	if got := s.kamcmd("htable.dump", "restart"); strings.Contains(got, "soon") {
+		t.Errorf("new calls are refused after the look: %s", got)
+	}
+	s.signal("continue")
+	if got := result(); got != "answered=true" {
+		t.Error(got)
+	}
+	if n, _ := look(); n != 0 {
+		t.Errorf("%d calls ring, after the only one was answered", n)
+	}
+}
+
 // Who is let in while the service is about to restart: whoever marks a call as an emergency strongly, also from an address that may not, and a PSAP that calls back.
 func TestWhoIsNotRefusedBeforeARestart(t *testing.T) {
 	s := startSBCConfig(t, emergencyCfg(500, 500, "", "127.0.0.1"), nil)

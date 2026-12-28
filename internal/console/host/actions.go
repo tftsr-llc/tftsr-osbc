@@ -479,7 +479,7 @@ const (
 	// bothUnit restarts the media relay and the signalling service, in their order (docs/KEEP-CALLS.md). It does not wait for the starts.
 	bothUnit = "osbc-relay-restart.service"
 	// restartLimit is longer than the longest stop of a service: the management service ends a commit first (TimeoutStopSec of its unit).
-	restartLimit = 30 * time.Minute
+	restartLimit = 36 * time.Minute
 	// startWait is how many seconds the two have for their starts, one behind the other.
 	startWait = 60
 )

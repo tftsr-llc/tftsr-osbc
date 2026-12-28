@@ -54,7 +54,7 @@ takes much more shared memory for a moment than the calls take afterwards ([Memo
 3. **`osbc-keepcalls watch`** (a unit of its own) makes a copy of the calls in the same directory every 5 seconds while the service runs (more seldom when that takes longer than a
    twentieth of the time). It also publishes how many calls there are, which is what a person is told before a commit.
 4. **Before Kamailio starts, `osbc-keepcalls restore`** (`ExecStartPre`) reads what there is and writes the tables Kamailio reads. Whatever it cannot use it sets aside,
-   writes empty tables and says so (alarm `signalling.calls.lost`). Kamailio reads them before it opens a port. Variables of a call that nothing asks for any more are left out.
+   writes empty tables and says so (alarm `signalling.calls.lost`, for an hour, also while the service is down and after it has been started again). Kamailio reads them before it opens a port. Variables of a call that nothing asks for any more are left out.
 5. **`osbc-keepcalls confirm`** (`ExecStartPost`) waits until the service answers and looks whether each call it was given has its variables; the number that went wrong is taken off
    the result, with the alarm, and holds back the standby of a pair. Then it empties the tables, so nothing of a call stays there that is not needed.
 
@@ -79,7 +79,7 @@ raises `media.relay.down`. Measured with the units of the image under systemd, o
 | Both are killed | 4.6 s | runs |
 | The host starts; the relay starts, fails, hangs | up 4.0, 9.1 and 17.1 s after the start of systemd | |
 
-**A relay that was started again has forgotten the calls, and they are not ended.** `restore` compares how long the relay runs with the age of what was saved. A call with audio that the relay does not list then
+**A relay that was started again has forgotten the calls, and they are not ended.** `restore` compares how long the relay runs with the age of what was saved. A call with audio that the relay does not list then, or a call without audio,
 is brought back like the others: nothing but a BYE or a person ends a call. Its audio is gone, the result counts it (`silent`), and the alarm `signalling.calls.silent` names how many there are. The same when the
 relay does not run. When the relay says how long it runs, only that decides; when it does not, one that knows none of the calls is taken for a new one.
 
@@ -99,7 +99,8 @@ the **other** node wrote: the calls this node took over from it are there and go
   session any more, so it does not come back. The relay goes on listing a session for 5 seconds after its end (`delete-delay`), and nothing says which those are.
   So a call that ended just before the kill comes back for a moment: `confirm` looks again 7 seconds after the start, when the relay has forgotten what is over, and
   ends those that have no session any more: the relay had their session and dropped it, so a BYE or a person ended them before the kill. A relay that was started since, or does not say since when it runs,
-  proves nothing: no call is ended then. It looks at no other call. A relay on another host, or a call without audio (MSRP alone), gives no such proof: those calls are not brought back after a kill.
+  proves nothing: no call is ended then. It looks at no other call. A call without audio (MSRP alone) has no session to
+  look for and comes back. With a relay on another host nothing proves which calls with audio are still up: those are not brought back after a kill, with the alarm.
 - **What the memory has room for**, calls to 911 and with an emergency marker first ([Memory](#memory)). The rest is counted as lost, with the alarm.
 - On **the standby of a pair**: nothing. Calls end while it is down, and only the active node knows; it sends the calls it has.
 - A call that was not answered never comes back: its transaction is gone.
@@ -196,7 +197,7 @@ works afterwards, both nodes count each call once, and a second INVITE with a Ca
 ## What a person is told
 
 `GET /v1/config/impact`, the question of the console before `commit` and `rollback`, and the panel in the web interface say what the change does to the calls and how many there are now (up,
-being set up, emergency calls, callers that may not be reached). Nothing is ever refused because of it. The answer of the commit says how many go on, could not be kept, and were cut.
+being set up, emergency calls, callers that may not be reached). The numbers refuse nothing; only a call to 911 that rings does ([below](#while-a-911-call-rings)). The answer of the commit says how many go on, could not be kept, and were cut.
 
 While the service waits before its stop, the overview shows it as `stopping` and taking "emergency calls only", with its numbers, and there is no alarm. After 3 minutes in that state, or in the last steps of a start, `signalling.down` is raised.
 The new calls that were refused are counted (`restart_refused`, [MONITORING.md](MONITORING.md)).
@@ -205,7 +206,17 @@ In the [console](CONSOLE.md) of the SBC, `config import`, `config rollback` and 
 signalling` waits for the calls that are being set up like a commit. `service restart media` restarts the relay together with the signalling service (`osbc-relay-restart.service`), and each call goes on without its audio
 until one side or a person ends it. Both say how many calls go on, were lost and were cut.
 
-A commit has 24 minutes at most in the worst case (every step at its limit, forward and back again); each part that waits for it waits a little longer (the service 25, the answer 26, `osbc-cli` 27 minutes).
+A commit has 30 minutes at most in the worst case (every step at its limit, forward and back again, and the two looks for a ringing 911 call); each part that waits for it waits a little longer (the service 31, the answer 32, `osbc-cli` 33 minutes).
+
+## While a 911 call rings
+
+A restart cuts a call that is still ringing: its transaction is gone. **A change of the configuration never does that to a call to 911 without a person saying so** (also a call with an emergency marker, and a PSAP's call back; a caller that only claims to be one is treated as one). Unanswered calls to anyone else are cut after the wait, as above.
+
+- Before a change that restarts the signalling service is applied, and once more right before the restart, the apply helper starts `osbc-restart-guard.service` (`osbc-keepcalls guard`). It waits as the drain does (60 seconds for each such call, 150 in all) and refuses no other call meanwhile.
+- When such a call still rings, **the commit is refused and nothing changes**: the API answers 409 `ringing_911`, and the candidate stays. An administrator forces it with the phrase `CUT THE RINGING 911 CALL`: `confirm_ringing` in the API, the question of `osbc-cli` and of the web interface, `anyway` in the console of the SBC. The audit record has `confirmed_911`. The same for a rollback.
+- When the service runs and does not answer, or the look fails, nobody knows whether such a call rings: the change is refused the same way ("it is not known"). On a host without systemd there is nothing that restarts a service, and nothing is asked.
+- **A commit that was not confirmed, and the revert after an interrupted change, have nobody to ask.** They wait: nothing is changed, the alarm `config.revert.waits` is raised, and the revert is tried again every 30 seconds until the call is answered or ends. It is never given up for this, and no new call is refused meanwhile. While it waits the unconfirmed configuration stays in force and no other commit or rollback is taken; `config confirm` keeps it. On a busy center, or when the change itself is why 911 calls ring unanswered, this can be long: end or answer the call, or confirm and roll back with the phrase.
+- **What it does not cover:** a 911 call that begins to ring between the second look and the stop is waited for by the drain (60 seconds) and then cut: a stop cannot be refused once it has begun. A change of the network that is taken back by its own timer (`osbc-apply hostnet-revert`) does not look. `service restart`, a restart of the host and an upgrade are not changes of the configuration and behave as before.
 
 ## What a commit still does to calls
 
@@ -222,7 +233,7 @@ Other limits:
 
 - When a call is cut because it rang too long, or the service is killed, its Call-ID is free again after the restart, as after any restart.
 - A call that ended in the last seconds before a `kill -9` is counted for some seconds more, until it is ended a second time; its end can then have two records. When the relay was started again as well, nothing shows that it ended, and it stays until a person ends it.
-- After `kill -9`: calls answered in the last 5 seconds, calls without audio, and all calls when the relay is on another host are lost.
+- After `kill -9`: calls answered in the last 5 seconds, and all calls with audio when the relay is on another host, are lost.
 - A record of a call that ended in the last second before the stop may not have been read yet by `osbc-cdr`, and is then missing (as before).
 - The first restart after the upgrade from a release without this: the old service saves nothing. Drain or quiesce the node, as [UPGRADE.md](UPGRADE.md) does.
 - If a node loses the active role in the very seconds in which it restarts, a call that ends on the other node in those seconds can stay on the first one as a copy until a person ends it.

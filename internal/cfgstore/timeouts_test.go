@@ -41,12 +41,16 @@ func TestTheWaitsOfAnApplyNest(t *testing.T) {
 	}
 	// the longest apply: the network, the check, the question whether the relay runs, the agent, and twice, forward and back again: the rules, the four sidecars (the
 	// limit of their units) and the two restarts
-	longest := restartTimeout + checkTimeout + mediaProbeTimeout + snmpSetupTimeout + 2*(checkTimeout+4*sidecar+restartTimeout+signallingRestartTimeout)
+	// before the way forward, the look for ringing 911 calls, twice
+	longest := 2*guardTimeout + restartTimeout + checkTimeout + mediaProbeTimeout + snmpSetupTimeout + 2*(checkTimeout+4*sidecar+restartTimeout+signallingRestartTimeout)
 	if helper < longest {
 		t.Errorf("TimeoutStartSec %s does not cover the longest apply, %s", helper, longest)
 	}
 	if wait := keepcalls.LongestWait + 90*time.Second; signallingRestartTimeout < wait { // the wait before the stop, and the start of a unit (systemd's default)
 		t.Errorf("a restart may take %s, and is given %s", wait, signallingRestartTimeout)
+	}
+	if unit := unitSeconds(t, "../../packaging/sbc/osbc-restart-guard.service", "TimeoutStartSec"); unit < keepcalls.LongestWait+20*time.Second || guardTimeout <= unit {
+		t.Errorf("the look for ringing calls: unit %s, the helper waits %s, the wait is %s", unit, guardTimeout, keepcalls.LongestWait)
 	}
 	if stop := unitSeconds(t, "../../packaging/sbc/osbc-hardening.conf", "TimeoutStopSec"); stop < keepcalls.LongestWait+10*time.Second {
 		t.Errorf("TimeoutStopSec=%s of the signalling service cuts its wait of %s", stop, keepcalls.LongestWait)

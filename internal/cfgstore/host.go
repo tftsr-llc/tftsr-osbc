@@ -56,7 +56,7 @@ func Reverted(vs []Version) (out []int) {
 }
 
 // RevertNow takes back the commit that waits for its confirmation, as if its time were over.
-func (s *Store) RevertNow() error {
+func (s *Store) RevertNow(opts ...Option) error {
 	s.mu.Lock()
 	if s.st.Pending == nil {
 		s.mu.Unlock()
@@ -66,7 +66,7 @@ func (s *Store) RevertNow() error {
 	p.Deadline = time.Time{}
 	s.st.Pending, s.retryAt = &p, time.Time{}
 	s.mu.Unlock()
-	if !s.Tick() {
+	if !s.tick(opts...) {
 		if err := s.RevertError(); err != nil {
 			return err
 		}

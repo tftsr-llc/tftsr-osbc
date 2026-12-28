@@ -7,6 +7,7 @@
 //	confirm   when it has started: says that it is up, and empties those tables
 //	watch     while it runs: makes a copy of the calls every few seconds, for a kill
 //	drain     before it is stopped: waits for a moment without a call that is being set up
+//	guard     before a change of the configuration restarts it: waits while a 911 call rings, and says whether one still does
 //	ended     when it has ended: notes the time
 //
 // None of them keeps the service from starting or stopping.
@@ -56,8 +57,8 @@ const (
 )
 
 type options struct {
-	dir, empty, script, result, drained, now, socket, haStatus string
-	stdout, stderr                                             io.Writer
+	dir, empty, script, result, drained, now, socket, haStatus, guard string
+	stdout, stderr                                                    io.Writer
 }
 
 func main() {
@@ -75,11 +76,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&o.script, "script", "/etc/kamailio/kamailio.cfg", "the script the service starts with")
 	fs.StringVar(&o.result, "result", keepcalls.ResultFile, "where restore says what it brought back")
 	fs.StringVar(&o.drained, "drained", keepcalls.DrainFile, "where drain says what it came to")
+	fs.StringVar(&o.guard, "guard", keepcalls.GuardFile, "where guard says what it found")
 	fs.StringVar(&o.now, "now", keepcalls.NowFile, "where watch says how many calls there are")
 	fs.StringVar(&o.socket, "socket", strings.TrimPrefix(sigstatus.ControlSocket, "unix:"), "the control socket of the service")
 	fs.StringVar(&o.haStatus, "ha-status", "/run/osbc-ha/status.json", "the published role of this node of a pair")
 	if len(args) == 0 {
-		_, _ = fmt.Fprintln(stderr, "usage: osbc-keepcalls restore|confirm|watch|drain|ended [flags]")
+		_, _ = fmt.Fprintln(stderr, "usage: osbc-keepcalls restore|confirm|watch|drain|guard|ended [flags]")
 		return 2
 	}
 	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 {
@@ -97,10 +99,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		o.watch(ctx, st, rpc)
 	case "drain":
 		err = o.drain(ctx, st, rpc)
+	case "guard":
+		err = o.look(ctx, st, rpc)
 	case "ended":
 		err = st.Ended()
 	default:
-		_, _ = fmt.Fprintln(stderr, "osbc-keepcalls: restore, confirm, watch, drain or ended")
+		_, _ = fmt.Fprintln(stderr, "osbc-keepcalls: restore, confirm, watch, drain, guard or ended")
 		return 2
 	}
 	if err != nil {
@@ -134,6 +138,10 @@ func (o options) restore(ctx context.Context, st *keepcalls.Store) error {
 	}
 	if r.Silent > 0 {
 		_, _ = fmt.Fprintf(o.stderr, "%d calls go on without audio: the media relay does not hold their sessions\n", r.Silent)
+	}
+	var before keepcalls.Result
+	if keepcalls.ReadJSON(o.result, &before) == nil {
+		r.Carry(before) // a service that keeps ending is started again at once: what the start before lost is still said
 	}
 	return keepcalls.WriteJSON(o.result, r)
 }
@@ -425,6 +433,24 @@ func (o options) drain(ctx context.Context, st *keepcalls.Store, rpc binrpc.RPC)
 		_, _ = fmt.Fprintf(o.stdout, "the service stops after a wait of %.0f s: no call is being set up; %d calls are up and are kept\n", d.WaitedSeconds, d.Up)
 	}
 	return keepcalls.WriteJSON(o.drained, d)
+}
+
+// look is the question before a change of the configuration restarts the service: does a 911 call still ring after the wait for it? The helper that makes the
+// change reads the answer. A service that does not run has no call, and a standby only holds copies of the calls of the other node. With no answer of a service
+// that does run nothing is written, and the helper takes it that it is not known.
+func (o options) look(ctx context.Context, st *keepcalls.Store, rpc binrpc.RPC) error {
+	n := 0
+	if _, err := rpc("dlg.stats_active"); err == nil && o.role() != "standby" {
+		sv, role := keepcalls.Talk(rpc), roleWatch{}
+		sv.Over = func() bool { return role.gone(o.node(), time.Now()) }
+		if n, err = st.Hold(ctx, sv, time.Sleep); err != nil {
+			return fmt.Errorf("the signalling service does not say whether a 911 call rings: %w", err)
+		}
+	}
+	if n > 0 {
+		_, _ = fmt.Fprintf(o.stdout, "%d calls to 911 still ring: the service is not restarted\n", n)
+	}
+	return keepcalls.WriteJSON(o.guard, keepcalls.Guard{Time: time.Now(), Ringing: n})
 }
 
 // hostEvery is how often a wait asks systemd whether the host goes down: about every five seconds.

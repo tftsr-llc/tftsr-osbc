@@ -227,8 +227,8 @@ func (s *Shell) cfgCommit(ctx context.Context, args []string, _ string) error {
 		}
 	}
 	var res api.CommitResponse
-	if err := s.allowAudio(func(phrase string) error {
-		return s.Client.Do(ctx, "POST", "/v1/config/commit", api.CommitRequest{Revision: s.cfg.rev, ConfirmSeconds: confirm, ConfirmAudio: phrase}, &res, nil)
+	if err := s.allowCuts(func(audio, ringing string) error {
+		return s.Client.Do(ctx, "POST", "/v1/config/commit", api.CommitRequest{Revision: s.cfg.rev, ConfirmSeconds: confirm, ConfirmAudio: audio, ConfirmRinging: ringing}, &res, nil)
 	}); err != nil {
 		return err
 	}
@@ -285,8 +285,8 @@ func (s *Shell) cfgRollback(ctx context.Context, args []string, _ string) error 
 		return err
 	}
 	var res api.CommitResponse
-	if err := s.allowAudio(func(phrase string) error {
-		return s.Client.Do(ctx, "POST", "/v1/config/rollback", api.RollbackRequest{Version: n, ConfirmAudio: phrase}, &res, nil)
+	if err := s.allowCuts(func(audio, ringing string) error {
+		return s.Client.Do(ctx, "POST", "/v1/config/rollback", api.RollbackRequest{Version: n, ConfirmAudio: audio, ConfirmRinging: ringing}, &res, nil)
 	}); err != nil {
 		return err
 	}
