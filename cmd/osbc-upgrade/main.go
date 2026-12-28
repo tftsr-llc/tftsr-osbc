@@ -79,10 +79,14 @@ func asker() []string {
 }
 
 func realEnv(stateDir string, drainWait time.Duration, dropCalls, force bool) upgrade.Env {
+	journal := journalTo("/dev/log")
+	if isJournal(os.Stdout, os.Getenv("JOURNAL_STREAM")) {
+		journal = nil // the recovery and repair units: what is printed is in the journal already
+	}
 	return newEnv(options{
 		Root: "/", StageRoot: stateDir, ConfigDir: defaultConfig, DrainWait: drainWait, DropCalls: dropCalls, Force: force,
 		Run: upgrade.ExecRun(programs, os.Stderr), RunInput: upgrade.ExecRunInput(programs, os.Stderr), RPC: binrpc.Socket(strings.TrimPrefix(sigstatus.ControlSocket, "unix:"), 5*time.Second),
-		HAOwner: haOwner, Now: time.Now, Sleep: time.Sleep, Out: os.Stdout, Journal: journalTo("/dev/log"),
+		HAOwner: haOwner, Now: time.Now, Sleep: time.Sleep, Out: os.Stdout, Journal: journal,
 	})
 }
 
