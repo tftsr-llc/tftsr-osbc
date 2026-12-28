@@ -182,6 +182,8 @@ type Result struct {
 	Ringing *int `json:"ringing,omitempty"`
 	// RingingLate goes with it when the calls were found after things had been changed (keepcalls.RingingError.Late).
 	RingingLate bool `json:"ringing_late,omitempty"`
+	// Stale is set when the failed apply left the services running other files than the installed ones (keepcalls.StaleError).
+	Stale bool `json:"stale,omitempty"`
 }
 
 // CuttingApplier is what the helper's Applier offers to make a change although it cuts a ringing 911 call (cfgstore.SystemApplier).
@@ -361,6 +363,9 @@ func (c *Client) exchange(req Request, timeout, poll time.Duration) (Result, err
 				}
 				if res.Refused {
 					return res, &refusedError{text: res.Error}
+				}
+				if res.Stale { // the helper's text already says what that means
+					return res, &keepcalls.StaleError{Err: errors.New(res.Error)}
 				}
 				return res, errors.New(res.Error)
 			}
@@ -584,6 +589,10 @@ func Handle(dir string, ap Applier, owner int) (Result, error) {
 	if aerr != nil {
 		res.Error = clip(aerr.Error())
 		res.NotLicensed = errors.Is(aerr, render.ErrNotLicensed)
+		var stale *keepcalls.StaleError
+		if errors.As(aerr, &stale) {
+			res.Stale, res.Error = true, clip(stale.Err.Error())
+		}
 		var ringing *keepcalls.RingingError
 		if errors.As(aerr, &ringing) {
 			res.Ringing, res.RingingLate = &ringing.Calls, ringing.Late

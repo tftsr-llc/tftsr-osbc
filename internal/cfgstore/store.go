@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -51,9 +52,11 @@ const (
 	// (applyspool.DefaultTimeout), which is longer than the helper's own 30 minutes.
 	closeWait = 31*time.Minute + 30*time.Second
 
-	maxDoc      = 16 << 20
-	maxState    = 4 << 20
-	stateFile   = "state.json"
+	maxDoc    = 16 << 20
+	maxState  = 4 << 20
+	stateFile = "state.json"
+	// staleMark is there while the services do not run the installed files (keepcalls.StaleError). A file of its own: an earlier release reads state.json.
+	staleMark   = "services-stale"
 	lockFile    = "store.lock"
 	cfgPrefix   = "cfg-"
 	stateFormat = 1
@@ -169,6 +172,8 @@ type Store struct {
 	waiting         string // why the automatic way back waits (RevertWaiting)
 	revertErr       error
 	retryAt         time.Time
+	stale           bool
+	staleTries      int         // restarts of stale services that did not go through, one after the other
 	lateWaits       int         // late refusals of the way back that waits now
 	confirmAsked    atomic.Bool // a confirmation found a try of the way back running
 	revertFail      int         // failed reverts of the pending commit (or of an interrupted change) so far
@@ -237,6 +242,8 @@ func Open(dir string, a Applier) (*Store, error) {
 		return nil, fmt.Errorf("cfgstore: another process owns the store: %w", err)
 	}
 	s := &Store{applier: a, dir: dir, lock: lk, now: time.Now, st: state{Format: stateFormat, Next: 1}}
+	_, serr := os.Stat(filepath.Join(dir, staleMark))
+	s.stale = serr == nil
 	if err := s.load(); err != nil {
 		_ = s.Close()
 		return nil, err
@@ -870,7 +877,9 @@ func (s *Store) apply(c config.Config, opts ...Option) error {
 	if a, ok := s.applier.(cuttingApplier); ok && o.cut {
 		apply = a.ApplyCutting
 	}
-	if err := apply(c); err != nil {
+	err := apply(c)
+	s.noteStale(err)
+	if err != nil {
 		return fmt.Errorf("%w: %w", ErrApply, err)
 	}
 	if r, ok := s.applier.(journalReporter); ok {
@@ -1412,6 +1421,11 @@ func (s *Store) tick(opts ...Option) bool {
 		return s.reconcile(in, opts...)
 	}
 	p := s.st.Pending
+	if p == nil && s.stale && s.run != nil {
+		run := *s.run
+		s.mu.Unlock()
+		return s.restartStale(run, opts...)
+	}
 	if p == nil || now.Before(p.Deadline) {
 		s.mu.Unlock()
 		return false
@@ -1476,6 +1490,52 @@ func clip(s string) string {
 		return strings.ToValidUTF8(s[:253], "?") + "..."
 	}
 	return s
+}
+
+// Stale says whether the services do not run the installed configuration: an apply that failed left them on another one. Tick applies the running one until it
+// went through (the alarm config.services.stale).
+func (s *Store) Stale() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stale
+}
+
+// noteStale keeps what an apply said about the services, also for the next start of this service.
+func (s *Store) noteStale(err error) {
+	var stale *keepcalls.StaleError
+	is := errors.As(err, &stale)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err != nil && !is || is == s.stale { // another failure says nothing about them
+		return
+	}
+	s.stale, s.staleTries = is, 0
+	mark := filepath.Join(s.dir, staleMark)
+	if is {
+		err = s.writeFile(mark, []byte("the services are to be restarted\n"))
+	} else {
+		err = os.Remove(mark)
+	}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		s.revertErr = fmt.Errorf("cfgstore: %w", err)
+	}
+}
+
+// restartStale applies the running configuration, which restarts the services that are not on it. It is never given up; the tries are spaced further and further
+// apart. The caller holds commitMu.
+func (s *Store) restartStale(run config.Config, opts ...Option) bool {
+	err := s.applyConfirmed(run, opts...)
+	s.mu.Lock()
+	if err != nil {
+		s.revertErr, s.retryAt = err, s.now().Add(RevertRetry<<min(s.staleTries, maxBackOff))
+		s.staleTries++
+		s.mu.Unlock()
+		return false
+	}
+	s.revertErr, s.retryAt = nil, time.Time{}
+	s.mu.Unlock()
+	s.emit(Event{Kind: "services.restarted", Detail: map[string]string{"reason": "they did not run the installed configuration"}})
+	return true
 }
 
 // reconcile puts right a change that an earlier run started and did not record: the services may run the new configuration while the

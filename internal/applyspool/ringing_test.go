@@ -5,6 +5,7 @@ package applyspool
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -40,6 +41,11 @@ func TestARingingCallGoesThroughTheSpool(t *testing.T) {
 	ap.err = &keepcalls.RingingError{Calls: 1, Late: true}
 	if err := c.Apply(cfg(5060)); !errors.As(err, &r) || !r.Late {
 		t.Fatalf("that it was found after things were changed: %v", err)
+	}
+	ap.err = &keepcalls.StaleError{Err: errors.New("rtpengine did not start")}
+	var stale *keepcalls.StaleError
+	if err := c.Apply(cfg(5060)); !errors.As(err, &stale) || !strings.Contains(err.Error(), "rtpengine did not start") {
+		t.Fatalf("that the services were left on other files: %v", err)
 	}
 	ap.err = &keepcalls.RingingError{Calls: -1}
 	if err := c.Apply(cfg(5060)); !errors.As(err, &r) || r.Calls != -1 {

@@ -110,3 +110,28 @@ func TestARevertThatWaitsIsAnAlarm(t *testing.T) {
 		t.Errorf("still active: %q", got)
 	}
 }
+
+// Services that do not run the installed files are an alarm until a restart went through.
+func TestServicesOnOtherFilesAreAnAlarm(t *testing.T) {
+	stale := false
+	e, err := alarm.New(filepath.Join(t.TempDir(), "alarms.json"), time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHarnessWith(t, func(d *Deps) { d.Alarms, d.ServicesStale = e, func() bool { return stale } })
+	for _, want := range []bool{true, false} {
+		stale = want
+		if err := h.srv.SyncAlarms(); err != nil {
+			t.Fatal(err)
+		}
+		got := false
+		for _, a := range e.Active() {
+			if a.ID == "config.services.stale" && a.Severity == alarm.Major {
+				got = strings.Contains(a.Detail, "config rollback")
+			}
+		}
+		if got != want {
+			t.Errorf("stale %v: the alarm %v", want, got)
+		}
+	}
+}

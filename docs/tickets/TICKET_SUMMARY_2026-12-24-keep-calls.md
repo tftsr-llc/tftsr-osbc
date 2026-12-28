@@ -97,6 +97,10 @@ Full integration run on `f90f7268`: every package passed but two tests of `inter
 - The restart on the previous files after a failed one looks for ringing 911 calls when the service runs.
 - A confirmation has one time limit below the web server's (the lock wait and the helper's share).
 
+### Fifth review (of `2ea27e8c`)
+
+- Services that may not run the installed files (a failed restart that was not taken back) are noted on disk, raise `config.services.stale`, and are restarted by the next apply, which the management service makes by itself until one goes through.
+
 ## Testing Needed
 - On the lab pair: a commit while a 911 call rings (refused; forced with the phrase), a commit-confirm that runs out while one rings (`config.revert.waits`, goes back after the answer).
 
