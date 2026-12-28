@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/tftsr-llc/tftsr-osbc/internal/mediafw"
 	"github.com/tftsr-llc/tftsr-osbc/internal/render"
 )
 
@@ -55,6 +56,7 @@ var targets = map[string]target{
 	"routes.dbtext":          {path: "etc/kamailio/dbtext/osbc_routes", optional: true},
 	"maint.dbtext":           {path: "etc/kamailio/dbtext/osbc_maint", optional: true, keep: true, once: true},            // whether the SBC is quiesced: the operator's, once it is there
 	"osbc.nft":               {path: "etc/osbc-firewall/osbc.nft", optional: true},                                        // the firewall rules of the interface roles; absent without interfaces
+	mediafw.ConfigFile:       {path: "etc/osbc-firewall/media-filter.json", optional: true},                               // the host names of the media filter; absent with no media address closed
 	"journal-retention-days": {path: "etc/osbc-journal/retention_days", optional: true},                                   // how long the journal is kept; absent without a logging section (the image's 30 days apply)
 	render.ShutdownWaitFile:  {path: "etc/osbc-shutdown/wait_seconds", optional: true},                                    // the limit of the wait before a shutdown; absent for the default
 	"valkey.conf":            {path: "etc/valkey/valkey.conf", optional: true, keep: true},                                // the session database of a node of a pair; the package owns the file until a pair is configured

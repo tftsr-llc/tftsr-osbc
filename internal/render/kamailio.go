@@ -21,6 +21,7 @@ import (
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/license"
+	"github.com/tftsr-llc/tftsr-osbc/internal/mediafw"
 )
 
 // Files maps a file name to its content.
@@ -4937,6 +4938,13 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	}
 	if fw := Firewall(c); fw != "" {
 		files["osbc.nft"] = fw
+		names, err := mediaFilterFile(c)
+		if err != nil {
+			return nil, err
+		}
+		if names != "" {
+			files[mediafw.ConfigFile] = names
+		}
 	}
 	if w := ShutdownWaitFileContent(c); w != "" {
 		files[ShutdownWaitFile] = w

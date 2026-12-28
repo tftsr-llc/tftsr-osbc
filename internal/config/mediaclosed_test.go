@@ -156,3 +156,14 @@ func TestWithoutInterfacesTheWarningSaysWhatStaysOpen(t *testing.T) {
 		t.Errorf("relay elsewhere: %v %v", w, ok)
 	}
 }
+
+// nftables refuses a set of ports that overlap: they are written merged and in order.
+func TestThePortsOfAMediaElementAreMerged(t *testing.T) {
+	c := fromSIP(func(c *Config) {
+		c.ProxySets = []ProxySet{{Name: "nodes", Elements: []ProxyElement{{Address: "198.18.0.9", Ports: []string{"5000", "4000-4500", "4400-4999", "7000"}, Protocols: []string{"rtp"}}}}}
+		c.Trunks[0].ProxySets = []string{"nodes"}
+	})
+	if got := extras(c, c.MediaOfFirst(t)); !slices.Equal(got, []string{"198.18.0.9/32 ports 4000-5000,7000"}) {
+		t.Errorf("%q", got)
+	}
+}

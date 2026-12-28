@@ -215,7 +215,7 @@ func (l *mediaList) source(s string) {
 // member takes an entry of a proxy set. Its ports are those of its media only when it is not for SIP too: the ports of an element that carries SIP are those of
 // signalling, and media has ports of its own.
 func (l *mediaList) member(m TrustedAddress) {
-	ports := m.Ports
+	ports := mergePorts(m.Ports)
 	if m.Protocols&ProtoSIP != 0 {
 		ports = nil
 	}
@@ -224,6 +224,20 @@ func (l *mediaList) member(m TrustedAddress) {
 		return
 	}
 	l.network(m.Network.String(), ports)
+}
+
+// mergePorts are the ranges in order, those that touch or overlap as one.
+func mergePorts(ports []PortRange) []PortRange {
+	sorted := slices.SortedFunc(slices.Values(ports), func(a, b PortRange) int { return a.From - b.From })
+	var out []PortRange
+	for _, r := range sorted {
+		if k := len(out) - 1; k >= 0 && r.From <= out[k].To+1 {
+			out[k].To = max(out[k].To, r.To)
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
 }
 
 // mediaStated says whether the trunk says where its audio comes from.
