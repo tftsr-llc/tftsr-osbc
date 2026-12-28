@@ -92,7 +92,7 @@ func TestAMemberAsksForATransferAsItsTrunkDoes(t *testing.T) {
 			"refer_to peer": anyHolds(t, gate, `if \(\$var\(rask\) == 1 && (.*)\) \{\n\t\t\$var\(rpok\) = 1;`, k.p, script),
 			"its own call":  anyHolds(t, replaced, `if \(\(\$var\(rc\) == 0 && \$dlg_var\(trunk_id\) =~ "\^carrier-a\$"\) \|\| \(\$var\(rc\) == 1 && \((.*)\)\)\) \{`, k.p, script),
 			"REFER_SIDE":    anyHolds(t, side, `if \((.*)\) \{\n\t\tif \(\$var\(xto\) == "" \|\| \$var\(xto\) == "carrier-a"\)`, k.p, script),
-			"XFER_KEEP":     anyHolds(t, keep, `if \((\$dlg_var\(caller_ip\).*|is_in_subnet.*|\$sht\(dnsby.*|\(.*)\) \{\n(?:\t\t\tif \(\$var\(xside\) =~ "\^a:"\) \{\n)?\t+\$var\(xside\) = "g:carrier-a";`, k.p, script),
+			"XFER_KEEP":     anyHolds(t, keep, `if \((\$dlg_var\(caller_ip\).*|is_in_subnet.*|\$sht\(dnsby.*|\(.*)\) \{\n(?:\t\t\t\$var\(xfirst\) = 0;\n\t\t\tif \(\$var\(xside\) =~ "\^a:"\) \{\n)?\t+\$var\(xside\) = "g:carrier-a";`, k.p, script),
 		} {
 			if got != k.want {
 				t.Errorf("%s, %s: %v", name, k.name, got)
@@ -162,12 +162,21 @@ func TestTrunksWithOverlappingMembersAreOneSide(t *testing.T) {
 	}
 }
 
-// keepFor plays the caller's side of route[XFER_KEEP] for a caller at the packet's address: the side the token is filed under (route[XFER_ADD] files it under
-// $var(xside) as it is at the end), and what each address or name that will be looked up then leads to.
-func keepFor(t *testing.T, script string, p packet) (string, map[string]string) {
+// awaited is the table xfer as far as route[XFER_KEEP] sees it: what each noted address or name leads to, and the sides that have a token pending.
+type awaited struct {
+	noted   map[string]string
+	pending map[string]bool
+}
+
+// keepFor plays the caller's side of route[XFER_KEEP] for a caller at the packet's address, then files the token as route[XFER_ADD] does, under $var(xside) as
+// it is at the end. It returns that side. route[XFER_NOTE] is played here as written there: what is not the caller's first side keeps what leads to a pending token.
+func keepFor(t *testing.T, script string, p packet, table *awaited) string {
 	t.Helper()
+	if table.noted == nil {
+		table.noted, table.pending = map[string]string{}, map[string]bool{}
+	}
 	body := between(script, "route[XFER_KEEP] {", "\n\t} else {")
-	side, noted := "", map[string]string{}
+	side, first, key := "", false, ""
 	skip := 0 // how deep inside a block whose condition does not hold
 	for _, line := range strings.Split(body, "\n")[1:] {
 		line = strings.TrimSpace(line)
@@ -192,14 +201,25 @@ func keepFor(t *testing.T, script string, p packet) (string, map[string]string) 
 			side = "a:" + p.si
 		case strings.HasPrefix(line, `$var(xside) = "`):
 			side = strings.Split(line, `"`)[1]
+		case line == "$var(xfirst) = 0;":
+			first = false
+		case line == "$var(xfirst) = 1;":
+			first = true
+		case strings.HasPrefix(line, `$var(xp) = "`):
+			key = strings.Split(line, `|"`)[0][len(`$var(xp) = "`):]
+		case line == "route(XFER_NOTE);":
+			if o, ok := table.noted[key]; first || !ok || !table.pending[o] {
+				table.noted[key] = side
+			}
 		case strings.HasPrefix(line, "$sht(xfer=>p|") && strings.HasSuffix(line, "|$var(xkey)) = $var(xside);"):
 			k := strings.TrimSuffix(strings.TrimPrefix(line, "$sht(xfer=>p|"), "|$var(xkey)) = $var(xside);")
-			noted[strings.ReplaceAll(k, "$dlg_var(caller_ip)", p.si)] = side
+			table.noted[strings.ReplaceAll(k, "$dlg_var(caller_ip)", p.si)] = side
 		default:
 			t.Fatalf("a statement this test does not know: %q", line)
 		}
 	}
-	return side, noted
+	table.pending[side] = true
+	return side
 }
 
 // oneElement is a configuration where the trunk that passes transfers is known by a host name, and another trunk has one member.
@@ -221,7 +241,9 @@ func TestTheCallersAddressLeadsToTheTransferCall(t *testing.T) {
 		"a host name": {"sip.carrier.example", packet{si: "192.0.2.200", pr: "udp", sp: 5060, names: []string{"sip.carrier.example"}}},
 	} {
 		script, _ := scriptOf(t, oneElement(k.element))
-		side, noted := keepFor(t, script, k.p)
+		var table awaited
+		side := keepFor(t, script, k.p, &table)
+		noted := table.noted
 		if side != "g:other" || noted[k.p.si] != side || noted["s:other"] != side {
 			t.Errorf("%s: filed under %q, noted %q", name, side, noted)
 		}
@@ -234,10 +256,37 @@ func TestACallerOfTwoSidesHasOneToken(t *testing.T) {
 	c.Trunks = append(c.Trunks, config.Trunk{Name: "wide", Host: "203.0.113.7", Port: 5060, Transport: "udp", ProxySets: []string{"net"}})
 	c.ProxySets = append(c.ProxySets, config.ProxySet{Name: "net", Elements: []config.ProxyElement{{Address: "198.51.101.0/24"}}})
 	script, _ := scriptOf(t, c)
-	side, noted := keepFor(t, script, packet{si: "198.51.101.3", pr: "udp", sp: 5060, names: []string{"sip.carrier.example"}})
+	var table awaited
+	side := keepFor(t, script, packet{si: "198.51.101.3", pr: "udp", sp: 5060, names: []string{"sip.carrier.example"}}, &table)
+	noted := table.noted
 	for _, k := range []string{"198.51.101.3", "s:other", "s:wide", "203.0.113.7", "203.0.113.6"} {
 		if noted[k] != side || !strings.HasPrefix(side, "g:") {
 			t.Errorf("filed under %q, but %q leads to %q", side, k, noted[k])
+		}
+	}
+}
+
+// Two transfers to one number may be pending: that of a caller of two sides does not take over what leads to the earlier one's token on its second side.
+func TestAPendingTransferOfTheSecondSideKeepsItsToken(t *testing.T) {
+	c := oneElement("sip.carrier.example")
+	c.Trunks = append(c.Trunks, config.Trunk{Name: "wide", Host: "203.0.113.7", Port: 5060, Transport: "udp", ProxySets: []string{"net"}})
+	c.ProxySets = append(c.ProxySets, config.ProxySet{Name: "net", Elements: []config.ProxyElement{{Address: "198.51.101.0/24"}}})
+	script, _ := scriptOf(t, c)
+	var table awaited
+	b := keepFor(t, script, packet{si: "203.0.113.7", pr: "udp", sp: 5060}, &table)
+	a := keepFor(t, script, packet{si: "198.51.101.3", pr: "udp", sp: 5060, names: []string{"sip.carrier.example"}}, &table)
+	if a == b {
+		t.Fatalf("both filed under %q", a)
+	}
+	for k, want := range map[string]string{"203.0.113.7": b, "s:wide": b, "198.51.101.3": a, "s:other": a} {
+		if table.noted[k] != want {
+			t.Errorf("%q leads to %q, want %q", k, table.noted[k], want)
+		}
+	}
+	note := between(script, "route[XFER_NOTE] {", "\n}\n")
+	for _, w := range []string{"if ($var(xfirst) != 1 && $sht(xfer=>p|$var(xp)) != $null) {", "route(XFER_PRUNE);", `if ($var(xl) != ".") {`, "$sht(xfer=>p|$var(xp)) = $var(xside);"} {
+		if !strings.Contains(note, w) {
+			t.Errorf("route[XFER_NOTE] lacks %q", w)
 		}
 	}
 }

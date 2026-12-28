@@ -712,14 +712,18 @@ func referTokens(c config.Config) string {
 	b.WriteString("\n# route[XFER_KEEP]: $var(xkey) and $var(xv) (\"<priority>|<trunk or ->|<destination>\") for the side the REFER goes to; each of its addresses\n# names the side.\nroute[XFER_KEEP] {\n")
 	// With networks or names a caller can be of two sides that are not one here, and at an address no side lists. The first side it is of then holds the token,
 	// whatever is noted for the others leads to it, and so does the caller's own address.
-	side := func(test, g string, first bool) {
-		if first {
-			fmt.Fprintf(&b, "\t\tif (%s) {\n\t\t\tif ($var(xside) =~ \"^a:\") {\n\t\t\t\t$var(xside) = \"g:%s\";\n\t\t\t}\n", test, g)
+	side := func(test, g string, wideSide bool) {
+		if wideSide {
+			fmt.Fprintf(&b, "\t\tif (%s) {\n\t\t\t$var(xfirst) = 0;\n\t\t\tif ($var(xside) =~ \"^a:\") {\n\t\t\t\t$var(xside) = \"g:%s\";\n\t\t\t\t$var(xfirst) = 1;\n\t\t\t}\n", test, g)
 		} else {
 			fmt.Fprintf(&b, "\t\tif (%s) {\n\t\t\t$var(xside) = \"g:%s\";\n", test, g)
 		}
 		for _, k := range keys[g] {
-			fmt.Fprintf(&b, "\t\t\t$sht(xfer=>p|%s|$var(xkey)) = $var(xside);\n", k)
+			if wideSide {
+				fmt.Fprintf(&b, "\t\t\t$var(xp) = \"%s|\" + $var(xkey);\n\t\t\troute(XFER_NOTE);\n", k)
+			} else {
+				fmt.Fprintf(&b, "\t\t\t$sht(xfer=>p|%s|$var(xkey)) = $var(xside);\n", k)
+			}
 		}
 		b.WriteString("\t\t}\n")
 	}
@@ -745,6 +749,27 @@ func referTokens(c config.Config) string {
 		}
 	}
 	b.WriteString("\t\tif ($dlg_var(trunk_dyn) == 1 && $dlg_var(trunk_ip) != $null) {\n\t\t\t$sht(xfer=>p|$dlg_var(trunk_ip)" + at("$dlg_var(tloc)") + "|$var(xkey)) = $var(xside);\n\t\t}\n\t}\n\troute(XFER_ADD);\n}\n")
+	if len(wide) > 0 {
+		// a later side of a caller does not take over what leads to a token that another transfer awaits there
+		b.WriteString(`
+# route[XFER_NOTE]: $var(xp) ("<address or name>|<key>") leads to the side $var(xside). When that is not the first side of the caller ($var(xfirst)), what leads
+# to a token still pending on another side stays.
+route[XFER_NOTE] {
+	if ($var(xfirst) != 1 && $sht(xfer=>p|$var(xp)) != $null) {
+		$var(xo) = "" + $sht(xfer=>p|$var(xp));
+		$var(xo) = $var(xo) + "|" + $var(xkey);
+		if ($sht(xfer=>c|$var(xo)) != $null) {
+			$var(xl) = "" + $sht(xfer=>c|$var(xo));
+			route(XFER_PRUNE);
+			if ($var(xl) != ".") {
+				return;
+			}
+		}
+	}
+	$sht(xfer=>p|$var(xp)) = $var(xside);
+}
+`)
+	}
 	linked := ""
 	if byLink {
 		linked = ` "@" + $Ri +`
