@@ -169,8 +169,8 @@ route[TRACE_DIGITS] {
 route[TRACE_TRUNK] {
 `)
 	for _, t := range sortedTrunks(c) {
-		for _, ip := range sourcesOf(t) {
-			fmt.Fprintf(&b, "\tif ($var(tra) == \"%s\" && $sht(trace=>value) == \"%s\") {\n\t\t$var(trm) = 1;\n\t}\n", ip, t.Name)
+		for _, cond := range trunkTests(c, t, source{addr: "$var(tra)"}) {
+			fmt.Fprintf(&b, "\tif (%s && $sht(trace=>value) == \"%s\") {\n\t\t$var(trm) = 1;\n\t}\n", cond, t.Name)
 		}
 	}
 	fmt.Fprintf(&b, `	return;

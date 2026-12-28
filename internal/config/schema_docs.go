@@ -148,6 +148,36 @@ var fieldDocs = map[string]fieldDoc{
 		Help:    "How many of max_calls only emergency calls may use: regular calls are refused once max_calls minus this many are in use. Needs max_calls and the emergency class; may not exceed max_calls.",
 		Example: `20`,
 	},
+	"proxy_sets": {
+		Help:    "Named lists of trusted addresses. A trunk that names a set (trunks[].proxy_sets) takes SIP from its elements as from its own addresses: calls, in-dialog requests and replies. A set only adds trust: an element never takes away what the trunk's host, alternates or sources already trust. No call is sent to an element. A change holds for the calls that are up too: taking an element out refuses that party's later requests.",
+		Example: `[{"name": "carrier-a-nodes", "elements": [{"address": "203.0.113.16/28"}, {"address": "sip.carrier.example", "ports": ["5060"], "protocols": ["sip-udp"]}]}]`,
+	},
+	"proxy_sets[].name": {
+		Help:    "The set's name, which trunks[].proxy_sets refers to. Lower case letter first, then lower case letters, digits, '_' or '-', at most 32 characters. Must be unique.",
+		Example: `"carrier-a-nodes"`,
+	},
+	"proxy_sets[].elements": {
+		Help:    "The members of the set, 1 to 32. Each is an address with, if wanted, the source ports and protocols it is limited to.",
+		Example: `[{"address": "203.0.113.16/28"}]`,
+	},
+	"proxy_sets[].elements[].address": {
+		Help:    "An IP address, a network (CIDR with no host bits set) or a host name. A host name is looked up by the SBC's resolver, never while a call waits, and its last known addresses stay trusted for up to 24 hours when no name server answers.",
+		Example: `"203.0.113.16/28"`,
+	},
+	"proxy_sets[].elements[].ports": {
+		Help:    "The source ports the element sends from, as ports or ranges (5060 or 16384-32767), up to 8. Left out: any. They limit SIP over UDP only: the source port of a TCP or TLS connection is never checked, and the media ports are not limited by source port.",
+		Example: `["5060"]`,
+	},
+	"proxy_sets[].elements[].protocols": {
+		Help:    "What the element may send: sip-udp, sip-tcp, sip-tls, rtp (RTP and RTCP), t38, msrp. Left out: all of them. rtp and t38 add the address to the media_networks of the trunks that have some; msrp lets an element that is one address connect to the MSRP relay.",
+		Example: `["sip-udp", "sip-tls"]`,
+		Choices: []string{"sip-udp", "sip-tcp", "sip-tls", "rtp", "t38", "msrp"},
+		Multi:   true,
+	},
+	"trunks[].proxy_sets": {
+		Help:    "The names of the proxy sets whose elements are trusted for this trunk, beside its host, alternates and sources. Up to 8.",
+		Example: `["carrier-a-nodes"]`,
+	},
 	"trunks[].preemption": {
 		Help:    "No longer has any effect (no call is ever ended for another); the key is still read, so that an older configuration loads. An emergency call with a strong marker to an emergency destination, or to an emergency number from a trusted source, that finds the trunk at max_calls is let in above the limit, and the alarm calls.emergency.overlimit says so.",
 		Example: `true`,
@@ -166,7 +196,7 @@ var fieldDocs = map[string]fieldDoc{
 		Choices: []string{"any", "learned", "signalled", "follow"},
 	},
 	"trunks[].media_networks": {
-		Help:    "The one setting that stops every way a stranger outside these networks has to the audio; a network missing from the list costs that audio. List every address and network (CIDR) this trunk's audio comes from: ask the carrier for its media nodes, which often differ from its SIP addresses. The firewall opens the media ports to these networks alone once every trunk on the same media address has a list, and the callers that are no trunk too (security.media_networks); until then nothing is limited and a note says for whom. Up to 64.",
+		Help:    "The one setting that stops every way a stranger outside these networks has to the audio; a network missing from the list costs that audio. List every address and network (CIDR) this trunk's audio comes from: ask the carrier for its media nodes, which often differ from its SIP addresses. The firewall opens the media ports to these networks alone once every trunk on the same media address has a list, and the callers that are no trunk too (security.media_networks); until then nothing is limited and a note says for whom. Up to 64. Elements of its proxy sets that carry rtp or t38 are added to the list.",
 		Example: `["203.0.113.0/26"]`,
 	},
 	"trunks[].redirects": {

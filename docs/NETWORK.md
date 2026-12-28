@@ -149,6 +149,8 @@ address of each), and `security.media_networks` too when there are `allowed_sour
 or a classification rule that admits calls. Otherwise the ports stay open to all and the note `media_ports_open` says for whom. An address nobody uses stays open too (note `media_address_unused`). It needs `interfaces` (without them the SBC writes no firewall), and somebody who can send with a false sender address from
 inside such a network is not stopped. An address the relay already sends to is let in even when it is missing from the list, as the answer to an open flow. A recording server's reports (RTCP) come in the same way once the relay has sent it its own.
 
+Elements of a trunk's [proxy sets](CONFIG.md#proxy_sets-named-lists-of-trusted-addresses) that carry `rtp` or `t38` are added to the list of a trunk that has `media_networks`; a change of them is a change of the list. Their host names and source ports are not part of the firewall ([CONFIG.md](CONFIG.md#proxy_sets-named-lists-of-trusted-addresses)).
+
 **A change of `media_networks` is taken at once, by the calls that are up too** (it is a firewall rule, not a part of the call). So a commit or a rollback that narrows where a media port takes audio from, while
 calls are up on a node that is not the standby, asks for the phrase of live audio, as a restart of the relay does ([HA-REPLICATION.md](HA-REPLICATION.md#actions-that-would-cut-audio)). It counts every call that
 is up: which of them send from outside the new networks is not known. A widening does not ask. A commit with a time to confirm that goes back by itself asks nobody, also when going back narrows.

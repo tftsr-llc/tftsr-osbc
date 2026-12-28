@@ -155,7 +155,7 @@ func (c Config) validateClassification() error {
 		rules = append(rules, compiled)
 	}
 	for _, t := range c.Trunks {
-		if refusesAll(rules, t) {
+		if len(c.SIPMembers(t)) == 0 && refusesAll(rules, t) { // (what the members of a proxy set send is not all known here)
 			return bad("the classification rules refuse every request of trunk %q: remove the trunk, or give the reject rule a condition", t.Name)
 		}
 	}

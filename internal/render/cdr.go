@@ -208,6 +208,12 @@ route[CDR_RUSER] {
 			fmt.Fprintf(&b, "\tif ($si == \"%s\") {\n\t\t$var(cdr_ing) = \"%s\";\n\t}\n", ip, t.Name)
 		}
 	}
+	// the members of proxy sets come after every written address: a wide network of one trunk does not take a call from another's own address
+	for _, t := range sortedTrunks(c) {
+		for _, cond := range memberSourceTests(c, t, packetSource) {
+			fmt.Fprintf(&b, "\tif ($var(cdr_ing) == \"\" && %s) {\n\t\t$var(cdr_ing) = \"%s\";\n\t}\n", cond, t.Name)
+		}
+	}
 	b.WriteString("}\n")
 	b.WriteString(`
 # route[CDR_DIR]: $var(cdr_dir) = inbound (the source is an address of a trunk), unknown (not a trunk, and no trunk to go to: a call refused before routing), internal (neither the source nor the trunk the call goes to is a public address), or outbound.

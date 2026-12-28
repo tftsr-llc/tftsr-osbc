@@ -141,3 +141,14 @@ func TestTheStatusOfTheAgentIsThatOfTheRunningConfiguration(t *testing.T) {
 		t.Errorf("no status: %v %v", on, err)
 	}
 }
+
+// A host name of a proxy set has its alarm too, and its members that are addresses cover what a name resolves to.
+func TestTheNamesOfProxySetsAreNamedHosts(t *testing.T) {
+	c := config.Config{ProxySets: []config.ProxySet{{Name: "nodes", Elements: []config.ProxyElement{{Address: "Nodes.example.com"}, {Address: "198.51.100.0/24"}, {Address: "203.0.113.9", Ports: []string{"5060"}}}}},
+		Trunks: []config.Trunk{{Name: "a", Host: "192.0.2.1", Port: 5060, Transport: "udp", ProxySets: []string{"nodes"}}}}
+	covered := []netip.Prefix{netip.MustParsePrefix("192.0.2.1/32"), netip.MustParsePrefix("198.51.100.0/24")}
+	want := []api.NamedHost{{Key: "nodes.example.com", Host: "nodes.example.com", ProxySet: "nodes", Covered: covered}}
+	if got := namedHosts(func() (config.Config, bool) { return c, true })(); !reflect.DeepEqual(got, want) {
+		t.Errorf("%+v", got)
+	}
+}

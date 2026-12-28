@@ -79,6 +79,13 @@ func namedHosts(running func() (config.Config, bool)) func() []api.NamedHost {
 				}
 			}
 		}
+		for _, t := range c.Trunks {
+			for _, m := range c.SIPMembers(t) {
+				if m.Host == "" && len(m.Ports) == 0 && m.Protocols&config.ProtoSIP == config.ProtoSIP && !slices.Contains(covered, m.Network) {
+					covered = append(covered, m.Network) // taken from every port and transport
+				}
+			}
+		}
 		trunks := map[string]bool{}
 		for _, t := range c.Trunks {
 			if h := render.HostKey(t.Host); h != "" {
@@ -88,7 +95,16 @@ func namedHosts(running func() (config.Config, bool)) func() []api.NamedHost {
 		}
 		for _, h := range c.Plan().Hosts() {
 			if !trunks[h] {
+				trunks[h] = true
 				out = append(out, api.NamedHost{Key: h, Host: h, Covered: covered})
+			}
+		}
+		for _, t := range c.Trunks {
+			for _, m := range c.SIPMembers(t) {
+				if m.Host != "" && !trunks[m.Host] {
+					trunks[m.Host] = true
+					out = append(out, api.NamedHost{Key: m.Host, Host: m.Host, ProxySet: m.ProxySet, Covered: covered})
+				}
 			}
 		}
 		return out

@@ -6,6 +6,7 @@
     "listen",
     "rtpengine",
     "trunks",
+    "proxy_sets",
     "routes",
     "timers",
     "security",
@@ -287,6 +288,27 @@
         "add_prefix": "1"
       }
     ],
+    "proxy_sets": [
+      {
+        "name": "carrier-nodes",
+        "elements": [
+          {
+            "address": "203.0.113.128/28",
+            "ports": [
+              "5060",
+              "16384-32767"
+            ],
+            "protocols": [
+              "sip-udp",
+              "rtp"
+            ]
+          },
+          {
+            "address": "sip.carrier.example.net"
+          }
+        ]
+      }
+    ],
     "routes": [
       {
         "name": "us",
@@ -485,6 +507,9 @@
         "media_source": "signalled",
         "media_networks": [
           "203.0.113.64/26"
+        ],
+        "proxy_sets": [
+          "carrier-nodes"
         ]
       },
       {

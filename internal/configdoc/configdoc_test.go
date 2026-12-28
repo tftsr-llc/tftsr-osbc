@@ -101,6 +101,8 @@ func full() config.Config {
 		{Name: "stats", Type: config.CaptureTypeHEP, Address: "198.51.100.30", Transport: config.CaptureTCP, InsecurePlaintext: true, RTCP: true, CaptureID: 2002, Interface: "eno3.100", AllowLocal: true},
 	}}
 	c.TopologyHiding = &config.TopologyHiding{MaskAddress: c.Listen.Address}
+	c.ProxySets = []config.ProxySet{{Name: "carrier-nodes", Elements: []config.ProxyElement{{Address: "203.0.113.128/28", Ports: []string{"5060", "16384-32767"}, Protocols: []string{"sip-udp", "rtp"}}, {Address: "sip.carrier.example.net"}}}}
+	c.Trunks[0].ProxySets = []string{"carrier-nodes"}
 	return c
 }
 
@@ -1170,5 +1172,16 @@ func TestTheSNMPSectionTravelsAndIsEmptiedWhenAbsent(t *testing.T) {
 	res, err = Import(mustExport(t, src, []string{"snmp"}), full(), ImportOptions{})
 	if err != nil || res.Config.SNMP != nil || !reflect.DeepEqual(res.Cleared, []string{"snmp"}) {
 		t.Fatalf("%v %v %+v", err, res.Cleared, res.Config.SNMP)
+	}
+}
+
+func TestAnExportMadeBeforeProxySetsStillImports(t *testing.T) {
+	raw, err := os.ReadFile("testdata/v1_full_before_proxysets.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := Import(raw, config.Config{}, ImportOptions{IncludeHostBound: true})
+	if err != nil || res.Config.ProxySets != nil || res.Config.Trunks[0].ProxySets != nil {
+		t.Fatalf("%v %+v", err, res.Config.ProxySets)
 	}
 }

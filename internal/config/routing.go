@@ -226,8 +226,7 @@ func unreachable(earlier []RoutingRule, r RoutingRule, emergency []string) bool 
 
 // selectableBySource says why a routing rule cannot name the trunk as where a call comes from: a call's source is known by its address alone.
 func (c Config) selectableBySource(t Trunk) error {
-	addresses := t.StaticAddresses()
-	if len(addresses) == 0 {
+	if len(t.StaticAddresses()) == 0 {
 		return bad("trunk %q cannot be told apart by the source of a call: it has a host name and no sources", t.Name)
 	}
 	multi := len(c.Listen.All()) > 1
@@ -235,7 +234,7 @@ func (c Config) selectableBySource(t Trunk) error {
 		if o.Name == t.Name || (multi && o.Local(c.Listen) != t.Local(c.Listen)) {
 			continue
 		}
-		if slices.ContainsFunc(o.StaticAddresses(), func(a string) bool { return slices.Contains(addresses, a) }) {
+		if c.sharesSource(t, o) {
 			return bad("trunk %q cannot be told apart by the source of a call: trunk %q sends from the same address", t.Name, o.Name)
 		}
 	}

@@ -212,11 +212,17 @@ func groupRoute(c config.Config, plan config.Plan) string {
 	return b.String()
 }
 
-// fromTrunk is the condition that a call comes from the trunk whose own classification rule r is.
+// fromTrunk is the condition that a call comes from the trunk whose own classification rule r is, or "" when no written address says so. A host name of a proxy set
+// is no part of it: as with a trunk's own host name, what it resolves to never says which trunk a call is from.
 func fromTrunk(r config.ClassRule) string {
 	var sources []string
 	for _, a := range r.Addresses {
 		sources = append(sources, fmt.Sprintf("$si == \"%s\"", a))
+	}
+	for _, m := range r.Members {
+		if m.Host == "" && (!m.Plain() || !slices.Contains(r.Addresses, m.Single())) {
+			sources = append(sources, orParts(memberCond(m)))
+		}
 	}
 	cond := strings.Join(sources, " || ")
 	if r.Local != "" {
@@ -261,20 +267,26 @@ func mediaCallerRoute(c config.Config, plan config.Plan) string {
 		trunks[t.Name] = t
 	}
 	other := config.MediaSourceFlags(c.Security.MediaSource)
-	byName := other != "" && len(plan.Hosts()) > 0
+	names := boundNames(c)
+	byName := other != "" && len(plan.Hosts())+len(names) > 0
 	var b strings.Builder
 	fmt.Fprintf(&b, "\n# $var(csrc) is what the relay is told about the media of the caller (media_source).\nroute[MEDIA_CALLER] {\n\t$var(csrc) = \"%s\";\n", other)
 	for _, r := range plan.Classification {
 		t, ok := trunks[r.Group]
-		if r.Rule != "" || !ok || len(r.Addresses) == 0 {
+		if r.Rule != "" || !ok || fromTrunk(r) == "" {
 			continue
 		}
 		if words := c.CallerMediaFlags(t); words != other || byName { // the written addresses first: the name can resolve to them too
 			fmt.Fprintf(&b, "\tif (%s) {\n\t\t$var(csrc) = \"%s\";\n\t\treturn;\n\t}\n", fromTrunk(r), words)
 		}
 	}
-	if byName {
+	if byName && len(plan.Hosts()) > 0 {
 		b.WriteString("\tif ($sht(dnstrusted=>$si) != $null) {\n\t\t$var(csrc) = \"\";\n\t\treturn;\n\t}\n")
+	}
+	if byName {
+		for _, name := range names {
+			fmt.Fprintf(&b, "\tif ($sht(dnsby=>%s::$si) != $null) {\n\t\t$var(csrc) = \"\";\n\t\treturn;\n\t}\n", name)
+		}
 	}
 	b.WriteString("}\n")
 	return b.String()

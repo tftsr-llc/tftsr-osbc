@@ -34,7 +34,8 @@ type world struct {
 	said  []string
 	rpc   error
 	old   map[string]string
-	copy  string // the path of the copy in memory
+	bind  map[string]int64 // "NAME::ADDRESS" -> end, the addresses of the names of proxy sets
+	copy  string           // the path of the copy in memory
 }
 
 const start = 1_800_000_000
@@ -51,7 +52,7 @@ func newWorld(t *testing.T) *world {
 }
 
 func (w *world) empty() {
-	w.trust, w.send, w.cache, w.old = map[string]int64{}, map[string]string{}, map[string]string{}, map[string]string{}
+	w.trust, w.send, w.cache, w.old, w.bind = map[string]int64{}, map[string]string{}, map[string]string{}, map[string]string{}, map[string]int64{}
 }
 
 func (w *world) runner() *Runner {
@@ -82,6 +83,10 @@ func (w *world) runner() *Runner {
 				if n < 1 || n > Lapse {
 					w.t.Errorf("an entry of %d seconds", n)
 				}
+				if args[0] == TableBind {
+					w.bind[args[1].(string)] = w.clock.Wall + n
+					return nil, nil
+				}
 				w.trust[args[1].(string)] = w.clock.Wall + n
 			case "htable.sets":
 				if args[0] == TableOld {
@@ -92,6 +97,10 @@ func (w *world) runner() *Runner {
 			case "htable.delete":
 				if args[0] == TableOld {
 					delete(w.old, args[1].(string))
+					return nil, nil
+				}
+				if args[0] == TableBind {
+					delete(w.bind, args[1].(string))
 					return nil, nil
 				}
 				if _, ok := w.trust[args[1].(string)]; !ok {
@@ -151,6 +160,12 @@ func (w *world) restart() []string {
 	for _, l := range lines {
 		f := strings.Split(l, "|")
 		switch f[0] {
+		case "b":
+			n, _ := strconv.ParseInt(f[3], 10, 64)
+			if n < 1 || n > Lapse {
+				w.t.Errorf("%q", l)
+			}
+			w.bind[f[1]+"::"+f[2]] = w.clock.Wall + n
 		case "s":
 			w.send[f[1]] = f[2]
 		case "o":
@@ -1141,5 +1156,40 @@ func TestTheSecondAddressIsGivenBeforeTheNewOne(t *testing.T) {
 	w.pass(30)
 	if old, name := at("htable.delete "+TableOld+" c.example"), at("htable.sets "+TableSend+" c.example "+ip2); old < 0 || name < 0 || old > name {
 		t.Errorf("%q", w.calls)
+	}
+}
+
+// A name of a proxy set is told with each of its addresses, is not trusted by them alone, and keeps its trust through an outage of DNS as the others do.
+func TestTheNamesOfProxySetsAreBoundToTheirAddresses(t *testing.T) {
+	w := newWorld(t)
+	w.c = Config{Bind: []string{"m.example"}, Families: []int{4}}
+	w.dns["m.example 4"] = "answered 198.51.100.1 198.51.100.2"
+	held := func() []string {
+		var out []string
+		for k, end := range w.bind {
+			if end > w.clock.Wall {
+				out = append(out, k)
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
+	want := []string{"m.example::198.51.100.1", "m.example::198.51.100.2"}
+	if got := w.run(); got != "ok" || !slices.Equal(held(), want) || len(w.trust) != 0 {
+		t.Fatalf("%s %q, trusted %v", got, held(), w.trust)
+	}
+	w.restart()
+	if !slices.Equal(held(), want) || len(w.trust) != 0 {
+		t.Fatalf("after a restart %q, trusted %v", held(), w.trust)
+	}
+	w.pass(2 * hour) // seen long enough for the day
+	w.dns["m.example 4"] = "silent"
+	w.pass(23 * hour)
+	if !slices.Equal(held(), want) {
+		t.Fatalf("23 hours into an outage %q", held())
+	}
+	w.pass(3 * hour)
+	if got := held(); len(got) != 0 {
+		t.Fatalf("26 hours into an outage %q", got)
 	}
 }
