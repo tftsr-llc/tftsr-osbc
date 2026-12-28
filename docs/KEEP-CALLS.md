@@ -154,7 +154,7 @@ plain calls and for about 2,800 of the largest. **An SBC that is to keep 6,000 o
 
 When the license, or the limits of the trunks if every trunk has one, allow more calls than the memory brings back, the configuration has the warning `kept_calls_memory`, with the size to set
 ([CONFIG.md](CONFIG.md#warnings)). It counts 30 KB for a call and adds what is on: topology hiding 17, i3 logging 10, records 9, location 4, SRTP 2, recording 1; that is the 73 KB of the table, divided by what
-each gives a call to remember. An unlimited license is taken for 6,000 calls, the most that was measured. These measurements were made before the tables of an answered call (`up`, `live`, `src`, `age`) were made again at the start; `restore` allows 2 KB a call for them, which has not been measured.
+each gives a call to remember. An unlimited license is taken for 6,000 calls, the most that was measured. The table above is from before the tables of an answered call (`up`, `live`, `src`, `age`) were made again at the start. Measured with them: 6,000 plain calls 196 MB at most and 99 MB afterwards; 6,000 of the largest, with 640 MB, 445 MB and 176 MB; with 256 MB, 2,851 of the largest came back, all 600 emergency calls among them.
 
 ### To check on a machine with SELinux enforcing
 
