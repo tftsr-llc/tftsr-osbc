@@ -22,10 +22,11 @@ trunk alternates.
 - Docs: CONFIG.md, ROADMAP.md, field help.
 
 ## Testing Needed
-- `make integration`, not run: `internal/render/destinations_integration_test.go` (`kamailio -c`, failover to an element, a trunk that answers no OPTIONS) has
-  never been run. The probe has a new scenario `last-resort`.
-- Not covered by any live test: a host-name element (the dispatcher with an unresolved entry, and sending by address), a TLS element, taking an element out
-  while calls are up, a configuration change with calls up.
+- `make integration`, not run: `internal/render/destinations_integration_test.go` has never been run. It holds `kamailio -c`, failover to an element, a trunk
+  that answers no OPTIONS (scenario `last-resort`), an emergency call to a silent trunk that moves to the element (`last-resort-911`), and the TLS certificate
+  gate with a host-name element (`tls-alt`).
+- The late reply is proven only by render tests.
+- Not covered by any live test: a UDP or TCP host-name element, taking an element out while calls are up, a configuration change with calls up.
 
 ## Security review
 A second review found three faults; all are fixed, each with a test that failed first:
