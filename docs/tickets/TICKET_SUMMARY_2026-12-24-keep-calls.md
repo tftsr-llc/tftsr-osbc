@@ -80,6 +80,8 @@ Open:
 - A 911 call that still waits for the location server is seen by the look and by the drain.
 - A refusal in the console no longer tells the three `network` commands to use `anyway`.
 
+Full integration run on `f90f7268`: every package passed but two tests of `internal/render`, both of the tests and not of the product: one removed a table's copy to the other node with a pattern that no longer matched the table's line (a second test did the same and passed without testing anything), one expected a restart to lose the call. Both kinds are corrected and the three tests pass; the whole package was not run again after that.
+
 Open: a 911 call that arrives after the last look, also while the drain waits for other ringing calls, is cut at the drain limit with nobody asked.
 
 ## Testing Needed

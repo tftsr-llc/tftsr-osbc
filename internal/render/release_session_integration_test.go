@@ -214,6 +214,10 @@ func TestTheSessionOfA911CallIsShownAsSuchAndNeedsItsOwnPhrase(t *testing.T) {
 		return err == nil
 	}
 	s.stopKamailio()
+	// the saved calls are lost (a restart keeps them otherwise)
+	if out, err := s.exec("sed", "-i", "1!d", "/run/osbc-calls/dialog", "/run/osbc-calls/dialog_vars"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
 	s.startKamailio(false)
 	// (kamcmd, not s.rpc: that one's connection ended with the service)
 	if states := s.dialogStates(); len(states) != 0 {
