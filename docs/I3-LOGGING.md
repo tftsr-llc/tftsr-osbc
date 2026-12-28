@@ -1,15 +1,15 @@
 # NENA i3 logging (paid features `nena` and `lost`)
 
 **Status:** events are recorded and sent for emergency and test calls: CallStart, CallEnd, CallSignalingMessage, Route, LostQuery and LostResponse, with
-alarms ([ALARMS.md](ALARMS.md#i3-logging)). Still to come: LocationQuery and LocationResponse (the fetch by reference), MediaStart, MediaEnd and Versions
-events. The section ([CONFIG.md](CONFIG.md#i3_logging-nena-i3-logging-a-paid-feature)) is refused as "not licensed" without the `nena` and `lost` features.
+alarms ([ALARMS.md](ALARMS.md#i3-logging)). **Not emitted yet:** LocationQuery and LocationResponse, MediaStart, MediaEnd and Versions events. The fetch of a
+location by reference is built ([LOST.md](LOST.md#location-by-reference)) and is not logged. The section ([CONFIG.md](CONFIG.md#i3_logging-nena-i3-logging-a-paid-feature)) is refused as "not licensed" without the `nena` and `lost` features.
 
 ## What is logged
 
 A Logging Service (NENA-STA-010, i3 section 4.12) receives LogEvents. Every event has `logEventType`, `timestamp` (RFC 3339 with offset), `elementId` and
-`agencyId`, and when they apply `callId`, `incidentId`, `callIdSIP` and `ipAddressPort`. Events: `CallStart`, `CallEnd`, `CallSignalingMessage` (every received
+`agencyId`, and when they apply `callId`, `incidentId`, `callIdSIP` and `ipAddressPort`. Events of the design (see the status above for those sent today): `CallStart`, `CallEnd`, `CallSignalingMessage` (every received
 SIP message, and every changed or originated outgoing one, SUBSCRIBE and NOTIFY included), `LostQuery`, `LostResponse`, `LocationQuery`, `LocationResponse`,
-`Route` (recipient URI and cause), `Versions`, `MediaStart` and `MediaEnd`. A location fetched by reference is logged as LogEvents; ordinary logs never carry a
+`Route` (recipient URI and cause), `Versions`, `MediaStart` and `MediaEnd`. A location fetched by reference is to be logged as LogEvents (not yet); ordinary logs never carry a
 location.
 
 ## Identifiers
@@ -115,8 +115,8 @@ retrieval API. A pair's spools are per node: they are not replicated.
 - Servers: 1 to 4, HTTPS unless `insecure_http`; no credentials, query or fragment; no loopback, link-local or cloud metadata address; two required unless
   `single_server_ok`.
 - The TLS context must verify the servers (`ca_file`) and present an identity (mutual TLS).
-- Cross-rule: a `lost` section that fetches locations by reference needs `i3_logging`. Nothing configures the fetch yet; the check is in place
-  (`lostDereferences` in `internal/config/i3log.go`) and is switched on by the slice that adds it.
+- Cross-rule, **not switched on**: a `lost` section that fetches locations by reference is meant to need `i3_logging`. The check is in place
+  (`lostDereferences` in `internal/config/i3log.go`) but still answers no, although the fetch can be configured (`dereference_hosts`).
 
 ## The library
 
@@ -282,7 +282,7 @@ without network access needs the module cache or a vendor directory (`go mod ven
 ## Order of work
 
 1. Configuration and gates.
-2. Event and JWS library. 3. Spool and sender. 4. Identifiers and the LoST extension (done). 5. SIP capture and call events. 6. LoST, location and route events (LoST and route events done; location events come with the fetch by reference).
+2. Event and JWS library. 3. Spool and sender. 4. Identifiers and the LoST extension (done). 5. SIP capture and call events. 6. LoST, location and route events (LoST and route events done; location events are not, although the fetch by reference is built).
 7. Alarms and docs (alarms done; metrics not yet).
 
 The capture feed ([CAPTURE.md](CAPTURE.md)) is a separate, earlier user of siptrace: it has its own queue and sender process per feed, so the i3 mirror is a further sink beside it, not a replacement.

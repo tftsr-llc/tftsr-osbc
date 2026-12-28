@@ -1,13 +1,14 @@
 # OSBC: Opensource Session Border Controller
 
 OSBC (this repository, `tftsr-osbc`) is a TFTSR open-source virtual SBC: an AudioCodes Mediant VE-class session
-border controller built on Kamailio and RTPEngine, with a NENA i3 Border Control Function (BCF) and standard
+border controller built on Kamailio and RTPEngine, built toward a NENA i3 Border Control Function (BCF), with standard
 enterprise SBC features. It is meant for mission-critical sites such as 911 call centres.
+Parts of NENA i3 are built; no conformance testing against any NENA standard has been done. No release has been made yet.
 
 Deliverables: a qcow2 VM image and an installer ISO for machines and VMs ([INSTALL.md](docs/INSTALL.md)), a web GUI, an AudioCodes-style CLI, a documented REST API, offline-signed
 licensing with a separate license-server image, and active/standby HA.
 
-Status (2026-12-22): **the SBC core, the management plane, the web GUI, licensing, alarms and monitoring, call history, active/standby HA with call and media
+Status (2026-12-27): **the SBC core, the management plane, the web GUI, licensing, alarms and monitoring, call history, active/standby HA with call and media
 replication, maintenance and rolling upgrade from a mounted ISO, SIPREC recording, the MSRP text relay and parts of NENA i3 (LoST routing, i3 logging) are built.**
 What is still open is listed under [Not built yet](#not-built-yet), and the roadmap ([docs/ROADMAP.md](docs/ROADMAP.md)) says, item by item, what is done and what is open.
 
@@ -169,13 +170,13 @@ Two directory sign-ins are built in, side by side, and you can turn on either or
 
 **Recording and call history**
 - **Call history (CDR):** one record for every call that reaches the SBC, answered or not (numbers, times, trunks, addresses, SIP status, end cause, emergency marker, recording flag). Records are kept with retention, searched and paged in the GUI and the API, exported as CSV
-  and replicated to the other node of a pair; alarms say when the store is in trouble ([CDR.md](docs/CDR.md)). The page is built and tested against a mock service, but the call-recording script has **not yet been proven on a running Kamailio** (see the open list).
+  and replicated to the other node of a pair; alarms say when the store is in trouble ([CDR.md](docs/CDR.md)). The records of calls carried over by a takeover are tested with two running Kamailios; some cases are still to be shown on the lab (see the open list).
 - **SIPREC (licensed, `siprec`):** the SBC is a SIPREC client that sends a copy of a call's media, one stream per direction, with RFC 7865 metadata, to ordered recording servers (active-standby or parallel, over UDP or TLS). A recording starts from the API or the GUI, or by a rule (`record` on a trunk or a routing rule). Emergency calls fail open with an alarm ([SIPREC.md](docs/SIPREC.md)).
 - **MSRP text relay (licensed):** text-to-911 and RCS over MSRP are relayed back to back by our own relay in Go, with MSRPS, revocation lists, file transfer under a policy, text on an audio call, alarms and metrics. Audio never depends on the text session ([MSRP.md](docs/MSRP.md)).
 
 **Licensing**
 - A free tier (5 concurrent calls, no time limit) for small businesses that do not run 911; signed offline licenses with entitlements (unlimited PSAP capacity, editions, perpetual licenses, HA pairs), a 90-day grace period, a clock-rollback defence
-  and a call limit ([LICENSING.md](docs/LICENSING.md)). Every 911 feature, SIPREC and HA are paid features.
+  and a call limit ([LICENSING.md](docs/LICENSING.md)). Every 911 feature, SIPREC and HA are paid features; a dialled emergency number from a trusted source is routed in every tier ([EMERGENCY.md](docs/EMERGENCY.md#a-call-to-911-is-always-routed)).
 
 **Builds and tests**
 - Unit tests for every package and a real-stack integration suite (`make integration`) that runs Kamailio and RTPEngine in containers, with mutation checks for the security-relevant scenarios; a lab run on two VMs with the real image under systemd ([TESTING.md](docs/TESTING.md)); a load generator ([LOADTEST.md](docs/LOADTEST.md)).
@@ -184,17 +185,22 @@ Two directory sign-ins are built in, side by side, and you can turn on either or
 
 ## Not built yet
 
-This is the open list; the roadmap has the detail.
+This is the open list in short; the [roadmap](docs/ROADMAP.md) has the detail, the blockers of a first release first.
 
-- **Images and upgrade:** RPM signing, the release key (the ISO is built and signed with a test key so far), a run of the installer on a physical server, the self-test calls after an upgrade,
-  and a detached signature checked before the ISO is mounted are still open.
-- **HA:** the encrypted HA link (the link is authenticated, not encrypted), a live fence test against a real BMC, Redfish endpoint or Proxmox, TLS and SRTP calls through a failover, an acknowledged alarm kept across a failover on the lab, and the freeze of configuration edits during a rolling upgrade.
-- **Call history:** a run of the call-recording script on a live Kamailio in the lab; per-leg records, media statistics and SFTP or syslog sinks are later.
-- **NENA i3:** location by reference through SIP and PRES SUBSCRIBE, HELD, the LocationQuery, LocationResponse, MediaStart, MediaEnd and Versions log events, and the rest of the PIDF-LO guarantees.
-- **SSO and Redfish tests:** tests of single sign-on against a real identity provider or directory, and of Redfish fencing against real hardware, are still to be run.
-- **GUI:** a SIP and RTP trace page (the trace goes to a HEP collector today) and a test of the GUI in a real browser against a live service.
-- **Media and calls:** transcoding and the kernel forwarding module, digest authentication and a registrar, `handle` for redirects, a certificate reload that keeps established calls (a commit restarts Kamailio), and the 6000-call capacity target (no load test against a booted SBC yet).
-- **Documentation and licensing:** the User's Manual, the license server (a private product, not in this repository) and the production license key.
+- **Before a first release:** an emergency call can be lost at a planned switchover (seen once on the lab); a commit or rollback restarts Kamailio, so calls that are up lose their signalling;
+  `main` still verifies licenses with the development key, so paid features cannot be licensed for production; the qcow2 disk cannot yet be upgraded; the RPMs are unsigned and the release and support keys are not in;
+  the GPL source offer for a published image is not there; the installer has not been run on a physical server.
+- **Transcoding** (G.711, G.722, Opus, G.729) is not built: it is not usable, whatever a license names.
+- **HA:** the link between the nodes is not encrypted. Heartbeats and configuration sync are authenticated (users, sessions and call records also encrypted); the replication of dialogs and call slots has **no authentication of its own**
+  and relies on the firewall and on a dedicated cable with no other host on it; media sessions are protected by a password that crosses in clear ([HA-REPLICATION.md](docs/HA-REPLICATION.md)).
+  Still to run: a fence test against real hardware, TLS and SRTP calls through a failover, an acknowledged alarm kept across a failover.
+- **Call history:** some cases still to be shown on the lab ([CDR.md](docs/CDR.md#what-the-lab-must-prove)); per-leg records, media statistics and SFTP or syslog sinks are later.
+- **NENA i3:** location by reference through SIP and PRES SUBSCRIBE, HELD, the i3 event packages, and the LocationQuery, LocationResponse, MediaStart, MediaEnd and Versions log events. No conformance testing.
+- **Not proven live:** MSRP text with a real client, LoST over TLS, `REFER` with a real phone, PBX or carrier.
+- **SSO and fencing:** single sign-on is tested against Keycloak and Samba Active Directory, not a Microsoft domain controller; Redfish fencing has not been run against real hardware.
+- **GUI:** a test in a real browser against a live service, and RTP statistics of a call that is up.
+- **Media and calls:** the kernel forwarding module, digest authentication and a registrar, `handle` for redirects and transfers, a certificate reload that keeps established calls, WebRTC, clustering, synthetic 911 test calls, and the 6000-call capacity target (no load test against a booted SBC yet).
+- **Documentation:** the User's Manual. The license server is a private product, not in this repository.
 
 ## Docs
 
