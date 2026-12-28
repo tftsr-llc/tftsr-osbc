@@ -1005,7 +1005,8 @@ func (s *Store) waitsLocked(err error, version int, of string) bool {
 	if ringing.Calls < 0 {
 		s.waiting = "the automatic way back waits: it is not known whether a 911 call is ringing, and the restart would cut it"
 	}
-	s.revertErr, s.retryAt = errors.New("cfgstore: "+s.waiting), s.now().Add(RevertRetry)
+	// the error of the refusal is kept in it: it says the phrase
+	s.revertErr, s.retryAt = fmt.Errorf("cfgstore: %s: %w", s.waiting, ringing), s.now().Add(RevertRetry)
 	detail := map[string]string{"reason": s.waiting}
 	if version != 0 {
 		detail["version"] = strconv.Itoa(version)
@@ -1252,10 +1253,14 @@ func (s *Store) Commit(actor string, baseRev int, confirm time.Duration, opts ..
 }
 
 // Confirm keeps a commit that waited for it. It is refused (ErrBusy) while a change is being applied, a revert included: the answer
-// is then not "kept" but "look at the history".
+// is then not "kept" but "look at the history". A way back that waits for a ringing 911 call is tried again and again, and each try takes as long as the look for
+// the call: a confirmation waits for the try in hand, and is then taken before the next one.
 func (s *Store) Confirm(actor string) error {
 	if !s.commitMu.TryLock() {
-		return ErrBusy
+		if _, waits := s.RevertWaiting(); !waits {
+			return ErrBusy
+		}
+		s.commitMu.Lock()
 	}
 	defer s.commitMu.Unlock()
 	s.mu.Lock()

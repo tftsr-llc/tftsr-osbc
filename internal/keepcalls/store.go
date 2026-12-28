@@ -158,6 +158,9 @@ type state struct {
 	Calls  []place `json:"calls,omitempty"`
 	Doubt  []place `json:"doubt,omitempty"`
 	Silent []place `json:"silent,omitempty"`
+	// Dests is Configured.Dests of each trunk of the plan of this start, Before that of the last one that was confirmed before it.
+	Dests  map[string][]string `json:"dests,omitempty"`
+	Before map[string][]string `json:"before,omitempty"`
 	// Had is those whose session the relay held: only such a session says by its absence that its call has ended.
 	Had []place `json:"had,omitempty"`
 }
@@ -200,6 +203,10 @@ func (s *Store) Restore(ctx context.Context, p Plan, standby bool) (Result, erro
 	r := Result{Time: s.Now(), From: FromNothing}
 	prev := s.state()
 	next := state{Start: rand.Text(), Script: s.Script, Tries: 1, Up: s.up(), Saved: s.up(), Ends: s.ends(prev)}
+	if p.before = prev.Before; prev.Confirmed {
+		p.before = prev.Dests
+	}
+	next.Before, next.Dests = p.before, p.dests()
 	var calls []*Call
 	files := p.build(nil)
 	func() {

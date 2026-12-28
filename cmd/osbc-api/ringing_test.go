@@ -31,13 +31,20 @@ func TestTheConsoleRefusesWhileA911CallRings(t *testing.T) {
 	firstApplier = func(string) (cfgstore.Applier, error) { return rh, nil }
 	args := []string{"web-allow", "-sources", "10.0.0.0/8"}
 	n, out := run("", args...)
-	if n != 1 || !strings.Contains(out, "911 call is still ringing") || !strings.Contains(out, keepcalls.CutRingingPhrase) || !strings.Contains(out, "anyway") || rh.cut != 0 {
+	if n != 1 || !strings.Contains(out, "911 call is still ringing") || !strings.Contains(out, keepcalls.CutRingingPhrase) || strings.Contains(out, "end the command with the word anyway") || !strings.Contains(out, "cannot cut it") || rh.cut != 0 {
 		t.Fatal(n, out)
 	}
 	if got := inForce(t, d).Management().AllowedSources[0]; got != "10.0.0.0/24" {
 		t.Fatal(got)
 	}
 	if n, out := run("", append(args, "-cut-ringing")...); n != 0 || rh.cut != 1 {
+		t.Fatal(n, out)
+	}
+	// only a command that has the word is told to use it
+	if n, out := run("", "rollback", "-version", "1"); n != 1 || !strings.Contains(out, "end the command with the word anyway") {
+		t.Fatal(n, out)
+	}
+	if n, out := run("", "rollback", "-version", "1", "-cut-ringing"); n != 0 {
 		t.Fatal(n, out)
 	}
 	lines := auditLines(t, d)

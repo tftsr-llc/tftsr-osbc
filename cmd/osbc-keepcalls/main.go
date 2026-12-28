@@ -25,6 +25,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -150,6 +151,25 @@ func (o options) restore(ctx context.Context, st *keepcalls.Store) error {
 var relayUnit = func(ctx context.Context) (string, error) {
 	out, err := exec.CommandContext(ctx, "/usr/bin/systemctl", "show", "rtpengine.service", "-p", "LoadState,ActiveState,SubState,Job").Output() //nolint:gosec // a fixed program and arguments
 	return string(out), err
+}
+
+// signallingUnit is relayUnit for the unit of the signalling service.
+var signallingUnit = func(ctx context.Context) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "/usr/bin/systemctl", "show", "kamailio.service", "-p", "ActiveState,SubState").Output() //nolint:gosec // a fixed program and arguments
+	return string(out), err
+}
+
+// notRunning says that the signalling service has no process, so it has no call: it is stopped, it has failed, or systemd waits to start it again. Anything else,
+// and no answer of systemd, is not that.
+func notRunning(ctx context.Context) bool {
+	out, err := signallingUnit(ctx)
+	if err != nil {
+		return false
+	}
+	lines := strings.Split(out, "\n")
+	return slices.Contains(lines, "ActiveState=inactive") || slices.Contains(lines, "ActiveState=failed") || slices.Contains(lines, "SubState=auto-restart")
 }
 
 // What systemd says of the media relay of this host.
@@ -398,11 +418,7 @@ func (o options) keepForAKill(ctx context.Context, st *keepcalls.Store, plan kee
 	err := st.Mark(ctx)
 	done()
 	if plan.Refer {
-		_, serr := rpc("htable.store", keepcalls.ExpectTable)
-		if serr == nil {
-			_, serr = rpc("db_text.dump") // the module writes its file only now, or when the service ends
-		}
-		err = errors.Join(err, serr)
+		err = errors.Join(err, st.KeepTransfers(rpc))
 	}
 	return err
 }
@@ -436,11 +452,15 @@ func (o options) drain(ctx context.Context, st *keepcalls.Store, rpc binrpc.RPC)
 }
 
 // look is the question before a change of the configuration restarts the service: does a 911 call still ring after the wait for it? The helper that makes the
-// change reads the answer. A service that does not run has no call, and a standby only holds copies of the calls of the other node. With no answer of a service
-// that does run nothing is written, and the helper takes it that it is not known.
+// change reads the answer. A service that does not run (systemd says so) has no call, and a standby only holds copies of the calls of the other node. With no
+// answer of a service that may run nothing is written, and the helper takes it that it is not known.
 func (o options) look(ctx context.Context, st *keepcalls.Store, rpc binrpc.RPC) error {
 	n := 0
-	if _, err := rpc("dlg.stats_active"); err == nil && o.role() != "standby" {
+	_, err := rpc("dlg.stats_active")
+	switch {
+	case err != nil && !notRunning(ctx):
+		return fmt.Errorf("the signalling service does not answer and is not stopped: it is not known whether a 911 call rings: %w", err)
+	case err == nil && o.role() != "standby":
 		sv, role := keepcalls.Talk(rpc), roleWatch{}
 		sv.Over = func() bool { return role.gone(o.node(), time.Now()) }
 		if n, err = st.Hold(ctx, sv, time.Sleep); err != nil {

@@ -47,13 +47,20 @@ func (s *Store) Hold(ctx context.Context, sv Service, sleep func(time.Duration))
 	start := s.Now()
 	seen := map[place]time.Time{}
 	for {
+		looking := 0
+		if sv.Looking != nil { // before the calls: one that gets its dialog in between is in the listing
+			var err error
+			if looking, err = sv.Looking(); err != nil {
+				return 0, err
+			}
+		}
 		calls, err := s.list(sv.Dump, "hold")
 		if err != nil {
 			return 0, err
 		}
 		now := s.Now()
 		waited := now.Sub(start)
-		n, wait := 0, false
+		n, wait := looking, looking > 0 && waited < LongestWait
 		for _, c := range calls {
 			if c.up() || c.State >= stateAnswered || c.Vars["urgent"] != "1" {
 				continue

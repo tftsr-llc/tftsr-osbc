@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"slices"
 	"strings"
 )
@@ -68,6 +69,9 @@ type Configured struct {
 	Learned bool `json:"learned,omitempty"`
 	// Media is the words of its media_source.
 	Media string `json:"media,omitempty"`
+	// Dests is where calls to the trunk are sent, as written: its host, its alternates and the elements of proxy sets it calls; addresses in canonical text, names
+	// in lower case.
+	Dests []string `json:"dests,omitempty"`
 }
 
 // Plan is what the configuration that starts wants of the calls that are brought back. The renderer writes it into kamailio.cfg, so that it is always the plan of
@@ -98,6 +102,16 @@ type Plan struct {
 	Relay string `json:"relay,omitempty"`
 	// now is when the start is (seconds since 1970), for the ages.
 	now int64
+	// before is Dests of each trunk in the plan of the last start that was confirmed, the one the calls were set up under or brought back by; nil when not known.
+	before map[string][]string
+}
+
+func (p Plan) dests() map[string][]string {
+	out := map[string][]string{}
+	for _, t := range p.All {
+		out[t.Name] = t.Dests
+	}
+	return out
 }
 
 // Tables names the tables the script of this plan reads from StateDir.
@@ -262,6 +276,8 @@ func hexa(s string) string { return hex.EncodeToString([]byte(s)) }
 func (p Plan) reconfigured(vars map[string]string) {
 	was := vars["was_ip"]
 	delete(vars, "was_ip")
+	out := vars["kdest"] == keptGone // taken out at an earlier restart: what was configured then is not known any more
+	delete(vars, "kdest")
 	vars["kept"] = "1"
 	if vars["trunk_dyn"] == "1" && vars["trunk_ip"] != "" {
 		was = vars["trunk_ip"]
@@ -271,7 +287,20 @@ func (p Plan) reconfigured(vars map[string]string) {
 		}
 	}
 	i := slices.IndexFunc(p.All, func(t Configured) bool { return t.Name == vars["trunk_id"] })
+	to, named := uriHost(vars["to_trunk"])
+	mark := func(still bool) {
+		if to == "" {
+			return
+		}
+		vars["kdest"] = keptGone
+		if still {
+			vars["kdest"] = keptOK
+		}
+	}
 	if i < 0 {
+		if named || out {
+			mark(false)
+		}
 		// The trunk has another name or is gone: its requests are taken from that address, as those of a trunk that has only a name (route[TRUNK_SOURCE]).
 		if a, _, _, ok := hostPort(vars["to_trunk"]); ok && vars["trunk_dyn"] != "1" {
 			vars["trunk_dyn"], vars["trunk_ip"] = "1", a.String()
@@ -287,7 +316,13 @@ func (p Plan) reconfigured(vars map[string]string) {
 	if t.Media != "" {
 		vars["tsrc"] = t.Media
 	}
+	// the address the call was sent to is not doubted while the trunk still sends there, whatever it lists as the sources of its requests
+	still := p.stillSends(t, p.before[t.Name], to, named, out)
+	mark(still)
 	if t.Learned {
+		if !still && was != "" {
+			vars["was_ip"] = was
+		}
 		return
 	}
 	vars["trunk_dyn"] = "0"
@@ -295,6 +330,39 @@ func (p Plan) reconfigured(vars map[string]string) {
 	if was != "" {
 		vars["was_ip"] = was
 	}
+}
+
+// The values of the variable kdest of a call that was brought back (route[KEPT_TRUST]).
+const (
+	keptOK   = "ok"   // the trunk still sends calls to where this one was sent
+	keptGone = "gone" // it does not
+)
+
+// stillSends says whether the trunk still sends calls to where this one was sent: to is that address, or the host name when named. before is what the trunk sent to
+// when the call was set up. An address that was not written then came from one of its names.
+func (p Plan) stillSends(t Configured, before []string, to string, named, out bool) bool {
+	switch {
+	case to == "":
+		return false
+	case slices.Contains(t.Dests, to):
+		return true
+	case named || out || slices.Contains(before, to):
+		return false
+	}
+	isName := func(s string) bool { _, err := netip.ParseAddr(s); return err != nil }
+	if before == nil {
+		return slices.ContainsFunc(t.Dests, isName)
+	}
+	names := 0
+	for _, d := range before {
+		if isName(d) {
+			if !slices.Contains(t.Dests, d) {
+				return false
+			}
+			names++
+		}
+	}
+	return names > 0
 }
 
 // build makes the files Kamailio reads. The tables that belong to a call are made from the call itself and not saved, so they always agree with it; the

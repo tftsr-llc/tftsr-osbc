@@ -479,6 +479,12 @@ func (j *job) takeBack(ctx context.Context, w journal) (conf string, was fate, e
 	if w.Version != 0 {
 		st, err = j.confState(ctx)
 	}
+	// with the phrase for a ringing 911 call, a commit that did not come to its end is put right now: the management service would wait for the call
+	if err == nil && st.Unfinished && j.cut {
+		if err = j.goBack(ctx, st, "back"); err == nil {
+			st, err = j.confState(ctx)
+		}
+	}
 	was = w.fate(st)
 	if err == nil && was != another {
 		if err = j.tlsBack(w); err != nil {
@@ -1050,7 +1056,8 @@ func networkRevert(ctx context.Context, j *job) error {
 			return err
 		}
 	}
-	if !st.Pending {
+	// a change that did not come to its end is put right here too: it may wait for a ringing 911 call, and only the phrase of this command ends that wait
+	if !st.Pending && !st.Unfinished {
 		return j.run(ctx, "osbc-apply", "hostnet-revert")
 	}
 	conf, err := j.whileStopped(ctx, "back")

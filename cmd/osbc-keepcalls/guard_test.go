@@ -23,12 +23,18 @@ func TestTheLookBeforeARestart(t *testing.T) {
 		listing string
 		down    bool
 		role    string
-		want    int
+		want    int // -1: nothing is said, so the helper takes it that nobody knows
+		unit    string
 	}{
-		"no 911 call rings":        {strings.SplitAfter(calls, "\n")[0], false, "", 0},
-		"a 911 call rings":         {ringing, false, "", 1},
-		"the service does not run": {ringing, true, "", 0},
-		"the standby holds copies": {ringing, false, "standby", 0},
+		"no 911 call rings":                       {strings.SplitAfter(calls, "\n")[0], false, "", 0, ""},
+		"a 911 call rings":                        {ringing, false, "", 1, ""},
+		"the standby holds copies":                {ringing, false, "standby", 0, ""},
+		"the service is stopped":                  {ringing, true, "", 0, "ActiveState=inactive\nSubState=dead\n"},
+		"the service has failed":                  {ringing, true, "", 0, "ActiveState=failed\nSubState=failed\n"},
+		"the service waits to be started again":   {ringing, true, "", 0, "ActiveState=activating\nSubState=auto-restart\n"},
+		"the service runs and does not answer":    {ringing, true, "", -1, "ActiveState=active\nSubState=running\n"},
+		"the service is stopping":                 {ringing, true, "", -1, "ActiveState=deactivating\nSubState=stop-sigterm\n"},
+		"neither the service nor systemd answers": {ringing, true, "", -1, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -44,6 +50,14 @@ func TestTheLookBeforeARestart(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+			}
+			old := signallingUnit
+			t.Cleanup(func() { signallingUnit = old })
+			signallingUnit = func(context.Context) (string, error) {
+				if c.unit == "" {
+					return "", errors.New("systemd does not answer")
+				}
+				return c.unit, nil
 			}
 			st := &keepcalls.Store{Dir: dir, Now: time.Now, Up: uptime}
 			rpc := func(method string, args ...any) ([]any, error) {
@@ -64,10 +78,17 @@ func TestTheLookBeforeARestart(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			cancel()
 			began := time.Now()
-			if err := o.look(ctx, st, rpc); err != nil {
+			err := o.look(ctx, st, rpc)
+			var g keepcalls.Guard
+			if c.want < 0 {
+				if _, serr := os.Stat(o.guard); err == nil || !os.IsNotExist(serr) {
+					t.Errorf("it was said that none rings: %v %v", err, serr)
+				}
+				return
+			}
+			if err != nil {
 				t.Fatal(err)
 			}
-			var g keepcalls.Guard
 			if err := keepcalls.ReadJSON(o.guard, &g); err != nil || g.Ringing != c.want || g.Time.Before(began) {
 				t.Errorf("%+v %v", g, err)
 			}

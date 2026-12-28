@@ -286,7 +286,7 @@ func (h hostConfig) settle(ctx context.Context, what string, do func(cs *cfgstor
 		d = map[string]string{"confirmed_911": keepcalls.CutRingingPhrase}
 	}
 	if err := record(st, ev, d, do(cs, ev.Actor)); err != nil {
-		return err
+		return ringingHint(ev.Action, err)
 	}
 	if r := cs.LastRestart(); r != nil {
 		h.say(r.Lines())
@@ -341,6 +341,22 @@ func (h hostConfig) loadTLS(ctx context.Context) error {
 	}
 	_, _ = fmt.Fprintln(h.stdout, "The signalling service uses the certificates. No call was ended for it.")
 	return nil
+}
+
+// ringingHint adds how the console goes on when a change was refused for a ringing 911 call. Not every command of the console takes the word anyway.
+func ringingHint(action string, err error) error {
+	var ringing *keepcalls.RingingError
+	if !errors.As(err, &ringing) {
+		return err
+	}
+	const typed = "end the command with the word anyway, and type that phrase when it asks (after the phrase for the audio and \"; \", when that is asked too)"
+	switch strings.TrimPrefix(action, "cli.config.") {
+	case "import", "rollback":
+		return fmt.Errorf("%w\nIn the console of the SBC: "+typed, err)
+	case "back":
+		return fmt.Errorf("%w\nIn the console of the SBC, for network revert: "+typed, err)
+	}
+	return fmt.Errorf("%w\nThis command of the console cannot cut it: give it again once the call is answered or over", err)
 }
 
 // options are how the person at the console has a change made.
@@ -401,11 +417,7 @@ func (h hostConfig) commit(ctx context.Context, what, target string, change func
 		if v.N != 0 {
 			err = fmt.Errorf("the configuration is in force as version %d, but: %w", v.N, err)
 		}
-		var ringing *keepcalls.RingingError
-		if errors.As(err, &ringing) {
-			err = fmt.Errorf("%w\nIn the console of the SBC: end the command with the word anyway, and type that phrase when it asks (after the phrase for the audio and \"; \", when that is asked too)", err)
-		}
-		return err
+		return ringingHint(ev.Action, err)
 	}
 	_, _ = fmt.Fprintf(h.stdout, "The configuration is in force as version %d.\n", v.N)
 	if v.Restart != nil {

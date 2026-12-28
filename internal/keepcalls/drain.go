@@ -78,6 +78,8 @@ type Service struct {
 	Refuse func() error
 	// Reject has it answer an INVITE that waits for its answer with 503, so that the caller, or the carrier, tries another way at once.
 	Reject func(callID, cseq string) error
+	// Looking says how many calls wait for the answer of the location server. They have no dialog yet, and only an emergency call waits for one. It may be nil.
+	Looking func() (int, error)
 	// Over says that there is nothing to wait for any more: the other node of the pair is the active one now, or the host goes down. It may be nil.
 	Over func() bool
 }
@@ -89,6 +91,11 @@ func (s *Store) Drain(ctx context.Context, sv Service, sleep func(time.Duration)
 	refused := false
 	seen := map[place]time.Time{} // the emergency calls that are being set up, since when
 	for {
+		// asked before the calls: one that gets its dialog in between is in the listing
+		looking := 0
+		if sv.Looking != nil {
+			looking, _ = sv.Looking()
+		}
 		calls, err := s.list(sv.Dump, "drain")
 		if err != nil {
 			return Drained{}, err
@@ -114,6 +121,8 @@ func (s *Store) Drain(ctx context.Context, sv Service, sleep func(time.Duration)
 				}
 			}
 		}
+		d.Cut, d.CutUrgent = d.Cut+looking, d.CutUrgent+looking
+		wait = wait || looking > 0 && waited < LongestWait
 		d.WaitedSeconds = float64(waited.Milliseconds()) / 1000
 		if d.Cut > 0 && sv.Over != nil && sv.Over() {
 			return d, nil // the addresses may be on the other node by now, so nobody is told from here
@@ -142,7 +151,8 @@ func Dump(rpc binrpc.RPC) func(path string) error {
 // Talk is the service behind its control socket. The script refuses new calls until it has restarted, or until the table forgets it (RefuseFor).
 func Talk(rpc binrpc.RPC) Service {
 	return Service{
-		Dump: Dump(rpc),
+		Dump:    Dump(rpc),
+		Looking: func() (int, error) { return looking(rpc) },
 		Refuse: func() error {
 			_, err := rpc("htable.seti", "restart", "soon", 1)
 			return err
@@ -152,6 +162,47 @@ func Talk(rpc binrpc.RPC) Service {
 			return err
 		},
 	}
+}
+
+// lookupTable is the calls that were handed to a worker for the location server, lookupWaits the value of one that still waits (the script's lostq).
+const (
+	lookupTable = "lostq"
+	lookupWaits = 1
+)
+
+func looking(rpc binrpc.RPC) (int, error) {
+	values, err := rpc("htable.dump", lookupTable)
+	var fault *binrpc.Fault
+	if errors.As(err, &fault) { // the service answered: it has no such table, so no call is routed by location
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	var walk func(v any, depth int)
+	walk = func(v any, depth int) {
+		if depth > 8 {
+			return
+		}
+		switch x := v.(type) {
+		case []any:
+			for _, e := range x {
+				walk(e, depth+1)
+			}
+		case binrpc.Struct:
+			for _, m := range x {
+				if m.Name == "value" && m.Value == int64(lookupWaits) {
+					n++
+				}
+				walk(m.Value, depth+1)
+			}
+		}
+	}
+	for _, v := range values {
+		walk(v, 0)
+	}
+	return n, nil
 }
 
 // End has the service end a call, with a BYE to both sides.

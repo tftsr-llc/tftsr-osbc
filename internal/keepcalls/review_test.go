@@ -149,7 +149,7 @@ func TestWhatIsTrustedIsAskedOfTheCurrentConfiguration(t *testing.T) {
 		return out
 	}
 	p := plan
-	p.All = []Configured{{Name: "there", Media: "strict-source"}, {Name: "named", Learned: true}}
+	p.All = []Configured{{Name: "there", Media: "strict-source"}, {Name: "named", Learned: true, Dests: []string{"pbx.example"}}}
 	got := vars(p, "there", nil)
 	if got["trunk_dyn"] == "1" || got["trunk_ip"] != "" || got["was_ip"] != "192.0.2.9" || got["kept"] != "1" || got["tsrc"] != "strict-source" {
 		t.Errorf("a trunk that is there: %v", got)

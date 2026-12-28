@@ -23,7 +23,7 @@ func keepPlan(c config.Config, d mainData) keepcalls.Plan {
 		p.CallState = append(p.CallState, v)
 	}
 	for _, t := range c.Trunks {
-		p.All = append(p.All, keepcalls.Configured{Name: t.Name, Learned: len(sourcesOf(t)) == 0, Media: config.MediaSourceFlags(t.MediaSource)})
+		p.All = append(p.All, keepcalls.Configured{Name: t.Name, Learned: len(sourcesOf(t)) == 0, Media: config.MediaSourceFlags(t.MediaSource), Dests: destsOf(c, t)})
 	}
 	for i, t := range cappedTrunks(c) {
 		p.Trunks = append(p.Trunks, keepcalls.Trunk{Name: t.Name, Number: i + 1, Profile: capProfile(c, t)})
@@ -91,12 +91,25 @@ func addrTrustedRoute(plan config.Plan, nets []string, multi bool) string {
 	return b.String()
 }
 
+// destsOf is keepcalls.Configured.Dests of a trunk.
+func destsOf(c config.Config, t config.Trunk) []string {
+	hosts := []string{t.Host}
+	for _, a := range c.WithDestinations(t).Alternates {
+		hosts = append(hosts, a.Host)
+	}
+	for i, h := range hosts {
+		hosts[i] = strings.ToLower(config.CanonicalHost(h))
+	}
+	return hosts
+}
+
 // keptTrustRoute is route[KEPT_TRUST]: $var(kt) = 1 when both sides of a call that was brought back are still trusted. The side the call was sent to is asked
 // as its trunk (was_ip is not set where the address is learned, not written); the caller as any source.
 func keptTrustRoute(c config.Config, trunks map[string]config.Trunk, names []string) string {
 	var b strings.Builder
 	b.WriteString("\n# route[KEPT_TRUST]: $var(kt) = 1 when the configuration that runs trusts both sides of a call that was brought back.\nroute[KEPT_TRUST] {\n")
-	b.WriteString("\t$var(kt) = 1;\n\tif ($dlg_var(was_ip) != $null) {\n\t\t$var(kt) = 0;\n\t\t$var(known) = 0;\n\t\t$var(was) = $dlg_var(was_ip);\n")
+	// kdest: "ok" when the trunk still sends calls to where this one was sent, "gone" when not (keepcalls.Plan.reconfigured)
+	b.WriteString("\t$var(kt) = 1;\n\tif ($dlg_var(was_ip) == $null && $dlg_var(kdest) == \"gone\") {\n\t\t$var(kt) = 0;\n\t}\n\tif ($dlg_var(was_ip) != $null && $dlg_var(kdest) != \"ok\") {\n\t\t$var(kt) = 0;\n\t\t$var(known) = 0;\n\t\t$var(was) = $dlg_var(was_ip);\n")
 	for _, n := range names {
 		tests := trunkTests(c, trunks[n], source{addr: "$var(was)"})
 		if len(tests) == 0 {

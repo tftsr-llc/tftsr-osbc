@@ -38,7 +38,7 @@ func TestTheStateOfAnAnsweredCallIsMadeAgain(t *testing.T) {
 	}
 	for _, name := range plan.Tables() {
 		mode := "0"
-		if name == keepcalls.ExpectTable { // written back when the service ends (and by watch, with htable.store)
+		if name == keepcalls.ExpectTable { // written back when the service ends (watch writes it for a kill)
 			mode = "1"
 		}
 		if !strings.Contains(s, "dbmode="+mode+";dbtable=../../../run/osbc-calls/"+name+";") {
@@ -191,10 +191,18 @@ func TestARestoredCallChangesOnlyBetweenTrustedAddresses(t *testing.T) {
 	for _, want := range []string{
 		`if ($dlg_var(kept) == "1" && (is_method("INVITE|REFER") || (is_method("UPDATE") && has_body()))) {`,
 		`sl_send_reply("488", "Not Acceptable Here");`,
-		"route[KEPT_TRUST] {", "route[ADDR_TRUSTED] {", "$sht(trusted=>$var(was))", "$si == $dlg_var(was_ip)",
+		"route[KEPT_TRUST] {", "route[ADDR_TRUSTED] {", "$sht(trusted=>$var(was))", "$si == $dlg_var(was_ip)", `$dlg_var(kdest) != "ok"`, `$dlg_var(kdest) == "gone"`,
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("no %s", want)
 		}
+	}
+}
+
+// The plan says where each trunk sends its calls: its host, whatever its sources are, and its alternates.
+func TestThePlanSaysWhereEachTrunkSends(t *testing.T) {
+	trunk := config.Trunk{Host: "PBX.Example", Sources: []string{"192.0.2.99"}, Alternates: []config.Alternate{{Host: "192.0.2.11", Port: 5060}}}
+	if got := destsOf(config.Config{}, trunk); !slices.Equal(got, []string{"pbx.example", "192.0.2.11"}) {
+		t.Errorf("%v", got)
 	}
 }

@@ -768,3 +768,57 @@ func TestExpectedTransfersSurviveARestart(t *testing.T) {
 		})
 	}
 }
+
+// With transfers on, the watch writes the expected transfers for a kill. It must not have the service write its text tables for that: the tables of the dialogs are
+// among them, emptied, and written again from the module's memory they look like a clean end without calls, so the copy is not read.
+func TestAKillWithTransfersOnKeepsTheCalls(t *testing.T) {
+	s := startShippedSBC(t, func(c *config.Config) { c.Trunks[0].Refer = config.ReferPass })
+	result := s.probeAsyncFor(2*time.Minute, "keep-ghost")
+	s.waitFor("established", 30*time.Second)
+	// one restart first: the dialog module has then read its tables, which is what changes its copy of them
+	s.restartKamailio("TERM")
+	s.kamcmd("htable.sets", "xfer", "c|g:a|n:100", "1999999999/1|-|5;.")
+	s.watchCalls()
+	wait(t, 30*time.Second, "the tables are written", func() bool {
+		out, _ := s.exec("cat", "/run/osbc-calls/xfer")
+		return strings.Contains(out, "1999999999")
+	})
+	out, _ := s.exec("sh", "-c", "cat /run/osbc-calls/dialog /run/osbc-calls/dialog_vars")
+	t.Logf("the tables of the dialogs after the dump:\n%s", out)
+	s.restartKamailio("KILL")
+	if r := s.restored(); r.Calls != 1 || r.Problem != "" {
+		t.Errorf("%+v", r)
+	}
+	if d := s.dialogStates(); len(d) != 1 {
+		t.Errorf("dialogs %v", d)
+	}
+	s.signal("continue") // and it can still be ended
+	if got := result(); got != "ok" {
+		t.Error(got)
+	}
+}
+
+// A call that waits for the location server has no dialog: the look before a change sees it in the script's table of those calls, and waits for it.
+func TestTheLookBeforeAChangeSeesACallInItsLocationLookup(t *testing.T) {
+	s := startLoST(t, 2, "none", nil)
+	s.kamcmd("htable.seti", "lostq", "k", "1")
+	said := make(chan error, 1)
+	start := time.Now()
+	go func() {
+		out, err := run(time.Minute, "", nil, "docker", "exec", s.name, "sh", "-c", keepcallsCommand("guard")+" -guard /tmp/guard.json 2>&1 && cat /tmp/guard.json")
+		if err == nil && !strings.Contains(out, `"ringing":0`) {
+			err = fmt.Errorf("%s", out)
+		}
+		said <- err
+	}()
+	time.Sleep(6 * time.Second)
+	select {
+	case err := <-said:
+		t.Fatalf("it did not wait: %v after %v", err, time.Since(start))
+	default:
+	}
+	s.kamcmd("htable.seti", "lostq", "k", "3")
+	if err := <-said; err != nil {
+		t.Error(err)
+	}
+}

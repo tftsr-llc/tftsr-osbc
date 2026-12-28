@@ -71,6 +71,17 @@ Open:
 - Lost calls are remembered by the next start (`earlier` in the result) and published while the service is down, so `signalling.calls.lost` holds for an hour on every path.
 - Unanswered calls that are not to 911 are cut after the wait, as before.
 
+### Second security review (of `900ef2d2` and `b8460d9c`)
+
+- A trunk that lists other addresses as its sources no longer has its own destination doubted after a restart (REFER and re-INVITE were refused); a destination taken out of a trunk still is (`kdest`).
+- The look before a change says "none rings" only when the service answers or systemd says it has no process.
+- `network revert anyway` in the console ends the wait of an interrupted change; `config confirm` works while a revert waits.
+- With transfers on, the watch had the service write all its text tables (`db_text.dump`), which emptied the saved calls: a kill after that lost every call with no alarm. The watch now writes the transfer table itself. Test `TestAKillWithTransfersOnKeepsTheCalls`.
+- A 911 call that still waits for the location server is seen by the look and by the drain.
+- A refusal in the console no longer tells the three `network` commands to use `anyway`.
+
+Open: a 911 call that arrives after the last look, also while the drain waits for other ringing calls, is cut at the drain limit with nobody asked.
+
 ## Testing Needed
 - On the lab pair: a commit while a 911 call rings (refused; forced with the phrase), a commit-confirm that runs out while one rings (`config.revert.waits`, goes back after the answer).
 

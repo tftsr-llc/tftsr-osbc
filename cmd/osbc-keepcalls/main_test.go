@@ -542,8 +542,12 @@ func TestTheCopyNotesWhatTheRelayHoldsAndTheTransfersAreStored(t *testing.T) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if i := slices.Index(r.asked, "htable.store xfer"); i < 0 || !slices.Contains(r.asked[i:], "db_text.dump") {
+	// the service is asked for the entries and never to write its text tables: that would write the emptied tables of the calls too
+	if !slices.Contains(r.asked, "htable.dump xfer") || slices.ContainsFunc(r.asked, func(s string) bool { return strings.HasPrefix(s, "db_text.") || strings.HasPrefix(s, "htable.store") }) {
 		t.Errorf("%q", r.asked)
+	}
+	if _, err := os.Stat(filepath.Join(r.dir, keepcalls.ExpectTable)); err != nil {
+		t.Error(err)
 	}
 }
 

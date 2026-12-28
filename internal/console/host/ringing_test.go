@@ -101,3 +101,44 @@ func TestOnlyWhatThePersonAskedForIsForced(t *testing.T) {
 		t.Fatalf("%v", got)
 	}
 }
+
+// A commit that did not come to its end, and waits because a 911 call rings, can be put right from the console: network revert, and with anyway and the phrase
+// although the call is cut.
+func TestNetworkRevertEndsAnUnfinishedChange(t *testing.T) {
+	backs := func(m *machine) (out []string) {
+		for _, p := range m.procs {
+			if p.Prog == "osbc-api" && len(p.Args) > 1 && p.Args[1] == "back" {
+				out = append(out, strconv.FormatBool(slices.Contains(p.Args, "-cut-ringing")))
+			}
+		}
+		return out
+	}
+	for line, c := range map[string]struct {
+		said string
+		cut  string
+	}{"network revert": {"", "false"}, "network revert anyway": {keepcalls.CutRingingPhrase, "true"}} {
+		// a commit of the web interface: the console has no record of its own of it
+		m := newMachine(t)
+		m.store(t, nil)
+		m.state.Unfinished = true
+		m.ask(t, console.Request{Words: strings.Fields(line), Confirmed: true, Phrase: c.said, Source: "console tty1"})
+		if got := backs(m); len(got) == 0 || got[0] != c.cut {
+			t.Errorf("%s: %v %+v", line, got, m.procs)
+		}
+	}
+	// a change of the console itself
+	m := newMachine(t)
+	m.store(t, func(p Proc) bool {
+		if p.Prog == "osbc-api" && len(p.Args) > 1 && p.Args[1] == "rollback" {
+			m.state.Unfinished = true
+			return true
+		}
+		return false
+	})
+	m.ask(t, console.Request{Words: strings.Fields("config rollback 7"), Confirmed: true, Source: "console tty1"})
+	before := len(backs(m))
+	m.ask(t, console.Request{Words: strings.Fields("network revert anyway"), Confirmed: true, Phrase: keepcalls.CutRingingPhrase, Source: "console tty1"})
+	if got := backs(m); len(got) <= before || got[before] != "true" {
+		t.Errorf("%v %+v", got, m.procs)
+	}
+}

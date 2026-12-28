@@ -89,7 +89,7 @@ var Catalogue = []Def{
 	{"tls.cert.pair", Critical, "A TLS certificate the signalling service uses and its private key do not match, or one of the files is missing or empty: the service runs on the pair it has loaded and will not start again"},
 	{"system.boot.open", Major, "The boot menu of the SBC can be edited: whoever sits at the machine, or at its console in the hypervisor, can become root"},
 	{"system.close.unchecked", Major, "The SBC is closed, but not all of it could be checked or closed again: show status in the console says what"},
-	{"config.revert.waits", Major, "A commit that was not confirmed has not gone back yet, because a 911 call is ringing and the restart would cut it: it goes back when the call is answered or ends. Confirm the commit to keep it"},
+	{"config.revert.waits", Major, "A commit that was not confirmed has not gone back yet, because a 911 call is ringing and the restart would cut it: it goes back when the call is answered or ends. Confirm the commit to keep it. For a change that did not come to its end (nothing to confirm), network revert anyway in the console of the SBC ends the wait"},
 	{"config.takeback.failed", Major, "A change made in the console could not be taken back as a whole: the detail says what is as before, what is not, and what to do"},
 	{"tls.cert.name", Minor, "The certificate of the web interface and the API on this node does not name the management address of the pair: clients that verify it refuse the connection there"},
 	{"tls.cert.web.expiring", Major, "The certificate the web interface and the API serve ends within 30 days, or another one they send with it does or has ended"},

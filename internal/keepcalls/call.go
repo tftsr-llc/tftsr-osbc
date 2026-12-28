@@ -299,6 +299,27 @@ func hostPort(uri string) (addr netip.Addr, port uint16, transport string, ok bo
 	return addr, port, transport, err == nil
 }
 
+// uriHost is the host of a SIP URI: an address in canonical text, or a name in lower case (named); "" when the URI says none.
+func uriHost(uri string) (host string, named bool) {
+	_, rest, found := strings.Cut(uri, ":")
+	if !found {
+		return "", false
+	}
+	if a, _, _, ok := hostPort(uri); ok {
+		return a.String(), false
+	}
+	rest, _, _ = strings.Cut(rest, ";")
+	rest = rest[strings.LastIndexByte(rest, '@')+1:]
+	rest, _, _ = strings.Cut(rest, "?")
+	if h, _, err := net.SplitHostPort(rest); err == nil {
+		rest = h
+	}
+	if rest = strings.ToLower(rest); strings.ContainsAny(rest, "[]:") {
+		return "", false
+	}
+	return rest, rest != ""
+}
+
 // reachCaller gives a caller on TCP or TLS a way to be reached. What the SBC knew is the far end of the caller's connection, which went with the old process:
 // nobody listens there. The caller's Contact names the port it does listen on (RFC 3261, 12.1.1), and it is used when it is at the same address: the SBC never
 // sends to an address the call did not come from. False says that there is no such way: a BYE of the other side does not reach this caller.
