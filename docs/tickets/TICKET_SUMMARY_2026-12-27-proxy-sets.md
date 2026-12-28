@@ -12,7 +12,9 @@ addresses that the configuration checks and the signalling script read.
 ## Work Implemented
 - `proxy_sets`, `trunks[].proxy_sets`: model, validation, schema help, export and import, pair replication, web editor, CLI (by the generic paths).
 - SIP trust, emergency sources, MSRP allow list, parallel-fork sources, DNS alarm, console peer list.
-- Members that carry media are added to a trunk's `media_networks`.
+- Members that carry media are added to a trunk's `media_networks`, host names excepted (warning `media_proxy_name`).
+- Transfers (REFER, the transfer call), call records, the SIP trace and i3 logging know a trunk by its members too (`trunkTests`).
+- Warning `proxy_name_rules` where rules or `emergency_by_rules` name a trunk with a host-name element.
 - Not built: closed media firewall, the statement before a commit, the drop alarm, destinations.
 
 ## Testing Needed
@@ -22,5 +24,8 @@ addresses that the configuration checks and the signalling script read.
 - A security review by a second reviewer.
 
 ## Security review
-Self-review only. A host name never says which trunk a call is from (no routing, emergency or media choice hangs on a DNS answer). Port limits never
-apply to TCP or TLS source ports. A set adds trust and never removes any.
+A second reviewer found five faults, all fixed with a test each: a host-name media element opened the media ports to every address; the transfer veto,
+transfers from members, call records, trace and i3 logging did not know members; and nothing said that rules pass by host-name members.
+
+Holds by design: a host name never says which trunk a call is from (no routing, emergency or media choice hangs on a DNS answer), port limits never apply
+to TCP or TLS source ports, and a set adds trust and never removes any.
