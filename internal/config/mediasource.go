@@ -409,6 +409,47 @@ func (c Config) relayElsewhere() bool {
 	return host != "" && !strings.EqualFold(host, "localhost") && (ip == nil || !ip.IsLoopback())
 }
 
+// unheardDestinations are the trunks that send calls to an element of a proxy set from which no audio is let in at a media address the trunk uses. An address that
+// is open lets everything in, and so does an SBC whose own firewall does not limit the media ports (mediaWarnings says that).
+func (c Config) unheardDestinations() []string {
+	if len(c.Interfaces) == 0 || c.relayElsewhere() {
+		return nil
+	}
+	var out []string
+	for _, t := range c.Trunks {
+		destinations := c.ProxyDestinations(t)
+		if len(destinations) == 0 {
+			continue
+		}
+		if slices.ContainsFunc(c.Realms(), func(media string) bool {
+			if !c.mediaAt(t, media) {
+				return false
+			}
+			l, open := c.mediaAccess(media)
+			return len(open) == 0 && slices.ContainsFunc(destinations, func(d Alternate) bool { return !l.admits(d.Host) })
+		}) {
+			out = append(out, "trunk "+t.Name)
+		}
+	}
+	return out
+}
+
+// admits says whether the audio from an address or a host name is let in. An address of the other family has no audio at this media address.
+func (l mediaList) admits(host string) bool {
+	a, err := netip.ParseAddr(host)
+	if err != nil {
+		return slices.ContainsFunc(l.extra, func(p MediaPeer) bool { return strings.EqualFold(p.Host, host) })
+	}
+	if a.Is6() != l.six {
+		return true
+	}
+	holds := func(p netip.Prefix) bool { return p.Contains(a) }
+	return slices.ContainsFunc(l.nets, holds) || slices.ContainsFunc(l.extra, func(p MediaPeer) bool {
+		n, err := netip.ParsePrefix(p.Network)
+		return err == nil && holds(n)
+	})
+}
+
 // mediaWarnings tell where media_networks do not limit the ports although somebody wrote them, where learned can fix on a stranger, and where a choice can cost
 // an emergency call its audio.
 func (c Config) mediaWarnings() []Warning {
@@ -458,6 +499,11 @@ func (c Config) mediaWarnings() []Warning {
 		out = append(out, Warning{Code: WarnMediaUnused, Level: LevelNote,
 			Text: "A media address of the relay is used by no trunk and no caller, so nothing is known about who may send to it: its media ports stay open to every address.",
 			Do:   "Take the address out of rtpengine.media_addresses when nothing else, such as recording, needs it."})
+	}
+	if unheard := c.unheardDestinations(); len(unheard) > 0 {
+		out = append(out, Warning{Code: WarnProxyMediaClosed, Level: LevelWarning,
+			Text: "Calls are sent to elements of the proxy sets of " + strings.Join(shorten(unheard), ", ") + ", and the audio of one of those elements is not let in: a call it takes has no audio, an emergency call too, unless its audio comes from other addresses that are let in.",
+			Do:   "Where the element sends its own audio, set media_from_sip_addresses on the trunk, or add rtp to the element's protocols, or list its address in media_networks."})
 	}
 	var learned, silencing, followed, follow, untold []string
 	for _, t := range c.Trunks {

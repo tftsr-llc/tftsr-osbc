@@ -142,3 +142,37 @@ func TestAParallelRuleRefusesATrunkWithDestinations(t *testing.T) {
 		t.Errorf("%v", err)
 	}
 }
+
+// An element that gets calls and whose audio the media firewall does not let in is a call with no audio: the commit says so.
+func TestAWarningWhenTheAudioOfADestinationIsNotLetIn(t *testing.T) {
+	c := linksAB()
+	c.Security.AllowedSources, c.Classification = nil, nil
+	c.ProxySets = []ProxySet{{Name: "nodes", Elements: []ProxyElement{callable("198.51.100.7")}}}
+	c.Trunks[0].ProxySets, c.Trunks[0].SendToProxySets = []string{"nodes"}, true
+	c.Trunks[0].MediaNetworks = []string{"203.0.113.0/24"}
+	w, ok := warningOf(c, WarnProxyMediaClosed)
+	if !ok || w.Level != LevelWarning || !strings.Contains(w.Text, "trunk "+c.Trunks[0].Name) || strings.Contains(w.String(), "198.51.100.7") {
+		t.Fatalf("%v %v", ok, w)
+	}
+	quiet := func(what string, change func(*Config)) {
+		d := c
+		d.Trunks = slices.Clone(c.Trunks)
+		d.ProxySets = []ProxySet{{Name: "nodes", Elements: slices.Clone(c.ProxySets[0].Elements)}}
+		change(&d)
+		if w, ok := warningOf(d, WarnProxyMediaClosed); ok {
+			t.Errorf("%s: %v", what, w)
+		}
+	}
+	quiet("in media_networks", func(d *Config) { d.Trunks[0].MediaNetworks = []string{"198.51.100.0/24"} })
+	quiet("audio from the SIP addresses", func(d *Config) { d.Trunks[0].MediaFromSIP = true })
+	quiet("rtp on the element", func(d *Config) { d.ProxySets[0].Elements[0].Protocols = []string{"sip-udp", "rtp"} })
+	quiet("no calls to elements", func(d *Config) { d.Trunks[0].SendToProxySets = false })
+	quiet("nothing closed: the ports are open", func(d *Config) { d.Trunks[0].MediaNetworks = nil })
+	quiet("no firewall", func(d *Config) { d.Interfaces = nil })
+	// a host name is let in by its name only
+	c.ProxySets[0].Elements[0] = callable("node.carrier.example")
+	if _, ok := warningOf(c, WarnProxyMediaClosed); !ok {
+		t.Error("a host name whose audio is not let in")
+	}
+	quiet("rtp on a host name", func(d *Config) { d.ProxySets[0].Elements[0].Protocols = []string{"sip-udp", "rtp"} })
+}

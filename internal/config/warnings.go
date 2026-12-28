@@ -52,6 +52,8 @@ const (
 	WarnMediaUnfiltered = "media_unfiltered"
 	// WarnProxyNameRules: a rule or emergency_by_rules names a trunk that has a host name element, whose calls they do not match.
 	WarnProxyNameRules = "proxy_name_rules"
+	// WarnProxyMediaClosed: calls are sent to an element of a proxy set whose audio the media firewall does not let in.
+	WarnProxyMediaClosed = "proxy_media_closed"
 )
 
 // Warning is something that is legal in the configuration but worth a person's eye. Everyone who may see the state of the SBC sees it, so it is made of the names

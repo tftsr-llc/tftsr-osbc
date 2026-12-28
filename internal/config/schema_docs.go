@@ -179,7 +179,7 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `["carrier-a-nodes"]`,
 	},
 	"trunks[].send_to_proxy_sets": {
-		Help:    "When on, calls to this trunk are sent to elements of its proxy sets too. They are tried after its host and alternates, probed, and failed over in the same way. An element takes calls only when it is one IP address or host name with exactly one port and only one SIP protocol, the trunk's transport. Needs an IP address as the trunk's host, tls_server_name on a TLS trunk, and no weighted distribution; at most 7 elements and alternates together. See docs/CONFIG.md.",
+		Help:    "When on, calls to this trunk are sent to elements of its proxy sets too. They are listed after its host and alternates, probed, and failed over in the same way; with distribution round_robin or random ordinary calls are shared out over all of them. On a UDP or TCP trunk with no alternates an emergency call tries the host first, and an ordinary call tries a host that answers no OPTIONS last. An element takes calls only when it is one IP address or host name with exactly one port and only one SIP protocol, the trunk's transport. Needs an IP address as the trunk's host, tls_server_name on a TLS trunk, and no weighted distribution; at most 7 elements and alternates together. See docs/CONFIG.md.",
 		Example: `true`,
 	},
 	"trunks[].preemption": {
