@@ -5,6 +5,7 @@
 package render
 
 import (
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -56,5 +57,48 @@ func TestAHostNameOfAProxySetIsTrustedOnItsPortsOnly(t *testing.T) {
 				t.Fatalf("want %q, got %q", k.want, got)
 			}
 		})
+	}
+}
+
+// A transfer of a 911 call whose caller is known only as a member of a proxy set (a network, a name, or both at once, which are two sides): the transfer call
+// from the caller's address is recognised. The trunk that answers is known by a name, so that the probe's one address is written for no trunk.
+func TestATransferCallOfACallerThatIsAMemberIsRecognised(t *testing.T) {
+	for name, k := range map[string]struct{ network, host bool }{"a network": {network: true}, "a name": {host: true}, "both": {true, true}} {
+		t.Run(name, func(t *testing.T) {
+			s := startSBCConfig(t, memberCallerConfig(k.network, k.host), nil)
+			if out, err := s.exec("sh", "-c", `printf '%s psap.test nodes.test\n' "$1" >> /etc/hosts`, "sh", s.ip); err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			time.Sleep(5 * time.Second) // a name with no address is asked for again every 2 s
+			got := s.probe("refer:replay")
+			for _, w := range []string{"refer_reached=true", "transfer_reached=true", "call_up=true"} {
+				if !strings.Contains(got, w) {
+					t.Errorf("%q does not hold: %q", w, got)
+				}
+			}
+			if out := s.kamcmd("htable.get", "stats", "transfer_emergency"); !strings.Contains(out, "value: 1") {
+				t.Errorf("transfer_emergency: %q", out)
+			}
+		})
+	}
+}
+
+// memberCallerConfig has the trunk that passes transfers on as a 911 center, and the caller's address as a member of other trunks' sets.
+func memberCallerConfig(network, host bool) func(*config.Config) {
+	return func(c *config.Config) {
+		own := netip.MustParseAddr(c.Listen.Address)
+		c.Trunks = []config.Trunk{{Name: "carrier-a", Host: "psap.test", Port: 5080, Transport: "udp", Refer: config.ReferPass, PSAP: true, ReferTo: config.ReferToSBC}}
+		c.Routes = []config.Route{{Name: "us", Prefix: "1", Trunk: "carrier-a"}, {Name: "psap", Prefix: "911", Trunk: "carrier-a"}}
+		add := func(trunk, other, address string) {
+			c.Trunks = append(c.Trunks, config.Trunk{Name: trunk, Host: other, Port: 5060, Transport: "udp", ProxySets: []string{trunk}})
+			c.ProxySets = append(c.ProxySets, config.ProxySet{Name: trunk, Elements: []config.ProxyElement{{Address: address}}})
+		}
+		if network {
+			prefix, _ := own.Prefix(24)
+			add("net", "203.0.113.7", prefix.String())
+		}
+		if host {
+			add("named", "203.0.113.8", "nodes.test")
+		}
 	}
 }

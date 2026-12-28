@@ -27,5 +27,8 @@ addresses that the configuration checks and the signalling script read.
 A second reviewer found five faults, all fixed with a test each: a host-name media element opened the media ports to every address; the transfer veto,
 transfers from members, call records, trace and i3 logging did not know members; and nothing said that rules pass by host-name members.
 
+A re-review found two more in the noting of expected transfer calls, also fixed with tests: the address of a caller at a network or name member did not
+lead to the token, and a caller of two sides filed it under one only.
+
 Holds by design: a host name never says which trunk a call is from (no routing, emergency or media choice hangs on a DNS answer), port limits never apply
 to TCP or TLS source ports, and a set adds trust and never removes any.

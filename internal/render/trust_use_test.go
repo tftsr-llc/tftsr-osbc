@@ -92,7 +92,7 @@ func TestAMemberAsksForATransferAsItsTrunkDoes(t *testing.T) {
 			"refer_to peer": anyHolds(t, gate, `if \(\$var\(rask\) == 1 && (.*)\) \{\n\t\t\$var\(rpok\) = 1;`, k.p, script),
 			"its own call":  anyHolds(t, replaced, `if \(\(\$var\(rc\) == 0 && \$dlg_var\(trunk_id\) =~ "\^carrier-a\$"\) \|\| \(\$var\(rc\) == 1 && \((.*)\)\)\) \{`, k.p, script),
 			"REFER_SIDE":    anyHolds(t, side, `if \((.*)\) \{\n\t\tif \(\$var\(xto\) == "" \|\| \$var\(xto\) == "carrier-a"\)`, k.p, script),
-			"XFER_KEEP":     anyHolds(t, keep, `if \((\$dlg_var\(caller_ip\).*|is_in_subnet.*|\$sht\(dnsby.*|\(.*)\) \{\n\t\t\t\$var\(xside\) = "g:carrier-a";`, k.p, script),
+			"XFER_KEEP":     anyHolds(t, keep, `if \((\$dlg_var\(caller_ip\).*|is_in_subnet.*|\$sht\(dnsby.*|\(.*)\) \{\n(?:\t\t\tif \(\$var\(xside\) =~ "\^a:"\) \{\n)?\t+\$var\(xside\) = "g:carrier-a";`, k.p, script),
 		} {
 			if got != k.want {
 				t.Errorf("%s, %s: %v", name, k.name, got)
@@ -159,5 +159,85 @@ func TestTrunksWithOverlappingMembersAreOneSide(t *testing.T) {
 	}
 	if !slices.Contains([]string{"carrier-a", "other"}, g["other"]) {
 		t.Error(g)
+	}
+}
+
+// keepFor plays the caller's side of route[XFER_KEEP] for a caller at the packet's address: the side the token is filed under (route[XFER_ADD] files it under
+// $var(xside) as it is at the end), and what each address or name that will be looked up then leads to.
+func keepFor(t *testing.T, script string, p packet) (string, map[string]string) {
+	t.Helper()
+	body := between(script, "route[XFER_KEEP] {", "\n\t} else {")
+	side, noted := "", map[string]string{}
+	skip := 0 // how deep inside a block whose condition does not hold
+	for _, line := range strings.Split(body, "\n")[1:] {
+		line = strings.TrimSpace(line)
+		switch {
+		case line == "" || strings.HasPrefix(line, "if ($var(rc) == 0)"):
+		case line == "}":
+			skip = max(0, skip-1)
+		case strings.HasPrefix(line, "if ("):
+			cond := strings.TrimSuffix(strings.TrimPrefix(line, "if ("), ") {")
+			switch {
+			case skip > 0:
+				skip++
+			case cond == `$var(xside) =~ "^a:"`:
+				if !strings.HasPrefix(side, "a:") {
+					skip++
+				}
+			case !evaluate(t, asPacket.Replace(cond), p, script):
+				skip++
+			}
+		case skip > 0:
+		case line == `$var(xside) = "a:" + $dlg_var(caller_ip);`:
+			side = "a:" + p.si
+		case strings.HasPrefix(line, `$var(xside) = "`):
+			side = strings.Split(line, `"`)[1]
+		case strings.HasPrefix(line, "$sht(xfer=>p|") && strings.HasSuffix(line, "|$var(xkey)) = $var(xside);"):
+			k := strings.TrimSuffix(strings.TrimPrefix(line, "$sht(xfer=>p|"), "|$var(xkey)) = $var(xside);")
+			noted[strings.ReplaceAll(k, "$dlg_var(caller_ip)", p.si)] = side
+		default:
+			t.Fatalf("a statement this test does not know: %q", line)
+		}
+	}
+	return side, noted
+}
+
+// oneElement is a configuration where the trunk that passes transfers is known by a host name, and another trunk has one member.
+func oneElement(address string) config.Config {
+	c := transferConfig()
+	c.Trunks[0] = config.Trunk{Name: "carrier-a", Host: "psap.example", Port: 5060, Transport: "udp", Refer: config.ReferPass}
+	c.Trunks[1].ProxySets = []string{"nodes"}
+	c.ProxySets = []config.ProxySet{{Name: "nodes", Elements: []config.ProxyElement{{Address: address}}}}
+	return c
+}
+
+// The transfer call of a caller at a member comes from the caller's address: it must lead to the side the token is filed under.
+func TestTheCallersAddressLeadsToTheTransferCall(t *testing.T) {
+	for name, k := range map[string]struct {
+		element string
+		p       packet
+	}{
+		"a network":   {"198.51.101.0/24", packet{si: "198.51.101.3", pr: "udp", sp: 5060}},
+		"a host name": {"sip.carrier.example", packet{si: "192.0.2.200", pr: "udp", sp: 5060, names: []string{"sip.carrier.example"}}},
+	} {
+		script, _ := scriptOf(t, oneElement(k.element))
+		side, noted := keepFor(t, script, k.p)
+		if side != "g:other" || noted[k.p.si] != side || noted["s:other"] != side {
+			t.Errorf("%s: filed under %q, noted %q", name, side, noted)
+		}
+	}
+}
+
+// A caller that two sides can be (a name of one resolves into a network of the other): there is one token, and everything noted leads to it.
+func TestACallerOfTwoSidesHasOneToken(t *testing.T) {
+	c := oneElement("sip.carrier.example")
+	c.Trunks = append(c.Trunks, config.Trunk{Name: "wide", Host: "203.0.113.7", Port: 5060, Transport: "udp", ProxySets: []string{"net"}})
+	c.ProxySets = append(c.ProxySets, config.ProxySet{Name: "net", Elements: []config.ProxyElement{{Address: "198.51.101.0/24"}}})
+	script, _ := scriptOf(t, c)
+	side, noted := keepFor(t, script, packet{si: "198.51.101.3", pr: "udp", sp: 5060, names: []string{"sip.carrier.example"}})
+	for _, k := range []string{"198.51.101.3", "s:other", "s:wide", "203.0.113.7", "203.0.113.6"} {
+		if noted[k] != side || !strings.HasPrefix(side, "g:") {
+			t.Errorf("filed under %q, but %q leads to %q", side, k, noted[k])
+		}
 	}
 }

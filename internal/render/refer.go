@@ -710,14 +710,21 @@ func referTokens(c config.Config) string {
 	}
 	var b strings.Builder
 	b.WriteString("\n# route[XFER_KEEP]: $var(xkey) and $var(xv) (\"<priority>|<trunk or ->|<destination>\") for the side the REFER goes to; each of its addresses\n# names the side.\nroute[XFER_KEEP] {\n")
-	side := func(test, g string) {
-		fmt.Fprintf(&b, "\t\tif (%s) {\n\t\t\t$var(xside) = \"g:%s\";\n", test, g)
+	// With networks or names a caller can be of two sides that are not one here, and at an address no side lists. The first side it is of then holds the token,
+	// whatever is noted for the others leads to it, and so does the caller's own address.
+	side := func(test, g string, first bool) {
+		if first {
+			fmt.Fprintf(&b, "\t\tif (%s) {\n\t\t\tif ($var(xside) =~ \"^a:\") {\n\t\t\t\t$var(xside) = \"g:%s\";\n\t\t\t}\n", test, g)
+		} else {
+			fmt.Fprintf(&b, "\t\tif (%s) {\n\t\t\t$var(xside) = \"g:%s\";\n", test, g)
+		}
 		for _, k := range keys[g] {
 			fmt.Fprintf(&b, "\t\t\t$sht(xfer=>p|%s|$var(xkey)) = $var(xside);\n", k)
 		}
 		b.WriteString("\t\t}\n")
 	}
-	b.WriteString("\tif ($var(rc) == 0) {\n\t\t$var(xside) = \"a:\" + $dlg_var(caller_ip);\n\t\t$sht(xfer=>p|$dlg_var(caller_ip)" + at("$dlg_var(cri)") + "|$var(xkey)) = $var(xside);\n")
+	own := "\t\t$sht(xfer=>p|$dlg_var(caller_ip)" + at("$dlg_var(cri)") + "|$var(xkey)) = $var(xside);\n"
+	b.WriteString("\tif ($var(rc) == 0) {\n\t\t$var(xside) = \"a:\" + $dlg_var(caller_ip);\n" + own)
 	for _, g := range slices.Sorted(maps.Keys(callers)) {
 		tests := callers[g]
 		if byLink && len(tests) > 1 {
@@ -726,12 +733,15 @@ func referTokens(c config.Config) string {
 				tests[i] = "(" + test + ")"
 			}
 		}
-		side(strings.Join(tests, " || "), g)
+		side(strings.Join(tests, " || "), g, len(wide) > 0)
+	}
+	if len(wide) > 0 {
+		b.WriteString(own)
 	}
 	b.WriteString("\t} else {\n\t\t$var(xside) = \"t:\" + $dlg_var(trunk_id);\n")
 	for _, t := range sortedTrunks(c) {
 		if g, ok := group[t.Name]; ok {
-			side(fmt.Sprintf("$dlg_var(trunk_id) =~ \"^%s$\"", regexp.QuoteMeta(t.Name)), g)
+			side(fmt.Sprintf("$dlg_var(trunk_id) =~ \"^%s$\"", regexp.QuoteMeta(t.Name)), g, false)
 		}
 	}
 	b.WriteString("\t\tif ($dlg_var(trunk_dyn) == 1 && $dlg_var(trunk_ip) != $null) {\n\t\t\t$sht(xfer=>p|$dlg_var(trunk_ip)" + at("$dlg_var(tloc)") + "|$var(xkey)) = $var(xside);\n\t\t}\n\t}\n\troute(XFER_ADD);\n}\n")
