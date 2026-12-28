@@ -152,3 +152,16 @@ func TestTheNamesOfProxySetsAreNamedHosts(t *testing.T) {
 		t.Errorf("%+v", got)
 	}
 }
+
+// An element calls are sent to is checked and shown as an alternate is.
+func TestTheAgentShowsTheDestinationsInProxySets(t *testing.T) {
+	c := config.Config{
+		ProxySets: []config.ProxySet{{Name: "nodes", Elements: []config.ProxyElement{{Address: "198.51.100.7", Ports: []string{"5070"}, Protocols: []string{"sip-udp"}}}}},
+		Trunks:    []config.Trunk{{Name: "one", Host: "192.0.2.1", Port: 5060, Transport: "udp", ProxySets: []string{"nodes"}, SendToProxySets: true}},
+	}
+	got := snmpTrunksOf(func() (config.Config, bool) { return c, true })()
+	want := []api.SNMPTrunk{{Name: "one", Addresses: []string{"1 sip:192.0.2.1:5060;transport=udp", "1 sip:198.51.100.7:5070;transport=udp"}}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("%+v", got)
+	}
+}

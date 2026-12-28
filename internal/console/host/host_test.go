@@ -1454,3 +1454,26 @@ func TestUpgradeStatusShowsTheLastEventsOfTheJournal(t *testing.T) {
 		}
 	}
 }
+
+// An element calls are sent to is asked as an alternate is, and its port is one SIP is spoken on.
+func TestASIPCheckAsksTheDestinationsInProxySets(t *testing.T) {
+	m := newMachine(t)
+	c := testConfig(t)
+	c.ProxySets = []config.ProxySet{{Name: "nodes", Elements: []config.ProxyElement{{Address: "198.51.100.9", Ports: []string{"5090"}, Protocols: []string{"sip-udp"}}}}}
+	c.Trunks[0].ProxySets, c.Trunks[0].SendToProxySets = []string{"nodes"}, true
+	doc, err := configdoc.Export(c, nil, m.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.say = func(p Proc) (string, error) {
+		if p.Prog == "osbc-api" {
+			return string(doc), nil
+		}
+		return "", nil
+	}
+	out, code := m.line(t, "net sip-check trunk esinet")
+	ran := m.ran("helper")
+	if code != 0 || len(ran) != 3 || !strings.Contains(ran[2].Stdin, `"host":"198.51.100.9"`) || !strings.Contains(ran[2].Stdin, `5090`) || !strings.Contains(ran[0].Stdin, `5090`) {
+		t.Errorf("%d %s %+v", code, out, ran)
+	}
+}
