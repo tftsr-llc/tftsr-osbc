@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 // Command osbc-sigstatus is the helper (a user of its own, not root) that tells the management service how the signalling service and the media relay are doing: it
-// asks systemd and the signalling service's control socket, and publishes the answers (internal/sigstatus). It never changes anything.
+// asks systemd and the signalling service's control socket, and publishes the answers (internal/sigstatus). It changes one thing: on the active node of a
+// pair it has the signalling service remove the unanswered dialogs that have no transaction (sigstatus.RemoveOrphans).
 package main
 
 import (
@@ -12,19 +13,37 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/user"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/binrpc"
+	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
 
 // the programs it runs, by absolute path: nothing is found through PATH
 var programs = map[string]string{"systemctl": "/usr/bin/systemctl", "kamcmd": "/usr/sbin/kamcmd"}
 
+// isActive says whether the HA service of this node says, in a fresh status of its own, that it is the active node of a pair. A test changes it.
+var isActive = func(now time.Time) bool {
+	u, err := user.Lookup("osbc-ha")
+	if err != nil {
+		return false // no pair on this host
+	}
+	uid, err := strconv.Atoi(u.Uid)
+	if err != nil {
+		return false
+	}
+	st, _, err := ha.ReadNodeMaxAge(haStatusFile, now, uid, 10*time.Second)
+	return err == nil && st.Role == "active"
+}
+
 const (
-	runTimeout = 10 * time.Second
-	maxOutput  = 16 << 20 // the listing of the dialogs of a busy SBC is megabytes
+	haStatusFile = "/run/osbc-ha/status.json"
+	runTimeout   = 10 * time.Second
+	maxOutput    = 16 << 20 // the listing of the dialogs of a busy SBC is megabytes
 )
 
 func main() {
@@ -58,6 +77,15 @@ func run(args []string, stdout, stderr io.Writer, runner sigstatus.Run, rpc binr
 	// management service alarms when that stops.
 	var dlg *sigstatus.Dialogs
 	if st.Kamailio.Serves() {
+		if isActive(now()) {
+			removed, err := sigstatus.RemoveOrphans(rpc, now(), sigstatus.OrphanAge)
+			if err != nil {
+				_, _ = fmt.Fprintln(stderr, "osbc-sigstatus: the calls without a transaction were not removed:", err)
+			}
+			for _, id := range removed {
+				_, _ = fmt.Fprintf(stderr, "osbc-sigstatus: unanswered call without a transaction, removal asked: %q\n", id)
+			}
+		}
 		if d, err := sigstatus.CollectDialogs(rpc, now()); err != nil {
 			_, _ = fmt.Fprintln(stderr, "osbc-sigstatus: the dialogs were not listed:", err)
 		} else {
@@ -66,6 +94,10 @@ func run(args []string, stdout, stderr io.Writer, runner sigstatus.Run, rpc binr
 			if d.Up != nil { // the dialogs that were ended and are not yet removed are listed, and are no calls
 				n = *d.Up
 			}
+			st.KeepLongCalls(d.CallIDs)
+			d.Calls = sigstatus.Calls(runner, d.CallIDs)
+			ringing := sigstatus.RingingLong(d.Calls, now())
+			st.RingingLong = &ringing
 			st.Dialogs = &sigstatus.DialogsInfo{Time: d.Time, Count: n, Listed: len(d.CallIDs), Early: &d.Early}
 		}
 	}

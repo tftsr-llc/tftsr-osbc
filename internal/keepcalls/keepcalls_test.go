@@ -17,8 +17,8 @@ import (
 
 // a save as Kamailio 6.1.5 writes it (measured): two calls, with escapes and empty variables
 const savedDialogs = `id(int,auto) hash_entry(int) hash_id(int) callid(string) from_uri(string) from_tag(string) to_uri(string) to_tag(string) caller_cseq(string) callee_cseq(string) caller_route_set(string,null) callee_route_set(string,null) caller_contact(string) callee_contact(string) caller_sock(string) callee_sock(string) state(int) start_time(int) timeout(int) sflags(int) iflags(int) toroute_name(string,null) req_uri(string) xdata(string,null)
-9:3472:7379:kstay@probe:sip\:caller@172.17.0.5:fkstay:sip\:callee@172.17.0.5:ttkstay:1:0:::sip\:caller@172.17.0.5\:5070:sip\:trunk@172.17.0.5\:5080:udp\:172.17.0.5\:5060:udp\:172.17.0.5\:5060:4:1798084406:1798127605:0:0::sip\:15551234567@172.17.0.5\:5080:{"profiles"\:[{"name"\:"licensed","puid"\:"dlgp-6b2c9736-52-1"}]}
-8:3177:12080:ktbye@probe:sip\:caller@172.17.0.5:fktbye:sip\:callee@172.17.0.5:ttktbye:1:0:::sip\:caller@172.17.0.5\:5070:sip\:trunk@172.17.0.5\:5080:udp\:172.17.0.5\:5060:udp\:172.17.0.5\:5060:4:1798084405:1798127605:0:0::sip\:15551234567@172.17.0.5\:5080:{"profiles"\:[{"name"\:"licensed","puid"\:"dlgp-6b2c9735-5e-1"}]}
+9:3472:7379:kstay@probe:sip\:caller@172.17.0.5:fkstay:sip\:callee@172.17.0.5:ttkstay:1:0:::sip\:caller@172.17.0.5\:5070:sip\:trunk@172.17.0.5\:5080:udp\:172.17.0.5\:5060:udp\:172.17.0.5\:5060:4:1798084406:2113444500:0:0::sip\:15551234567@172.17.0.5\:5080:{"profiles"\:[{"name"\:"licensed","puid"\:"dlgp-6b2c9736-52-1"}]}
+8:3177:12080:ktbye@probe:sip\:caller@172.17.0.5:fktbye:sip\:callee@172.17.0.5:ttktbye:1:0:::sip\:caller@172.17.0.5\:5070:sip\:trunk@172.17.0.5\:5080:udp\:172.17.0.5\:5060:udp\:172.17.0.5\:5060:4:1798084405:2113444500:0:0::sip\:15551234567@172.17.0.5\:5080:{"profiles"\:[{"name"\:"licensed","puid"\:"dlgp-6b2c9735-5e-1"}]}
 `
 
 func savedVars(trunk string) string {
@@ -115,7 +115,6 @@ func (f *fixture) restore(p Plan, standby bool, calls int, from string, problem 
 			f.t.Fatalf("%s is no whole table: %v", n, err)
 		}
 	}
-	calls += len(f.state().Over) // they come back too, to be ended
 	if got := strings.Count(f.get("dialog"), "\n") - 1; got != calls {
 		f.t.Fatalf("%d calls in the table, want %d", got, calls)
 	}
@@ -142,7 +141,7 @@ func TestASaveComesBack(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 	d, v := f.get("dialog"), f.get("dialog_vars")
-	for _, want := range []string{`:3472:7379:kstay@probe:sip\:caller@172.17.0.5:fkstay:`, `:4:1798084406:1798127605:0:0::sip\:15551234567@172.17.0.5\:5080:`, `"name"\:"licensed"`} {
+	for _, want := range []string{`:3472:7379:kstay@probe:sip\:caller@172.17.0.5:fkstay:`, `:4:1798084406:2113444500:0:0::sip\:15551234567@172.17.0.5\:5080:`, `"name"\:"licensed"`} {
 		if !strings.Contains(d, want) {
 			t.Errorf("the call lacks %q:\n%s", want, d)
 		}
@@ -347,7 +346,7 @@ func TestDamagedStateIsSetAside(t *testing.T) {
 		"no variables":       {savedDialogs, ""},
 		"a column is gone":   {strings.Replace(savedDialogs, " to_tag(string)", "", 1), savedVars("carrier-a")},
 		"wrong entries":      {strings.NewReplacer(":3472:", ":3473:", ":3177:", ":9999:").Replace(savedDialogs), strings.NewReplacer(":3472:", ":3473:", ":3177:", ":9999:").Replace(savedVars("a"))},
-		"no number":          {strings.ReplaceAll(savedDialogs, ":1798127605:", ":x:"), savedVars("a")},
+		"no number":          {strings.NewReplacer(":1798084406:", ":x:", ":1798084405:", ":x:").Replace(savedDialogs), savedVars("a")},
 		"far too long":       {strings.ReplaceAll(savedDialogs, "fkstay", long), savedVars("a")[:0]},
 		"a line in a header": {strings.NewReplacer("fkstay", `fk\r\nstay`, "fktbye", `fk\0`).Replace(savedDialogs), savedVars("a")},
 	} {
@@ -439,7 +438,7 @@ func TestTheServiceMayEndBeforeItsStartIsConfirmed(t *testing.T) {
 }
 
 func TestTheTablesOfACall(t *testing.T) {
-	full := Plan{Licensed: "licensed", Topology: true, Record: true, I3: true, Trunks: []Trunk{{Name: "a", Number: 1, Profile: "cap_1", Preempt: true}, {Name: "carrier-a", Number: 2, Profile: "cap_2", Preempt: true}}}
+	full := Plan{Licensed: "licensed", Topology: true, Record: true, I3: true, Trunks: []Trunk{{Name: "a", Number: 1, Profile: "cap_1"}, {Name: "carrier-a", Number: 2, Profile: "cap_2"}}}
 	f := newFixture(t)
 	f.put("dialog", savedDialogs, 0)
 	more := ""
@@ -452,8 +451,6 @@ func TestTheTablesOfACall(t *testing.T) {
 		"topo":   {`:c\:a4d9bfb4:`},
 		"recq":   {`:01233472:0:0:fkstay kstay@probe:0`},
 		"i3call": {`:0123:0:0:fkstay cid iid udp\:172.17.0.5\:5070 udp\:172.17.0.5\:5060 1.2.3 ,172.17.0.5,172.17.0.5,:0`},
-		"pv_2":   {":17:0:1:2:0\n", ":18:0:1:4:0\n"},
-		"pvd":    {":2_17_c:0:0:kstay@probe:0\n", ":2_17_t:0:0:ttkstay:0\n", ":2_18_k:0:0:01233177:0\n"},
 		"dialog": {`"name"\:"cap_2"`},
 	} {
 		if file == "topo" {
@@ -465,7 +462,7 @@ func TestTheTablesOfACall(t *testing.T) {
 			}
 		}
 	}
-	if strings.Contains(f.get("recq"), "ktbye") || strings.Count(f.get("pv_1"), "\n") != 1 || !strings.Contains(f.get("dialog_vars"), ":pvn:2\n") {
+	if strings.Contains(f.get("recq"), "ktbye") {
 		t.Error("a call is in a table it does not belong to")
 	}
 }
@@ -488,23 +485,76 @@ func TestTheTrunkOfACallMayBeGoneFromTheConfiguration(t *testing.T) {
 	}
 }
 
-func TestAnEmergencyCallIsNeverPutAmongThoseThatMayBeEnded(t *testing.T) {
-	f := newFixture(t)
-	f.put("dialog", savedDialogs, 0)
-	f.put("dialog_vars", savedVars("a")+"200:3177:12080:pvn:1\n201:3177:12080:pvs:18\n202:3177:12080:emergency:1\n", 0)
-	f.restore(Plan{Licensed: "licensed", Trunks: []Trunk{{Name: "a", Number: 1, Profile: "cap_1", Preempt: true}}}, false, 2, FromSave, false)
-	if strings.Count(f.get("pv_1"), "\n") != 1 || strings.Contains(f.get("dialog_vars"), ":pvs:") {
-		t.Error("the emergency call may be ended")
+// Nothing ends a call but a BYE and a person: a call that comes back has no deadline to run into, whatever the save says of it.
+func TestARestoredCallIsNeverEndedByItsTime(t *testing.T) {
+	for name, c := range map[string]struct {
+		now   int64
+		saved string
+		want  int64
+	}{
+		"its time is over":                {1798127605 + 30, "1798127605", 1798127605 + 30 + never},
+		"the end of the 32 bits is close": {2000000000, "2147483000", 2147483647},
+		"the service wrote it wrapped":    {2000000000, "-1979607296", 2147483647},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.now = time.Unix(c.now, 0)
+			f.put("dialog", strings.ReplaceAll(savedDialogs, ":1798127605:", ":"+c.saved+":"), time.Second)
+			f.put("dialog_vars", savedVars("carrier-a"), time.Second)
+			f.restore(plan, false, 2, FromSave, false)
+			if !strings.Contains(f.get("dialog"), fmt.Sprintf(":%d:0:0:", c.want)) {
+				t.Fatal(f.get("dialog"))
+			}
+		})
 	}
 }
 
-func TestACallOverItsTimeIsEndedAndNotDropped(t *testing.T) {
+// The tables the script keeps of an answered call, made from the call itself.
+func TestWhatTheScriptKeepsOfACallIsMadeAgain(t *testing.T) {
+	p := Plan{Licensed: "licensed", Record: true, Refer: true, MaxCall: 600, CallState: []string{"trunk_id", "", "m_tag"},
+		Rows: []VarRow{{Table: "recc", After: "|c", Var: "rcc"}}}
 	f := newFixture(t)
-	f.now = time.Unix(1798127605+30, 0)
-	f.save(time.Second)
-	f.restore(plan, false, 2, FromSave, false)
-	if !strings.Contains(f.get("dialog"), fmt.Sprintf(":%d:0:0:", f.now.Add(endSoon).Unix())) {
-		t.Fatal(f.get("dialog"))
+	f.put("dialog", savedDialogs, 0)
+	f.put("dialog_vars", savedVars("carrier-a")+"200:3472:7379:m_tag:ab|c\n201:3472:7379:rcc:0-PCMU\n202:3472:7379:lostc:1\n203:3472:7379:cri:9\n204:3472:7379:progress:1\n", 0)
+	f.now = time.Unix(1798084406+100, 0) // the first call is 100 s old, the second 101
+	f.restore(p, false, 2, FromSave, false)
+	for table, want := range map[string]string{
+		"live":  `:01233472:0:0:1798084406|carrier-a|kstay@probe:0`,
+		"src":   `:01233472:0:0:1798084406|172.17.0.5|kstay@probe:0`,
+		"up":    `:01233472:0:0:6b737461794070726f6265|666b73746179|74746b73746179|carrier-a||61627c63:0`,
+		"age":   `:01233472:0:0:kstay@probe:0`,
+		"recc":  `:01233472|c:0:0:0-PCMU:0`,
+		"xdlg":  `:01233472:0:0:172.17.0.5|carrier-a|666b73746179|74746b73746179|1|1|9:0`,
+		"longc": "",
+	} {
+		if !slices.Contains(p.Tables(), table) {
+			t.Errorf("%s is not in the plan", table)
+		} else if want != "" && !strings.Contains(f.get(table), want) {
+			t.Errorf("%s lacks %q:\n%s", table, want, f.get(table))
+		}
+	}
+	// the script reads these after the answer too
+	for _, v := range []string{":lostc:1\n", ":progress:1\n"} {
+		if !strings.Contains(f.get("dialog_vars"), v) {
+			t.Errorf("%q was left out", v)
+		}
+	}
+	// a call that is older than the age at which it is reported is in the list of the long ones at once
+	f = newFixture(t)
+	f.now = time.Unix(1798084406+600, 0)
+	f.save(0)
+	f.restore(p, false, 2, FromSave, false)
+	if !strings.Contains(f.get("longc"), ":kstay@probe:") || strings.Contains(f.get("age"), "kstay@probe") {
+		t.Errorf("%s\n%s", f.get("longc"), f.get("age"))
+	}
+}
+
+// Every mark of an emergency counts for the room in the memory.
+func TestEveryMarkOfAnEmergencyCounts(t *testing.T) {
+	for _, v := range []string{"emergency", "urgent", "g911", "lostc", "xemg"} {
+		if (&Call{Vars: map[string]string{v: "1"}}).weight() != 1 {
+			t.Error(v)
+		}
 	}
 }
 
@@ -530,7 +580,7 @@ func TestACallerOnAConnectionIsReachedAtItsContact(t *testing.T) {
 }
 
 func TestThePlanIsReadFromTheScript(t *testing.T) {
-	p := Plan{Licensed: "licensed", Trunks: []Trunk{{Name: "a", Number: 1, Profile: "cap_1", Preempt: true}}, Topology: true, Pair: true}
+	p := Plan{Licensed: "licensed", Trunks: []Trunk{{Name: "a", Number: 1, Profile: "cap_1"}}, Topology: true, Pair: true}
 	got, err := ReadPlan("#!KAMAILIO\n" + p.Line() + "\nloadmodule\n")
 	if err != nil || fmt.Sprint(got) != fmt.Sprint(p) {
 		t.Fatalf("%+v %v", got, err)
@@ -538,7 +588,7 @@ func TestThePlanIsReadFromTheScript(t *testing.T) {
 	if _, err := ReadPlan("#!KAMAILIO\n"); err == nil {
 		t.Fatal("a script without a plan was taken")
 	}
-	if want := []string{"calls", "topo", "pv_1", "pvd"}; !slices.Equal(p.Tables(), want) {
+	if want := []string{"calls", "topo"}; !slices.Equal(p.Tables(), want) {
 		t.Fatal(p.Tables())
 	}
 }
@@ -897,21 +947,21 @@ func TestASavedCallIsNotJudgedByAudioItDoesNotHave(t *testing.T) {
 			if c.renewed {
 				f.relayUp = 0
 			}
-			r := f.restore(plan, false, c.calls, FromSave, c.over > 0)
-			if r.LeftOut != c.over || r.Ended != c.ended {
+			r := f.restore(plan, false, c.calls+c.over, FromSave, false)
+			if r.LeftOut != 0 || r.Silent != c.over || r.Ended != c.ended {
 				t.Errorf("%+v", r)
 			}
-			for _, at := range f.state().Over {
+			for _, at := range f.state().Silent {
 				if at.Entry != 3472 {
-					t.Errorf("the call without audio is to be ended")
+					t.Errorf("the call without audio is said to have lost it")
 				}
 			}
 		})
 	}
 }
 
-// A relay that was started again has forgotten every call, and says nothing of it: the calls are not taken for ended, they are ended.
-func TestARelayThatWasStartedAgain(t *testing.T) {
+// A relay that was started again has forgotten every call, and says nothing of it: the calls are not taken for ended. They come back without their audio.
+func TestARelayThatWasStartedAgainEndsNoCall(t *testing.T) {
 	a, b := twoCopied(100)
 	for name, c := range map[string]struct {
 		set   func(*fixture)
@@ -937,54 +987,39 @@ func TestARelayThatWasStartedAgain(t *testing.T) {
 			if c.calls+c.over == 0 {
 				from = FromNothing
 			}
-			r := f.restore(plan, false, c.calls, from, c.over > 0)
+			r := f.restore(plan, false, c.calls+c.over, from, false)
 			if f.relayErr != nil && !errors.Is(f.relayErr, ErrRelayGone) { // it runs by the time the service is up, and has none of them
 				f.relayErr = nil
 			}
-			if r.LeftOut != c.over || r.Byes != c.over || r.Ended != c.ended {
+			if r.LeftOut != 0 || r.Silent != c.over || r.Ended != c.ended {
 				t.Fatalf("%+v", r)
 			}
-			id, byes := f.Started(), 0
-			end := func(int, int64) error { byes++; return nil }
-			dump := appendTo(a + b)
-			if _, err := f.EndLost(t.Context(), id, dump, end); err != nil || byes != 0 {
-				t.Errorf("%d calls ended before the service was up, %v", byes, err)
-			}
+			id := f.Started()
 			if err := f.Confirm(id); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := f.EndLost(t.Context(), "another", dump, end); err != nil || byes != 0 {
-				t.Errorf("%d calls of another start, %v", byes, err)
-			}
-			for range 2 {
-				if _, err := f.EndLost(t.Context(), id, dump, end); err != nil || byes != c.over {
-					t.Errorf("%d calls were ended, %v", byes, err)
+			for _, x := range []string{"another", id, id} {
+				if _, err := f.Heard(t.Context(), x, appendTo(a+b)); err != nil {
+					t.Error(err)
 				}
 			}
 		})
 	}
-	// while a start waits for a second look
-	f := newFixture(t)
-	young, _ := twoCopied(3)
-	f.put("copy", young, 2*time.Second)
-	f.sessions = []string{"kstay@probe"}
-	f.restore(plan, false, 1, FromCopy, false)
-	f.sessions, f.relayUp = nil, time.Second
-	if ended, lost, err := f.Look(t.Context(), f.Started(), appendTo(young), func(int, int64) error { return nil }, func(d time.Duration) { f.now = f.now.Add(d) }); ended != 0 || lost != 1 || err != nil {
-		t.Error(ended, lost, err)
-	}
-}
-
-// Calls that only come back to be ended do not take the room of those that go on.
-func TestCallsWithoutAudioLeaveTheRoomToTheOthers(t *testing.T) {
-	calls := []*Call{{CallID: "lost", lost: true, Vars: map[string]string{"emergency": "1"}}, {CallID: "plain"}, {CallID: "911", Vars: map[string]string{"urgent": "1"}}}
-	kept, _ := Plan{}.fit(calls)
-	var ids []string
-	for _, c := range kept {
-		ids = append(ids, c.CallID)
-	}
-	if got := strings.Join(ids, ","); got != "911,plain,lost" {
-		t.Error(got)
+	// while a start waits for a second look: a relay that was started since, or does not say since when it runs, says nothing of whether a call has ended
+	for _, silentAbout := range []error{nil, errors.New("no")} {
+		f := newFixture(t)
+		young, _ := twoCopied(3)
+		f.put("copy", young, 2*time.Second)
+		f.sessions = []string{"kstay@probe"}
+		f.restore(plan, false, 1, FromCopy, false)
+		f.sessions, f.relayUp, f.upErr = nil, time.Second, silentAbout
+		if silentAbout != nil {
+			f.relayUp = 100 * time.Hour
+		}
+		ended, silent, err := f.Look(t.Context(), f.Started(), appendTo(young), func(int, int64) error { t.Error("a BYE"); return nil }, func(d time.Duration) { f.now = f.now.Add(d) })
+		if ended != 0 || silent != 1 || err != nil {
+			t.Error(ended, silent, err)
+		}
 	}
 }
 
@@ -1128,34 +1163,27 @@ func TestVariablesOfNoCallAreASign(t *testing.T) {
 	}
 }
 
-// What the second look finds is added to what the start said. A call ended with a BYE is one of those left out.
+// What the second look finds is added to what the start said.
 func TestWhatTheSecondLookFindsIsAdded(t *testing.T) {
-	r := Result{Calls: 10, LeftOut: 2, Byes: 1, Problem: "damaged"}
+	r := Result{Calls: 10, LeftOut: 2, Silent: 1, Problem: "damaged"}
 	r.Looked(3, 0)
-	if want := (Result{Calls: 7, LeftOut: 2, Byes: 1, Ended: 3, Problem: "damaged"}); r != want {
+	if want := (Result{Calls: 7, LeftOut: 2, Silent: 1, Ended: 3, Problem: "damaged"}); r != want {
 		t.Errorf("%+v", r)
 	}
 	r.Looked(1, 2)
-	if want := (Result{Calls: 4, LeftOut: 4, Byes: 3, Ended: 4, Problem: "damaged; " + LostAudio}); r != want {
+	if want := (Result{Calls: 6, LeftOut: 2, Silent: 3, Ended: 4, Problem: "damaged"}); r != want {
 		t.Errorf("%+v", r)
 	}
-	if r.Looked(0, 1); r.Byes != 4 || strings.Count(r.Problem, LostAudio) != 1 {
+	if r.Spared(1); r.Calls != 6 || r.Silent != 2 {
 		t.Errorf("%+v", r)
 	}
-	if r.Spared(3); r.Calls != 6 || r.LeftOut != 2 || r.Byes != 1 || !strings.Contains(r.Problem, LostAudio) {
-		t.Errorf("%+v", r)
-	}
-	if r.Spared(9); r.Calls != 7 || r.LeftOut != 1 || r.Byes != 0 || r.Problem != "damaged" {
-		t.Errorf("%+v", r)
-	}
-	r = Result{LeftOut: 1, Byes: 1, Problem: LostAudio}
-	if r.Spared(1); r != (Result{Calls: 1}) {
+	if r.Spared(9); r.Calls != 6 || r.Silent != 0 {
 		t.Errorf("%+v", r)
 	}
 }
 
-// When the tables cannot be written nothing is ended with a BYE: every call is lost without one.
-func TestCallsThatAreGivenUpAreNotEndedWithABye(t *testing.T) {
+// When the tables cannot be written every call is lost, and none is said to be brought back without its audio.
+func TestCallsThatAreGivenUpAreOnlyLost(t *testing.T) {
 	f := newFixture(t)
 	a, b := twoCopied(3)
 	f.put("copy", a+b, 2*time.Second)
@@ -1167,60 +1195,51 @@ func TestCallsThatAreGivenUpAreNotEndedWithABye(t *testing.T) {
 		}
 		return os.WriteFile(name, b, mode)
 	}
-	if r := f.restore(plan, false, 0, FromNothing, true); r.LeftOut != 2 || r.Byes != 0 {
+	if r := f.restore(plan, false, 0, FromNothing, true); r.LeftOut != 2 || r.Silent != 0 {
 		t.Errorf("%+v", r)
 	}
-	if m := f.state(); len(m.Over)+len(m.Doubt)+len(m.Calls) != 0 {
-		t.Errorf("%+v is to be ended, and was never given to the service", m)
+	if m := f.state(); len(m.Silent)+len(m.Doubt)+len(m.Calls) != 0 {
+		t.Errorf("%+v was never given to the service", m)
 	}
 }
 
-// The relay is asked once more just before the BYEs: nobody who hears the other side is cut off.
-func TestACallTheRelayHoldsAfterAllIsSpared(t *testing.T) {
+// The relay is asked once more when the service is up: a call it holds after all has its audio.
+func TestACallTheRelayHoldsAfterAllIsNotCalledSilent(t *testing.T) {
 	a, b := twoCopied(100)
 	both := []string{"kstay@probe", "ktbye@probe"}
 	noAnswer := errors.New("no answer")
 	for name, c := range map[string]struct {
 		set   func(*fixture)
 		again error // the answer when nothing can be said yet
-		byes  int
-		spare int
+		heard int
 	}{
-		"it came late, with its database":            {func(f *fixture) { f.relayErr, f.sessions = nil, both }, nil, 0, 2},
-		"it came late, without one":                  {func(f *fixture) { f.relayErr = nil }, nil, 2, 0},
-		"a call has a new session":                   {func(f *fixture) { f.relayErr, f.sessions = nil, both[:1] }, nil, 1, 1},
-		"it is still coming":                         {func(*fixture) {}, ErrRelayComing, 0, 0},
-		"it does not come":                           {func(f *fixture) { f.now = f.now.Add(comingFor + time.Second) }, nil, 2, 0},
-		"it failed":                                  {func(f *fixture) { f.relayErr = ErrRelayGone }, nil, 2, 0},
-		"it runs, and does not answer, however long": {func(f *fixture) { f.relayErr, f.now = noAnswer, f.now.Add(time.Hour) }, noAnswer, 0, 0},
+		"it came late, with its database":            {func(f *fixture) { f.relayErr, f.sessions = nil, both }, nil, 2},
+		"it came late, without one":                  {func(f *fixture) { f.relayErr = nil }, nil, 0},
+		"a call has a new session":                   {func(f *fixture) { f.relayErr, f.sessions = nil, both[:1] }, nil, 1},
+		"it is still coming":                         {func(*fixture) {}, ErrRelayComing, 0},
+		"it does not come":                           {func(f *fixture) { f.now = f.now.Add(comingFor + time.Second) }, nil, 0},
+		"it failed":                                  {func(f *fixture) { f.relayErr = ErrRelayGone }, nil, 0},
+		"it runs, and does not answer, however long": {func(f *fixture) { f.relayErr, f.now = noAnswer, f.now.Add(time.Hour) }, noAnswer, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
 			f.put("copy", a+b, 2*time.Second)
 			f.relayErr = ErrRelayComing
-			r := f.restore(plan, false, 0, FromCopy, true)
-			id, byes := f.Started(), 0
+			r := f.restore(plan, false, 2, FromCopy, false)
+			id := f.Started()
 			if err := f.Confirm(id); err != nil {
 				t.Fatal(err)
 			}
 			c.set(f)
-			end := func(int, int64) error { byes++; return nil }
-			spared, err := f.EndLost(t.Context(), id, appendTo(a+b), end)
-			if !errors.Is(err, c.again) || spared != c.spare || byes != c.byes {
-				t.Fatalf("%d spared, %d BYEs, %v", spared, byes, err)
+			heard, err := f.Heard(t.Context(), id, appendTo(a+b))
+			if !errors.Is(err, c.again) || heard != c.heard {
+				t.Fatalf("%d heard, %v", heard, err)
 			}
-			if r.Spared(spared); r.Calls != c.spare || r.Byes != 2-c.spare {
+			if r.Spared(heard); r.Calls != 2 || r.Silent != 2-c.heard {
 				t.Errorf("%+v", r)
 			}
-			// those that are spared may have ended just before the kill: they are looked at like the others of a copy
-			m := f.state()
-			if left := len(m.Over); (left == 2) != (c.again != nil) || c.again == nil && left != 0 || len(m.Doubt) != c.spare {
+			if m := f.state(); (len(m.Silent) == 2) != (c.again != nil) || c.again == nil && len(m.Silent) != 0 {
 				t.Errorf("%+v", m)
-			}
-			f.relayErr, f.sessions, f.relayUp = nil, both, 100*time.Hour
-			spared, err = f.EndLost(t.Context(), id, appendTo(a+b), end)
-			if err != nil || c.again == nil && spared != 0 || c.again != nil && spared != 2 || byes != c.byes {
-				t.Errorf("the next time: %d spared, %d BYEs, %v", spared, byes, err)
 			}
 			if es, _ := filepath.Glob(filepath.Join(f.Dir, fileLook+"*")); len(es) != 0 {
 				t.Errorf("a listing of the calls is left: %v", es)
@@ -1229,42 +1248,31 @@ func TestACallTheRelayHoldsAfterAllIsSpared(t *testing.T) {
 	}
 }
 
-// The service has started again while the relay was asked, or while the calls were being ended: what is noted of the new start stays as it is.
-func TestTheCallsOfANewStartAreNotEndedForTheOldOne(t *testing.T) {
+// The service has started again while the relay was asked: what is noted of the new start stays as it is.
+func TestTheNoteOfANewStartIsNotChangedForTheOldOne(t *testing.T) {
 	a, b := twoCopied(100)
-	for _, when := range []string{"the relay is asked", "a call is ended"} {
-		t.Run(when, func(t *testing.T) {
-			f := newFixture(t)
-			f.put("copy", a+b, 2*time.Second)
-			f.relayErr = ErrRelayGone
-			f.restore(plan, false, 0, FromCopy, true)
-			id, byes := f.Started(), 0
-			if err := f.Confirm(id); err != nil {
-				t.Fatal(err)
-			}
-			restarted := false
-			restart := func() {
-				if !restarted {
-					restarted = true
-					f.put("copy", a+b, time.Second)
-					f.restore(plan, false, 0, FromCopy, true)
-				}
-			}
-			f.Sessions = func(context.Context) ([]string, error) {
-				if when == "the relay is asked" && f.state().Confirmed {
-					restart()
-				}
-				return nil, ErrRelayGone
-			}
-			_, err := f.EndLost(t.Context(), id, appendTo(a+b), func(int, int64) error { byes++; restart(); return nil })
-			want := map[string]int{"the relay is asked": 0, "a call is ended": 2}[when]
-			if err != nil || byes != want {
-				t.Errorf("%d BYEs, %v", byes, err)
-			}
-			if m := f.state(); m.Start == id || m.Confirmed || len(m.Over) != 2 {
-				t.Errorf("the note of the new start was changed: %+v", m)
-			}
-		})
+	f := newFixture(t)
+	f.put("copy", a+b, 2*time.Second)
+	f.relayErr = ErrRelayGone
+	f.restore(plan, false, 2, FromCopy, false)
+	id := f.Started()
+	if err := f.Confirm(id); err != nil {
+		t.Fatal(err)
+	}
+	restarted := false
+	f.Sessions = func(context.Context) ([]string, error) {
+		if !restarted && f.state().Confirmed {
+			restarted = true
+			f.put("copy", a+b, time.Second)
+			f.restore(plan, false, 2, FromCopy, false) //nolint:contextcheck // the helper uses the test's own context
+		}
+		return nil, ErrRelayGone
+	}
+	if _, err := f.Heard(t.Context(), id, appendTo(a+b)); err != nil {
+		t.Error(err)
+	}
+	if m := f.state(); m.Start == id || m.Confirmed || len(m.Silent) != 2 {
+		t.Errorf("the note of the new start was changed: %+v", m)
 	}
 }
 
@@ -1313,17 +1321,17 @@ func TestTheRelayIsAskedOnlyForCallsWithAudio(t *testing.T) {
 			f := newFixture(t)
 			set(f)
 			f.Sessions = func(context.Context) ([]string, error) { t.Error("the relay was asked"); return nil, ErrRelayGone }
-			if _, err := f.Restore(t.Context(), plan, false); err != nil || len(f.state().Over) != 0 {
+			if _, err := f.Restore(t.Context(), plan, false); err != nil || len(f.state().Silent) != 0 {
 				t.Errorf("%v, %+v", err, f.state())
 			}
 		})
 	}
-	// and a new relay ends only calls with audio
+	// and a new relay says nothing of a call without audio
 	f := newFixture(t)
 	a, b := twoCopied(100)
 	f.put("copy", a+strings.ReplaceAll(b, `"media":"1"`, `"media":"0"`), time.Second)
 	f.relayErr = ErrRelayGone
-	if r := f.restore(plan, false, 0, FromCopy, true); r.Byes != 1 || r.Ended != 1 {
+	if r := f.restore(plan, false, 1, FromCopy, false); r.Silent != 1 || r.Ended != 1 {
 		t.Errorf("%+v", r)
 	}
 }
@@ -1333,29 +1341,28 @@ func TestAnOpenQuestionOutlivesARestart(t *testing.T) {
 	a, b := twoCopied(100)
 	both := []string{"kstay@probe", "ktbye@probe"}
 	for name, c := range map[string]struct {
-		first   error // of the relay at the first start
-		holds   []string
-		silent  bool // at the second
-		over    int
-		doubt   int
-		ended   int
-		problem bool
+		first  error // of the relay at the first start
+		holds  []string
+		silent bool // at the second
+		over   int
+		doubt  int
+		ended  int
 	}{
-		"no audio, and the relay has none of them": {ErrRelayComing, nil, false, 2, 0, 0, true},
-		"no audio, and the relay has one":          {ErrRelayComing, both[:1], false, 1, 1, 0, true},
-		"no audio, and still no answer":            {ErrRelayComing, nil, true, 2, 0, 0, true},
-		"one had ended":                            {nil, both[:1], false, 0, 1, 1, false},
-		"in doubt, and no answer":                  {nil, nil, true, 0, 2, 0, false},
+		"no audio, and the relay has none of them": {ErrRelayComing, nil, false, 2, 0, 0},
+		"no audio, and the relay has one":          {ErrRelayComing, both[:1], false, 1, 1, 0},
+		"no audio, and still no answer":            {ErrRelayComing, nil, true, 2, 0, 0},
+		"one had ended":                            {nil, both[:1], false, 0, 1, 1},
+		"in doubt, and no answer":                  {nil, nil, true, 0, 2, 0},
 	} {
 		for _, how := range []string{"TERM", "KILL"} {
 			if how == "KILL" && c.first == nil && c.silent {
-				continue // the calls of a copy are in question anyhow, and are not lost before the relay speaks (EndLost)
+				continue // the calls of a copy are in question anyhow, and nothing is said of their audio before the relay speaks (Heard)
 			}
 			t.Run(name+"/"+how, func(t *testing.T) {
 				f := newFixture(t)
 				f.put("copy", a+b, 2*time.Second)
 				f.relayErr, f.sessions = c.first, both
-				f.restore(plan, false, map[bool]int{true: 2, false: 0}[c.first == nil], FromCopy, c.first != nil)
+				f.restore(plan, false, 2, FromCopy, false)
 				d, v := f.get("dialog"), f.get("dialog_vars")
 				v = strings.Join(slices.DeleteFunc(strings.SplitAfter(v, "\n"), func(l string) bool { return strings.Contains(l, unreadKey) }), "") // the service wrote it
 				if err := f.Confirm(f.Started()); err != nil {
@@ -1373,8 +1380,8 @@ func TestAnOpenQuestionOutlivesARestart(t *testing.T) {
 				if f.relayErr, f.sessions = nil, c.holds; c.silent {
 					f.relayErr = errors.New("no answer")
 				}
-				r := f.restore(plan, false, 2-c.over-c.ended, from, c.problem)
-				if m := f.state(); len(m.Over) != c.over || len(m.Doubt) != c.doubt || r.Ended != c.ended || r.Byes != c.over {
+				r := f.restore(plan, false, 2-c.ended, from, false)
+				if m := f.state(); len(m.Silent) != c.over || len(m.Doubt) != c.doubt || r.Ended != c.ended || r.Silent != c.over {
 					t.Errorf("%+v; %+v", r, m)
 				}
 			})

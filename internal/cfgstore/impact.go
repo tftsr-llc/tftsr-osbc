@@ -13,6 +13,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 	"github.com/tftsr-llc/tftsr-osbc/internal/license"
+	"github.com/tftsr-llc/tftsr-osbc/internal/mediafw"
 	"github.com/tftsr-llc/tftsr-osbc/internal/render"
 )
 
@@ -51,7 +52,7 @@ func (i Impact) Reasons() []string {
 	}{
 		{i.Signalling, "the signalling service restarts: the calls that are up go on, those that are being set up are waited for (up to 20 seconds, longer for emergency calls) and then cut"},
 		{i.Listener, "an address or a port that takes signalling is closed: a call whose peer sends there cannot be ended by that peer"},
-		{i.Media, "the media relay restarts: the calls that are up lose their audio, and are ended"},
+		{i.Media, "the media relay restarts: the calls that are up can lose their audio, and nothing ends them"},
 		{i.Text, "the MSRP relay restarts: the text sessions of the calls that are up end"},
 		{i.Recordings, "the recording client restarts: the recordings of the calls that are up end"},
 		{i.Address, "addresses of the host change: calls that use them end"},
@@ -177,9 +178,9 @@ func sidecars(c config.Config) []*sidecar {
 	}
 }
 
-// ownFiles are files that no service of the calls reads: journald's retention, the SNMPv3 agent's, which is set up when everything else succeeded, and the limits of
-// the call detail records, which their service reads again by itself.
-var ownFiles = []string{journalFile, render.SNMPConfigFile, render.CDRConfigFile}
+// ownFiles are files that no service of the calls reads: journald's retention, the SNMPv3 agent's, which is set up when everything else succeeded, the limits of
+// the call detail records, which their service reads again by itself, and the host names of the media filter, whose rules name a set for each and change with them.
+var ownFiles = []string{journalFile, render.SNMPConfigFile, render.CDRConfigFile, mediafw.ConfigFile}
 
 // servicesChanged takes the files that concern no call, and those of the sidecars, out of the changed ones, and notes at each sidecar whether what it reads changed.
 // What is left is the firewall's, the relay's and the signalling service's.

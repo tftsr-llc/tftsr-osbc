@@ -1,0 +1,174 @@
+Local change to sipwise rtpengine mr26.3.1.5 (GPL-3.0, same license as the rest of the package). Not an upstream commit; upstream master had the same
+behaviour on 2026-12-25.
+
+A daemon built with transcoding starts to transcode by itself whenever an offer and its answer disagree about a codec, its payload type or its parameters.
+Both descriptions come from the two ends of the call, so anyone who can send one could set up decoders and encoders of their choice and feed them media of
+their choice, in a process that carries every call. The daemon now transcodes only when the control protocol asked for it: a codec-transcode (or
+codec-accept, codec-consume) flag, or a force flag. Otherwise it passes the media through, as a daemon built without transcoding does. A supplemental codec
+(telephone-event, comfort noise) asked for on its own does not count.
+
+The same daemon set up a T.38 fax gateway, with its coders and its signal processing, when one description said T.38 (udptl) and the other audio. The SBC
+asks for no gateway, so that is gone, flag or no flag: T.38 is passed through between two ends that speak it, as by a daemon built without transcoding.
+
+telephone-event that the other end does not list was sent into the transcoding engine by a passthrough handler, which has no decoder, and lost. It is
+forwarded now, unless DTMF is being replaced by audio.
+
+The codec a leg is made with ("create" with a media list) was marked as asked for transcoding, so "connect" of such a leg to a call transcoded whatever
+else the call sent: another codec into the leg's, and telephone-event into tones. The codecs of a new leg are not marked. (The SBC copies a call that was taken
+over to its recording server by such legs.)
+
+Not counted as asking for transcoding: a packet time, DTMF detection or T.38 flag of the control protocol.
+
+
+diff --git a/daemon/codec.c b/daemon/codec.c
+--- a/daemon/codec.c
++++ b/daemon/codec.c
+@@ -459,6 +459,7 @@ static void __handler_shutdown(struct codec_handler *h
+ 	handler->cn_payload_type = -1;
+ 	handler->pcm_dtmf_detect = false;
+ 	handler->passthrough = false;
++	handler->forward_events = false;
+ 	handler->payload_len = 0;
+ 	handler->blackhole = false;
+ 
+@@ -1280,8 +1281,11 @@ static void __check_t38_gateway(struct call_media *pcm
+ 		handler->packet_encoded = packet_encoded_t38;
+ 	}
+ }
++
++// OSBC: neither of the next two is called. A description alone was enough to reach them, and the SBC asks for no T.38 gateway.
+ 
+ // call must be locked in W
++__attribute__((unused))
+ static int codec_handler_udptl_update(struct call_media *receiver, struct call_media *sink,
+ 		const sdp_ng_flags *flags)
+ {
+@@ -1304,6 +1308,7 @@ static int codec_handler_udptl_update(struct call_medi
+ 
+ // call must be locked in W
+ // for transcoding RTP types to non-RTP
++__attribute__((unused))
+ static int codec_handler_non_rtp_update(struct call_media *receiver, struct call_media *sink,
+ 		const sdp_ng_flags *flags, const struct stream_params *sp)
+ {
+@@ -1447,6 +1452,17 @@ static bool codec_update_audio_player_flags(struct cal
+ 	return false;
+ }
+ 
++
++// a codec that a flag such as codec-transcode asked for. Supplemental codecs do not count: the relay marks
++// ones it adds by itself
++static bool __codec_asked(struct codec_store *cs) {
++	for (__auto_type l = cs->codec_prefs.head; l; l = l->next) {
++		rtp_payload_type *pt = l->data;
++		if (pt->for_transcoding && !(pt->codec_def && pt->codec_def->supplemental))
++			return true;
++	}
++	return false;
++}
+ 
+ /**
+  * receiver - media / sink - other_media
+@@ -1481,15 +1497,7 @@ void __codec_handlers_update(struct call_media *source
+ 	if (!t_hash_table_is_set(sink->codec_handlers))
+ 		sink->codec_handlers = codec_handlers_ht_new();
+ 
+-	// non-RTP protocol?
+-	if (proto_is(source->protocol, PROTO_UDPTL)) {
+-		if (codec_handler_udptl_update(source, sink, a.flags)) {
+-			if (a.reset_transcoding && ms)
+-				ms->attrs.transcoding = true;
+-			return;
+-		}
+-	}
+-	// everything else is unsupported: pass through
++	// non-RTP protocol: pass through (no T.38 gateway)
+ 	if (proto_is_not_rtp(source->protocol)) {
+ 		__generator_stop_all(source);
+ 		__generator_stop_all(sink);
+@@ -1497,15 +1505,6 @@ void __codec_handlers_update(struct call_media *source
+ 		return;
+ 	}
+ 
+-	// should we transcode to a non-RTP protocol?
+-	if (proto_is_not_rtp(sink->protocol)) {
+-		if (codec_handler_non_rtp_update(source, sink, a.flags, a.sp)) {
+-			if (a.reset_transcoding && ms)
+-				ms->attrs.transcoding = true;
+-			return;
+-		}
+-	}
+-
+ 	// we're doing some kind of media passthrough - shut down local generators
+ 	__generator_stop(source);
+ 	__generator_stop(sink);
+@@ -1561,6 +1560,10 @@ void __codec_handlers_update(struct call_media *source
+ 		force_transcoding = true;
+ 		ML_SET(sink_ml, FORCE_TRANSCODING);
+ 	}
++
++	// Was transcoding asked for? Two descriptions that merely disagree are not a request for it.
++	bool asked_to_transcode = force_transcoding || do_dtmf_detect || ML_ISSET(sink_ml, INJECT_DTMF)
++		|| __codec_asked(&source->codecs) || __codec_asked(&sink->codecs);
+ 
+ 	for (__auto_type l = source->codecs.codec_prefs.head; l; ) {
+ 		rtp_payload_type *pt = l->data;
+@@ -1816,6 +1819,15 @@ transcode:
+ 		goto next;
+ 
+ transcode:
++		if (!asked_to_transcode) {
++			ilogs(codec, LOG_DEBUG, "No transcoding was asked for: passing " STR_FORMAT "/" STR_FORMAT " through",
++					STR_FMT(&pt->encoding_with_params),
++					STR_FMT0(&pt->format_parameters));
++			__make_passthrough_gsl(handler, &passthrough_handlers, sink_dtmf_pt, sink_cn_pt,
++					use_ssrc_passthrough);
++			goto next;
++		}
++
+ 		// enable audio player if not explicitly disabled
+ 		if (!use_audio_player && ((rtpe_config.use_audio_player == UAP_TRANSCODING
+ 					&& (!a.flags || a.flags->audio_player != AP_OFF))
+@@ -1867,6 +1879,7 @@ next:
+ 		__check_dtmf_injector(source, sink, handler, output_transcoders);
+ 
+ next:
++		handler->forward_events = handler->passthrough && !do_pcm_dtmf_blocking && !do_dtmf_blocking;
+ 		l = l->next;
+ 	}
+ 
+@@ -2905,7 +2918,9 @@ static int handler_func_dtmf(struct codec_handler *h, 
+ 	// handler_func_transcode will return immediately if we're blockinh media, which means
+ 	// the DTMF event won't be processed for log-dtmf etc. So, if media is being blocked,
+ 	// let it run through packet_dtmf, which will process it and then drop it
+-	if (h->dtmf_payload_type == -1 && handler_silence_block(h, mp))
++	// A passthrough handler has no decoder: what goes to the transcoding engine from it is lost. It gets there only to drop events that are being
++	// replaced by audio; otherwise they are forwarded, as by a relay without transcoding
++	if (h->dtmf_payload_type == -1 && !h->forward_events && handler_silence_block(h, mp))
+ 		return handler_func_transcode(h, mp);
+ 
+ 	return __handler_func_supplemental(h, mp, packet_dtmf, packet_dtmf_dup);
+@@ -6306,6 +6321,11 @@ static rtp_payload_type *codec_make_payload_type_any(c
+ 
+ void codec_store_create(struct codec_store *cs, const str_q *offer) {
+ 	codec_store_add_q(cs, offer, NULL, codec_make_payload_type_any);
++	// OSBC: the codecs of a new leg say what it speaks. They are no request to transcode what is connected to it
++	for (__auto_type l = cs->codec_prefs.head; l; l = l->next) {
++		rtp_payload_type *pt = l->data;
++		pt->for_transcoding = 0;
++	}
+ }
+ 
+ void __codec_store_answer(struct codec_store *dst, struct codec_store *src, sdp_ng_flags *flags,
+diff --git a/include/codec.h b/include/codec.h
+--- a/include/codec.h
++++ b/include/codec.h
+@@ -56,6 +56,8 @@ struct codec_handler {
+ 	int cn_payload_type;
+ 	codec_handler_func *handler_func;
+ 	bool passthrough:1;
++	// telephone-event is forwarded as it is when the sink lists none
++	bool forward_events:1;
+ 	bool kernelize:1;
+ 	bool transcoder:1;
+ 	bool pcm_dtmf_detect:1;

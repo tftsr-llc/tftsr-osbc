@@ -5,7 +5,9 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/netip"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/api"
@@ -47,11 +49,63 @@ func snmpTrunksOf(running func() (config.Config, bool)) func() []api.SNMPTrunk {
 		out := make([]api.SNMPTrunk, 0, len(c.Trunks))
 		sets := render.FailoverSets(c)
 		for _, t := range c.Trunks {
-			x := api.SNMPTrunk{Name: t.Name, TLS: t.Transport == "tls", Capped: t.MaxCalls > 0}
-			for _, a := range t.CheckedAddresses() {
+			x := api.SNMPTrunk{Name: t.Name, TLS: t.Transport == "tls", Capped: t.MaxCalls > 0, Host: render.HostKey(t.Host)}
+			for _, a := range c.WithDestinations(t).CheckedAddresses() {
 				x.Addresses = append(x.Addresses, sigstatus.AddressKey(sets[t.Name], a))
 			}
 			out = append(out, x)
+		}
+		return out
+	}
+}
+
+// namedHosts gives the host names of the running configuration as the resolver writes them: one for each trunk that has one, and those of the other sources.
+func namedHosts(running func() (config.Config, bool)) func() []api.NamedHost {
+	return func() []api.NamedHost {
+		c, _ := running()
+		var out []api.NamedHost
+		var covered []netip.Prefix
+		cover := func(s string) {
+			if p, err := netip.ParsePrefix(s); err == nil {
+				covered = append(covered, p)
+			} else if ip, err := netip.ParseAddr(s); err == nil {
+				covered = append(covered, netip.PrefixFrom(ip, ip.BitLen()))
+			}
+		}
+		for _, r := range c.Plan().Classification {
+			if r.Rule == "" { // (an explicit rule may refuse, or ask for more than the address)
+				for _, s := range slices.Concat(r.Addresses, r.Networks) {
+					cover(s)
+				}
+			}
+		}
+		for _, t := range c.Trunks {
+			for _, m := range c.SIPMembers(t) {
+				if m.Host == "" && len(m.Ports) == 0 && m.Protocols&config.ProtoSIP == config.ProtoSIP && !slices.Contains(covered, m.Network) {
+					covered = append(covered, m.Network) // taken from every port and transport
+				}
+			}
+		}
+		trunks := map[string]bool{}
+		for _, t := range c.Trunks {
+			if h := render.HostKey(t.Host); h != "" {
+				trunks[h] = true
+				out = append(out, api.NamedHost{Key: t.Name, Host: h, Trunk: true, Listed: len(t.StaticAddresses()) > 0, Covered: covered})
+			}
+		}
+		for _, h := range c.Plan().Hosts() {
+			if !trunks[h] {
+				trunks[h] = true
+				out = append(out, api.NamedHost{Key: h, Host: h, Covered: covered})
+			}
+		}
+		for _, t := range c.Trunks {
+			for _, m := range c.SIPMembers(t) {
+				if m.Host != "" && !trunks[m.Host] {
+					trunks[m.Host] = true
+					out = append(out, api.NamedHost{Key: m.Host, Host: m.Host, ProxySet: m.ProxySet, Covered: covered})
+				}
+			}
 		}
 		return out
 	}

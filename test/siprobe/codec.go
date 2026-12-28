@@ -2,7 +2,9 @@
 
 package main
 
-// Codec lists (docs/CONFIG.md, allowed_codecs): codec-call:OFFER:ANSWER
+// Codec lists (docs/CONFIG.md, allowed_codecs): codec-call:OFFER:ANSWER, and hold-codec-call:OFFER:ANSWER[:[REFUSED!]REINVITE], which waits for /work/continue when the
+// call is up (after /work/established), and for /work/finish after the re-INVITE (/work/reinvited). With REFUSED the trunk first offers those codecs in a re-INVITE that
+// the caller refuses, and the scenario waits for /work/again (after /work/refused).
 //
 //	A caller offers OFFER to the trunk and the trunk answers with ANSWER. Each is a comma list of codec names: PCMU PCMA G722 G729 opus telephone-event, and
 //	the words video (an H264 stream) and text (a T.140 stream). Prints what the trunk was offered and what the caller was answered, as the codecs of each media
@@ -22,6 +24,7 @@ var codecTable = []struct {
 }{
 	{"PCMU", 0, "PCMU/8000"}, {"PCMA", 8, "PCMA/8000"}, {"G722", 9, "G722/8000"}, {"G729", 18, "G729/8000"},
 	{"telephone-event", 101, "telephone-event/8000"}, {"opus", 96, "opus/48000/2"},
+	{"AMR-WB", 104, "AMR-WB/16000\r\na=fmtp:104 octet-align=1;mode-change-capability=2"},
 }
 
 // codecSDP builds an SDP from a comma list of names.
@@ -126,7 +129,7 @@ func codecsOf(msg string) string {
 }
 
 // codecCall is one call to the usual trunk.
-func (e *env) codecCall(offer, answer, reinvite string) string {
+func (e *env) codecCall(offer, answer, reinvite string, hold bool) string {
 	id := fmt.Sprintf("cc%d", time.Now().UnixNano()%1000000000000)
 	c := &call{id: id, fromTag: "f" + id, ip: e.ip, sdpBody: codecSDP(e.ip, 40000, offer)}
 	if offer == "nosdp" { // a late offer: the trunk makes the offer
@@ -152,8 +155,37 @@ func (e *env) codecCall(offer, answer, reinvite string) string {
 	if len(rrs) > 0 {
 		contact := fmt.Sprintf("sip:trunk@%s:%d", e.ip, trunkPort)
 		e.caller.send(sbcPort, c.request("ACK", contact, "tt"+id, 1, []string{rrs[0]}, ""))
+		if hold {
+			signal("established")
+			if !waitFor("continue", 60*time.Second) {
+				return "FAIL no-continue-signal"
+			}
+		}
+		if refused, rest, ok := strings.Cut(reinvite, "!"); ok {
+			reinvite = rest
+			body := codecSDP(e.ip, 41000, refused)
+			e.trunk.send(sbcPort, e.trunkReInvite(c, id, rrs[0], 49, body))
+			got := e.caller.recvMatching(2*time.Second, isRequest("INVITE"))
+			if got == "" {
+				return "FAIL the re-INVITE to be refused did not come"
+			}
+			e.caller.send(sbcPort, fixLength(reply(got, "488 Not Acceptable Here", "", false)))
+			if e.trunk.recvMatching(2*time.Second, isStatus("488")) == "" {
+				return "FAIL the refusal did not come"
+			}
+			signal("refused")
+			if !waitFor("again", 60*time.Second) {
+				return "FAIL no-again-signal"
+			}
+		}
 		if reinvite != "" {
 			out += e.codecReInvite(c, id, rrs[0], reinvite)
+			if hold {
+				signal("reinvited")
+				if !waitFor("finish", 60*time.Second) {
+					return "FAIL no-finish-signal"
+				}
+			}
 		}
 		e.caller.send(sbcPort, c.request("BYE", contact, "tt"+id, 2, []string{rrs[0]}, ""))
 		if bye := e.trunk.recvMatching(3*time.Second, forCall(id, isRequest("BYE"))); bye != "" {
@@ -166,18 +198,20 @@ func (e *env) codecCall(offer, answer, reinvite string) string {
 // codecReInvite is the trunk's own re-INVITE of an established call, offering the codecs of list: "reinvite=relayed caller_offer=[...]" when the caller sees it,
 // "reinvite=488 caller_saw=none" when the SBC refuses it.
 func (e *env) codecReInvite(c *call, id, route, list string) string {
-	body := codecSDP(e.ip, 41000, list)
-	inv := fmt.Sprintf("INVITE sip:caller@%s:%d SIP/2.0\r\nVia: SIP/2.0/UDP %s:%d;rport;branch=z9hG4bKcodecri\r\nMax-Forwards: 70\r\nRoute: %s\r\n"+
-		"From: <sip:callee@%s>;tag=tt%s\r\nTo: <sip:caller@%s>;tag=%s\r\nCall-ID: %s@probe\r\nCSeq: 50 INVITE\r\nContact: <sip:trunk@%s:%d>\r\n"+
-		"Content-Type: application/sdp\r\nContent-Length: %d\r\n\r\n%s",
-		e.ip, callerPort, e.ip, trunkPort, route, e.ip, id, e.ip, c.fromTag, id, e.ip, trunkPort, len(body), body)
-	e.trunk.send(sbcPort, inv)
+	e.trunk.send(sbcPort, e.trunkReInvite(c, id, route, 50, codecSDP(e.ip, 41000, list)))
 	if got := e.caller.recvMatching(2*time.Second, isRequest("INVITE")); got != "" {
 		ok := fixLength(withBody(reply(got, "200 OK", "", true), codecSDP(e.ip, 40000, "PCMU")))
 		e.caller.send(sbcPort, ok)
 		return " reinvite=relayed caller_offer=[" + codecsOf(got) + "]"
 	}
 	return " reinvite=" + status(e.trunk.recvMatching(2*time.Second, isStatus("488"))) + " caller_saw=none"
+}
+
+func (e *env) trunkReInvite(c *call, id, route string, cseq int, body string) string {
+	return fmt.Sprintf("INVITE sip:caller@%s:%d SIP/2.0\r\nVia: SIP/2.0/UDP %s:%d;rport;branch=z9hG4bKcodecri%d\r\nMax-Forwards: 70\r\nRoute: %s\r\n"+
+		"From: <sip:callee@%s>;tag=tt%s\r\nTo: <sip:caller@%s>;tag=%s\r\nCall-ID: %s@probe\r\nCSeq: %d INVITE\r\nContact: <sip:trunk@%s:%d>\r\n"+
+		"Content-Type: application/sdp\r\nContent-Length: %d\r\n\r\n%s",
+		e.ip, callerPort, e.ip, trunkPort, cseq, route, e.ip, id, e.ip, c.fromTag, id, cseq, e.ip, trunkPort, len(body), body)
 }
 
 // badSDP is an SDP that a reader of the codec lines could take the wrong way (the trunk allows PCMU, never G.729):

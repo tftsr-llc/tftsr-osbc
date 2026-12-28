@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 	"testing"
 )
@@ -34,6 +33,9 @@ type host struct {
 	skip                          string // a package that a transaction leaves alone (an exclude in dnf.conf)
 	rescue, damaged, stillDamaged bool
 	reinstalled                   []string
+	needs                         []string   // packages the relay on the medium requires
+	checked                       [][]string // the packages each look for damaged files was about
+	emptyLibs                     bool       // files of a library are empty until it is installed again
 	asked                         []Services
 	crashAt                       string // a command at which the host loses power
 	frozen                        bool
@@ -148,32 +150,50 @@ func (h *host) env() Env {
 				}
 			}
 			switch name {
-			case "rpm":
-				var names []string
-				for n := range h.installed {
-					names = append(names, n)
-				}
-				sort.Strings(names)
+			case "rpm": // as the package manager: -q fails for a name that is not installed, -qa lists those that are
+				asked := args[3:]
 				var sb strings.Builder
-				for _, n := range names {
-					sb.WriteString(n + " " + h.installed[n] + "\n")
+				var err error
+				for _, n := range asked {
+					if v, ok := h.installed[n]; ok {
+						sb.WriteString(n + " " + v + "\n")
+					} else if args[0] == "-q" {
+						fmt.Fprintf(&sb, "package %s is not installed\n", n)
+						err = errors.New("exit status 1")
+					}
 				}
-				return []byte(sb.String()), nil
+				return []byte(sb.String()), err
 			case "env":
 				verb := args[2]
 				var repo string
-				for _, a := range args {
+				var named []string
+				for _, a := range args[3:] {
 					if strings.HasPrefix(a, "--repofrompath=osbc-upgrade,") {
 						repo = strings.TrimPrefix(a, "--repofrompath=osbc-upgrade,")
+					} else if !strings.HasPrefix(a, "-") {
+						named = append(named, a)
 					}
 				}
 				if verb == "downgrade" {
 					return nil, errors.New("no packages marked for downgrade") // what dnf says when nothing is lower
 				}
-				for n, v := range repoVersions(h.t, repo) {
-					if n != h.skip {
-						h.installed[n] = v
+				have := repoVersions(h.t, repo)
+				for _, n := range named { // only what is named moves; upgrade leaves a named package that is not installed alone
+					v, ok := have[n]
+					// upgrade never lowers (the versions of these tests sort as text); distro-sync goes either way
+					if !ok || n == h.skip || verb == "upgrade" && (h.installed[n] == "" || v < h.installed[n]) {
+						continue
 					}
+					h.installed[n] = v
+				}
+				for _, n := range h.needs { // what the new relay requires comes with it, from the same repository or not at all
+					if h.installed[n] != "" || n == h.skip {
+						continue
+					}
+					if have[n] == "" {
+						return nil, errors.New("nothing provides " + n)
+					}
+					h.installed[n] = have[n]
 				}
 			}
 			return nil, nil
@@ -205,9 +225,16 @@ func (h *host) env() Env {
 			h.rescue = on
 			return nil
 		},
-		Damaged: func() (bool, error) { return h.damaged, h.fail["damaged"] },
+		Damaged: func(packages []string) (bool, error) {
+			h.checked = append(h.checked, slices.Clone(packages))
+			empty := h.emptyLibs && slices.Contains(packages, "spandsp")
+			return h.damaged || empty, h.fail["damaged"]
+		},
 		Reinstall: func(rpms []string) error {
 			h.note("reinstall")
+			if !h.stillDamaged {
+				h.emptyLibs = false
+			}
 			h.reinstalled = rpms
 			h.damaged = h.stillDamaged
 			return h.fail["reinstall"]
@@ -429,7 +456,7 @@ func TestATestMediumIsRefusedUnlessItIsAskedFor(t *testing.T) {
 	}
 	h = newHost(t)
 	h.iso.m.Test = true
-	h.iso.write(t)
+	h.iso.carry(t, release("2.1.0-0.test", "6.1.5-1", "26.3.1.5-1"))
 	env := h.env()
 	env.TakeTest = true
 	if err := Apply(h.iso.root, []ed25519.PublicKey{h.iso.pub}, "2.0.0", "x86_64", env); err != nil || !h.auditHas("medium=test") {
@@ -722,6 +749,7 @@ func TestCallsThatDoNotEndInTimeStopTheUpgradeBeforeAnythingIsInstalled(t *testi
 func TestTheNamesOfPackagesAreReadFromTheirFiles(t *testing.T) {
 	for in, want := range map[string]string{
 		"osbc-2.1.0-1.x86_64.rpm":                       "osbc 2.1.0-1",
+		"osbc-2.1.0-0.test.x86_64.rpm":                  "osbc 2.1.0-0.test",
 		"kamailio-6.1.5-1.el9.x86_64.rpm":               "kamailio 6.1.5-1.el9",
 		"ngcp-rtpengine-26.3.1.5-2.x86_64.rpm":          "ngcp-rtpengine 26.3.1.5-2",
 		"ngcp-rtpengine-kmod-src-26.3.1.5-2.noarch.rpm": "ngcp-rtpengine-kmod-src 26.3.1.5-2",
@@ -818,6 +846,41 @@ func TestAMediumThatLacksAPackageIsRefused(t *testing.T) {
 	h.iso.carry(t, release("2.0.9-1", "6.1.5-1", "26.3.1.5-1")) // the manifest says 2.1.0
 	if err := h.apply(); err == nil || h.idx("quiesce") >= 0 {
 		t.Errorf("a package of another version than the medium's: %v", err)
+	}
+}
+
+// The mark in the manifest and the name of the package say the same: a test build is not taken as a release, nor a release from a test medium, and a build of a developer
+// from none.
+func TestThePackageIsOfTheKindTheMediumSays(t *testing.T) {
+	for v, kind := range map[string]string{"2.1.0-1": "release", "2.1.0-0.test": "test", "2.1.0-0.dev": "", "2.1.0-1.1": "", "2.1.0-2": ""} {
+		for _, test := range []bool{false, true} {
+			h := newHost(t)
+			h.iso.m.Test = test
+			h.iso.carry(t, release(v, "6.1.5-1", "26.3.1.5-1"))
+			env := h.env()
+			env.TakeTest = true
+			err := Apply(h.iso.root, h.keys(), "2.0.0", "x86_64", env)
+			if good := kind == map[bool]string{false: "release", true: "test"}[test]; (err == nil) != good || !good && h.idx("quiesce") >= 0 {
+				t.Errorf("%s on a medium with test=%v: %v", v, test, err)
+			}
+		}
+	}
+}
+
+// Test media of before had the name of a release. A host that runs one is not kept from its next upgrade.
+func TestAnOlderTestReleaseCanBeUpgraded(t *testing.T) {
+	h := newHost(t)
+	old := &rig{root: t.TempDir(), pub: h.iso.pub, priv: h.iso.priv}
+	old.m = Manifest{Format: 1, Product: "osbc", Version: "2.0.0", MinFrom: "1.0.0", Arch: "x86_64", Released: "2026-06-01", Test: true}
+	old.carry(t, release("2.0.0-1", "6.1.4-1", "26.3.1.4-1"))
+	if err := os.RemoveAll(filepath.Join(h.stage, "previous")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Stage(old.root, h.keys(), filepath.Join(h.stage, "previous")); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.apply(); err != nil {
+		t.Error(err)
 	}
 }
 

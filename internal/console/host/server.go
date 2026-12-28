@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
@@ -27,7 +28,9 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
 	"github.com/tftsr-llc/tftsr-osbc/internal/console"
 	"github.com/tftsr-llc/tftsr-osbc/internal/console/spool"
+	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sshkey"
+	"github.com/tftsr-llc/tftsr-osbc/internal/upgrade"
 )
 
 // AdminUser is the account of the local console and of the installation's key.
@@ -87,7 +90,16 @@ type job struct {
 	who    who
 	source string // where the login comes from: an address, or the screen
 	out    io.Writer
-	left   *journal // an earlier change that could not be taken back, and that this command may repair
+	left   *journal          // an earlier change that could not be taken back, and that this command may repair
+	more   map[string]string // what the record at the end says besides
+}
+
+// found puts what the command found into its record at the end.
+func (j *job) found(what, is string) {
+	if j.more == nil {
+		j.more = map[string]string{}
+	}
+	j.more[what] = is
 }
 
 func (j *job) say(format string, a ...any) { _, _ = fmt.Fprintf(j.out, format+"\n", a...) }
@@ -383,6 +395,26 @@ func (e *Env) answer(ctx context.Context, gone <-chan struct{}, q console.Reques
 	case c.Asks == console.AskNothing && q.Secret != "", c.Asks != console.AskNothing && q.Secret == "", !c.Paste && q.Paste != "", c.Paste && q.Paste == "":
 		return refuse("the request of the login program does not fit the command", exitUsage)
 	}
+	loss := e.audioLoss(ctx, call)
+	if !loss.None() {
+		audioDetail(ev.Detail, loss)
+		if call.Args["anyway"] == "" || !loss.Confirmed(q.Phrase) {
+			return refuse(fmt.Sprintf("%s\nTo do that here: %s, and type the phrase when it asks.", loss.Refusal(), anywayLine(call)), exitFailed)
+		}
+		if ha.IsAudioPhrase(q.Phrase) { // anything else can be a password in the wrong place
+			ev.Detail["confirmed"] = q.Phrase
+		}
+	}
+	if forcedUpgrade(call) {
+		if q.Phrase != upgrade.ForcePhrase { // what was typed is not recorded: it can be a password in the wrong place
+			ev.Result = audit.ResultDenied
+			ev.Detail["reason"] = "the risks of a forced upgrade were not accepted"
+			e.note(ev)
+			_, _ = fmt.Fprintf(out, "nothing was done. %s\nTo do that here: %s, and type the phrase when it asks: confirm with %q\n", upgrade.ForceRisks(), anywayLine(call), upgrade.ForcePhrase)
+			return exitFailed
+		}
+		ev.Detail["forced"], ev.Detail["force_confirmed"] = "true", q.Phrase
+	}
 	if act.lock != "" {
 		free, err := e.lock(act.lock)
 		if err != nil {
@@ -429,6 +461,7 @@ func (e *Env) answer(ctx context.Context, gone <-chan struct{}, q console.Reques
 	if j.left, err = j.ready(ctx, act); err == nil {
 		err = act.do(ctx, j)
 	}
+	maps.Copy(ev.Detail, j.more)
 	code := exitOK
 	if ended := c.WithLogin && errors.Is(err, context.Canceled); err != nil && !ended {
 		ev.Result, code = audit.ResultError, exitFailed

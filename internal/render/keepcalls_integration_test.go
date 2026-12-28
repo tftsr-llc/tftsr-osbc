@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -248,7 +249,7 @@ func TestTheCapOfATrunkHoldsAfterARestart(t *testing.T) {
 				t.Errorf("the trunk counts %s calls, want 2", got)
 			}
 			s.signal("continue")
-			if got, want := result(), "third=503 911=true ended-newest=true ended-oldest=false reason=true"; got != want {
+			if got, want := result(), "third=503 911=true ended-newest=false ended-oldest=false reason=false"; got != want {
 				t.Errorf("%s, want %s", got, want)
 			}
 		})
@@ -377,7 +378,7 @@ func TestARestartLeavesABusyRelayAlone(t *testing.T) {
 	was := s.relayProcess()
 	for _, how := range []string{"TERM", "KILL"} { // the first asks for nothing but the sessions of saved calls, the second for those of the copy, twice
 		s.restartKamailio(how)
-		if r := s.restored(); r.Calls != 2 || r.LeftOut+r.Ended != 0 || r.Problem != "" {
+		if r := s.restored(); r.Calls != 2 || r.LeftOut+r.Ended+r.Silent != 0 || r.Problem != "" {
 			t.Errorf("%s: %+v", how, r)
 		}
 		if now := s.relayProcess(); now != was {
@@ -408,8 +409,9 @@ func TestARelayThatComesAfterTheServiceIsUsedAtOnce(t *testing.T) {
 	}
 }
 
-// The relay was started again while the service was down: nobody hears anything any more, and both sides are told. A relay that only does not answer is no reason to end a call.
-func TestCallsWhoseAudioIsGoneAreEnded(t *testing.T) {
+// The relay was started again while the service was down: nobody hears anything any more, the calls come back all the same, and no BYE is sent: only a BYE and a person end a
+// call. The start says how many are without audio. A relay that only does not answer says nothing of that.
+func TestCallsWhoseAudioIsGoneAreNotEnded(t *testing.T) {
 	for _, how := range []string{"TERM", "KILL"} {
 		for _, relay := range []string{"restarted", "silent"} {
 			t.Run(how+"/"+relay, func(t *testing.T) {
@@ -445,18 +447,20 @@ func TestCallsWhoseAudioIsGoneAreEnded(t *testing.T) {
 					s.signalRTPEngine("CONT")
 				}
 				if relay == "silent" && how == "KILL" {
-					wait(t, 30*time.Second, "the calls are spared", func() bool { return s.restored().Calls == 2 })
+					wait(t, 30*time.Second, "the calls are heard", func() bool { r := s.restored(); return r.Calls == 2 && r.Silent == 0 })
 				}
 				s.signal("continue")
 				got, r := result(), s.restored()
-				want, up, lost := "told+told told+told", 0, 2
-				if relay == "silent" {
-					want, up, lost = "not+not not+not", 2, 0
+				silent := 0
+				if relay == "restarted" {
+					silent = 2
 				}
-				if got != want || r.Calls != up || r.LeftOut != lost || (r.Problem != "") != (lost > 0) {
+				if got != "not+not not+not" || r.Calls != 2 || r.LeftOut != 0 || r.Silent != silent || r.Problem != "" {
 					t.Errorf("%s; %+v", got, r)
 				}
-				wait(t, 10*time.Second, "the calls end, or stay", func() bool { return s.upCalls() == up && s.callSlots() == up })
+				if d, n := s.upCalls(), s.callSlots(); d != 2 || n != 2 {
+					t.Errorf("%d calls up, %d slots; want 2 of each", d, n)
+				}
 			})
 		}
 	}
@@ -650,14 +654,24 @@ func TestACallThatIsBroughtBackKeepsItsAgeAndItsRecording(t *testing.T) {
 				}
 				return ids, start, end
 			}
+			state := func() (out []int) { // the entries of the tables of an answered call
+				for _, table := range []string{"up", "age", "live", "src", "recc", "recq"} {
+					out = append(out, strings.Count(s.kamcmd("htable.dump", table), "name: "))
+				}
+				return out
+			}
 			ids, start, end := look()
 			if start == 0 || end <= start {
 				t.Fatalf("the times are not in the listing: %d %d", start, end)
 			}
 			time.Sleep(5 * time.Second)
+			before := state()
 			s.restartKamailio(how)
-			// the module keeps the end in ticks of its own clock: a second or two of rounding
-			if i, st, e := look(); i[0] != ids[0] || st != start || e < end-2 || e > end+2 {
+			if after := state(); !slices.Equal(before, after) || after[0] != 1 {
+				t.Errorf("the tables of the call (up, age, live, src, recc, recq): %v before, %v after", before, after)
+			}
+			// the deadline is counted again from this start, never nearer than it was: nothing ends a call by its time
+			if i, st, e := look(); i[0] != ids[0] || st != start || e < end-2 {
 				t.Errorf("before: %v %d %d\nafter:  %v %d %d", ids, start, end, i, st, e)
 			}
 			s.signal("continue")

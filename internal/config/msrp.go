@@ -122,8 +122,8 @@ func (c Config) validateMSRP() error {
 	}
 	for _, t := range c.Trunks {
 		// the relay lets only the addresses of the trunk connect to its session
-		if n := len(t.StaticAddresses()); t.MSRP && (n == 0 || n > MaxMSRPTrunkAddresses) {
-			return bad("trunk %q has msrp set: it needs 1 to %d addresses (a host that is an address, or sources), it has %d", t.Name, MaxMSRPTrunkAddresses, n)
+		if n := len(c.MSRPAddresses(t)); t.MSRP && (n == 0 || n > MaxMSRPTrunkAddresses) {
+			return bad("trunk %q has msrp set: it needs 1 to %d addresses (a host that is an address, sources, or proxy set elements that are one address), it has %d", t.Name, MaxMSRPTrunkAddresses, n)
 		}
 	}
 	if c.Emergency == nil {

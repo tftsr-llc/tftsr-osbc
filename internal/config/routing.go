@@ -143,8 +143,8 @@ func (c Config) validateMode(r RoutingRule, trunks map[string]Trunk) error {
 	for _, n := range r.To {
 		t := trunks[n]
 		switch {
-		case len(t.Alternates) > 0:
-			return bad("routing rule %q: trunk %q has alternates, which a parallel rule cannot use", r.Name, n)
+		case len(c.WithDestinations(t).Alternates) > 0:
+			return bad("routing rule %q: trunk %q has alternates or send_to_proxy_sets, which a parallel rule cannot use", r.Name, n)
 		case t.MSRP:
 			return bad("routing rule %q: trunk %q carries msrp, which a parallel rule cannot use", r.Name, n)
 		case t.Record:
@@ -159,6 +159,10 @@ func (c Config) validateMode(r RoutingRule, trunks map[string]Trunk) error {
 			return bad("routing rule %q: trunks %q and %q differ in max_replay_body", r.Name, first.Name, n)
 		case t.Redirects != first.Redirects:
 			return bad("routing rule %q: trunks %q and %q differ in redirects", r.Name, first.Name, n)
+		case MediaSourceFlags(t.MediaSource) != MediaSourceFlags(first.MediaSource):
+			return bad("routing rule %q: trunks %q and %q differ in media_source", r.Name, first.Name, n)
+		case t.ReferPolicy() != first.ReferPolicy() || t.PSAP != first.PSAP || t.ReferTo != first.ReferTo:
+			return bad("routing rule %q: trunks %q and %q differ in refer", r.Name, first.Name, n)
 		}
 	}
 	return nil
@@ -222,8 +226,7 @@ func unreachable(earlier []RoutingRule, r RoutingRule, emergency []string) bool 
 
 // selectableBySource says why a routing rule cannot name the trunk as where a call comes from: a call's source is known by its address alone.
 func (c Config) selectableBySource(t Trunk) error {
-	addresses := t.StaticAddresses()
-	if len(addresses) == 0 {
+	if len(t.StaticAddresses()) == 0 {
 		return bad("trunk %q cannot be told apart by the source of a call: it has a host name and no sources", t.Name)
 	}
 	multi := len(c.Listen.All()) > 1
@@ -231,7 +234,7 @@ func (c Config) selectableBySource(t Trunk) error {
 		if o.Name == t.Name || (multi && o.Local(c.Listen) != t.Local(c.Listen)) {
 			continue
 		}
-		if slices.ContainsFunc(o.StaticAddresses(), func(a string) bool { return slices.Contains(addresses, a) }) {
+		if c.sharesSource(t, o) {
 			return bad("trunk %q cannot be told apart by the source of a call: trunk %q sends from the same address", t.Name, o.Name)
 		}
 	}

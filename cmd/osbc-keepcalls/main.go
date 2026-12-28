@@ -132,6 +132,9 @@ func (o options) restore(ctx context.Context, st *keepcalls.Store) error {
 	if r.Problem != "" {
 		_, _ = fmt.Fprintf(o.stderr, "%s were lost: %s\n", keepcalls.Lost(r.LeftOut, r.Unknown), r.Problem)
 	}
+	if r.Silent > 0 {
+		_, _ = fmt.Fprintf(o.stderr, "%d calls go on without audio: the media relay does not hold their sessions\n", r.Silent)
+	}
 	return keepcalls.WriteJSON(o.result, r)
 }
 
@@ -278,11 +281,11 @@ func (o options) confirm(ctx context.Context, st *keepcalls.Store, rpc binrpc.RP
 	return errors.Join(err, merr)
 }
 
-// settle ends the calls of a start that have no audio, or ended before it, once the relay says which they are. What it does not say in this time is left to the next one.
+// settle says which calls of a start are heard after all, and ends those that ended before it, once the relay says which they are. What it does not say in this time is left to the next one.
 func (o options) settle(ctx context.Context, st *keepcalls.Store, plan keepcalls.Plan, start string, rpc binrpc.RPC, wait time.Duration) error {
 	defer sessions(st, plan, func() relayIs { return relayState(ctx) })()
 	for began := time.Now(); ; time.Sleep(settleEvery) {
-		spared, err := st.EndLost(ctx, start, keepcalls.Dump(rpc), keepcalls.End(rpc))
+		spared, err := st.Heard(ctx, start, keepcalls.Dump(rpc))
 		if spared > 0 {
 			o.correct(func(r *keepcalls.Result) { r.Spared(spared) })
 		}
@@ -293,9 +296,9 @@ func (o options) settle(ctx context.Context, st *keepcalls.Store, plan keepcalls
 			return err
 		}
 	}
-	ended, lost, err := st.Look(ctx, start, keepcalls.Dump(rpc), keepcalls.End(rpc), time.Sleep)
-	if ended+lost > 0 {
-		o.correct(func(r *keepcalls.Result) { r.Looked(ended, lost) })
+	ended, silent, err := st.Look(ctx, start, keepcalls.Dump(rpc), keepcalls.End(rpc), time.Sleep)
+	if ended+silent > 0 {
+		o.correct(func(r *keepcalls.Result) { r.Looked(ended, silent) })
 	}
 	return err
 }
@@ -307,7 +310,7 @@ func (o options) correct(f func(*keepcalls.Result)) {
 		return
 	}
 	f(&r)
-	_, _ = fmt.Fprintf(o.stdout, "now %d calls are kept, %d left out, %d ended meanwhile\n", r.Calls, r.LeftOut, r.Ended)
+	_, _ = fmt.Fprintf(o.stdout, "now %d calls are kept (%d of them without audio), %d left out, %d ended meanwhile\n", r.Calls, r.Silent, r.LeftOut, r.Ended)
 	if r.Problem != "" {
 		_, _ = fmt.Fprintln(o.stderr, "calls were lost:", r.Problem)
 	}

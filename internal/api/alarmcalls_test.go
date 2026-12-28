@@ -18,7 +18,7 @@ func TestCallsThatARestartLostAreAnAlarm(t *testing.T) {
 	st.Calls = &keepcalls.Now{Time: now, Up: 2}
 	look := func(at time.Time) string {
 		c, managed := tr.conditions(at, st, nil, nil)
-		if !slices.Contains(managed, "signalling.calls.lost") || !slices.Contains(managed, "signalling.calls.uncopied") {
+		if !slices.Contains(managed, "signalling.calls.lost") || !slices.Contains(managed, "signalling.calls.uncopied") || !slices.Contains(managed, "signalling.calls.silent") {
 			t.Error("the alarms would never end")
 		}
 		return ids(c)
@@ -32,6 +32,14 @@ func TestCallsThatARestartLostAreAnAlarm(t *testing.T) {
 		t.Error(got)
 	}
 	if got := look(now.Add(61 * time.Minute)); strings.Contains(got, "signalling.calls.lost") {
+		t.Errorf("it never ends: %s", got)
+	}
+	// calls that go on without audio: nothing ends them, so somebody has to be told
+	st.Restored = &keepcalls.Result{Time: now, Calls: 3, Silent: 2}
+	if got := look(now.Add(time.Minute)); !strings.Contains(got, "signalling.calls.silent") || strings.Contains(got, "signalling.calls.lost") {
+		t.Error(got)
+	}
+	if got := look(now.Add(61 * time.Minute)); strings.Contains(got, "signalling.calls.silent") {
 		t.Errorf("it never ends: %s", got)
 	}
 	// nobody makes the copy

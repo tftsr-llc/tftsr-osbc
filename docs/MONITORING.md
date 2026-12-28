@@ -55,12 +55,17 @@ scrape_configs:
 | `osbc_signalling_quiesced` | gauge | | 1 while the signalling service refuses new calls (a quiesce), 0 while it takes them (left out when not known) |
 | `osbc_signalling_memory_used_percent` | gauge | | the share of the signalling service's shared memory in use; at 100 calls fail (left out when it could not be read) |
 | `osbc_media_relay_ports_used_percent` | gauge | | the share of the media relay's ports that are bound (left out when it could not be read, and on a host whose relay is elsewhere) |
+| `osbc_media_source_unexpected_total` | counter | | calls in which audio came from another source than the side is held to, or, with a relay that lists RTP sources (not the shipped one), from more than one (alarm `media.source.unexpected`); left out when there is no current report |
+| `osbc_media_source_changed_total` | counter | | calls whose far media address changed and nothing was signalled (alarms `media.source.changed` and `media.source.changed.emergency`) |
+| `osbc_media_source_watch_incomplete` | gauge | | 1 when the last look did not judge every call (no time left, or more than 200 calls in doubt; emergency calls come first), else 0 |
 | `osbc_ha_active` | gauge | | 1 while this node is the active node of its pair, 0 while it is the standby (only on a node of a pair whose role is known) |
 | `osbc_ha_term` | gauge | | the term this node has in its pair: it grows with each change of the active node (only with `osbc_ha_active`) |
+| `osbc_ha_media_compared` | gauge | | 1 while the media sessions of the two nodes are compared, 0 when it is not known whether the standby has the media of every call (only with `osbc_ha_active`) |
+| `osbc_ha_media_missing_calls` | gauge | | calls that are up whose media the standby does not have: no audio after a takeover (only while they are compared) |
 | `osbc_ha_peer_path_up` | gauge | `path` | 1 while heartbeats of the peer arrive on the path: `link` (the HA link) or `second` (the management network) (only with `osbc_ha_active`) |
 | `osbc_signalling_counters_available` | gauge | | 1 while the counters could be read |
 | `osbc_call_attempts_total` | counter | | new calls that reached this node; what counts is below ([Call attempts](#call-attempts)); from 0 with each start of the signalling service (left out when the counters could not be read, or while the service still runs the configuration of a release that did not count) |
-| `osbc_signalling_events_total` | counter | `kind` | counters of the signalling service: `cac_refused`, `license_refused`, `license_refused_emergency`, `cps_refused`, `rate_refused_source`, `rate_refused_global`, `tls_gate_refused`, `restart_refused` (new calls refused with 503 while a restart waits for those that ring), `cac_refused_emergency`, `emergency_refused_cap`, `emergency_refused_source`, `emergency_guarantee_refused` (a call to 911 from a trusted source over the bound the guarantee has of its own), `tls_gate_refused_emergency` (refusals of emergency calls) and `emergency_admitted` (emergency calls let through: not a fault), `cac_exceeded_emergency` (a call to 911 let through over a trunk's `max_calls`: not a fault, but a reason to look at the cap), `preempt_early` and `preempt_established` (a regular call ended for an emergency call, the second counted when its BYE is sent: not a fault) and `preempt_failed` (an emergency call that no call could make room for) and `preempt_lastresort` (a call with a strong marker from a source that may not mark, ended because no ordinary call was left; a forged marker can cause it, so watch the rate) and `preempt_unregistered` (a regular call left out of the list of calls that may be ended, because no free number was found: it cannot be ended for an emergency call) and the like; they restart from zero with the service |
+| `osbc_signalling_events_total` | counter | `kind` | counters of the signalling service: `cac_refused`, `license_refused`, `license_exceeded_emergency` (a 911 call let in over the number of a paid license), `license_refused_emergency`, `cps_refused`, `rate_refused_source`, `rate_refused_global`, `tls_gate_refused`, `restart_refused` (new calls refused with 503 while a restart waits for those that ring), `dns_refused` (no address is known for the trunk's host name), `cac_refused_emergency`, `emergency_refused_cap`, `emergency_refused_source`, `emergency_guarantee_refused` (a call to 911 from a trusted source over the bound the guarantee has of its own), `tls_gate_refused_emergency`, `dns_refused_emergency` (refusals of emergency calls) and `emergency_admitted` (emergency calls let through: not a fault), `cac_exceeded_emergency` (a call to 911 let through over a trunk's `max_calls`: not a fault, but a reason to look at the cap), `preempt_early` and `preempt_established` (a regular call ended for an emergency call, the second counted when its BYE is sent: not a fault) and `preempt_failed` (an emergency call that no call could make room for) and `preempt_lastresort` (a call with a strong marker from a source that may not mark, ended because no ordinary call was left; a forged marker can cause it, so watch the rate) and `preempt_unregistered` (a regular call left out of the list of calls that may be ended, because no free number was found: it cannot be ended for an emergency call) and the like; they restart from zero with the service |
 | `osbc_tls_trunk_addresses_verified` | gauge | `trunk` | addresses of a TLS trunk that showed a certificate naming it (0: none) |
 | `osbc_lost_up` | gauge | | 1 while the LoST sidecar answers its health check (only with LoST routing) |
 | `osbc_lost_servers` | gauge | | LoST servers configured (only when the sidecar's counters could be read) |
@@ -113,12 +118,17 @@ The signalling service's own counters arrive in `osbc_signalling_events_total{ki
 | `route_failover` | a routing rule's destination did not answer, or answered a `failover_on` reply, and the call went to the next one |
 | `route_failover_unavailable` | a move was needed and no destination left could take the call |
 | `route_failover_unavailable_emergency` | the same, for an emergency call (alarm `emergency.refused`) |
+| `dns_old_address` | a trunk did not take the call at the address its name moved to shortly before DNS fell silent, and the call went to the address before |
 | `lost_overflow_cac` | the trunk LoST chose was full, and the call went to `default_trunk` |
 | `lost_overflow_setup` | the chosen trunk (and its alternate addresses) answered 408, 500, 503 or 504, or did not answer, and the call went to `default_trunk` |
 | `lost_overflow_unavailable` | an overflow was needed and was not possible: the default trunk was full, or its media settings differ from the chosen trunk's |
 | `lost_overflow_unavailable_emergency` | the same, for an emergency call (it is counted with the emergency refusals: alarm `emergency.refused`) |
 | `replay_too_large` | a call's first answer was larger than the trunk's `max_replay_body` and was refused |
 | `replay_too_large_emergency` | the same, for an emergency call (alarm `emergency.refused`) |
+| `sdp_too_large` | a message was refused because the media relay would have written more of its SDP than it can send ([SDP-LIMITS.md](SDP-LIMITS.md)). Ordinary equipment does not cause this: a count that rises is a faulty device or an attempt to harm the relay, and the log lines name the source |
+| `sdp_too_large_emergency` | the same, for an emergency call (alarm `emergency.refused`) |
+| `sdp_cut_emergency` | an emergency call had more media sections than the relay can be given and was carried with the first ones; the others were declined |
+| `reply_tag_too_long` | an answer whose To-tag is longer than 1,024 characters was dropped |
 | `lost_default_noanswer` | there was no answer from the sidecar, so the call went to `default_trunk` |
 | `lost_default_noworker` | every `lost` worker was waiting, so the call went to `default_trunk` |
 | `text_declined` | a call offered audio and MSRP text and was carried with the audio alone (alarm `msrp.text.declined`) |
@@ -375,7 +385,7 @@ groups:
         for: 10m
         labels: {severity: ticket}
       - alert: OsbcEmergencyCallRefused
-        expr: sum(increase(osbc_signalling_events_total{kind=~"cac_refused_emergency|license_refused_emergency|emergency_refused_cap|emergency_refused_source|emergency_guarantee_refused|tls_gate_refused_emergency|lost_overflow_unavailable_emergency|route_failover_unavailable_emergency|replay_too_large_emergency"}[10m])) > 0
+        expr: sum(increase(osbc_signalling_events_total{kind=~"cac_refused_emergency|license_refused_emergency|emergency_refused_cap|emergency_refused_source|emergency_guarantee_refused|tls_gate_refused_emergency|dns_refused_emergency|lost_overflow_unavailable_emergency|route_failover_unavailable_emergency|replay_too_large_emergency|sdp_too_large_emergency"}[10m])) > 0
         labels: {severity: page}
 ```
 

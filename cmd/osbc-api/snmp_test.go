@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -23,10 +24,21 @@ func TestTheTrunksForTheAgent(t *testing.T) {
 		{Name: "one", Host: "192.0.2.1", Port: 5060, Transport: "udp", MaxCalls: 5}, {Name: "tcp", Host: "192.0.2.3", Port: 5060, Transport: "tcp"},
 		{Name: "two", Host: "SBC.example.com", Port: 5061, Transport: "tls", Alternates: []config.Alternate{{Host: "2001:db8::1", Port: 5061}}}}}
 	got := snmpTrunksOf(func() (config.Config, bool) { return c, true })()
-	want := []api.SNMPTrunk{{Name: "zwei", TLS: true, Addresses: []string{"2 sip:" + config.CanonicalHost("SBC.example.com") + ":5061;transport=tls", "2 sip:192.0.2.9:5061;transport=tls"}},
-		{Name: "one", Capped: true}, {Name: "tcp"}, {Name: "two", TLS: true, Addresses: []string{"1 sip:" + config.CanonicalHost("SBC.example.com") + ":5061;transport=tls", "1 sip:[2001:db8::1]:5061;transport=tls"}}}
+	want := []api.SNMPTrunk{{Name: "zwei", TLS: true, Addresses: []string{"2 sip:" + config.CanonicalHost("SBC.example.com") + ":5061;transport=tls", "2 sip:192.0.2.9:5061;transport=tls"}, Host: "sbc.example.com"},
+		{Name: "one", Capped: true}, {Name: "tcp"}, {Name: "two", TLS: true, Addresses: []string{"1 sip:" + config.CanonicalHost("SBC.example.com") + ":5061;transport=tls", "1 sip:[2001:db8::1]:5061;transport=tls"}, Host: "sbc.example.com"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("%+v", got)
+	}
+	c.Trunks[3].Sources = []string{"192.0.2.77"}
+	c.Security.AllowedSources = []string{"PSAP.example.com", "sbc.example.com", "10.0.0.0/8"}
+	c.Classification = []config.ClassificationRule{{Name: "out", Action: "reject", Sources: []string{"203.0.113.7"}}}
+	var covered []netip.Prefix // everything a call is taken from without a name
+	for _, p := range []string{"192.0.2.9/32", "192.0.2.1/32", "192.0.2.3/32", "192.0.2.77/32", "2001:db8::1/128", "10.0.0.0/8"} {
+		covered = append(covered, netip.MustParsePrefix(p))
+	}
+	if named := namedHosts(func() (config.Config, bool) { return c, true })(); !reflect.DeepEqual(named, []api.NamedHost{{Key: "zwei", Host: "sbc.example.com", Trunk: true, Listed: true, Covered: covered},
+		{Key: "two", Host: "sbc.example.com", Trunk: true, Listed: true, Covered: covered}, {Key: "psap.example.com", Host: "psap.example.com", Covered: covered}}) {
+		t.Errorf("%v", named)
 	}
 	if snmpTrunksOf(func() (config.Config, bool) { return c, false })() != nil {
 		t.Error("no configuration, and trunks")
@@ -127,5 +139,29 @@ func TestTheStatusOfTheAgentIsThatOfTheRunningConfiguration(t *testing.T) {
 	_ = os.Remove(path)
 	if _, on, err := get(); !on || err == nil {
 		t.Errorf("no status: %v %v", on, err)
+	}
+}
+
+// A host name of a proxy set has its alarm too, and its members that are addresses cover what a name resolves to.
+func TestTheNamesOfProxySetsAreNamedHosts(t *testing.T) {
+	c := config.Config{ProxySets: []config.ProxySet{{Name: "nodes", Elements: []config.ProxyElement{{Address: "Nodes.example.com"}, {Address: "198.51.100.0/24"}, {Address: "203.0.113.9", Ports: []string{"5060"}}}}},
+		Trunks: []config.Trunk{{Name: "a", Host: "192.0.2.1", Port: 5060, Transport: "udp", ProxySets: []string{"nodes"}}}}
+	covered := []netip.Prefix{netip.MustParsePrefix("192.0.2.1/32"), netip.MustParsePrefix("198.51.100.0/24")}
+	want := []api.NamedHost{{Key: "nodes.example.com", Host: "nodes.example.com", ProxySet: "nodes", Covered: covered}}
+	if got := namedHosts(func() (config.Config, bool) { return c, true })(); !reflect.DeepEqual(got, want) {
+		t.Errorf("%+v", got)
+	}
+}
+
+// An element calls are sent to is checked and shown as an alternate is.
+func TestTheAgentShowsTheDestinationsInProxySets(t *testing.T) {
+	c := config.Config{
+		ProxySets: []config.ProxySet{{Name: "nodes", Elements: []config.ProxyElement{{Address: "198.51.100.7", Ports: []string{"5070"}, Protocols: []string{"sip-udp"}}}}},
+		Trunks:    []config.Trunk{{Name: "one", Host: "192.0.2.1", Port: 5060, Transport: "udp", ProxySets: []string{"nodes"}, SendToProxySets: true}},
+	}
+	got := snmpTrunksOf(func() (config.Config, bool) { return c, true })()
+	want := []api.SNMPTrunk{{Name: "one", Addresses: []string{"1 sip:192.0.2.1:5060;transport=udp", "1 sip:198.51.100.7:5070;transport=udp"}}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("%+v", got)
 	}
 }

@@ -43,11 +43,27 @@ spec, release `-2`) backports seven commits that are only on upstream master; th
   endpoint it printed the string, cut at the `@` of `PASSWORD@IP:PORT/DB`, which is the password of the session database of a pair
   (the journal of the appliance is kept on disk). The three messages now name the option and not the value. An environment variable
   (`RTPENGINE_REDIS_AUTH_PW`) was tried and rejected: systemd-coredump puts the whole environment of a crashed process into the journal.
+- A third patch, `rtpengine-mr26.3.1.5-reply-size.patch` (release `-4`), is our own too: a rewritten SDP longer than the 99,999 bytes that a string of the
+  control protocol may have ended the daemon (an assertion), and the media of every call with it. It is now an error of that one command, and so is a reply
+  that does not fit in a datagram. The SBC does not let a message get there by itself ([SDP-LIMITS.md](SDP-LIMITS.md)); the patch is the second line of defence.
+- Two more of our own (release `-7`), both for the build with transcoding. `rtpengine-mr26.3.1.5-encoder-failure.patch`: an encoder that cannot be set up (Opus at a rate or channel count it
+  refuses, redundancy in mismatched sections) no longer ends the process, and a packet time above 200 ms is dropped where the description is read.
+  `rtpengine-mr26.3.1.5-asked-transcoding.patch`: codecs are transcoded only when the control protocol sends a `codec-transcode` flag (or `codec-accept`,
+  `codec-consume`, a force flag, DTMF blocking, injection or triggers). Upstream also starts whenever an offer and its answer disagree, which lets either end
+  of a call choose what the relay decodes; such media now passes through. It also removes the T.38 gateway, which a description alone could set up (T.38 between
+  two ends passes through), and forwards telephone-event that the other end does not list instead of losing it. Other control commands still create coders when
+  the SBC (or anyone who reaches the control port) sends them: play media, `transform`, subscriptions that inject audio, the audio-player flag. The SBC sends none
+  of these today. A packet-time, DTMF-detection or T.38 flag does not start transcoding here, unlike upstream. The codec that a leg is made with (`create`)
+  is no request either (release `-9`): without that rule, `connect` of such a leg to a call (the recording of a call that was taken over) transcoded what the call sent into it,
+  and turned DTMF events into tones.
+- One more, `rtpengine-mr26.3.1.5-keep-session.patch` (release `-8`), is our own: the standby of a pair ended a session before it loaded the version the
+  active node had just written, and lost the call when the new version could not be loaded (a port of it was taken, often that of a recording's copy). The
+  version that was there is now put back ([HA-REPLICATION.md](HA-REPLICATION.md), "Every session on both nodes").
 - Left out: upstream `9aa4cd06e` ("missing lock in notify_tcp_client"). It locks `tcp_connections_lock` then the stream,
   while closing a stream locks them the other way round, a deadlock when DTMF notification over TCP (`--dtmf-log-ng-tcp`,
   not set by the SBC) is on. The lock adds nothing: closing takes `tcp_connections_lock` to remove the stream before it closes
   the socket, so a stream seen by the notifier stays open while it holds that lock.
-- Source obligations (GPL-3.0): whoever gets the binary gets the tag, this patch and the spec (THIRD_PARTY_LICENSES.md).
+- Source obligations (GPL-3.0): whoever gets the binary gets the tag, these patches and the spec (THIRD_PARTY_LICENSES.md).
 - Test: `internal/relay` (`-tags integration`) opens tens of thousands of short control connections and counts the closes.
 - Upgrading: drop the patch when the new tag contains the commits. The build fails if it no longer applies.
 
@@ -154,15 +170,24 @@ generated from the verified checkout.
   per kernel by the appliance image (`packaging/appliance`) and loaded at start
   when it works. Without it the daemon forwards media in userspace. The upstream
   `-kernel` and `-dkms` subpackages are not built.
-- **Transcoding**: built with `with_transcoding=no`. Transcoding needs
-  `ffmpeg-devel` (libavcodec, libavformat, libavutil, libswresample, libswscale,
-  libavfilter) and `spandsp-devel`, none of which are in Rocky 9 BaseOS,
-  AppStream, CRB or EPEL. Upstream sources them from RPM Fusion and a COPR
-  repository, which this task excludes. Because transcoding is to be a licensed
-  feature later, it is a follow-up (see below). Codec libraries such as bcg729
-  and the codec chain are likewise not built.
-- **Recording daemon** (`rtpengine-recording`) and `rtpengine-perftest`: these
-  require the transcoding libraries.
+- **Recording daemon** (`rtpengine-recording`) and `rtpengine-perftest`: not built (the spec builds `daemon/` only).
+
+## Transcoding
+
+The daemon is built with transcoding (`with_transcoding=yes`): G.711, G.722, Opus and G.729 (design:
+[transcoding.md](design/transcoding.md)). **The SBC does not ask for it yet**: there is no trunk setting, so the SBC starts no transcoding.
+
+| Library | From |
+|---|---|
+| libavcodec, libavformat, libavfilter, libavutil, libswresample, libswscale | OSBC's own audio-only FFmpeg: `packaging/rtpengine/osbc-ffmpeg.spec`, package `osbc-ffmpeg-libs`, in `/usr/lib64/osbc-ffmpeg/lib`, found through the daemon's run path |
+| spandsp, bcg729, opus | the RPM snapshot (EPEL and Rocky AppStream) |
+
+The FFmpeg source is the release tarball, a pinned input of its own ([BUILD-INPUTS.md](BUILD-INPUTS.md)). To upgrade it: change
+`FFMPEG_VERSION` and `FFMPEG_SHA256` in the Containerfile (and the public one) and `Version:` in the spec, run
+`scripts/build-input-images.sh ffmpeg-src` (it checks the upstream signature), push, and pin. Watch FFmpeg's releases for security fixes: no
+distribution updates these libraries for us.
+
+The build fails unless `rtpengine --codecs` lists exactly the expected codecs (`codecs-check.sh`): no AMR and no EVS.
 
 ## Kernel forwarding
 
@@ -390,10 +415,7 @@ forwarding): fresh boot with `rtpengine` enabled, then disabled again.
 ## Follow-ups
 
 1. Run the build on a native amd64 runner in CI and publish those RPMs.
-2. Decide how to provide transcoding: obtain `ffmpeg-devel` and `spandsp-devel`
-   (and matching runtime libraries) from an approved source, or build them
-   in-house. Then build with transcoding enabled and add the `recording` and
-   `perftest` packages back to the spec.
+2. Transcoding: the trunk settings that ask the daemon for it, and load figures ([transcoding.md](design/transcoding.md)).
 3. Sign the kernel module for the appliance. It is unsigned and taints the
    kernel. Check the appliance build's per-kernel output against the running
    kernel before a release.

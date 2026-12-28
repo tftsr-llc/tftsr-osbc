@@ -3,12 +3,15 @@
 package host
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,7 +22,10 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
 	"github.com/tftsr-llc/tftsr-osbc/internal/maint"
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
+	"github.com/tftsr-llc/tftsr-osbc/internal/shutdown"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
+	"github.com/tftsr-llc/tftsr-osbc/internal/upgrade"
 	"github.com/tftsr-llc/tftsr-osbc/internal/upgradeweb"
 )
 
@@ -57,6 +63,9 @@ func init() {
 		"maintenance quiesce": {do: quiesce, lock: lockMaint},
 		"maintenance resume":  {do: tool("osbc-maint", "resume"), first: true},
 
+		"media sessions": {do: tool("osbc-maint", "sessions")},
+		"media release":  {do: mediaRelease, lock: lockMaint, during: true, apart: true},
+
 		"upgrade status":        {do: upgradeStatus},
 		"upgrade verify usb":    {do: upgradeUSB("verify"), lock: lockChange, apart: true},
 		"upgrade apply usb":     {do: upgradeUSB("apply"), lock: lockChange, upgrades: true},
@@ -69,14 +78,15 @@ func init() {
 		"license install paste": {do: licensePaste, lock: lockChange},
 		"license install usb":   {do: licenseUSB, lock: lockChange},
 
-		"ha status":     {do: haStatus},
-		"ha switchover": {do: haSwitchover, lock: lockChange, first: true, during: true},
-		"ha takeover":   {do: haTakeover, lock: lockChange, first: true, during: true},
-		"ha key create": {do: haKey("create"), lock: lockChange},
-		"ha key show":   {do: haKey("show"), takes: true},
-		"ha key enter":  {do: haKey("enter"), lock: lockChange},
-		"ha leave":      {do: haLeave, lock: lockChange},
-		"ha join":       {do: haJoin, lock: lockChange, first: true},
+		"ha status":            {do: haStatus},
+		"ha switchover":        {do: haSwitchover, lock: lockChange, first: true, during: true},
+		"ha switchover anyway": {do: haSwitchoverAnyway, lock: lockChange, first: true, during: true},
+		"ha takeover":          {do: haTakeover, lock: lockChange, first: true, during: true},
+		"ha key create":        {do: haKey("create"), lock: lockChange},
+		"ha key show":          {do: haKey("show"), takes: true},
+		"ha key enter":         {do: haKey("enter"), lock: lockChange},
+		"ha leave":             {do: haLeave, lock: lockChange},
+		"ha join":              {do: haJoin, lock: lockChange, first: true},
 
 		"certificate show":          {do: certShow},
 		"certificate check":         {do: certCheck},
@@ -151,8 +161,59 @@ func init() {
 		"console key add":       {do: consoleKeyAdd, lock: lockChange, apart: true},
 		"console key remove":    {do: consoleKeyRemove, lock: lockChange, during: true},
 
-		"restart":  {do: tool("systemctl", "--no-block", "reboot"), first: true},
-		"poweroff": {do: tool("systemctl", "--no-block", "poweroff"), first: true},
+		"restart":  {do: shutdownHost("reboot"), first: true},
+		"poweroff": {do: shutdownHost("poweroff"), first: true},
+		// taking calls again: never held up
+		"restart cancel":  {do: tool("osbc-maint", "shutdown-cancel"), first: true, during: true},
+		"poweroff cancel": {do: tool("osbc-maint", "shutdown-cancel"), first: true, during: true},
+	}
+}
+
+// shutdownHost restarts or powers off the SBC: the calls are waited for first (internal/shutdown), in front of the person and with everything still running. The
+// forced form (anyway) says not to wait, to this command and to a wait that runs already.
+func shutdownHost(how string) func(context.Context, *job) error {
+	return func(ctx context.Context, j *job) error {
+		// While systemd stops the system it refuses another shutdown, and the one under way waits for the calls itself (osbc-quiesce.service).
+		goingDown := func() bool {
+			s, _ := j.output(ctx, "systemctl", "is-system-running") // it fails for every answer but "running"
+			if strings.TrimSpace(s) != "stopping" {
+				return false
+			}
+			j.say("the system is going down already: nothing more is asked of it (restart anyway or poweroff anyway ends its wait for the calls)")
+			return true
+		}
+		if j.args["anyway"] != "" {
+			if err := j.run(ctx, "osbc-maint", "shutdown-force"); err != nil {
+				j.say("the wait is not switched off: %v", err) // the person said to go on: the shutdown is asked for all the same
+			}
+		} else {
+			if goingDown() {
+				return nil
+			}
+			start := j.Now()
+			err := j.Run(ctx, Proc{Prog: "osbc-maint", Args: []string{"shutdown-wait"}, Out: j.out, Actor: j.who.plain, Limit: shutdown.MaxWait + 10*time.Minute})
+			if r, ok := shutdown.ResultSince(j.Root, start); ok { // for the record of this command
+				j.found("outcome", string(r.Outcome))
+				j.found("calls_left", strconv.Itoa(r.Calls))
+			}
+			if err != nil {
+				return fmt.Errorf("nothing was restarted or powered off (restart anyway and poweroff anyway do not wait): %w", err)
+			}
+			if shutdown.ForcedLately(j.Root, j.Now()) {
+				j.say("another command ended the wait: what it asked for is done, restart or poweroff")
+				return nil
+			}
+		}
+		if goingDown() {
+			return nil
+		}
+		if err := j.run(ctx, "systemctl", "--no-block", how); err != nil {
+			if aerr := j.run(ctx, "osbc-maint", "shutdown-abort"); aerr != nil {
+				j.say("new calls may still be refused (maintenance resume takes them again): %v", aerr)
+			}
+			return err
+		}
+		return nil
 	}
 }
 
@@ -474,6 +535,24 @@ func quiesce(ctx context.Context, j *job) error {
 	return nil
 }
 
+var lastPacketRe = regexp.MustCompile(`last packet at the release: (never|[0-9TZ:-]{20})`)
+
+// mediaRelease releases one session of the media relay with the phrase that a person typed; osbc-maint makes every check.
+func mediaRelease(ctx context.Context, j *job) error {
+	if j.secret != relay.ConfirmRelease && j.secret != relay.ConfirmReleaseEmergency {
+		return errors.New("that is not the phrase: nothing was released")
+	}
+	j.found("confirmed", j.secret)
+	said := capped{w: &bytes.Buffer{}, left: 64 << 10}
+	err := j.Run(ctx, Proc{Prog: "osbc-maint", Args: []string{"release-session", "-call-id", j.args["call-id"], "-confirm", j.secret, "-seen", j.args["seen"]},
+		Out: io.MultiWriter(j.out, &said), Actor: j.who.plain, Limit: time.Minute})
+	// what the helper says the session's last packet was goes into the record
+	if m := lastPacketRe.FindStringSubmatch(said.w.(*bytes.Buffer).String()); m != nil {
+		j.found("last_packet_at_release", m[1])
+	}
+	return err
+}
+
 func (e *Env) haNode() (ha.NodeStatus, bool, error) {
 	if !e.exists("/etc/osbc-ha-runtime/runtime.json") {
 		return ha.NodeStatus{}, false, nil
@@ -514,8 +593,24 @@ func haStatus(_ context.Context, j *job) error {
 	return nil
 }
 
-func haSwitchover(ctx context.Context, j *job) error {
-	if err := j.asService(ctx, "", time.Minute, "helper", "as-api", "switchover"); err != nil {
+func haSwitchover(ctx context.Context, j *job) error { return askSwitchover(ctx, j) }
+
+// haSwitchoverAnyway is haSwitchover with the phrase that the refusal named and a person typed. It is recorded as the API records it.
+func haSwitchoverAnyway(ctx context.Context, j *job) error {
+	if !ha.IsAudioPhrase(j.secret) {
+		return errors.New("that is not the phrase that the refusal of ha switchover named: nothing was done")
+	}
+	j.found("confirmed", j.secret)
+	return askSwitchover(ctx, j, j.secret)
+}
+
+func askSwitchover(ctx context.Context, j *job, phrase ...string) error {
+	var said bytes.Buffer
+	p := Proc{Prog: "helper", Args: append([]string{"as-api", "switchover"}, phrase...), Out: io.MultiWriter(j.out, &said), User: "osbc", Actor: j.who.plain, Limit: time.Minute}
+	if err := j.Run(ctx, p); err != nil {
+		if strings.Contains(said.String(), `confirm with "`) {
+			j.say("To do that here: ha switchover anyway, and type the phrase when it asks.")
+		}
 		return err
 	}
 	j.say("The switchover is asked for: ha status shows the role in a few seconds.")
@@ -582,13 +677,38 @@ func upgradeStatus(ctx context.Context, j *job) error {
 	if m, err := (&upgradeweb.Stager{Dir: j.path(uploadSpool)}).Medium(); err == nil {
 		j.say("Uploaded      an image of %d MB, SHA-256 %s", m.Size>>20, m.SHA256)
 	}
-	return nil
+	// the lines name people, addresses and errors: they are for whoever may see the logs
+	if logs, _ := console.Find([]string{"show", "logs"}); logs == nil || !logs.Allowed(j.who.role) {
+		return nil
+	}
+	// the last run, whoever started it: only root's lines, since anybody can log under this name
+	j.say("Last events of upgrades in the journal:")
+	return j.run(ctx, "journalctl", "--no-pager", "--quiet", "--output=short-iso", "--utc", "--identifier=osbc-upgrade", "--identifier=osbc-upgrade-rescue", "--lines=20", "_UID=0")
 }
 
-func upgradeArgs(op, dir string) []string {
+// forcedUpgrade says whether a call is a forced upgrade: it needs the phrase of its risks (upgrade.ForcePhrase).
+func forcedUpgrade(call console.Call) bool {
+	return strings.HasPrefix(call.Command.Name, "upgrade apply ") && call.Args["anyway"] != ""
+}
+
+// accepted is the phrase that the person typed to force this upgrade, checked before the command ran; empty: not forced.
+func (j *job) accepted() string {
+	if j.args["anyway"] != "" {
+		return upgrade.ForcePhrase
+	}
+	return ""
+}
+
+// sourceEnv tells a program where the login came from, for its record.
+func (j *job) sourceEnv() []string { return []string{"OSBC_SOURCE=" + j.source} }
+
+func upgradeArgs(op, dir, accepted string) []string {
 	args := []string{op, "-iso", dir}
 	if op == "apply" {
 		args = append(args, "-drain-wait", "30m")
+		if accepted != "" {
+			args = append(args, "-force", "-accept", accepted)
+		}
 	}
 	return args
 }
@@ -600,16 +720,24 @@ func upgradeUSB(op string) func(context.Context, *job) error {
 			return err
 		}
 		return j.withMedium(ctx, dev, true, func(dir string) error {
-			return j.Run(ctx, Proc{Prog: "osbc-upgrade", Args: upgradeArgs(op, dir), Out: j.out, Actor: j.who.plain, Limit: longRun})
+			return j.Run(ctx, Proc{Prog: "osbc-upgrade", Args: upgradeArgs(op, dir, j.accepted()), Env: j.sourceEnv(), Out: j.out, Actor: j.who.plain, Limit: longRun})
 		})
 	}
+}
+
+func asAPIUpgrade(op, accepted string) []string {
+	args := []string{"as-api", "upgrade-" + op}
+	if accepted != "" {
+		args = append(args, accepted)
+	}
+	return args
 }
 
 // upgradeUpload asks the helper of the web upgrade, the way the management service does and as its user, and shows what it says.
 func upgradeUpload(op string) func(context.Context, *job) error {
 	return func(ctx context.Context, j *job) error {
 		var id strings.Builder
-		if err := j.Run(ctx, Proc{Prog: "helper", Args: []string{"as-api", "upgrade-" + op}, Out: &id, User: "osbc", Limit: time.Minute}); err != nil {
+		if err := j.Run(ctx, Proc{Prog: "helper", Args: asAPIUpgrade(op, j.accepted()), Env: j.sourceEnv(), Actor: j.who.plain, Out: &id, User: "osbc", Limit: time.Minute}); err != nil {
 			return errors.New(strings.TrimSpace(id.String()))
 		}
 		want := strings.TrimSpace(id.String())

@@ -402,7 +402,7 @@ func (r *aRestart) byes() int {
 	return len(r.ended)
 }
 
-// What confirm finds out goes into the result, and the calls that have no audio are ended.
+// What confirm finds out goes into the result. A call that has no audio goes on: only one that is known to have ended gets the BYE that frees it.
 func TestConfirmSettlesTheCalls(t *testing.T) {
 	both := []string{"kstay@probe", "ktbye@probe"}
 	for name, c := range map[string]struct {
@@ -415,10 +415,10 @@ func TestConfirmSettlesTheCalls(t *testing.T) {
 	}{
 		"both go on":                       {both, nil, relayUp, both, keepcalls.Result{Calls: 2}, 0},
 		"one had just ended":               {both, nil, relayUp, both[:1], keepcalls.Result{Calls: 1, Ended: 1}, 1},
-		"the relay has gone meanwhile":     {both, nil, relayDown, both, keepcalls.Result{LeftOut: 2, Byes: 2}, 2},
-		"the relay was gone, and still is": {nil, keepcalls.ErrRelayGone, relayDown, both, keepcalls.Result{LeftOut: 2, Byes: 2}, 2},
+		"the relay has gone meanwhile":     {both, nil, relayDown, both, keepcalls.Result{Calls: 2, Silent: 2}, 0},
+		"the relay was gone, and still is": {nil, keepcalls.ErrRelayGone, relayDown, both, keepcalls.Result{Calls: 2, Silent: 2}, 0},
 		"the relay came late":              {nil, keepcalls.ErrRelayComing, relayUp, both, keepcalls.Result{Calls: 2}, 0},
-		"and holds one of them":            {nil, keepcalls.ErrRelayComing, relayUp, both[1:], keepcalls.Result{Calls: 1, LeftOut: 1, Byes: 1}, 1},
+		"and holds one of them":            {nil, keepcalls.ErrRelayComing, relayUp, both[1:], keepcalls.Result{Calls: 2, Silent: 1}, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := restarted(t, c.held, c.herr)
@@ -426,7 +426,7 @@ func TestConfirmSettlesTheCalls(t *testing.T) {
 			r.relay.holds = c.hold
 			err := r.confirm(t.Context(), r.st, r.rpc())
 			got := r.result(t)
-			if err != nil || got.Calls != c.want.Calls || got.LeftOut != c.want.LeftOut || got.Byes != c.want.Byes || got.Ended != c.want.Ended || (got.Problem != "") != (c.want.LeftOut > 0) || r.byes() != c.byes {
+			if err != nil || got.Calls != c.want.Calls || got.LeftOut != c.want.LeftOut || got.Silent != c.want.Silent || got.Ended != c.want.Ended || (got.Problem != "") != (c.want.LeftOut > 0) || r.byes() != c.byes {
 				t.Errorf("%+v, %d BYEs, %v", got, r.byes(), err)
 			}
 		})
@@ -440,7 +440,7 @@ func TestARelayThatComesLateSparesTheCalls(t *testing.T) {
 	r.say(relaySoon)
 	r.relay.holds = both
 	time.AfterFunc(1500*time.Millisecond, func() { r.say(relayUp) })
-	if err := r.confirm(t.Context(), r.st, r.rpc()); err != nil || r.byes() != 0 || r.result(t).Calls != 2 {
+	if err := r.confirm(t.Context(), r.st, r.rpc()); err != nil || r.byes() != 0 || r.result(t).Calls != 2 || r.result(t).Silent != 0 {
 		t.Errorf("%v, %d BYEs, %+v", err, r.byes(), r.result(t))
 	}
 	for name, c := range map[string]struct {
@@ -458,20 +458,21 @@ func TestARelayThatComesLateSparesTheCalls(t *testing.T) {
 			var wg sync.WaitGroup
 			wg.Go(func() { r.watch(ctx, r.st, r.rpc()) })
 			time.Sleep(time.Second)
-			if r.byes() != 0 {
-				t.Error("calls were ended before the relay was there")
-			}
 			r.say(c.says)
 			r.relay.mu.Lock()
 			r.relay.silent = false
 			r.relay.mu.Unlock()
 			spared := len(c.holds) > 0 && c.says == relayUp
-			for end := time.Now().Add(15 * time.Second); time.Now().Before(end) && r.byes() < 2 && r.result(t).Calls == 0; {
+			wait := 3 * time.Second // nothing is to change: long enough for the watch to have asked
+			if spared {
+				wait = 15 * time.Second
+			}
+			for end := time.Now().Add(wait); time.Now().Before(end) && (!spared || r.result(t).Silent != 0); {
 				time.Sleep(50 * time.Millisecond)
 			}
 			stop()
 			wg.Wait()
-			if got := r.result(t); (got.Calls == 2) != spared || (r.byes() == 2) != !spared || r.byes()%2 != 0 {
+			if got := r.result(t); got.Calls != 2 || (got.Silent == 0) != spared || r.byes() != 0 {
 				t.Errorf("%+v, %d BYEs", got, r.byes())
 			}
 		})

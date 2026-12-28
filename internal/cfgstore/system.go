@@ -26,6 +26,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/hostnet"
 	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
 	"github.com/tftsr-llc/tftsr-osbc/internal/license"
+	"github.com/tftsr-llc/tftsr-osbc/internal/mediafw"
 	"github.com/tftsr-llc/tftsr-osbc/internal/msrp"
 	"github.com/tftsr-llc/tftsr-osbc/internal/render"
 	"github.com/tftsr-llc/tftsr-osbc/internal/tlspair"
@@ -114,6 +115,7 @@ func checkCommand(root string, mb int) []string {
 var (
 	firewallLoadCommand   = []string{"/usr/bin/systemctl", "reload-or-restart", "osbc-firewall.service"}
 	firewallUnloadCommand = []string{"/usr/bin/systemctl", "stop", "osbc-firewall.service"}
+	mediaFilterCommand    = []string{"/usr/bin/systemctl", "restart", "osbc-mediafw.service"}
 )
 
 // NetworkManager makes the host's network the model of the interfaces, with a way back (internal/hostnet).
@@ -163,6 +165,9 @@ type SystemApplier struct {
 	FirewallHostCheck func(config.Config) error
 	FirewallLoad      func(context.Context) error
 	FirewallUnload    func(context.Context) error
+	// MediaFilter looks up the host names of the media filter (osbc-mediafw.service), before the rules that include them are loaded. It cannot fail the apply:
+	// the timer runs it again, and the alarm media.filter says what it could not do. Nil does nothing.
+	MediaFilter func(context.Context) error
 	// HAService starts ("enable") or stops and disables ("disable") the HA service of the node (osbc-ha) when the file it reads, which
 	// this applier writes into /etc/osbc-ha, appears or goes. It runs after the configuration is live and cannot fail the apply: the signalling is what
 	// makes a configuration live, and a service that is not running is the alarm ha.status.unknown. Nil does nothing.
@@ -222,6 +227,7 @@ func NewSystemApplier(root string) *SystemApplier {
 		FirewallHostCheck: hostHasLinks,
 		FirewallLoad:      func(ctx context.Context) error { return run(ctx, firewallLoadCommand) },
 		FirewallUnload:    func(ctx context.Context) error { return run(ctx, firewallUnloadCommand) },
+		MediaFilter:       func(ctx context.Context) error { return run(ctx, mediaFilterCommand) },
 		HAService:         haService,
 		RestartJournal:    func(ctx context.Context) error { return run(ctx, restartJournalCommand) },
 		LoSTSetup:         func(ctx context.Context) error { return run(ctx, lostSetupCommand) },
@@ -618,6 +624,15 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, r *applyR
 		defer cancel()
 		return f(ctx)
 	}
+	// loadRules loads the installed rules, with the addresses of the media filter's host names looked up first when the installed files have the filter
+	loadRules := func() error {
+		if _, err := os.Stat(filepath.Join(a.Root, mediafw.ConfigPath)); err == nil {
+			if err := fwCmd(a.MediaFilter); err != nil {
+				log.Printf("cfgstore: warning: the media filter did not run, the host names it lets in are looked up by its timer: %v", err)
+			}
+		}
+		return fwCmd(a.FirewallLoad)
+	}
 	undone := false // the previous files are back: only then are the previous rules those of the file on disk
 	undo := func(why error) error {
 		if rerr := deploy.Restore(a.Root, old); rerr != nil {
@@ -675,7 +690,7 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, r *applyR
 		// The rules are loaded again: the file is the one that was loaded (nft takes it as one transaction, so this is harmless), and it puts the
 		// rules back after something flushed the ruleset or the helper stopped between installing the file and loading it.
 		if fwNow {
-			if err := fwCmd(a.FirewallLoad); err != nil {
+			if err := loadRules(); err != nil {
 				return fmt.Errorf("the firewall rules did not load: %w", err)
 			}
 		}
@@ -698,7 +713,7 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, r *applyR
 			return nil
 		}
 		if fwNow {
-			return fwCmd(a.FirewallLoad)
+			return loadRules()
 		}
 		return fwCmd(a.FirewallUnload)
 	}
@@ -726,7 +741,7 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, r *applyR
 			return nil
 		}
 		if fwBefore {
-			return fwCmd(a.FirewallLoad)
+			return loadRules()
 		}
 		return fwCmd(a.FirewallUnload)
 	}

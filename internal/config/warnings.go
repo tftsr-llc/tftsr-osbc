@@ -28,8 +28,32 @@ const (
 	WarnEmergencyElsewhere = "emergency_not_by_rule"
 	// WarnEmergencyNoFallback: an emergency call that fails on its first trunk does not move on to some other trunk.
 	WarnEmergencyNoFallback = "emergency_no_fallback"
+	// WarnMediaPortsOpen: media_networks are written for some, and the media ports stay open to everybody because others have none.
+	WarnMediaPortsOpen = "media_ports_open"
+	// WarnMediaLearnedOpen: media_source learned with ports that are open to everybody.
+	WarnMediaLearnedOpen = "media_learned_open"
+	// WarnMediaEmergency: media_source signalled or follow on the side of a call that can be an emergency call.
+	WarnMediaEmergency = "media_source_emergency"
+	// WarnMediaUnused: media_networks are written, and the ports of a media address nobody uses stay open.
+	WarnMediaUnused = "media_address_unused"
+	// WarnMediaCallerAny: a trunk with a media_source whose incoming calls cannot be told by their address, and get any.
+	WarnMediaCallerAny = "media_source_caller_any"
+	// WarnMediaFollow: media_source follow, which fits a party behind NAT only.
+	WarnMediaFollow = "media_source_follow"
+	// WarnRelayByName: the media relay has a host name, which the signalling service itself looks up.
+	WarnRelayByName = "media_relay_by_name"
+	// WarnReferUnknownSource: a trunk that does not pass transfers has no known address, so it cannot be told from a transferring trunk at the same one.
+	WarnReferUnknownSource = "refer_unknown_source"
 	// WarnHACrash: the dead time of a pair is so short that the other node powers a node off whose HA service has only crashed and is on its way back.
 	WarnHACrash = "ha_dead_time_short"
+	// WarnMediaNotStated: a trunk, or security, does not say where its audio comes from.
+	WarnMediaNotStated = "media_not_stated"
+	// WarnMediaUnfiltered: nothing of this SBC limits who may send to the media ports.
+	WarnMediaUnfiltered = "media_unfiltered"
+	// WarnProxyNameRules: a rule or emergency_by_rules names a trunk that has a host name element, whose calls they do not match.
+	WarnProxyNameRules = "proxy_name_rules"
+	// WarnProxyMediaClosed: calls are sent to an element of a proxy set whose audio the media firewall does not let in.
+	WarnProxyMediaClosed = "proxy_media_closed"
 )
 
 // Warning is something that is legal in the configuration but worth a person's eye. Everyone who may see the state of the SBC sees it, so it is made of the names
@@ -91,7 +115,7 @@ func (c Config) emergencyView() emergencyView {
 	}
 	classes := c.sourceClasses()
 	for i, t := range c.Trunks {
-		addresses := t.StaticAddresses()
+		addresses := c.SIPAddresses(t)
 		o := origins(classes, addresses)
 		naming := slices.Clone(byTrunk[t.Name])
 		for _, class := range o {
@@ -179,11 +203,69 @@ func anySource(r RoutingRule) bool { return len(r.FromTrunks)+len(r.FromRules) =
 
 // Warnings are what is legal in the configuration but worth a person's eye; they never stop it from being used.
 func (c Config) Warnings() []Warning {
-	out := c.emergencyWarnings()
+	out := append(c.relayWarnings(), c.emergencyWarnings()...)
+	out = append(out, c.referWarnings()...)
+	out = append(out, c.proxyNameWarnings()...)
 	if c.HA != nil {
 		out = append(out, c.HA.warnings()...)
 	}
-	return out
+	return append(out, c.mediaWarnings()...)
+}
+
+func (c Config) relayWarnings() []Warning {
+	host, _, _ := strings.Cut(strings.TrimPrefix(c.RTPEngine.Socket, "udp:"), ":")
+	if host == "" || strings.EqualFold(host, "localhost") || net.ParseIP(host) != nil {
+		return nil
+	}
+	return []Warning{{Code: WarnRelayByName, Level: LevelWarning,
+		Text: "The media relay is given by a host name: the signalling service looks it up when it starts, and may ask a name server for other names too. Each name server that does not answer holds a process that handles calls for a second.",
+		Do:   "Enter the address of the media relay in rtpengine.socket."}}
+}
+
+func (c Config) referWarnings() []Warning {
+	if !slices.ContainsFunc(c.Trunks, func(t Trunk) bool { return t.ReferPolicy() == ReferPass }) {
+		return nil
+	}
+	var names []string
+	for _, t := range c.Trunks {
+		if t.ReferPolicy() == ReferRefuse && len(c.SIPAddresses(t)) == 0 {
+			names = append(names, t.Name)
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	return []Warning{{Code: WarnReferUnknownSource, Level: LevelWarning,
+		Text: "Trunks that do not pass transfers are named by a host name and list no sources: " + strings.Join(names, ", ") + ". If one sends from the address of a trunk that passes transfers, its calls may transfer too.",
+		Do:   "List the sources of these trunks."}}
+}
+
+// proxyNameWarnings: a host name of a proxy set element never says which trunk a call is from (names move, and another trunk may answer from the same address),
+// so where the rules name a trunk that has one, its calls from those addresses pass them by.
+func (c Config) proxyNameWarnings() []Warning {
+	named := map[string]bool{}
+	for _, r := range c.Routing {
+		for _, t := range r.FromTrunks {
+			named[t] = true
+		}
+	}
+	for _, r := range c.NumberRules {
+		for _, t := range r.FromTrunks {
+			named[t] = true
+		}
+	}
+	var names []string
+	for _, t := range c.Trunks {
+		if (named[t.Name] || t.EmergencyByRules) && slices.ContainsFunc(c.SIPMembers(t), func(m TrustedAddress) bool { return m.Host != "" }) {
+			names = append(names, "trunk "+t.Name)
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	return []Warning{{Code: WarnProxyNameRules, Level: LevelWarning,
+		Text: "Calls from the host name elements of " + strings.Join(shorten(names), ", ") + " are not taken for the trunk's by from_trunks, number rules or emergency_by_rules: those rules pass them by, and an emergency call among them is routed by location (LoST) where that is set up.",
+		Do:   "Write the addresses or networks the calls come from in place of the host names."}}
 }
 
 // emergencyWarnings are the ones about emergency calls. A configuration with fewer than two trunks has none: there is no choice to make for an emergency call.
@@ -341,7 +423,7 @@ func (v emergencyView) faultOf(code string, k int, n string, takes []bool) emerg
 	if f.to == "" && len(v.Trunks) == 2 {
 		f.to = v.Trunks[1-k].Name
 	}
-	addresses := t.StaticAddresses()
+	addresses := v.SIPAddresses(t)
 	f.noSource = len(addresses) == 0
 	for _, a := range addresses {
 		for _, o := range v.senders[v.sender(t, a)] {
@@ -362,7 +444,7 @@ func (c Config) byLocation(n string) bool {
 func (v emergencyView) located(k int) bool { return v.eligible(k) && !v.Trunks[k].EmergencyByRules }
 
 // eligible says whether trunk k may mark its calls as emergencies: only an address written in the configuration may.
-func (v emergencyView) eligible(k int) bool { return len(v.Trunks[k].StaticAddresses()) > 0 }
+func (v emergencyView) eligible(k int) bool { return len(v.SIPAddresses(v.Trunks[k])) > 0 }
 
 // allLocated says whether the calls of everyone who may send one are routed by location: also the allowed sources and those a classification rule admits.
 func (v emergencyView) allLocated() bool {
@@ -371,7 +453,7 @@ func (v emergencyView) allLocated() bool {
 	}
 	known := map[string]bool{}
 	for _, t := range v.Trunks {
-		addresses := t.StaticAddresses()
+		addresses := v.SIPAddresses(t)
 		if len(addresses) == 0 || t.EmergencyByRules {
 			return false
 		}

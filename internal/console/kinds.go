@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 	"github.com/tftsr-llc/tftsr-osbc/internal/support"
 )
 
@@ -296,10 +297,22 @@ var kinds = map[string]kind{
 	"index":    number(1, 100),
 	"hours":    number(1, int(support.MaxWindow/time.Hour)),
 	"call-id":  match(`^[!-~]{1,255}$`, "the Call-ID of a call"),
-	"code":     oneOf("the answer to new calls", "480", "503"),
-	"moment":   {help: "2026-12-23T10:00 (UTC), 10min, 2h, 3d", check: checkMoment},
-	"clock":    {help: "2026-12-23T10:00:00 (UTC)", check: checkClock},
-	"host":     {help: "a name or an IP address", check: checkHost},
+	"seen": {help: "the seen mark of the session, as media sessions shows it", check: func(s string) (string, error) {
+		if !relay.ValidSeen(s) {
+			return "", errors.New("the seen mark of the session, as media sessions shows it")
+		}
+		return s, nil
+	}},
+	"session": {help: "the Call-ID of a session", check: func(s string) (string, error) {
+		if !relay.ValidCallID(s) {
+			return "", errors.New("the Call-ID of a session")
+		}
+		return s, nil
+	}},
+	"code":   oneOf("the answer to new calls", "480", "503"),
+	"moment": {help: "2026-12-23T10:00 (UTC), 10min, 2h, 3d", check: checkMoment},
+	"clock":  {help: "2026-12-23T10:00:00 (UTC)", check: checkClock},
+	"host":   {help: "a name or an IP address", check: checkHost},
 	"address": {help: "an IP address", check: func(s string) (string, error) {
 		a, ok := plainAddr(s)
 		if !ok {
@@ -336,7 +349,7 @@ type Service struct {
 var Services = []Service{
 	{"api", "osbc-api.service", "the web interface and the API", true, "the web interface is away for a few seconds; calls go on"},
 	{"signalling", "kamailio.service", "the signalling of the calls (SIP)", true, "calls that are up go on. The restart waits for those that are being set up: 20 seconds, longer for emergency calls, 150 seconds at most. THOSE THAT ARE NOT ANSWERED BY THEN ARE CUT, and new calls other than emergency calls are refused meanwhile"},
-	{"media", "rtpengine.service", "the audio of the calls", true, "EVERY CALL OF THIS SBC ENDS: its audio is cut, and both sides are told. The signalling restarts with it. On a pair, use ha switchover first"},
+	{"media", "rtpengine.service", "the audio of the calls", true, "THE AUDIO OF EVERY CALL IS CUT, and nothing ends the calls. The signalling restarts with it. On a pair, use ha switchover first"},
 	{"keepcalls", "osbc-keepcalls.service", "copies the calls that are up, so that a restart keeps them", true, "calls go on"},
 	{"media-restart", "osbc-relay-restart.service", "restarts the audio and the signalling together", false, ""},
 	{"ha", "osbc-ha.service", "the pair of nodes", true, "an active node hands the calls to its standby while it stops"},

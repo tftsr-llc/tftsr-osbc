@@ -26,7 +26,9 @@ image. The tests then run the **real** Kamailio and RTPEngine inside a container
 - `kamailio -c` accepts the rendered config (IPv4 and IPv6), and rejects a deliberately broken one.
 - A normal call (INVITE, 200, ACK, BYE, 200) works end to end and the media address is anchored.
 - Abuse is blocked:
-  - in-dialog requests for unknown dialogs get 404, and only the call's methods are relayed (MESSAGE, REFER, NOTIFY...
+  - session descriptions that the media relay could not answer are refused, the relay's process goes on and a call beside it keeps its audio (`TestAnSDPTooLarge…`, and a
+    test with calls at random: [SDP-LIMITS.md](SDP-LIMITS.md#tests));
+  - in-dialog requests for unknown dialogs get 404, and only the call's methods are relayed (REFER and NOTIFY only for a trunk with `refer: "pass"`; MESSAGE...
     get 405);
   - a confirmed dialog and an early dialog (invented To-tag) cannot be steered to a third party: the next hop is pinned
     to the peers stored when the dialog was created;
@@ -48,8 +50,7 @@ image. The tests then run the **real** Kamailio and RTPEngine inside a container
   PIDF part intact, and a refused re-INVITE does not delete the established call's media.
 - **The probes must be able to fail.** For each guard above, a test removes it from the rendered config and requires the
   matching probe to notice (`TestProbeDetects*`), and `TestRTPEngineQueryDistinguishesUnknownCalls` checks that the media
-  query can say "gone". RTPEngine runs with `--delete-delay=0` in tests, otherwise a deleted session lingers for 30 s and
-  media-deletion bugs are invisible.
+  query can say "gone". RTPEngine runs with `delete-delay = 0`, as on an SBC, so a deleted session is gone at once.
 
 Coverage limits, stated plainly: the "other source address" is 127.0.0.1 inside the container (the SBC sees a different
 address, but there is no real second host); the IPv6 listener is only checked with `kamailio -c`, there is no IPv6 call
@@ -78,6 +79,11 @@ under the package directory because VM-backed Docker (Colima, Docker Desktop) on
   SDP in the reply to OPTIONS is replaced; ring time and the INVITE timer units are exercised with real waits (10 s answer
   succeeds, 38 s answer after a 30 s limit is ended; 6 s answer works with the default); the media relay recovers within
   8 s of a restart.
+- A name server that does not answer (`silent_dns_integration_test.go`, container with `--dns 192.0.2.1`): 20 calls for a name hold nobody up, the last
+  known address is used through the outage and a restart, a peer's own name is never looked up, a call stays where it is
+  when the name moves, calls for 911 go through a start, a call from the last known address is taken at hour 23 and refused at hour 25, TLS and IPv6 trunks with a
+  name, 1,000 named trunks. A name that moved shortly before the outage: a call goes to the new address, then to the old one, for every kind of failure (a call to 911 after each refusal but busy and cancelled, a demand for a password that reaches the caller, a caller who hangs up), over TLS and in
+  a parallel rule, and its record and its BYE have the address that took it. One test weakens the configuration to what it was and must see the workers wait.
 - Still not exercised: a hung (not dead) RTPEngine blocking workers, TCP and TLS flows, shared-memory exhaustion, Kamailio
   restarts, and anything that needs waiting for the 12 h call cap.
 
@@ -214,3 +220,8 @@ smoke suite passes against the virtual address with either node active. The targ
 hand-over and, narrowly, by the power-off; the first power-off was over it by 0.4 s. Not tested: the fence (there is no BMC: the site's choice is
 `promote`), a failure of the link between the nodes with both alive, a standby that cannot reach the gateway, a call younger than one second at the
 failover, calls through the pair with transcoding, SRTP or TLS.
+
+On a host whose processor differs from the image's (an ARM Mac running the
+x86_64 image), the systemd test sets `ProcSubset=all` inside its
+container, because the emulator reads parts of `/proc` that the unit hides. Run it on an x86_64 host to
+test the units as shipped.

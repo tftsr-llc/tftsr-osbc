@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -123,6 +124,7 @@ func (n *Node) settingsUnknown(now time.Time) {
 	if n.setBadSince.IsZero() {
 		n.setBadSince = now
 	}
+	n.setHeld = false
 	n.dropSettingsAskLocked()
 }
 
@@ -152,6 +154,9 @@ func (n *Node) settingsWaiting(sum, loaded string, ch settingsChange, runs Runti
 		n.setSince = time.Time{}
 	} else if fresh {
 		n.setSince = now
+	}
+	if n.setSum != sum {
+		n.setHeld = false
 	}
 	n.setSum = sum
 	since := n.setSince
@@ -244,11 +249,15 @@ func (n *Node) settingsAlarm(now time.Time, p Peer) string {
 	if late(n.setBadSince) {
 		return fmt.Sprintf("node %d does not know whether its HA settings changed: %s", n.ID, errSettingsBad)
 	}
-	if !late(n.setSince) {
-		return ""
-	}
 	pending := func(why string) string {
 		return fmt.Sprintf("node %d still runs on the HA settings of before the last change: %s", n.ID, why)
+	}
+	// held for the audio of calls while a path is down (the standby is on the new address): there is one path only until a person or the end of the calls lets it go on
+	if n.setHeld && (n.setLink || n.setSecond) && seen && (!p.OnLink || !p.OnSecond) {
+		return pending("the pair is on one heartbeat path until they are taken: " + n.setWhy)
+	}
+	if !late(n.setSince) {
+		return ""
 	}
 	why := n.setWhy
 	switch {
@@ -281,6 +290,7 @@ func (n *Node) settingsAlarm(now time.Time, p Peer) string {
 // node then hands the role over, by the rules and with the refusals of a switchover, and starts again once its peer has it. done says that the node runs on those
 // settings. Any goroutine may call it.
 func (n *Node) ApplySettings(sum string) (done bool, err error) {
+	left := n.leftovers()
 	now := n.Now()
 	p, epoch := n.Peers.Peer(now), n.peerEpoch()
 	n.mu.Lock()
@@ -309,12 +319,29 @@ func (n *Node) ApplySettings(sum string) (done bool, err error) {
 			return false, errSettingsPeer
 		}
 	}
+	n.setHeld = false
+	// The count of calls is as old as its last publication: it decides only where the standby cannot say, never against one that names calls it lacks.
+	m, _ := n.media(Active)
+	if err := n.mediaHolds("", left); err != nil && (m.State == MediaIncomplete || left != (relay.Leftovers{}) || !n.idle()) { // new settings are never a reason to cut audio: it waits until the standby has it all, or a person says so
+		why := fmt.Errorf("%w (console: ha switchover anyway; web page: Maintenance, Pair switchover)", err)
+		n.setHeld, n.setWhy = true, why.Error()
+		return false, why
+	}
 	if err := n.askSwitchoverLocked(now, p, settingsStand, n.setLink, n.setSecond); err != nil {
 		n.setWhy = err.Error()
 		return false, err
 	}
 	n.setAsk, n.setWhy = sum, ""
 	return false, nil
+}
+
+// idle says that no call is up on this node: there is no audio that a hand-over could cost.
+func (n *Node) idle() bool {
+	if n.CallsUp == nil {
+		return false
+	}
+	calls, known := n.CallsUp()
+	return known && calls == 0
 }
 
 // RunsOn says whether the service runs on the settings with this sum and no others wait. Any goroutine may call it.

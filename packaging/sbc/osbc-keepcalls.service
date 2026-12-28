@@ -3,7 +3,7 @@
 # the warning before a commit (/run/kamailio/osbc-calls-now.json: numbers only).
 #
 # It runs as the user of the signalling service, whose folder it is (mode 0700: the copy holds data of callers and the keys of SRTP). Of the network it has only this host: it
-# asks a media relay that came late which calls it holds, before those whose audio is gone are ended.
+# asks a media relay that came late which calls it holds, before those whose audio is gone are counted as without it.
 
 [Unit]
 Description=OSBC copy of the calls that are up

@@ -7,25 +7,36 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
+	"net/netip"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
 	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
 
 // The alarms of the signalling service and the media relay, from the status osbc-sigstatus publishes.
 const (
-	restartWindow = 10 * time.Minute // restarts counted
-	restartLimit  = 3                // this many in the window is a restart loop
-	refusalHold   = 5 * time.Minute  // a refused call keeps its alarm this long
-	emergencyHold = 10 * time.Minute // an emergency refusal keeps its alarm this long
-	tlsMissingFor = time.Minute      // a TLS trunk with no verified address this long is an alarm (the first probe takes a few seconds)
+	restartWindow   = 10 * time.Minute // restarts counted
+	restartLimit    = 3                // this many in the window is a restart loop
+	relayCrashHold  = time.Hour        // a crash of the media relay keeps its alarm this long
+	refusalHold     = 5 * time.Minute  // a refused call keeps its alarm this long
+	emergencyHold   = 10 * time.Minute // an emergency refusal keeps its alarm this long
+	tlsMissingFor   = time.Minute      // a TLS trunk with no verified address this long is an alarm (the first probe takes a few seconds)
+	dnsNoneFor      = time.Minute      // a trunk whose host name has no address this long is an alarm (the first lookups take some seconds)
+	dnsLastKnownFor = 5 * time.Minute  // and one whose last known address is in use this long
+	dnsEndingWithin = 6 * time.Hour    // the end of the trust in the last known addresses is told this long before
+	dnsRunWithin    = 5 * time.Minute  // the resolver runs every 30 s, and a run ends within three minutes
+	dnsStallFor     = 2 * time.Minute  // the clock of the host may have jumped: it must be so for this long
 
 	lostRoutingHold  = 10 * time.Minute // calls routed to the default trunk keep their alarm this long after the last
 	lostUnmappedHold = 30 * time.Minute // a mapping that names no configured trunk keeps its alarm this long after the last
@@ -35,7 +46,7 @@ const (
 
 // signallingIDs are the alarms decided from the published status. They are managed only while that status is current: when it is not, what
 // they say is not known, and an alarm that was raised stays until a current status says it is over.
-var signallingIDs = []string{"signalling.down", "signalling.restarting", "media.relay.down", "emergency.refused", "invite.refused", "invite.ratelimited", "signalling.counters.unknown", "signalling.status.unknown", "signalling.memory.high", "signalling.memory.critical", "media.ports.high", "media.ports.critical", "media.reaper.stalled", "signalling.calls.lost", "signalling.calls.uncopied", "tls.cert.expiring", "tls.cert.expired", "tls.cert.notyet", "tls.cert.unreadable", "tls.cert.pair", "lost.unreachable", "lost.default_routing", "lost.unmapped_uri", "capture.feed_unreachable", "capture.feed_dropping", "msrp.text.declined"}
+var signallingIDs = []string{"signalling.down", "signalling.restarting", "media.relay.down", "media.relay.crashed", "emergency.refused", "invite.refused", "invite.ratelimited", "signalling.counters.unknown", "signalling.status.unknown", "signalling.memory.high", "signalling.memory.critical", "media.ports.high", "media.ports.critical", "media.reaper.stalled", "signalling.calls.lost", "signalling.calls.silent", "signalling.calls.uncopied", "media.sessions.stuck", "media.sessions.unproven", "tls.cert.expiring", "tls.cert.expired", "tls.cert.notyet", "tls.cert.unreadable", "tls.cert.pair", "lost.unreachable", "lost.default_routing", "lost.unmapped_uri", "capture.feed_unreachable", "capture.feed_dropping", "msrp.text.declined", "calls.long", "calls.ringing.long", "calls.emergency.overlimit", "media.source.unexpected", "media.source.changed", "media.source.changed.emergency"}
 
 // The use of the relay's ports from which the alarms are raised.
 const (
@@ -48,6 +59,7 @@ const (
 
 	certStartGrace = 2 * time.Minute     // a certificate that starts this far ahead or less is valid: the issuer's clock and this one differ a little
 	certWarnBefore = 30 * 24 * time.Hour // a certificate that ends within this is an alarm
+	stuckHold      = 3 * time.Minute     // the state of the reaper is seen between two of its runs, which are a minute apart
 	callsLostHold  = time.Hour           // calls a restart lost keep their alarm this long after it
 	uncopiedAfter  = 5 * time.Minute     // no copy of the calls for this long is an alarm
 	// changingAfter is how long the signalling service may be stopping (keepcalls.LongestWait) or starting before that is taken for a fault.
@@ -56,7 +68,7 @@ const (
 )
 
 // emergencyCounters are the counters of emergency calls the signalling service refused.
-var emergencyCounters = []string{"cac_refused_emergency", "license_refused_emergency", "emergency_refused_cap", "emergency_refused_source", "emergency_guarantee_refused", "tls_gate_refused_emergency", "lost_overflow_unavailable_emergency", "route_failover_unavailable_emergency", "replay_too_large_emergency"}
+var emergencyCounters = []string{"cac_refused_emergency", "license_refused_emergency", "emergency_refused_cap", "emergency_refused_source", "emergency_guarantee_refused", "tls_gate_refused_emergency", "dns_refused_emergency", "lost_overflow_unavailable_emergency", "route_failover_unavailable_emergency", "replay_too_large_emergency", "sdp_too_large_emergency"}
 
 // refusalCounters are the counters of calls (not emergency calls) the signalling service refused with a 503: over a trunk's call limit or rate of calls, over its
 // source's rate or the global rate.
@@ -76,6 +88,32 @@ var (
 	lostUnmappedOutcomes = []string{"unmapped-uri"}
 	lostIDs              = []string{"lost.unreachable", "lost.default_routing", "lost.unmapped_uri"}
 )
+
+// overCounters count the emergency calls let in over a trunk's limit of calls or the license's number of calls.
+var overCounters = []string{"cac_exceeded_emergency", "license_exceeded_emergency"}
+
+// longDetail names the long calls, as many as fit (their Call-IDs: what `calls end` takes).
+func longDetail(ids []string) string {
+	d := fmt.Sprintf("%d calls older than max_call_seconds, not ended:", len(ids))
+	for _, id := range ids {
+		if len(d)+len(id)+1 > 500 {
+			return d + " ..."
+		}
+		d += " " + id
+	}
+	return d
+}
+
+// ringingDetail says how many calls have rung for long, and from where (the addresses `calls end` takes).
+func ringingDetail(r []sigstatus.Ringing) string {
+	total, parts := 0, []string{}
+	for _, s := range r {
+		total += s.Calls
+		parts = append(parts, fmt.Sprintf("%d from %s", s.Calls, s.Source))
+	}
+	d := fmt.Sprintf("%d calls have rung for more than %d minutes (see calls list): %s", total, int(sigstatus.RingingLongAge.Minutes()), strings.Join(parts, ", "))
+	return d[:min(len(d), 500)]
+}
 
 // textCounters are the calls carried with their audio and without the text they offered.
 var textCounters = []string{"text_declined"}
@@ -142,6 +180,11 @@ type sigTracker struct {
 	restarts    int
 	haveRest    bool
 	restartAt   []time.Time
+	relayRest   int       // the restarts of the media relay at the last look
+	haveRelay   bool      // there was a look
+	crashes     int       // the crashes of the media relay the alarm speaks of
+	crashSince  time.Time // the first of them
+	crashAt     time.Time // the last
 	emerg       map[string]int64
 	emergAt     time.Time
 	emergDetail string
@@ -152,6 +195,7 @@ type sigTracker struct {
 	changingAt  time.Time // the last look at which the service was not between running and not running
 	copiedAt    time.Time // the last look that found a copy of the calls (or no service to copy them from)
 	textDecl    run       // calls carried without their text
+	over        run       // emergency calls let in over a trunk's limit of calls
 	lostRoute   run       // calls that went to the default trunk because LoST could not answer
 	lostUnmap   run       // mappings that name no configured trunk
 	lostBad     int       // consecutive polls on which the sidecar was unreachable
@@ -160,9 +204,12 @@ type sigTracker struct {
 	lostSeen    bool      // the status had a LoST block (or an alarm of LoST was kept): its alarms are managed
 	lostWhy     string    // the detail of lost.unreachable
 	missingFrom map[string]time.Time
-	shmemLevel  int       // 0: no alarm, 1: high, 2: critical (and high)
-	portsLevel  int       // 0: no alarm, 1: high, 2: critical (and high)
-	listedAt    time.Time // when the dialogs were last listed, or when this was first asked (the first listing is awaited from then)
+	dnsFrom     map[string]time.Time // since when the host name of a trunk does not resolve
+	dnsStall    time.Time            // since when the resolver has not finished a run
+	shmemLevel  int                  // 0: no alarm, 1: high, 2: critical (and high)
+	portsLevel  int                  // 0: no alarm, 1: high, 2: critical (and high)
+	listedAt    time.Time            // when the dialogs were last listed, or when this was first asked (the first listing is awaited from then)
+	stuckAt     time.Time            // when the reaper last said that released sessions are still in the relay
 	seeded      bool
 }
 
@@ -187,6 +234,8 @@ func (t *sigTracker) seed(now time.Time, active []alarm.Alarm) {
 		case "lost.unreachable":
 			t.lostSeen, t.lostRaised, t.lostWhy = true, true, a.Detail
 			t.lostBad, t.lostGood = lostPolls, 0
+		case "calls.emergency.overlimit":
+			t.over.at, t.over.since, t.over.names = now, now, namesOf(a.Detail)
 		case "msrp.text.declined":
 			t.textDecl.at, t.textDecl.since, t.textDecl.names = now, now, namesOf(a.Detail)
 		case "capture.feed_unreachable":
@@ -204,9 +253,24 @@ func (t *sigTracker) seed(now time.Time, active []alarm.Alarm) {
 				t.missingFrom = map[string]time.Time{}
 			}
 			t.missingFrom[a.Key] = now.Add(-tlsMissingFor)
+		case "trunk.dns", "source.dns", "dns.trust_ending", "dns.trust_ended": // whichever it was, it stood long enough
+			if t.dnsFrom == nil {
+				t.dnsFrom = map[string]time.Time{}
+			}
+			t.dnsFrom[a.Key] = now.Add(-dnsLastKnownFor)
+		case "dns.stalled":
+			t.dnsStall = now.Add(-dnsStallFor)
 		case "signalling.restarting":
 			for i := 0; i < restartLimit; i++ {
 				t.restartAt = append(t.restartAt, now)
+			}
+		case "media.relay.crashed":
+			t.crashAt, t.crashSince, t.crashes = now, now, 1
+			if m := crashRe.FindStringSubmatch(a.Detail); m != nil {
+				t.crashes, _ = strconv.Atoi(m[1])
+				if at, err := time.Parse("15:04:05Z", m[2]); err == nil {
+					t.crashSince = at
+				}
 			}
 		case "signalling.memory.high":
 			t.shmemLevel = max(t.shmemLevel, 1)
@@ -220,6 +284,32 @@ func (t *sigTracker) seed(now time.Time, active []alarm.Alarm) {
 	}
 }
 
+// crashRe reads the detail of media.relay.crashed back.
+var crashRe = regexp.MustCompile(`^ended unexpectedly (\d+) times? since (\d\d:\d\d:\d\dZ)`)
+
+// relayCrashed is the alarm of a media relay that ended by itself. systemd starts it again within seconds, so its state says nothing: the count of the restarts
+// systemd made is what shows it. The first look is the baseline, and a count that fell is a restart by hand.
+func (t *sigTracker) relayCrashed(now time.Time, relay sigstatus.Service) []alarm.Condition {
+	if relay.Present {
+		if t.haveRelay && relay.Restarts > t.relayRest {
+			if t.crashes == 0 || now.Sub(t.crashAt) >= relayCrashHold {
+				t.crashes, t.crashSince = 0, now
+			}
+			t.crashes += relay.Restarts - t.relayRest
+			t.crashAt = now
+		}
+		t.relayRest, t.haveRelay = relay.Restarts, true
+	}
+	if t.crashes == 0 || now.Sub(t.crashAt) >= relayCrashHold {
+		return nil
+	}
+	times := "times"
+	if t.crashes == 1 {
+		times = "time"
+	}
+	return []alarm.Condition{{ID: "media.relay.crashed", Detail: fmt.Sprintf("ended unexpectedly %d %s since %s: the calls of that moment lost their audio", t.crashes, times, t.crashSince.UTC().Format("15:04:05Z"))}}
+}
+
 // conditions are the alarms that are true for the status, and the ids that status can speak for: with no current status only the alarm
 // about that is managed, so the alarms that were raised stay as they were. A table that could not be read speaks for nothing: its alarms
 // stay too, and an alarm says it cannot be read.
@@ -230,7 +320,7 @@ func (t *sigTracker) conditions(now time.Time, st sigstatus.Status, err error, t
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	managed = []string{"signalling.down", "signalling.restarting", "media.relay.down", "signalling.status.unknown", "signalling.counters.unknown", "emergency.refused", "invite.refused", "invite.ratelimited", "capture.feed_unreachable", "capture.feed_dropping", "msrp.text.declined"}
+	managed = []string{"signalling.down", "signalling.restarting", "media.relay.down", "media.relay.crashed", "signalling.status.unknown", "signalling.counters.unknown", "calls.emergency.overlimit", "emergency.refused", "invite.refused", "invite.ratelimited", "capture.feed_unreachable", "capture.feed_dropping", "msrp.text.declined"}
 	// a planned restart waits for the calls that are being set up, and is no fault: it is one when it does not come to an end
 	if !st.Kamailio.Changing || t.changingAt.IsZero() {
 		t.changingAt = now
@@ -261,13 +351,27 @@ func (t *sigTracker) conditions(now time.Time, st sigstatus.Status, err error, t
 	if st.Relay.Present && !st.Relay.Active {
 		conds = append(conds, alarm.Condition{ID: "media.relay.down", Detail: "state " + st.Relay.State})
 	}
+	conds = append(conds, t.relayCrashed(now, st.Relay)...)
 	if !st.Kamailio.Serves() { // a service that is not running holds no memory: its alarms end (its being down is the alarm)
 		managed = append(managed, "signalling.memory.high", "signalling.memory.critical")
 		t.shmemLevel = 0
 	}
 	if !st.Relay.Present { // a host with no relay has no ports to watch: the alarms end
-		managed = append(managed, "media.ports.high", "media.ports.critical", "media.reaper.stalled")
+		managed = append(managed, "media.ports.high", "media.ports.critical", "media.reaper.stalled", "media.sessions.stuck", "media.sessions.unproven")
+		t.stuckAt = time.Time{}
 		t.portsLevel = 0
+	}
+	if st.Relay.Present {
+		managed = append(managed, "media.sessions.stuck", "media.sessions.unproven")
+		if st.ReaperKept {
+			conds = append(conds, alarm.Condition{ID: "media.sessions.unproven", Detail: "the media relay has quiet sessions without a dialog whose calls nothing proves to be ended: they stay (media sessions lists them)"})
+		}
+		if st.ReaperStuck {
+			t.stuckAt = now
+		}
+		if !t.stuckAt.IsZero() && now.Sub(t.stuckAt) < stuckHold {
+			conds = append(conds, alarm.Condition{ID: "media.sessions.stuck", Detail: "the media relay said that it released sessions, and still has them with their ports"})
+		}
 	}
 	// The listing of the dialogs is what keeps the reaper from releasing the sessions of live calls: when it stops, nothing is reaped and the ports
 	// fill. It is looked for only while there is a relay and the signalling service runs (which lists nothing when it does not).
@@ -285,9 +389,12 @@ func (t *sigTracker) conditions(now time.Time, st sigstatus.Status, err error, t
 	} else {
 		t.listedAt = time.Time{}
 	}
-	managed = append(managed, "signalling.calls.lost", "signalling.calls.uncopied")
+	managed = append(managed, "signalling.calls.lost", "signalling.calls.silent", "signalling.calls.uncopied")
 	if r := st.Restored; r != nil && r.Problem != "" && now.Sub(r.Time) < callsLostHold {
 		conds = append(conds, alarm.Condition{ID: "signalling.calls.lost", Detail: fmt.Sprintf("%s were left out and %d were kept at the start of %s: %s", keepcalls.Lost(r.LeftOut, r.Unknown), r.Calls, r.Time.UTC().Format("15:04:05Z"), r.Problem)})
+	}
+	if r := st.Restored; r != nil && r.Silent > 0 && now.Sub(r.Time) < callsLostHold {
+		conds = append(conds, alarm.Condition{ID: "signalling.calls.silent", Detail: fmt.Sprintf("%d of the calls kept at the start of %s go on without audio: nothing ends them", r.Silent, r.Time.UTC().Format("15:04:05Z"))})
 	}
 	if st.Calls != nil || !st.Kamailio.Active || t.copiedAt.IsZero() {
 		t.copiedAt = now
@@ -400,6 +507,12 @@ func (t *sigTracker) conditions(now time.Time, st sigstatus.Status, err error, t
 			conds = append(conds, alarm.Condition{ID: "media.ports.critical", Detail: detail})
 		}
 	}
+	if m := st.Media; m != nil { // the watch holds each call for a while itself, and a report that is not there is neither an alarm nor an end of one
+		managed = append(managed, "media.source.unexpected", "media.source.changed", "media.source.changed.emergency")
+		conds = append(conds, mediaCond("media.source.unexpected", m.Unexpected)...)
+		conds = append(conds, mediaCond("media.source.changed", m.Changed)...)
+		conds = append(conds, mediaCond("media.source.changed.emergency", m.ChangedEmergency)...)
+	}
 	if st.Kamailio.Active && !st.CountersOK {
 		conds = append(conds, alarm.Condition{ID: "signalling.counters.unknown", Detail: "the control socket gave no counters"})
 	}
@@ -408,6 +521,7 @@ func (t *sigTracker) conditions(now time.Time, st sigstatus.Status, err error, t
 		t.noteRefusals(now, st)
 		t.noteCapture(now, st.Counters)
 		t.textDecl.note(now, textCounters, st.Counters, textDeclinedHold)
+		t.over.note(now, overCounters, st.Counters, emergencyHold)
 	}
 	if !t.emergAt.IsZero() && now.Sub(t.emergAt) < emergencyHold {
 		conds = append(conds, alarm.Condition{ID: "emergency.refused", Detail: t.emergDetail + " (" + t.emergAt.UTC().Format("15:04:05Z") + ")"})
@@ -417,6 +531,20 @@ func (t *sigTracker) conditions(now time.Time, st sigstatus.Status, err error, t
 	conds = append(conds, t.captureConds(now)...)
 	t.textDecl.label = "calls carried without their text"
 	conds = append(conds, t.textDecl.cond("msrp.text.declined", now, textDeclinedHold)...)
+	t.over.label = "emergency calls over a limit"
+	conds = append(conds, t.over.cond("calls.emergency.overlimit", now, emergencyHold)...)
+	if st.LongCalls != nil { // not known: the alarm stays as it was
+		managed = append(managed, "calls.long")
+		if ids := *st.LongCalls; len(ids) > 0 {
+			conds = append(conds, alarm.Condition{ID: "calls.long", Detail: longDetail(ids)})
+		}
+	}
+	if st.RingingLong != nil {
+		managed = append(managed, "calls.ringing.long")
+		if r := *st.RingingLong; len(r) > 0 {
+			conds = append(conds, alarm.Condition{ID: "calls.ringing.long", Detail: ringingDetail(r)})
+		}
+	}
 	lc, lm := t.lost(now, st)
 	conds, managed = append(conds, lc...), append(managed, lm...)
 	if st.TLSKnown || len(tlsTrunks) == 0 {
@@ -556,6 +684,133 @@ func (t *sigTracker) tls(now time.Time, st sigstatus.Status, trunks []string) []
 	return out
 }
 
+// NamedHost is a host name of the configuration. Key is what an alarm calls it: the name of the trunk, or the host name itself for one of the allowed sources.
+type NamedHost struct {
+	Key, Host string
+	Trunk     bool
+	// ProxySet names the set of a name that is an element of one.
+	ProxySet string
+	// Listed says that the trunk has sources of its own, and Covered are all addresses and networks of the configuration that calls are taken from whatever a name
+	// resolves to. Calls from any other address of the name are taken only for as long as its addresses are trusted: a list may have some of them only.
+	Listed  bool
+	Covered []netip.Prefix
+}
+
+// believed says whether calls from it are taken because of its name.
+func (h NamedHost) believed(d sigstatus.DNSName) bool {
+	if len(d.Addrs) == 0 {
+		return !h.Listed
+	}
+	return slices.ContainsFunc(d.Addrs, func(a string) bool {
+		ip, err := netip.ParseAddr(a)
+		return err == nil && !slices.ContainsFunc(h.Covered, func(p netip.Prefix) bool { return p.Contains(ip) })
+	})
+}
+
+var dnsIDs = []string{"trunk.dns", "source.dns", "dns.trust_ending", "dns.trust_ended"}
+
+// dns raises the alarms of the host names that do not resolve: that it is so (soon when no address is known, and after some minutes when the last known ones are in
+// use: one lookup that failed is nothing), that calls from the last known addresses will soon be refused, and that they are. They are separate alarms because a
+// changed text notifies nobody. The last one is the resolver's own: it has not finished a run for too long, and every address will lapse.
+func (t *sigTracker) dns(now time.Time, st sigstatus.Status, err error, named []NamedHost) (conds []alarm.Condition, managed []string) {
+	if err != nil {
+		return nil, nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	managed = []string{"dns.stalled", "dns.not_kept"}
+	if len(named) == 0 || !st.Kamailio.Active || st.DNSKnown && now.Sub(st.DNSRun) <= dnsRunWithin {
+		t.dnsStall = time.Time{}
+	} else if t.dnsStall.IsZero() {
+		t.dnsStall = now
+	}
+	if !t.dnsStall.IsZero() && now.Sub(t.dnsStall) >= dnsStallFor {
+		since := "it has never finished a run"
+		if !st.DNSRun.IsZero() {
+			since = "its last complete run was at " + clockText(st.DNSRun)
+		}
+		conds = append(conds, alarm.Condition{ID: "dns.stalled", Detail: since + ": calls from the addresses of host names are refused an hour after it"})
+	}
+	if len(named) > 0 && !st.DNSUnkept.IsZero() && now.Sub(st.DNSUnkept) >= dnsLastKnownFor {
+		conds = append(conds, alarm.Condition{ID: "dns.not_kept", Detail: "since " + clockText(st.DNSUnkept) + ": they are kept in memory, and trust in them goes on, until the host restarts"})
+	}
+	if !st.DNSKnown && len(named) > 0 {
+		return conds, managed
+	}
+	if t.dnsFrom == nil {
+		t.dnsFrom = map[string]time.Time{}
+	}
+	bad := map[string]bool{}
+	for _, h := range named {
+		d, ok := st.DNS[h.Host]
+		if !ok || d.State == sigstatus.DNSResolved {
+			continue
+		}
+		bad[h.Key] = true
+		if _, had := t.dnsFrom[h.Key]; !had {
+			t.dnsFrom[h.Key] = now
+		}
+		conds = append(conds, dnsConditions(now, now.Sub(t.dnsFrom[h.Key]), h, d)...)
+	}
+	maps.DeleteFunc(t.dnsFrom, func(key string, _ time.Time) bool { return !bad[key] })
+	return conds, append(managed, dnsIDs...)
+}
+
+// dnsConditions are the alarms of one host name that has not resolved for so long.
+func dnsConditions(now time.Time, age time.Duration, h NamedHost, d sigstatus.DNSName) (conds []alarm.Condition) {
+	why := "no name server answers for " + h.Host
+	if d.Gone {
+		why = "the name server says that " + h.Host + " has no address"
+		if d.Full != "" { // it relied on the search list, which is not used for a name with a dot
+			why += ", and " + d.Full + " has one: write the name in full"
+		}
+	}
+	id, remedy := "source.dns", "enter its addresses under security.allowed_sources"
+	if h.Trunk {
+		id, remedy = "trunk.dns", "enter its addresses under sources of the trunk"
+	}
+	if h.ProxySet != "" {
+		remedy = "enter its addresses as elements of proxy set " + h.ProxySet
+	}
+	if d.Old != "" {
+		why += ", and the name moved shortly before: from " + d.Old + " to " + d.Use
+	}
+	believed := h.believed(d)
+	trusted := believed && !d.FromEnd.IsZero()
+	ended := trusted && !now.Before(d.FromEnd)
+	from := ""
+	switch {
+	case ended:
+		from = "; calls from it, 911 included, are refused since " + clockText(d.FromEnd)
+	case trusted:
+		from = "; calls from it, 911 included, are refused from " + clockText(d.FromEnd) + " on: " + remedy
+	case believed:
+		from = "; no address of it is known, so calls from it, 911 included, are refused: " + remedy
+	}
+	switch {
+	case h.Trunk && d.State == sigstatus.DNSNone && age >= dnsNoneFor:
+		conds = append(conds, alarm.Condition{ID: id, Key: h.Key, Detail: why + "; no address is known: calls are not sent to the trunk" + from})
+	case h.Trunk && d.Old != "" && age >= dnsLastKnownFor:
+		conds = append(conds, alarm.Condition{ID: id, Key: h.Key, Detail: why + "; calls go to " + d.Use + ", and to " + d.Old + " when that does not answer, until a name server answers" + from})
+	case h.Trunk && age >= dnsLastKnownFor:
+		conds = append(conds, alarm.Condition{ID: id, Key: h.Key, Detail: why + "; calls go to its last known address until " + clockText(d.SendEnd) + from})
+	case !h.Trunk && age >= dnsLastKnownFor:
+		conds = append(conds, alarm.Condition{ID: id, Key: h.Key, Detail: why + from})
+	}
+	if !trusted || age < dnsLastKnownFor {
+		return conds
+	}
+	if ended {
+		return append(conds, alarm.Condition{ID: "dns.trust_ended", Key: h.Key, Detail: why + ": calls from it, 911 included, are refused since " + clockText(d.FromEnd) + "; " + remedy})
+	}
+	if d.FromEnd.Sub(now) <= dnsEndingWithin {
+		conds = append(conds, alarm.Condition{ID: "dns.trust_ending", Key: h.Key, Detail: why + ": calls from it, 911 included, are refused from " + clockText(d.FromEnd) + " on; " + remedy})
+	}
+	return conds
+}
+
+func clockText(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 UTC") }
+
 // lost decides the alarms of the LoST sidecar from the block of the status. They are managed while the status has the block, and for one look after it went
 // (the sidecar was taken out of the configuration: its alarms end, and what was counted is forgotten).
 func (t *sigTracker) lost(now time.Time, st sigstatus.Status) (conds []alarm.Condition, managed []string) {
@@ -604,4 +859,20 @@ func (t *sigTracker) lost(now time.Time, st sigstatus.Status) (conds []alarm.Con
 	conds = append(conds, t.lostRoute.cond("lost.default_routing", now, lostRoutingHold)...)
 	conds = append(conds, t.lostUnmap.cond("lost.unmapped_uri", now, lostUnmappedHold)...)
 	return conds, lostIDs
+}
+
+// mediaCond is an alarm about the sources of media, with the calls it concerns.
+func mediaCond(id string, r relay.MediaReport) []alarm.Condition {
+	if r.Now <= 0 {
+		return nil
+	}
+	d := fmt.Sprintf("%d calls", r.Now)
+	if r.Now == 1 {
+		d = "1 call"
+	}
+	d += " since " + r.Since.UTC().Format("15:04:05Z") + ": " + strings.Join(r.Names, ", ")
+	if more := r.Now - len(r.Names); more > 0 {
+		d += fmt.Sprintf(" and %d more", more)
+	}
+	return []alarm.Condition{{ID: id, Detail: d}}
 }

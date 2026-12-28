@@ -344,7 +344,7 @@ func TestOnlyTheAnswerCounts(t *testing.T) {
 	}()
 	port := c.LocalAddr().(*net.UDPAddr).Port
 	tl, out := newTool(Request{Host: "127.0.0.1", Port: port})
-	if err := tl.sipCheck(t.Context()); err != nil || !strings.Contains(out.String(), "SIP answer 404 Nobody") || strings.Contains(out.String(), "403") {
+	if err := tl.sipCheck(t.Context()); err != nil || !strings.Contains(out.String(), "SIP answer 404 Nobody") || strings.Contains(out.String(), "SIP answer 403") {
 		t.Fatal(err, out)
 	}
 	// only 100, or only another's
@@ -394,7 +394,7 @@ func TestOnlyTheAnswerCounts(t *testing.T) {
 		_, _ = c.Write([]byte(line("SIP/2.0 486 Busy", string(b[:n]))))
 	})
 	tl, out = newTool(Request{Host: "127.0.0.1", Port: tcp, Transport: "tcp"})
-	if err := tl.sipCheck(t.Context()); err != nil || !strings.Contains(out.String(), "SIP answer 486 Busy") || strings.Contains(out.String(), "403") {
+	if err := tl.sipCheck(t.Context()); err != nil || !strings.Contains(out.String(), "SIP answer 486 Busy") || strings.Contains(out.String(), "SIP answer 403") {
 		t.Fatal(err, out)
 	}
 }
@@ -874,4 +874,35 @@ func FuzzCapture(f *testing.F) {
 
 func pemOf(der []byte) string {
 	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+}
+
+// While DNS is silent the calls go to the last known address of a name, and so do the tools. A name nobody ever resolved has none.
+func TestTheToolsUseTheLastKnownAddressOfAName(t *testing.T) {
+	const name = "carrier..invalid" // no resolver takes it, so nothing is asked
+	known := map[string][]string{name: {"192.0.2.7", "192.0.2.8"}}
+	tl, out := newTool(Request{Host: "Carrier..invalid", Known: known})
+	if a, err := tl.reach(t.Context()); err != nil || a.String() != "192.0.2.7" || !strings.Contains(out.String(), "last known address") || !strings.Contains(out.String(), "192.0.2.7") {
+		t.Error(a, err, out)
+	}
+	tl, _ = newTool(Request{Host: name, Known: known})
+	if err := tl.lookup(t.Context()); err == nil || !strings.Contains(err.Error(), "192.0.2.7") {
+		t.Error("a lookup does not say where the calls go:", err)
+	}
+	tl, _ = newTool(Request{Host: name})
+	if _, err := tl.reach(t.Context()); err == nil {
+		t.Error("an address from nowhere")
+	}
+	// udp keeps away from a peer at each of its last known addresses
+	tl, _ = newTool(Request{Peers: []string{name}, Known: known})
+	if err := tl.spare(t.Context(), netip.MustParseAddr("192.0.2.8"), []int{20000}); err == nil || !strings.Contains(err.Error(), "is a peer") {
+		t.Error(err)
+	}
+	if err := tl.spare(t.Context(), netip.MustParseAddr("192.0.2.9"), []int{20000}); err != nil {
+		t.Error(err)
+	}
+	// also at the ones that the tool's own lookup, which has an answer, does not give
+	tl, _ = newTool(Request{Peers: []string{"localhost"}, Known: map[string][]string{"localhost": {"192.0.2.8"}}})
+	if err := tl.spare(t.Context(), netip.MustParseAddr("192.0.2.8"), []int{20000}); err == nil || !strings.Contains(err.Error(), "is a peer") {
+		t.Error(err)
+	}
 }

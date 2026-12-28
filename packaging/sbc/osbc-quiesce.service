@@ -1,0 +1,24 @@
+# Installed as /usr/lib/systemd/system/osbc-quiesce.service and enabled. The wait before a shutdown or a reboot that somebody asked for (docs/MAINTENANCE.md,
+# "Shutdown and reboot"): the power button, the hypervisor's shutdown, systemctl, the console. It does nothing while the system runs. Its stop is the wait,
+# and systemd stops units in the reverse of their start order: everything named after After= goes on running until the stop has ended, so signalling, audio,
+# the pair and the ways to watch and to force stay. A forced power off, or a reboot with --force, runs none of this.
+[Unit]
+Description=OSBC: wait for the calls before a shutdown or reboot
+After=kamailio.service rtpengine.service valkey.service osbc-ha.service osbc-firewall.service osbc-hostnet-boot.service
+After=NetworkManager.service network-online.target dbus.service systemd-logind.service systemd-user-sessions.service sshd.service getty.target chronyd.service
+After=osbc-api.service osbc-console.socket osbc-sigstatus.timer osbc-maint.path osbc-reaper.timer osbc-mediafw.timer
+After=osbc-lost.service osbc-lost.socket osbc-msrp.service osbc-msrp.socket osbc-siprec.service osbc-i3log.service osbc-i3log.socket osbc-cdr.service osbc-trace.service osbc-dialog.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/true
+ExecStop=/usr/sbin/osbc-maint shutdown-wait -stopping
+# above the longest wait that can be set (an hour); the wait ends itself at the limit
+TimeoutStopSec=3900
+StandardOutput=journal+console
+StandardError=journal+console
+UMask=0022
+
+[Install]
+WantedBy=multi-user.target

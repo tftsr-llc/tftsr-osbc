@@ -48,7 +48,7 @@ func testCfg(port int) config.Config {
 	return config.Config{
 		Listen:    config.Listen{Address: "192.0.2.10", UDPPort: 5060, TCPPort: 5060},
 		RTPEngine: config.RTPEngine{Socket: "udp:127.0.0.1:22222", MediaAddresses: []string{"127.0.0.1"}},
-		Trunks:    []config.Trunk{{Name: "carrier-a", Host: "203.0.113.5", Port: port, Transport: "udp"}},
+		Trunks:    []config.Trunk{{Name: "carrier-a", Host: "203.0.113.5", Port: port, Transport: "udp", MediaFromSIP: true}},
 		Routes:    []config.Route{{Name: "us", Prefix: "1", Trunk: "carrier-a"}},
 	}
 }
@@ -385,8 +385,8 @@ func TestTheRoutesThatApplyAConfigurationHaveALongerWriteDeadline(t *testing.T) 
 			long[rt.OperationID] = true
 		}
 	}
-	// and the three that wait for the maintenance helper (applyspool.MaintTimeout, minutes), and the two that ask the standby's
-	if len(long) != 7 || !long["maintenance.peer.quiesce"] || !long["maintenance.peer.cancel"] || !long["config.commit"] || !long["config.rollback"] || !long["maintenance.quiesce"] || !long["maintenance.cancel"] || !long["maintenance.force"] {
+	// and the four that wait for the maintenance helper (applyspool.MaintTimeout, minutes), and the two that ask the standby's
+	if len(long) != 9 || !long["media.sessions.release"] || !long["calls.end"] || !long["maintenance.peer.quiesce"] || !long["maintenance.peer.cancel"] || !long["config.commit"] || !long["config.rollback"] || !long["maintenance.quiesce"] || !long["maintenance.cancel"] || !long["maintenance.force"] {
 		t.Errorf("%v", long)
 	}
 }

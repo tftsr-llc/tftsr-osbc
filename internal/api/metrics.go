@@ -12,6 +12,7 @@ import (
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
+	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
 
@@ -363,6 +364,14 @@ func (s *Server) collectMetrics(now time.Time) *prom {
 				p.family("osbc_media_relay_ports_used_percent", "gauge", "The share of the media relay's ports that are bound.")
 				p.sample("osbc_media_relay_ports_used_percent", int64(st.Ports.Percent))
 			}
+			if m := st.Media; m != nil {
+				p.family("osbc_media_source_unexpected_total", "counter", "Calls in which audio came from another source than the side is held to (media_source), or from more than one with a relay that lists sources; restarts from zero with the host.")
+				p.sample("osbc_media_source_unexpected_total", m.Unexpected.Total)
+				p.family("osbc_media_source_changed_total", "counter", "Calls whose far media address changed although nothing was signalled; restarts from zero with the host.")
+				p.sample("osbc_media_source_changed_total", m.Changed.Total)
+				p.family("osbc_media_source_watch_incomplete", "gauge", "1 when the last look at the sources of media did not judge every call (no time left, or too many calls in doubt), 0 when it did.")
+				p.sample("osbc_media_source_watch_incomplete", b2i(m.Incomplete))
+			}
 			if st.CountersOK {
 				p.family("osbc_signalling_events_total", "counter", "Counters of the signalling service (refused calls and the like), by kind; they restart from zero with the service.")
 				p.read(st.Time)
@@ -422,6 +431,15 @@ func (s *Server) haMetrics(p *prom) {
 	p.sample("osbc_ha_active", b2i(info.Role == "active"))
 	p.family("osbc_ha_term", "gauge", "The term this node has in its pair (it grows with each change of the active node).")
 	p.sample("osbc_ha_term", u2i(info.Term))
+	if info.Pair != nil && info.Pair.Media != nil {
+		m := info.Pair.Media
+		p.family("osbc_ha_media_compared", "gauge", "1 while the media sessions of the two nodes are compared, 0 when it is not known whether the standby has the media of every call.")
+		p.sample("osbc_ha_media_compared", b2i(m.State != ha.MediaNotCompared))
+		if m.State != ha.MediaNotCompared {
+			p.family("osbc_ha_media_missing_calls", "gauge", "Calls that are up whose media the standby does not have: they would have no audio after a takeover.")
+			p.sample("osbc_ha_media_missing_calls", int64(m.Missing))
+		}
+	}
 	if info.Pair != nil && len(info.Pair.Peer.Paths) > 0 {
 		p.family("osbc_ha_peer_path_up", "gauge", "1 while heartbeats of the peer arrive on the path (link: the HA link, second: the management network).")
 		for _, pp := range info.Pair.Peer.Paths {

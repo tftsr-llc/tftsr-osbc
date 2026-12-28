@@ -22,6 +22,11 @@ type SwitchoverResponse struct {
 	State string `json:"state"`
 }
 
+// SwitchoverRequest may be left out. Confirm is the phrase that a refusal named, typed by the one who asks, when calls that are up lose their audio by it.
+type SwitchoverRequest struct {
+	Confirm string `json:"confirm,omitempty"`
+}
+
 // TakeoverRequest is the statement that the other node is powered off. Confirm is typed by the one who makes it.
 type TakeoverRequest struct {
 	Confirm string `json:"confirm"`
@@ -30,8 +35,8 @@ type TakeoverRequest struct {
 func (s *Server) haRoutes() []Route {
 	return []Route{
 		{Method: http.MethodPost, Path: "/v1/ha/switchover", OperationID: "ha.switchover",
-			Summary: "Make the pair switch over: on the active node it hands the role to the standby, on the standby it asks the active node to hand the role to this one (calls and media are not kept yet: see docs/MAINTENANCE.md)",
-			Auth:    AuthPermission, Permission: auth.PermMaintenance, Response: SwitchoverResponse{}, Audited: true, Handler: s.haSwitchover},
+			Summary: "Make the pair switch over: on the active node it hands the role to the standby, on the standby it asks the active node to hand the role to this one (see docs/MAINTENANCE.md). It is refused while the standby does not have the media of every call that is up; the refusal names the phrase that confirm must have to go on all the same",
+			Auth:    AuthPermission, Permission: auth.PermMaintenance, Request: SwitchoverRequest{}, NoBody: true, Response: SwitchoverResponse{}, Audited: true, Handler: s.haSwitchover},
 		// it brings a site back into service: an audit log that cannot be written does not hold it up
 		{Method: http.MethodPost, Path: "/v1/ha/takeover", OperationID: "ha.takeover",
 			Summary: "On a standby that waits because the other node is silent: say that the other node is powered off, and become the active node. If that is not true, two nodes are active. confirm must be \"" + ha.TakeoverPhrase + "\"",
@@ -56,7 +61,15 @@ func (s *Server) haSwitchover(c *Call) (any, error) {
 	}
 	ctx, cancel := context.WithTimeout(c.R.Context(), 20*time.Second)
 	defer cancel()
-	err := s.deps.Switchover(ctx)
+	ask := s.deps.Switchover
+	if phrase := c.Body.(*SwitchoverRequest).Confirm; phrase != "" {
+		if s.deps.SwitchoverConfirmed == nil || !ha.IsAudioPhrase(phrase) {
+			return nil, errf(http.StatusUnprocessableEntity, "invalid", "confirm is the phrase that the refusal of the switchover named, or is left out")
+		}
+		c.Note("confirmed", phrase)
+		ask = func(ctx context.Context) error { return s.deps.SwitchoverConfirmed(ctx, phrase) }
+	}
+	err := ask(ctx)
 	var refused *SwitchRefused
 	switch {
 	case err == nil:

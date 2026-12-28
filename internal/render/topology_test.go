@@ -107,7 +107,7 @@ func TestTheViaAndRecordRouteLinesAreKeptForTheAnswerAndLeftOut(t *testing.T) {
 	}
 	in := k[strings.Index(k, "route[TOPO_IN] {"):]
 	in = in[:strings.Index(in, "\n}\n")]
-	for _, w := range []string{`$var(tl) = $avp(tvia);`, `remove_hf("Record-Route");`, `$var(tln) = "Record-Route";`, `route(TOPO_APPEND);`, `remove_hf("Contact");`, `$dlg_var(t_via) = $avp(tviar);`} {
+	for _, w := range []string{`$var(tl) = "" + $avp(tvia);`, `remove_hf("Record-Route");`, `$var(tln) = "Record-Route";`, `route(TOPO_APPEND);`, `remove_hf("Contact");`, `$dlg_var(t_via) = $avp(tviar);`} {
 		if !strings.Contains(in, w) {
 			t.Errorf("an answer does not do %q", w)
 		}

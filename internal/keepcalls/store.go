@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -25,9 +26,8 @@ import (
 const (
 	// MaxAge is how old a save or a copy may be. After two minutes both sides have given up on what they sent meanwhile, and calls have ended unseen.
 	MaxAge = 2 * time.Minute
-	// endSoon is the least time a call brought back has left: one whose longest time ran out while the service was down is then ended as such a call is, with a
-	// BYE to both sides, and not dropped without a word.
-	endSoon = 5 * time.Second
+	// never is the deadline a call gets when it is brought back, in seconds from the start: nothing ends a call but a BYE and a person (render.neverSeconds).
+	never = 315360000
 	// fileCopy is the copy made while the service runs, and its next version while it is written. Its first line is copyHead and the time of the boot clock.
 	fileCopy, fileCopyNew = "copy", "copy.new"
 	copyHead              = "#up "
@@ -84,38 +84,21 @@ type Result struct {
 	LeftOut int `json:"left_out"`
 	// Ended is the number of calls that are not brought back, or were ended after it, because their media session is gone: they ended after the copy was made.
 	Ended int `json:"ended,omitempty"`
-	// Byes is how many of LeftOut are ended with a BYE to both sides, because their audio is gone. They never come back, so nobody waits for them.
-	Byes int `json:"byes,omitempty"`
+	// Silent is how many of Calls go on without audio: the media relay does not hold their sessions. Nothing ends them.
+	Silent int `json:"silent,omitempty"`
 	// Problem says why calls were lost that should not have been; empty when all went well. Unknown says that there may have been more than LeftOut: what would tell
 	// is damaged.
 	Problem string `json:"problem,omitempty"`
 	Unknown bool   `json:"unknown,omitempty"`
 }
 
-// Looked adds what the second look found: calls that had ended, and calls that are lost and ended with a BYE.
-func (r *Result) Looked(ended, lost int) {
-	r.Calls, r.Ended = max(r.Calls-ended-lost, 0), r.Ended+ended
-	if lost > 0 {
-		r.gone(lost)
-	}
+// Looked adds what the second look found: calls that had ended, and calls whose audio is gone.
+func (r *Result) Looked(ended, silent int) {
+	r.Calls, r.Ended, r.Silent = max(r.Calls-ended, 0), r.Ended+ended, r.Silent+silent
 }
 
-// gone counts calls whose audio is gone.
-func (r *Result) gone(n int) {
-	r.LeftOut, r.Byes = r.LeftOut+n, r.Byes+n
-	if !strings.Contains(r.Problem, LostAudio) {
-		r.Problem = strings.TrimPrefix(r.Problem+"; ", "; ") + LostAudio
-	}
-}
-
-// Spared takes back what gone said of calls that have their audio after all.
-func (r *Result) Spared(n int) {
-	n = min(n, r.Byes)
-	r.Calls, r.LeftOut, r.Byes = r.Calls+n, r.LeftOut-n, r.Byes-n
-	if r.Byes == 0 {
-		r.Problem = strings.TrimSuffix(strings.TrimSuffix(r.Problem, LostAudio), "; ")
-	}
-}
+// Spared takes back what was said of calls that have their audio after all.
+func (r *Result) Spared(n int) { r.Silent -= min(n, r.Silent) }
 
 // place is where the dialog module files a call: its entry and its number there.
 type place struct {
@@ -137,11 +120,11 @@ type state struct {
 	Up    float64   `json:"up"`
 	Saved float64   `json:"saved"`
 	Ends  []float64 `json:"ends,omitempty"`
-	// Calls is where the calls are that were given to it. Doubt is those of them that may have ended, which the media relay knows in a few seconds. Over is calls whose
-	// audio seems to be gone with the relay: they are given to it to be ended with a BYE to both sides (EndLost asks the relay once more before), and count as lost.
-	Calls []place `json:"calls,omitempty"`
-	Doubt []place `json:"doubt,omitempty"`
-	Over  []place `json:"over,omitempty"`
+	// Calls is where the calls are that were given to it. Doubt is those of them that may have ended, which the media relay knows in a few seconds. Silent is those whose
+	// audio seems to be gone with the relay: it is asked once more when the service is up (Heard).
+	Calls  []place `json:"calls,omitempty"`
+	Doubt  []place `json:"doubt,omitempty"`
+	Silent []place `json:"silent,omitempty"`
 }
 
 // Store is the directory of the calls.
@@ -202,6 +185,7 @@ func (s *Store) Restore(ctx context.Context, p Plan, standby bool) (Result, erro
 		for _, c := range calls {
 			c.trim(r.Time)
 		}
+		p.now = r.Time.Unix()
 		var left int
 		if calls, left = p.fit(calls); left > 0 {
 			r.LeftOut += left
@@ -216,19 +200,15 @@ func (s *Store) Restore(ctx context.Context, p Plan, standby bool) (Result, erro
 	next.Digest = digest(files[fileDialogs], files[fileVars])
 	for _, c := range calls {
 		at := place{c.Entry, c.ID}
-		if c.lost {
-			next.Over = append(next.Over, at)
-			continue
+		if c.silent {
+			next.Silent = append(next.Silent, at)
 		}
 		next.Calls = append(next.Calls, at)
 		if c.doubt {
 			next.Doubt = append(next.Doubt, at)
 		}
 	}
-	if len(next.Over) > 0 {
-		r.gone(len(next.Over))
-	}
-	r.Calls = len(next.Calls)
+	r.Calls, r.Silent = len(next.Calls), len(next.Silent)
 	err := s.install(files, next, r.Problem != "", prev)
 	if err == nil {
 		return r, nil
@@ -243,8 +223,8 @@ func (s *Store) Restore(ctx context.Context, p Plan, standby bool) (Result, erro
 	if s.install(files, next, false, prev) == nil {
 		return r, nil
 	}
-	r.LeftOut, r.Byes = r.LeftOut+r.Calls, 0
-	next.Over, next.Doubt = nil, nil
+	r.LeftOut, r.Silent = r.LeftOut+r.Calls, 0
+	next.Silent, next.Doubt = nil, nil
 	r.Calls, r.From, r.Problem = 0, FromNothing, "the tables of the calls could not be written: "+plain(err)
 	next.Calls, files = nil, p.build(nil)
 	next.Digest = digest(files[fileDialogs], files[fileVars])
@@ -442,7 +422,7 @@ func (s *Store) find(ctx context.Context, p Plan, prev state, r *Result, next *s
 	good = unique(good)
 	for _, c := range good {
 		c.reachCaller(p.TLSCallers)
-		c.Timeout = max(c.Timeout, now.Add(endSoon).Unix())
+		c.Timeout = min(now.Unix()+never, math.MaxInt32) // the dialog module's column is 32 bits
 	}
 	return good
 }
@@ -456,14 +436,11 @@ func (s *Store) state() state {
 	return m
 }
 
-// LostAudio is the Problem of calls that are ended because the relay has lost them.
-const LostAudio = "the media relay was started again, does not run or does not answer, so the audio of these calls is gone: they are ended, with a BYE to both sides"
-
-// stillHeld looks what the relay says of saved calls with audio. Those that a new relay does not hold are marked: they come back only to be ended. When the start before
+// stillHeld looks what the relay says of saved calls with audio. Those that a new relay does not hold are marked: they go on without their audio. When the start before
 // was not confirmed, the service may have been up for a moment and a call may have ended in it: one without a session is left out. Otherwise nothing else is concluded from the
 // answer, and a relay that gives none changes nothing.
 //
-// What was still open for a call of the start before stays so: it is ended only when the relay does not hold it, and looked at again when it does.
+// What was still open for a call of the start before stays so: it is looked at again.
 func (s *Store) stillHeld(ctx context.Context, p Plan, prev state, calls []*Call, saved float64, again bool, r *Result) []*Call {
 	if p.Relay == "" || s.Sessions == nil || !slices.ContainsFunc(calls, (*Call).audio) {
 		return calls
@@ -471,15 +448,15 @@ func (s *Store) stillHeld(ctx context.Context, p Plan, prev state, calls []*Call
 	held, renewed, err := s.media(ctx, saved, nil)
 	return slices.DeleteFunc(calls, func(c *Call) bool {
 		at, there := place{c.Entry, c.ID}, held[c.CallID]
-		over, doubt := slices.Contains(prev.Over, at), again || slices.Contains(prev.Doubt, at)
+		silent, doubt := slices.Contains(prev.Silent, at), again || slices.Contains(prev.Doubt, at)
 		switch {
 		case !c.audio():
 		case err != nil:
-			c.lost, c.doubt = over, slices.Contains(prev.Doubt, at)
+			c.silent, c.doubt = silent, slices.Contains(prev.Doubt, at)
 		case there:
-			c.doubt = over || doubt
-		case renewed || over:
-			c.lost = true
+			c.doubt = silent || doubt
+		case renewed || silent:
+			c.silent = true
 		case doubt:
 			r.Ended++
 			return true
@@ -541,7 +518,7 @@ func (s *Store) heldNow(ctx context.Context, m state) (map[string]bool, error) {
 func (c *Call) audio() bool { return c.Vars["media"] == "1" || c.Vars["media"] == "2" }
 
 // fromCopy adds the calls of the copy that are not in what was saved, when the media relay still holds their session: a call that ended some seconds ago has none any more.
-// One that ended just now may have one, so each is in doubt (Look). When the relay has forgotten them, or does not answer, they come back to be ended (EndLost).
+// One that ended just now may have one, so each is in doubt (Look). When the relay has forgotten them, or does not answer, they all come back, without their audio (Heard).
 func (s *Store) fromCopy(ctx context.Context, p Plan, prev state, have []*Call, r *Result) []*Call {
 	b, age, err := s.read(fileCopy, s.Now())
 	if err != nil {
@@ -586,9 +563,9 @@ func (s *Store) fromCopy(ctx context.Context, p Plan, prev state, have []*Call, 
 	n := 0
 	for _, c := range listed {
 		there := held[c.CallID]
-		c.lost = (renewed || slices.Contains(prev.Over, place{c.Entry, c.ID})) && c.audio() && !there
+		c.silent = (renewed || slices.Contains(prev.Silent, place{c.Entry, c.ID})) && c.audio() && !there
 		switch {
-		case !c.lost && !there:
+		case !c.silent && !there:
 			r.Ended++
 		case c.check() != nil:
 			bad++
@@ -709,9 +686,11 @@ func (s *Store) listing(dump func(path string) error) ([]*Call, error) {
 	return s.list(dump, name)
 }
 
-// Look ends the calls in doubt of that start whose media session is gone by now. After a kill a call may come back that ended in the last seconds before it: the relay goes on
-// listing its session for some seconds. It waits until those are over. Those that are gone because the relay was started again are counted as lost.
-func (s *Store) Look(ctx context.Context, start string, dump func(path string) error, end func(entry int, id int64) error, sleep func(time.Duration)) (ended, lost int, err error) {
+// Look ends the calls in doubt of that start whose media session is gone by now: after a kill a call may come back that ended in the last seconds before it, and the relay goes
+// on listing its session for some seconds. It waits until those are over. Only the relay that held the session before can say so, by having dropped it: a BYE or a person
+// ended the call. A relay that was started since, does not run or does not say since when it runs proves nothing: no call is ended, and those it does not hold are counted
+// as without audio.
+func (s *Store) Look(ctx context.Context, start string, dump func(path string) error, end func(entry int, id int64) error, sleep func(time.Duration)) (ended, silent int, err error) {
 	m := s.state()
 	if m.Start != start || len(m.Doubt) == 0 {
 		return 0, 0, nil
@@ -727,31 +706,35 @@ func (s *Store) Look(ctx context.Context, start string, dump func(path string) e
 	if err != nil {
 		return 0, 0, err
 	}
-	renewed := held == nil
-	if !renewed && s.RelayUp != nil {
+	same := false
+	if held != nil && s.RelayUp != nil {
 		up, err := s.RelayUp(ctx)
-		renewed = err == nil && up.Seconds() < since(s.up(), m.Up).Seconds()
+		same = err == nil && up.Seconds() >= since(s.up(), m.Up).Seconds()
 	}
 	over := slices.DeleteFunc(calls, func(c *Call) bool {
 		return !slices.Contains(m.Doubt, place{c.Entry, c.ID}) || !c.up() || !c.audio() || held[c.CallID]
 	})
+	if !same {
+		_, err = s.end(start, nil, end, func(m *state, _ []place) bool {
+			m.Doubt = nil
+			return true
+		})
+		return 0, len(over), err
+	}
 	n, err := s.end(start, over, end, func(m *state, failed []place) bool {
 		was := len(m.Doubt) > 0
 		m.Doubt = failed
 		return was
 	})
-	if renewed {
-		return 0, n, err
-	}
 	return n, 0, err
 }
 
-// EndLost ends the calls of that start whose audio is gone, with a BYE to both sides, once the start is confirmed. The relay is asked again just before: it may have come later
-// than the start waited for it, with the sessions of its database, or a call may have got a new one since. Those it holds are spared, and are in doubt from then on. A relay that is
-// still coming, or gives no answer, is an error, and nothing is ended: whoever called tries again.
-func (s *Store) EndLost(ctx context.Context, start string, dump func(path string) error, end func(entry int, id int64) error) (spared int, err error) {
+// Heard asks the relay once more, when the start is confirmed, of the calls that were taken to be without audio: it may have come later than the start waited for it, with the
+// sessions of its database, or a call may have got a new one since. Those it holds are heard, and are in doubt from then on. A relay that is still coming, or gives no answer,
+// is an error: whoever called tries again.
+func (s *Store) Heard(ctx context.Context, start string, dump func(path string) error) (heard int, err error) {
 	m := s.state()
-	if m.Start != start || !m.Confirmed || len(m.Over) == 0 {
+	if m.Start != start || !m.Confirmed || len(m.Silent) == 0 {
 		return 0, nil
 	}
 	calls, err := s.listing(dump)
@@ -763,24 +746,19 @@ func (s *Store) EndLost(ctx context.Context, start string, dump func(path string
 		return 0, err
 	}
 	var kept []place
-	over := slices.DeleteFunc(calls, func(c *Call) bool {
-		at := place{c.Entry, c.ID}
-		if !slices.Contains(m.Over, at) || !c.up() {
-			return true
-		}
-		if held[c.CallID] {
+	for _, c := range calls {
+		if at := (place{c.Entry, c.ID}); slices.Contains(m.Silent, at) && c.up() && held[c.CallID] {
 			kept = append(kept, at)
 		}
-		return held[c.CallID]
-	})
-	_, err = s.end(start, over, end, func(m *state, failed []place) bool {
-		if len(m.Over) > 0 {
-			spared, m.Doubt = len(kept), append(m.Doubt, kept...)
+	}
+	_, err = s.end(start, nil, nil, func(m *state, _ []place) bool {
+		if len(m.Silent) > 0 {
+			heard, m.Doubt = len(kept), append(m.Doubt, kept...)
 		}
-		m.Over = failed
+		m.Silent = nil
 		return true
 	})
-	return spared, err
+	return heard, err
 }
 
 // end ends calls of that start and has done note it, with those that could not be ended: they are tried again. When there has been another start meanwhile nothing is ended or

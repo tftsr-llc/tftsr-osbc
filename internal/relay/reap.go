@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -18,9 +20,13 @@ type Session struct {
 	Created    time.Time
 	LastSignal time.Time
 	LastPacket time.Time
+	// PacketKnown says that the relay gave the last packet of every stream of the session: only then does a zero LastPacket say that none ever came.
+	PacketKnown bool
 	// Emergency says the session belongs to an emergency call (the signalling service labels it): such a session is never released here, because an
-	// emergency call is not released by the network for being quiet; the relay's own timeouts end it.
+	// emergency call is not released by the network for being quiet; nothing releases it by time.
 	Emergency bool
+	// Ports are the ports the session holds here.
+	Ports []int
 }
 
 // EmergencyLabel is the label the signalling service gives the relay session of an emergency call (rtpengine_manage "label=").
@@ -31,6 +37,8 @@ type Relay interface {
 	List(ctx context.Context) ([]string, error)
 	Query(ctx context.Context, callID string) (Session, error)
 	Delete(ctx context.Context, callID string) error
+	// Foreign is how many sessions the relay holds for the other node of a pair.
+	Foreign(ctx context.Context) (int, error)
 }
 
 // listLimit is the most sessions asked for: well above what the port range can carry.
@@ -85,10 +93,53 @@ func (c *Client) Query(ctx context.Context, callID string) (Session, error) {
 	return parseSession(ans)
 }
 
-// Delete releases a session and its ports.
+// Delete releases a session and its ports, at once: a delete with a delay (the relay's delete-delay) is never carried out for a session that was loaded from the
+// session database of a pair and is still the other node's to the relay.
 func (c *Client) Delete(ctx context.Context, callID string) error {
-	_, err := c.Do(ctx, map[string]any{"command": "delete", "call-id": callID})
+	_, err := c.Do(ctx, map[string]any{"command": "delete", "call-id": callID, "delete-delay": int64(0)})
 	return err
+}
+
+// CLI sends a command to the relay's command line and returns its answer. The answer comes as one string, and one of more than 99,999 bytes ends the relay: only
+// commands with a short one may be sent, and never a list of sessions.
+func (c *Client) CLI(ctx context.Context, body string) (string, error) {
+	ans, err := c.Do(ctx, map[string]any{"command": "cli", "body": body})
+	if err != nil {
+		return "", err
+	}
+	s, _ := ans["response"].(string)
+	return s, nil
+}
+
+var sessionCountRe = regexp.MustCompile(`(?m)^Current sessions (own|foreign):\s*([0-9]{1,20})$`)
+
+// Counts asks how many sessions the relay owns, and how many it holds for the other node of a pair.
+func Counts(ctx context.Context, cli func(context.Context, string) (string, error)) (own, foreign int, err error) {
+	out, err := cli(ctx, "list numsessions")
+	if err != nil {
+		return 0, 0, err
+	}
+	n := map[string]int{}
+	for _, m := range sessionCountRe.FindAllStringSubmatch(out, -1) {
+		v, err := strconv.ParseUint(m[2], 10, 64)
+		if err != nil {
+			return 0, 0, fmt.Errorf("relay: the count of the sessions: %w", err)
+		}
+		if v > 1<<31 { // its own sessions are all but the peer's, and while one is being loaded that is one less than none
+			v = 0
+		}
+		n[m[1]] = int(v) //nolint:gosec // bounded above
+	}
+	if len(n) != 2 {
+		return 0, 0, errors.New("relay: the count of the sessions cannot be read")
+	}
+	return n["own"], n["foreign"], nil
+}
+
+// Foreign is how many sessions the relay holds for the other node of a pair.
+func (c *Client) Foreign(ctx context.Context) (int, error) {
+	_, foreign, err := Counts(ctx, c.CLI)
+	return foreign, err
 }
 
 func number(v any) (int64, bool) {
@@ -121,7 +172,15 @@ func parseSession(ans map[string]any) (Session, error) {
 		}
 		*dst = unix(n)
 	}
+	if v, present := ans["created_us"]; present {
+		us, ok := number(v)
+		if !ok || us < 0 || us >= 1_000_000 {
+			return Session{}, errors.New(`relay: "created_us" in the answer is not the microseconds of a time`)
+		}
+		s.Created = s.Created.Add(time.Duration(us) * time.Microsecond)
+	}
 	tags, _ := ans["tags"].(map[string]any)
+	streamsSeen, unsaid := 0, 0
 	for _, tv := range tags {
 		tag, _ := tv.(map[string]any)
 		if label, _ := tag["label"].(string); label == EmergencyLabel {
@@ -133,16 +192,28 @@ func parseSession(ans map[string]any) (Session, error) {
 			streams, _ := media["streams"].([]any)
 			for _, sv := range streams {
 				stream, _ := sv.(map[string]any)
+				if n, ok := number(stream["local port"]); ok && n > 0 && n < 65536 {
+					s.Ports = append(s.Ports, int(n))
+				}
+				streamsSeen++
+				said := false
 				for _, key := range []string{"last packet", "last user packet", "last kernel packet"} {
 					if n, ok := number(stream[key]); ok {
+						said = true
 						if t := unix(n); t.After(s.LastPacket) {
 							s.LastPacket = t
 						}
 					}
 				}
+				if !said {
+					unsaid++
+				}
 			}
 		}
 	}
+	s.PacketKnown = streamsSeen > 0 && unsaid == 0
+	slices.Sort(s.Ports)
+	s.Ports = slices.Compact(s.Ports)
 	return s, nil
 }
 
@@ -207,6 +278,9 @@ type Options struct {
 	Idle time.Duration
 	// MaxDeletes bounds the sessions released in one run.
 	MaxDeletes int
+	// Since is since when the signalling service here would hold the dialog of every call that is up: it has run, and on a node of a pair the node has been the active
+	// one, since before that. Only a session that was made after it is proven to be ended when it has no dialog. Zero: it is not known, and nothing is released.
+	Since time.Time
 }
 
 // Result says what a run did.
@@ -221,13 +295,27 @@ type Result struct {
 	Deferred  int // idle orphans left for the next run (the limit)
 	Deleted   int
 	Failed    int
+	Foreign   int // sessions held for the other node of the pair: while there are any, nothing is released
+	Stuck     int // released sessions the relay still has
+	Kept      int // idle sessions without a dialog that stay, because nothing proves that their call has ended (Options.Since)
+	// Held are the sessions without a dialog that no run releases by itself (held.go), whatever their idle time.
+	Held []HeldSession
 }
+
+func (r *Result) hold(id string, s Session) {
+	r.Held = append(r.Held, HeldSession{CallID: id, Created: s.Created, LastSignal: s.LastSignal, LastPacket: s.LastPacket, Ports: s.Ports, Emergency: s.Emergency})
+}
+
+// ProofMargin is allowed for between the times of the relay, of the services and of the two nodes of a pair when a session is proven to be newer or older than them.
+const ProofMargin = 5 * time.Second
 
 // Reap releases the relay's sessions that have no dialog and have been idle for Options.Idle.
 //
 // A session without a dialog is what a restart of the signalling service leaves, but also the call that was in progress when it restarted: its audio
 // still runs, so a session with a recent media packet or signalling is left alone, and only one that has been quiet that long is released. It does
-// nothing when it cannot list the dialogs (every session would look like an orphan) or the relay's sessions.
+// nothing when it cannot list the dialogs (every session would look like an orphan) or the relay's sessions. It does nothing either on a relay that holds sessions
+// for the other node of a pair: that is the standby, whose copy of a call in progress must be there when it takes over, whatever this node knows of the call. A
+// node that becomes active owns all its sessions within seconds (internal/ha, MediaOwner).
 func Reap(ctx context.Context, o Options) (Result, error) {
 	var r Result
 	dialogs, err := o.Dialogs(ctx)
@@ -239,6 +327,13 @@ func Reap(ctx context.Context, o Options) (Result, error) {
 		return r, err
 	}
 	r.Listed = len(ids)
+	if len(ids) == 0 {
+		return r, nil
+	}
+	if r.Foreign, err = o.Relay.Foreign(ctx); err != nil || r.Foreign > 0 {
+		return r, err
+	}
+	var gone []string
 	now := o.Now()
 	for _, id := range ids {
 		if dialogs[id] {
@@ -247,8 +342,15 @@ func Reap(ctx context.Context, o Options) (Result, error) {
 		r.Orphans++
 		s, err := query(ctx, o.Relay, id)
 		if err != nil || s.Created.IsZero() || !s.plausible(now) {
+			if err == nil && !s.Created.IsZero() {
+				r.hold(id, s)
+			}
 			r.skip(id, s, err)
 			continue
+		}
+		unproven := o.Since.IsZero() || !s.Created.After(o.Since.Add(ProofMargin))
+		if s.Emergency || unproven {
+			r.hold(id, s)
 		}
 		if s.Emergency {
 			r.Protected++
@@ -256,6 +358,10 @@ func Reap(ctx context.Context, o Options) (Result, error) {
 		}
 		if now.Sub(s.last()) < o.Idle {
 			r.Active++
+			continue
+		}
+		if unproven { // no call is dropped but by a person or a BYE: in doubt it stays
+			r.Kept++
 			continue
 		}
 		if r.Deleted >= o.MaxDeletes {
@@ -281,6 +387,24 @@ func Reap(ctx context.Context, o Options) (Result, error) {
 			continue
 		}
 		r.Deleted++
+		gone = append(gone, id)
+	}
+	if len(gone) == 0 {
+		return r, nil
+	}
+	// "ok" is not the end of a session: it is looked for once more
+	ids, err = o.Relay.List(ctx)
+	if err != nil {
+		return r, err
+	}
+	have := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		have[id] = true
+	}
+	for _, id := range gone {
+		if have[id] {
+			r.Stuck++
+		}
 	}
 	return r, nil
 }

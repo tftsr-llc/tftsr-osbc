@@ -60,7 +60,7 @@ func TestTheImpactOfAChange(t *testing.T) {
 		"one more route": {func(c *config.Config) {
 			c.Routes = append(c.Routes, config.Route{Name: "x", Prefix: "44", Trunk: "carrier-a"})
 		}, restart},
-		"a timer":            {func(c *config.Config) { c.Timers.RingSeconds = 90 }, Impact{Signalling: true, Media: true}},
+		"a timer":            {func(c *config.Config) { c.Timers.RingSeconds = 90 }, Impact{Signalling: true}},
 		"a flood limit":      {func(c *config.Config) { c.Security.Limits.UnknownInvitePerSec = 7 }, restart},
 		"an emergency limit": {func(c *config.Config) { c.Emergency.MaxInvitePerSec = 33 }, restart},
 		"another port":       {func(c *config.Config) { c.Listen.UDPPort = 5070 }, Impact{Signalling: true, Listener: true}},

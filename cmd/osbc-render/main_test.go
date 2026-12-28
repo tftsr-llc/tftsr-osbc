@@ -128,7 +128,7 @@ func TestRenderRefusesExtraArgumentsAndUnknownFlags(t *testing.T) {
 
 // The packaged kamailio.service grants CAP_CHOWN (AmbientCapabilities), which would let the service user chown
 // its own configuration back to itself. The image ships a drop-in that removes every capability and makes
-// the file system read-only for the service except its run directory.
+// the file system read-only for the service except its run directory and the file of its resolver.
 func TestTheServiceUnitIsHardened(t *testing.T) {
 	b, err := os.ReadFile("../../packaging/sbc/osbc-hardening.conf")
 	if err != nil {
@@ -138,7 +138,7 @@ func TestTheServiceUnitIsHardened(t *testing.T) {
 	for _, l := range strings.Split(string(b), "\n") {
 		have[strings.TrimSpace(l)] = true
 	}
-	for _, want := range []string{"[Service]", "AmbientCapabilities=", "CapabilityBoundingSet=", "NoNewPrivileges=yes", "ProtectSystem=strict", "ReadWritePaths=/run/kamailio", "PrivateTmp=yes"} {
+	for _, want := range []string{"[Service]", "AmbientCapabilities=", "CapabilityBoundingSet=", "NoNewPrivileges=yes", "ProtectSystem=strict", "ReadWritePaths=/run/kamailio -/var/lib/osbc-dns", "PrivateTmp=yes"} {
 		if !have[want] {
 			t.Errorf("the drop-in lacks %q", want)
 		}
@@ -163,7 +163,7 @@ func TestTheInstanceUnitIsHardenedToo(t *testing.T) {
 	for _, l := range strings.Split(string(b), "\n") {
 		have[strings.TrimSpace(l)] = true
 	}
-	for _, want := range []string{"[Service]", "AmbientCapabilities=", "CapabilityBoundingSet=", "NoNewPrivileges=yes", "ProtectSystem=strict", "ReadWritePaths=/run/kamailio-%i", "PrivateTmp=yes"} {
+	for _, want := range []string{"[Service]", "AmbientCapabilities=", "CapabilityBoundingSet=", "NoNewPrivileges=yes", "ProtectSystem=strict", "ReadWritePaths=/run/kamailio-%i -/var/lib/osbc-dns", "Environment=OSBC_DNS_INSTANCE=%i", "PrivateTmp=yes"} {
 		if !have[want] {
 			t.Errorf("the instance drop-in lacks %q", want)
 		}
@@ -258,16 +258,28 @@ func TestRenderInstallsTheJournalRetentionAndSaysJournaldMustRestart(t *testing.
 // A configuration with no route or rule for 911 is legal (the safety net carries the call) but the person who renders it is told, on the error output, and
 // the exit status stays 0.
 func TestRenderWarnsWhenNoRouteIsWrittenFor911(t *testing.T) {
-	if code, _, errs := run1(t, "", "-config", cfgFile(t, goodConfig), "-root", t.TempDir(), "-dry-run"); code != 0 || errs != "" {
+	// the trunks say where their audio comes from; with no interfaces section the warning about the open media ports is printed all the same, and left out here
+	stated := strings.Replace(goodConfig, `"transport": "udp"}]`, `"transport": "udp", "media_from_sip_addresses": true}]`, 1)
+	render := func(config string) (int, string) {
+		code, _, errs := run1(t, "", "-config", cfgFile(t, config), "-root", t.TempDir(), "-dry-run")
+		var lines []string
+		for _, l := range strings.Split(errs, "\n") {
+			if l != "" && !strings.Contains(l, "no interfaces section") {
+				lines = append(lines, l)
+			}
+		}
+		return code, strings.Join(lines, "\n")
+	}
+	if code, errs := render(stated); code != 0 || errs != "" {
 		t.Errorf("exit %d, one trunk leaves nothing to choose: %q", code, errs)
 	}
-	two := strings.Replace(goodConfig, `"transport": "udp"}]`, `"transport": "udp"}, {"name": "pbx", "host": "203.0.113.6", "port": 5060, "transport": "udp"}]`, 1)
-	code, _, errs := run1(t, "", "-config", cfgFile(t, two), "-root", t.TempDir(), "-dry-run")
+	two := strings.Replace(stated, `true}]`, `true}, {"name": "pbx", "host": "203.0.113.6", "port": 5060, "transport": "udp", "media_from_sip_addresses": true}]`, 1)
+	code, errs := render(two)
 	if code != 0 || !strings.Contains(errs, "warning:") || !strings.Contains(errs, "911") {
 		t.Errorf("exit %d, want 0 with a warning about 911 on stderr: %q", code, errs)
 	}
 	routed := strings.Replace(two, `{"name": "us", "prefix": "1", "trunk": "carrier-a"}`, `{"name": "sos", "prefix": "911", "trunk": "carrier-a"}`, 1)
-	if code, _, errs := run1(t, "", "-config", cfgFile(t, routed), "-root", t.TempDir(), "-dry-run"); code != 0 || strings.Contains(errs, "warning") {
+	if code, errs := render(routed); code != 0 || strings.Contains(errs, "warning") {
 		t.Errorf("exit %d, no warning wanted when 911 has a route: %q", code, errs)
 	}
 }

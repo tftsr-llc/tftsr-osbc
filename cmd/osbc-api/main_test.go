@@ -337,7 +337,7 @@ func TestAnAdministratorMadeOnTheHostCanLogInOverHTTPSAndChangeThePassword(t *te
 	cfgDoc := map[string]any{
 		"listen":    map[string]any{"address": "192.0.2.10", "udp_port": 5060, "tcp_port": 5060},
 		"rtpengine": map[string]any{"socket": "udp:127.0.0.1:22222", "media_addresses": []string{"127.0.0.1"}},
-		"trunks":    []map[string]any{{"name": "carrier-a", "host": "203.0.113.5", "port": 5060, "transport": "udp"}},
+		"trunks":    []map[string]any{{"name": "carrier-a", "host": "203.0.113.5", "port": 5060, "transport": "udp", "media_from_sip_addresses": true}},
 		"routes":    []map[string]any{{"name": "us", "prefix": "1", "trunk": "carrier-a"}},
 	}
 	if st, m := call("PUT", "/v1/config/candidate", tok, map[string]any{"revision": 0, "config": cfgDoc}); st != 200 || m["revision"] != float64(1) {
@@ -658,7 +658,7 @@ func TestServeAsAnUnprivilegedServiceAppliesThroughTheSpool(t *testing.T) {
 	cfgDoc := map[string]any{
 		"listen":    map[string]any{"address": "192.0.2.10", "udp_port": 5060, "tcp_port": 5060},
 		"rtpengine": map[string]any{"socket": "udp:127.0.0.1:22222", "media_addresses": []string{"127.0.0.1"}},
-		"trunks":    []map[string]any{{"name": "carrier-a", "host": "203.0.113.5", "port": 5060, "transport": "udp"}},
+		"trunks":    []map[string]any{{"name": "carrier-a", "host": "203.0.113.5", "port": 5060, "transport": "udp", "media_from_sip_addresses": true}},
 		"routes":    []map[string]any{{"name": "us", "prefix": "1", "trunk": "carrier-a"}},
 	}
 	if st, m := call("PUT", "/v1/config/candidate", tok, map[string]any{"revision": 0, "config": cfgDoc}); st != 200 {

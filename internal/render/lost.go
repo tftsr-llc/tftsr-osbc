@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 )
@@ -73,8 +74,8 @@ func lostSidecarConfig(c config.Config) (string, error) {
 //   - after the INVITE was sent: the trunk answers 408 or 503, or not at all, and has not rung (failure_route[MEDIA_FAIL], route[DISPATCH_OVF]).
 //
 // Neither happens when the chosen trunk is the default one (there is nowhere to go), to a call that was not routed by location, to a call that is cancelled,
-// or to a call that has rung. An emergency call that finds the chosen trunk at its limit ends a regular call on that trunk first when it may (preemption);
-// only when there is none to end does it overflow. The overflow itself never ends a call: the default trunk's own admission applies.
+// or to a call that has rung. No call is ever ended to make room: an emergency call that finds the chosen trunk full overflows, and goes over the default trunk's limit
+// when that is full too.
 
 // overflowTrunk says whether a call routed by location that is sent to this trunk may overflow: it is a LoST trunk but not the default one.
 func overflowTrunk(c config.Config, t config.Trunk) bool {
@@ -105,19 +106,15 @@ func lostSnippet(c config.Config, t config.Trunk, in string) string {
 	}
 	return fmt.Sprintf("%[1]sif ($var(lostcall) == 1 && $var(ovf) == 0) {\n%[1]s\t$var(ovf) = 1;\n%[1]s\t$var(sk) = \"lost_overflow_cac\";\n%[1]s\troute(STAT_INC);\n"+
 		"%[1]s\troute(LOG_OK_T);\n%[1]s\tif ($var(logok) == 1) {\n%[1]s\t\txlog(\"L_WARN\", \"LoST: trunk %[2]s cannot take the call from $si, it takes the default trunk\\n\");\n%[1]s\t}\n"+
-		"%[1]s\t$var(pvneed) = 0;\n%[1]s\t$var(lost) = \"\";\n%[1]s\t$avp(lrt) = $null;\n%[1]s\t$ru = $var(oru);\n%[1]s\troute(DISPATCH);\n%[1]s\treturn;\n%[1]s}\n", in, t.Name)
+		"%[1]s\t$var(lost) = \"\";\n%[1]s\t$avp(lrt) = $null;\n%[1]s\t$ru = $var(oru);\n%[1]s\troute(DISPATCH);\n%[1]s\treturn;\n%[1]s}\n", in, t.Name)
 }
 
 // refusal503 is the statements a trunk's block ends a refused call with.
 var refusal503 = regexp.MustCompile(`(?m)^([ \t]*)sl_send_reply\("503", "Service Unavailable"\);\n[ \t]*exit;`)
 
-// pvNeed is what the cap check sets for an emergency call that wants a call ended.
-var pvNeed = regexp.MustCompile(`\$var\(pvneed\) = (\d+);`)
-
 // overflowBlock is a trunk's setup as route[DISPATCH_OVF] runs it, in the failure route of a call that was sent to another trunk: where the setup would
-// answer the caller it says so in $var(ovfno) and returns (the caller of the route decides), and an emergency call that wants a call ended is not served
-// (the preemption belongs to the INVITE's own route, which serves the need left in $var(ovpv); route[LOST_MOVE] refuses it where there is no such route).
+// answer the caller it says so in $var(ovfno) and returns (the caller of the route decides).
 func overflowBlock(block string) string {
-	block = refusal503.ReplaceAllString(block, "${1}$$var(ovfno) = 1;\n${1}return;")
-	return pvNeed.ReplaceAllString(block, "$$var(ovpv) = ${1};")
+	block = strings.ReplaceAll(block, dnsWait, "")
+	return refusal503.ReplaceAllString(block, "${1}$$var(ovfno) = 1;\n${1}return;")
 }

@@ -5,7 +5,6 @@ package render
 import (
 	"os"
 	"regexp"
-	"strconv"
 	"strings"
 	"testing"
 )
@@ -36,8 +35,8 @@ func TestTheRelayIsConfiguredWithTheMediaAddresses(t *testing.T) {
 	if strings.Contains(got, "interface = 127.0.0.1") {
 		t.Error("the placeholder interface is still there")
 	}
-	if !strings.Contains(got, "\ntimeout = 43500\n") || !strings.Contains(got, "\nsilent-timeout = 43500\n") || !strings.Contains(got, "\nfinal-timeout = 43960\n") {
-		t.Error("the relay's timeouts must follow the longest call the SBC allows (12 h by default, and 5 minutes more) and its sessions have a hard limit above it")
+	if !strings.Contains(got, "\ntimeout = 315360000\n") || !strings.Contains(got, "\nsilent-timeout = 315360000\n") || strings.Contains(got, "\nfinal-timeout") {
+		t.Error("the relay must end no session by time")
 	}
 }
 
@@ -99,31 +98,6 @@ func TestInstallPathOfTheRelayConfig(t *testing.T) {
 	}
 }
 
-// An emergency call is never cut because it went quiet (NENA-STA-020: a silent call is interrogated by the call taker, it is not released
-// by the network). The relay cannot be told a timeout per call, so its timeouts are never shorter than the longest call the SBC allows:
-// the call ends by a BYE, or by the cap on its length, and the relay then lets the session go.
-func TestTheRelayNeverEndsAQuietCallBeforeTheCapOnItsLength(t *testing.T) {
-	for _, secs := range []int{0, 3600, 7200, 172800} {
-		c := base()
-		c.Timers.MaxCallSeconds = secs
-		want := c.Timers.MaxCall() + 300
-		got := mustRender(t, c)["rtpengine.conf"]
-		final := c.Timers.Ring() + ackWaitSeconds + c.Timers.MaxCall() + 300
-		if line := "\nfinal-timeout = " + strconv.Itoa(final) + "\n"; !strings.Contains(got, line) || strings.Count(got, "\nfinal-timeout = ") != 1 {
-			t.Errorf("max_call_seconds %d: want %q in\n%s", secs, strings.TrimSpace(line), got)
-		}
-		for _, key := range []string{"timeout", "silent-timeout"} {
-			line := "\n" + key + " = " + strconv.Itoa(want) + "\n"
-			if !strings.Contains(got, line) {
-				t.Errorf("max_call_seconds %d: want %q in\n%s", secs, strings.TrimSpace(line), got)
-			}
-			if strings.Count(got, "\n"+key+" = ") != 1 {
-				t.Errorf("%s is set more than once", key)
-			}
-		}
-	}
-}
-
 // A session that nothing released (an early-offer call that ended by a timer, not by a BYE) is released when its dialog ends. A call that
 // route[ENDCALL] ends has already been released and marked.
 func TestAnEarlyOfferSessionIsReleasedWhenItsDialogEndsUnlessABYEDidIt(t *testing.T) {
@@ -140,11 +114,11 @@ func TestAnEarlyOfferSessionIsReleasedWhenItsDialogEndsUnlessABYEDidIt(t *testin
 	}
 }
 
-// The relay keeps the ports of an ended call for delete-delay seconds, 30 by default. With calls under a minute at
-// 140 a second that is thousands of ended calls holding ports: a load test of 6000 calls ran out of the 49152.
+// A delay on the end of a call (30 s by default) held the ports of thousands of ended calls under load, and the relay never carries a delayed end out for a session it
+// loaded from the session database: the calls of a takeover kept their ports for half a day.
 func TestAnEndedCallGivesItsPortsBackQuickly(t *testing.T) {
-	if got := mustRender(t, base())["rtpengine.conf"]; strings.Count(got, "\ndelete-delay = 5\n") != 1 {
-		t.Errorf("want delete-delay = 5:\n%s", got)
+	if got := mustRender(t, base())["rtpengine.conf"]; strings.Count(got, "\ndelete-delay = 0\n") != 1 {
+		t.Errorf("want delete-delay = 0:\n%s", got)
 	}
 }
 

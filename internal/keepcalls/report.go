@@ -15,8 +15,8 @@ type Report struct {
 	Kept int `json:"kept"`
 	// Lost is the number of calls that were up and could not be brought back.
 	Lost int `json:"lost"`
-	// Byes is how many of Lost were ended with a BYE to both sides: they do not come back.
-	Byes int `json:"byes,omitempty"`
+	// Silent is how many of Kept go on without audio: the media relay does not hold their sessions.
+	Silent int `json:"silent,omitempty"`
 	// Cut is the number of calls that were still being set up when the wait for them was over, and CutUrgent those of them that were calls to 911 or had an
 	// emergency marker.
 	Cut       int `json:"cut"`
@@ -31,6 +31,9 @@ type Report struct {
 // Lines says it for a person.
 func (r Report) Lines() []string {
 	out := []string{fmt.Sprintf("the signalling service was restarted: %d calls that were up go on", r.Kept)}
+	if r.Silent > 0 {
+		out = append(out, fmt.Sprintf("%d of them go on without audio: the media relay does not hold their sessions; nothing ends them, a person or one side does", r.Silent))
+	}
 	if r.Lost > 0 || r.Problem != "" {
 		l := Lost(r.Lost, r.Unknown) + " could not be kept"
 		if r.Problem != "" {
@@ -77,7 +80,7 @@ func report(d Drained, drained bool, res Result, restored bool) *Report {
 		r.Cut, r.CutUrgent, r.WaitedSeconds = d.Cut, d.CutUrgent, d.WaitedSeconds
 	}
 	if restored {
-		r.Kept, r.Lost, r.Byes, r.Problem, r.Unknown = res.Calls, res.LeftOut, res.Byes, Clean(res.Problem), res.Unknown
+		r.Kept, r.Lost, r.Silent, r.Problem, r.Unknown = res.Calls, res.LeftOut, res.Silent, Clean(res.Problem), res.Unknown
 	}
 	return &r
 }

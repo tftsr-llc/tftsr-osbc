@@ -3,6 +3,7 @@
 package render
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/mediafw"
 )
 
 // FirewallPath is where the rules are installed on the SBC (the name in deploy's table is "osbc.nft").
@@ -42,6 +44,19 @@ func Firewall(c config.Config) string {
 	b.WriteString("table inet " + FirewallTable + "\n")
 	b.WriteString("delete table inet " + FirewallTable + "\n")
 	b.WriteString("table inet " + FirewallTable + " {\n")
+	closed, names4, names6 := closedMedia(c)
+	if closed {
+		b.WriteString("\tcounter " + mediafw.Counter + " {\n\t}\n")
+	}
+	for _, f := range []struct {
+		v6    bool
+		typ   string
+		names []string
+	}{{false, "ipv4_addr", names4}, {true, "ipv6_addr", names6}} {
+		for _, n := range f.names {
+			fmt.Fprintf(&b, "\tset %s {\n\t\ttype %s\n\t}\n", mediafw.SetName(n, f.v6), f.typ)
+		}
+	}
 	// priority -100, ahead of the media relay's input chain (priority 0): with the relay's kernel module it takes its packets in the kernel, and
 	// a packet that this chain drops must not reach it. A chain at priority 0 would run in the order the two tables were loaded in, and that
 	// changes each time this file is reloaded.
@@ -106,6 +121,9 @@ func Firewall(c config.Config) string {
 	b.WriteString("\t\tiifname " + set(names) + " drop\n\t\toifname " + set(names) + " drop\n\t}\n")
 	b.WriteString(chains.String())
 	b.WriteString("}\n")
+	if len(names4)+len(names6) > 0 {
+		b.WriteString("# the addresses of the host names, kept by osbc-mediafw\ninclude \"" + mediafw.NamesDir + "/*.nft\"\n")
+	}
 	return b.String()
 }
 
@@ -225,25 +243,7 @@ func linkRules(c config.Config, l config.Interface) []string {
 	if l.Gateway6 != "" { // an IPv6 router is expected here; a router advertisement on any other link is not taken (it would give a default route)
 		rules = append(rules, "icmpv6 type nd-router-advert accept")
 	}
-	var own4, own6 []netip.Addr // the link's own addresses: a packet for another address of this host is not for this link (the host accepts it on any link otherwise)
-	for _, a := range l.Addresses {
-		if p, err := netip.ParsePrefix(a); err == nil {
-			if p.Addr().Is4() {
-				own4 = append(own4, p.Addr())
-			} else {
-				own6 = append(own6, p.Addr())
-			}
-		}
-	}
-	for _, s := range c.VirtualAddresses(l) { // on the active node the virtual addresses of the link are its own
-		if a, err := netip.ParseAddr(s); err == nil {
-			if a.Is4() {
-				own4 = append(own4, a)
-			} else {
-				own6 = append(own6, a)
-			}
-		}
-	}
+	own4, own6 := linkAddresses(c, l)
 	switch l.Role {
 	case config.RoleManagement:
 		ports := ports(l.HTTPSPortOrDefault(), l.SSHPortOrDefault())
@@ -262,7 +262,7 @@ func linkRules(c config.Config, l config.Interface) []string {
 		if len(l.Carries) == 0 || carries(l, config.CarriesSignaling) {
 			rules = append(rules, signalingRules(c, own4, own6)...)
 		}
-		if len(l.Carries) == 0 || carries(l, config.CarriesMedia) {
+		if carriesMediaPorts(l) {
 			rules = append(rules, mediaRules(c, own4, own6)...)
 		}
 	case config.RoleHA:
@@ -323,20 +323,49 @@ func signalingRules(c config.Config, own4, own6 []netip.Addr) []string {
 	return out
 }
 
-// mediaRules lets the relay's port range in on the media addresses that are this link's.
+// mediaRules lets the relay's port range in on the media addresses that are this link's. An address whose users all say where their audio comes from is closed:
+// only they are let in, and the rest is counted and dropped. Else it is open. A party the relay already sends to is let in before these rules, as an established
+// flow.
 func mediaRules(c config.Config, own4, own6 []netip.Addr) []string {
-	var m4, m6 []string
+	var m4, m6, limited, drops []string
 	for _, s := range c.RTPEngine.MediaAddresses {
 		a, err := netip.ParseAddr(config.CanonicalHost(s))
 		if err != nil {
 			continue
 		}
-		switch {
-		case a.Is4() && contains(own4, a):
-			m4 = append(m4, a.String())
-		case a.Is6() && contains(own6, a):
-			m6 = append(m6, a.String())
+		own, fam, all := own4, "ip", &m4
+		if a.Is6() {
+			own, fam, all = own6, "ip6", &m6
 		}
+		if !contains(own, a) {
+			continue
+		}
+		f := mediaLimit(c, a)
+		if f == nil {
+			*all = append(*all, a.String())
+			continue
+		}
+		to := fmt.Sprintf("%s daddr { %s }", fam, a)
+		dport := fmt.Sprintf("udp dport %d-%d", MediaPortMin, MediaPortMax)
+		if len(f.nets) > 0 {
+			limited = append(limited, fmt.Sprintf("%s saddr %s %s %s accept", fam, set(f.nets), to, dport))
+		}
+		for _, p := range f.extra {
+			from := p.Network
+			if p.Host != "" {
+				from = "@" + mediafw.SetName(p.Host, a.Is6())
+			}
+			sport := ""
+			if len(p.Ports) > 0 {
+				ranges := make([]string, len(p.Ports))
+				for k, r := range p.Ports {
+					ranges[k] = r.String()
+				}
+				sport = "udp sport " + set(ranges) + " "
+			}
+			limited = append(limited, fmt.Sprintf("%s saddr %s %s %s%s accept", fam, from, to, sport, dport))
+		}
+		drops = append(drops, fmt.Sprintf("%s %s counter name %q drop", to, dport, mediafw.Counter))
 	}
 	var out []string
 	if len(m4) > 0 {
@@ -345,7 +374,50 @@ func mediaRules(c config.Config, own4, own6 []netip.Addr) []string {
 	if len(m6) > 0 {
 		out = append(out, fmt.Sprintf("ip6 daddr %s udp dport %d-%d accept", set(m6), MediaPortMin, MediaPortMax))
 	}
-	return out
+	return append(append(out, limited...), drops...)
+}
+
+// closedMedia says whether the rules of c close a media address, and which host names they take from, by family.
+func closedMedia(c config.Config) (closed bool, names4, names6 []string) {
+	for _, s := range c.RTPEngine.MediaAddresses {
+		a, err := netip.ParseAddr(config.CanonicalHost(s))
+		if err != nil {
+			continue
+		}
+		served, f := mediaAccepts(c, a)
+		if !served || f == nil {
+			continue
+		}
+		closed = true
+		for _, p := range f.extra {
+			switch {
+			case p.Host == "":
+			case a.Is6():
+				names6 = append(names6, p.Host)
+			default:
+				names4 = append(names4, p.Host)
+			}
+		}
+	}
+	slices.Sort(names4)
+	slices.Sort(names6)
+	return closed, slices.Compact(names4), slices.Compact(names6)
+}
+
+// MediaFilterWanted says whether the rules of c close a media address: osbc-mediafw then keeps their names current and counts what they refuse.
+func MediaFilterWanted(c config.Config) bool {
+	closed, _, _ := closedMedia(c)
+	return len(c.Interfaces) > 0 && closed
+}
+
+// mediaFilterFile is the file of osbc-mediafw, "" where the rules close nothing.
+func mediaFilterFile(c config.Config) (string, error) {
+	closed, names4, names6 := closedMedia(c)
+	if !closed {
+		return "", nil
+	}
+	b, err := json.Marshal(mediafw.Config{Names4: names4, Names6: names6})
+	return string(b) + "\n", err
 }
 
 func contains(l []netip.Addr, a netip.Addr) bool {
@@ -500,4 +572,120 @@ func spoofGuard(c config.Config, l config.Interface) []string {
 		out = append(out, fmt.Sprintf("%s saddr %s drop", fam, a))
 	}
 	return out
+}
+
+// linkAddresses are the link's own addresses: a packet for another address of this host is not for this link (the host accepts it on any link otherwise).
+func linkAddresses(c config.Config, l config.Interface) (own4, own6 []netip.Addr) {
+	for _, a := range l.Addresses {
+		if p, err := netip.ParsePrefix(a); err == nil {
+			if p.Addr().Is4() {
+				own4 = append(own4, p.Addr())
+			} else {
+				own6 = append(own6, p.Addr())
+			}
+		}
+	}
+	for _, s := range c.VirtualAddresses(l) { // on the active node the virtual addresses of the link are its own
+		if a, err := netip.ParseAddr(s); err == nil {
+			if a.Is4() {
+				own4 = append(own4, a)
+			} else {
+				own6 = append(own6, a)
+			}
+		}
+	}
+	return own4, own6
+}
+
+// carriesMediaPorts says whether the rules of the link let the relay's ports in.
+func carriesMediaPorts(l config.Interface) bool {
+	return l.Role == config.RoleService && (len(l.Carries) == 0 || carries(l, config.CarriesMedia))
+}
+
+// mediaFilter is what is let in at a closed media address: networks from any port, and the rest (config.MediaExtra).
+type mediaFilter struct {
+	nets  []string
+	extra []config.MediaPeer
+}
+
+// mediaLimit is what the rules let reach the relay's ports of a media address, or nil when they let everybody.
+func mediaLimit(c config.Config, a netip.Addr) *mediaFilter {
+	nets, open := c.MediaPeers(a.String())
+	f := &mediaFilter{nets: nets, extra: c.MediaExtra(a.String())}
+	if len(open) > 0 || len(f.nets)+len(f.extra) == 0 {
+		return nil
+	}
+	return f
+}
+
+// mediaAccepts says whether the firewall of c lets anybody reach the relay's ports of the media address, and from where (nil: from everywhere). A
+// configuration without interfaces has no firewall of ours.
+func mediaAccepts(c config.Config, a netip.Addr) (bool, *mediaFilter) {
+	if len(c.Interfaces) == 0 {
+		return true, nil
+	}
+	for _, l := range c.Interfaces {
+		if own4, own6 := linkAddresses(c, l); carriesMediaPorts(l) && (contains(own4, a) || contains(own6, a)) {
+			return true, mediaLimit(c, a)
+		}
+	}
+	return false, nil
+}
+
+// NarrowsMedia says whether the firewall of to stops audio that the firewall of from lets reach the relay of this host: media closed or narrowed, or anything
+// else that does the same (the last user of a media address that does not say where its audio comes from is gone). The firewall takes it at once, for the calls
+// that are up too. (What a host name resolves to changes without a change of the configuration: that is not this.)
+func NarrowsMedia(from, to config.Config) bool {
+	if !LocalRelay(from) {
+		return false
+	}
+	return slices.ContainsFunc(from.RTPEngine.MediaAddresses, func(s string) bool {
+		a, err := netip.ParseAddr(config.CanonicalHost(s))
+		if err != nil {
+			return false
+		}
+		was, old := mediaAccepts(from, a)
+		is, now := mediaAccepts(to, a)
+		switch {
+		case !was:
+			return false
+		case !is:
+			return true
+		case now == nil:
+			return false
+		case old == nil:
+			return true
+		}
+		return slices.ContainsFunc(old.all(), func(p config.MediaPeer) bool {
+			return !slices.ContainsFunc(now.all(), func(q config.MediaPeer) bool { return covers(q, p) })
+		})
+	})
+}
+
+// all are the networks and the rest, as one list.
+func (f *mediaFilter) all() []config.MediaPeer {
+	out := slices.Clone(f.extra)
+	for _, n := range f.nets {
+		out = append(out, config.MediaPeer{Network: n})
+	}
+	return out
+}
+
+// covers says whether everything that p lets in q lets in too.
+func covers(q, p config.MediaPeer) bool {
+	if p.Host != q.Host || p.Host == "" && !inside(p.Network, []string{q.Network}) {
+		return false
+	}
+	return len(q.Ports) == 0 || len(p.Ports) > 0 && !slices.ContainsFunc(p.Ports, func(r config.PortRange) bool {
+		return !slices.ContainsFunc(q.Ports, func(o config.PortRange) bool { return o.From <= r.From && o.To >= r.To })
+	})
+}
+
+// inside says whether the network is within one of the others.
+func inside(network string, others []string) bool {
+	n, err := netip.ParsePrefix(network)
+	return err == nil && slices.ContainsFunc(others, func(s string) bool {
+		o, err := netip.ParsePrefix(s)
+		return err == nil && o.Bits() <= n.Bits() && o.Contains(n.Addr())
+	})
 }

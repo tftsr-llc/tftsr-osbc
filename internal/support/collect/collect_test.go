@@ -27,6 +27,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/configdoc"
+	"github.com/tftsr-llc/tftsr-osbc/internal/console/spool"
 	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
 	"github.com/tftsr-llc/tftsr-osbc/internal/support"
 	"github.com/tftsr-llc/tftsr-osbc/internal/trace"
@@ -394,13 +395,14 @@ func TestNoSecretIsInABundle(t *testing.T) {
 var noSecrets = map[string]string{
 	"/etc/osbc-appliance-kernel": "a file: a version", "/etc/osbc-appliance-kernel-module": "a file: a version", "/etc/osbc-appliance-packages": "a file: the list of the packages",
 	"/etc/osbc-kamailio-packages": "a file: the list of the packages", "/etc/osbc-sbc-packages": "a file: the list of the packages",
-	"/etc/osbc-firewall": "rules made of the configuration, which holds no secret", "/etc/osbc-journal": "a number of days", "/etc/osbc-license": "the license file is signed, not secret; it is not in a bundle",
+	"/etc/osbc-firewall": "rules made of the configuration, which holds no secret", "/etc/osbc-journal": "a number of days", "/etc/osbc-shutdown": "a number of seconds", "/run/osbc-shutdown": "times and a count of calls", "/etc/osbc-license": "the license file is signed, not secret; it is not in a bundle",
 	"/run/osbc": "the installer's medium, not on an SBC", "/run/osbc-installer": "the installer's lock, not on an SBC", "/run/osbc-crl": "the state of public lists", "/run/osbc-crl-installed": "the state of public lists",
 	"/run/osbc-calls":  "the saved calls, with the keys of SRTP: none of them is in a bundle, only the numbers of the last start",
 	"/run/osbc-dialog": "a socket", "/run/osbc-ha": "the published state", "/run/osbc-ha-sync": "sockets", "/run/osbc-i3log": "the published state", "/run/osbc-license": "the published state, without the key",
-	"/run/osbc-msrp": "the published state", "/run/osbc-replica": "a socket", "/run/osbc-sigstatus": "the published state", "/run/osbc-siprec": "the published state", "/run/osbc-trace": "a socket",
+	"/run/osbc-msrp": "the published state", "/run/osbc-reaper": "the list of the media sessions that stay (Call-IDs, ports and times), the published state of the watch over media and that of its last run (Call-IDs and addresses of media)", "/run/osbc-replica": "a socket", "/run/osbc-sigstatus": "the published state", "/run/osbc-siprec": "the published state", "/run/osbc-trace": "a socket",
 	"/run/osbc-upgrade": "the mounted medium of a release", "/run/osbc-snmp": "the state the agent answers with", "/run/osbc-snmp-agent": "the published state", "/run/osbc-support": "an empty folder: the helper works",
-	"/var/lib/osbc-dns":   "the last known addresses of the host names of the configuration",
+	"/var/lib/osbc-dns":     "the last known addresses of the host names of the configuration",
+	"/var/lib/osbc-mediafw": "the last known addresses of host names of the configuration", "/run/osbc-mediafw": "a count of refused packets and host names",
 	"/var/lib/osbc-apply": "the times of the last apply and load, and the hash of the file of the SNMP agent; not in a bundle", "/var/lib/osbc-cdr": "call records", "/var/lib/osbc-crl": "public lists", "/var/lib/osbc-crl-sources": "addresses and public certificates",
 	"/var/lib/osbc-crl-staging": "public lists", "/var/lib/osbc-firstboot": "the first configuration, which holds no secret", "/var/lib/osbc-ha": "a number", "/var/lib/osbc-hostnet": "links and addresses",
 	"/var/lib/osbc-i3log": "events that wait: calls, no keys", "/var/lib/osbc-logfwd": "a position in the journal", "/var/lib/osbc-maint": "what was asked", "/var/lib/osbc-ocsp-sources": "addresses and public certificates",
@@ -935,7 +937,7 @@ func consoleOf(h *host, comment, conf string) {
 	h.put("/var/lib/osbc-console/waits.json", js(map[string]any{"format": 2, "conf": conf, "version": 6, "made": 7, "boot": "b-1", "tries": 5, "gave_up": true, "files": []any{map[string]any{"path": "/etc/osbc/tls/pbx.key"}},
 		"prior": map[string]any{"format": 2, "conf": conf, "version": 5}}))
 	h.put("/var/lib/osbc-console/admin-keys.json", js(map[string]any{"keys": []any{map[string]any{"fingerprint": "SHA256:abc", "type": "ssh-ed25519", "comment": comment, "by": "alice"}}}))
-	h.put("/var/lib/osbc-console/last-use.json", js(map[string]any{"SHA256:abc": map[string]any{"at": now, "from": "192.0.2.7"}}))
+	h.put("/var/lib/osbc-console/last-use.json", js(map[string]any{"SHA256:abc": map[string]any{"at": now, "from": "192.0.2.7"}, "SHA256:V2MoPPSKDTk0": map[string]any{"at": now, "from": "192.0.2.8"}}))
 	h.put("/etc/osbc-console/osbcadmin.keys", "ssh-ed25519 AAAA "+comment+"\n")
 	h.put("/var/lib/osbc-console/before/restore", comment)
 	h.put("/var/lib/osbc-console/captures/osbc-capture-sbc-20261223-100000.pcap", "what a caller said "+comment)
@@ -960,7 +962,7 @@ func TestABundleHoldsTheStateOfTheConsole(t *testing.T) {
 	got, st := h.made()
 	for name, want := range map[string][]string{
 		"console/state.json": {`"closed": true`, "carrier-a.crt is not as before", "use network revert", `"boot_menu_open": false`}, "console/change.json": {"/etc/osbc/tls/pbx.key", `"gave_up": true`, `"tries": 5`, `"version": 5`},
-		"console/keys.json": {"SHA256:abc", "alice"}, "console/last-use.json": {"192.0.2.7"}, "console/files.json": {"captures/osbc-capture-sbc-20261223-100000.pcap", "backups/osbc-backup-sbc"},
+		"console/keys.json": {"SHA256:abc", "alice"}, "console/last-use.json": {"SHA256:abc", "192.0.2.7", "SHA256:V2MoPPSKDTk0", "192.0.2.8"}, "console/files.json": {"captures/osbc-capture-sbc-20261223-100000.pcap", "backups/osbc-backup-sbc"},
 		"console/waiting-records.jsonl": {`"written":"2026-12-23T11:50:00Z"`, "console.show.logs", "network web-allow"}, "upgrades/web.json": {"the checks failed"},
 	} {
 		for _, w := range want {
@@ -1013,6 +1015,46 @@ func TestTheNewestRecordsThatWaitStay(t *testing.T) {
 	text := got["console/waiting-records.jsonl"]
 	if n := strings.Count(text, "\n"); n != maxWaiting || strings.Contains(text, "n-2-") || !strings.Contains(text, "n-3-") || !strings.Contains(text, fmt.Sprintf("n-%d-", maxWaiting+2)) {
 		t.Errorf("%d lines", n)
+	}
+}
+
+// The records have the names that the console gives them. What another name has is not read: a link, a file that is not whole, a name with something before or behind it.
+func TestOnlyRecordsAreReadAsRecords(t *testing.T) {
+	h := full(t)
+	const good = "01798000000000000000-00000000000000aa.json"
+	for _, n := range []string{good, "x" + good, good + ".part", good + "\n", "." + good, good[1:], "0" + good, "01798000000000000000-00000000000000BB.json", strings.Replace(good, "json", "jsonl", 1), strings.Replace(good, ".json", "xjson", 1),
+		"0x798000000000000000-00000000000000aa.json", "01798000000000000000-00000000000000a.json", "01798000000000000000-00000000000000ag.json"} {
+		h.put("/var/spool/osbc-console/"+n, fmt.Sprintf(`{"actor":"a","action":"console.x","target":%q,"result":"ok"}`, "named "+n))
+	}
+	if err := spool.Write(filepath.Join(h.env.Root, spool.Dir), now, audit.Event{Actor: "a", Action: "console.show", Target: "as-written", Result: "ok"}); err != nil {
+		t.Fatal(err)
+	}
+	h.ask(nil)
+	got, _ := h.made()
+	text := got["console/waiting-records.jsonl"]
+	if strings.Count(text, "\n") != 2 || !strings.Contains(text, `"named `+good+`"`) || !strings.Contains(text, "as-written") {
+		t.Errorf("%s", text)
+	}
+}
+
+// The state of the console names files and reasons in the words of programs: it is left out when not every secret is known to look for.
+func TestTheConsoleIsLeftOutWhenASecretCannotBeRead(t *testing.T) {
+	h := full(t)
+	consoleOf(h, "tel-0151-privately", "x")
+	h.put("/etc/osbc-api/api.key", "") // it is being written
+	h.ask(nil)
+	got, st := h.made()
+	for name := range got {
+		if strings.HasPrefix(name, "console/") {
+			t.Errorf("%s is in the bundle", name)
+		}
+	}
+	told := false
+	for _, p := range st.Parts {
+		told = told || p.ID == "console" && len(p.Notes) == 1 && strings.Contains(p.Notes[0], "left out: a file with secrets could not be read")
+	}
+	if !told || got["node/version.json"] == "" && got["contents.json"] == "" {
+		t.Errorf("%v", st.Parts)
 	}
 }
 

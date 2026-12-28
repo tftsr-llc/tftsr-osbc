@@ -56,7 +56,7 @@ takes much more shared memory for a moment than the calls take afterwards ([Memo
 4. **Before Kamailio starts, `osbc-keepcalls restore`** (`ExecStartPre`) reads what there is and writes the tables Kamailio reads. Whatever it cannot use it sets aside,
    writes empty tables and says so (alarm `signalling.calls.lost`). Kamailio reads them before it opens a port. Variables of a call that nothing asks for any more are left out.
 5. **`osbc-keepcalls confirm`** (`ExecStartPost`) waits until the service answers and looks whether each call it was given has its variables; the number that went wrong is taken off
-   the result, with the alarm, and holds back the standby of a pair (not a call ended with a BYE, see "The media relay"). Then it empties the tables, so nothing of a call stays there that is not needed.
+   the result, with the alarm, and holds back the standby of a pair. Then it empties the tables, so nothing of a call stays there that is not needed.
 
 ### The media relay
 
@@ -79,41 +79,39 @@ raises `media.relay.down`. Measured with the units of the image under systemd, o
 | Both are killed | 4.6 s | runs |
 | The host starts; the relay starts, fails, hangs | up 4.0, 9.1 and 17.1 s after the start of systemd | |
 
-**A relay that was started again has forgotten the calls.** `restore` compares how long the relay runs with the age of what was saved. A call with audio that the relay does not list then is not taken for ended:
-it comes back once and is ended with a BYE to both sides, and it counts as lost, with the alarm. It does not hold back the standby of a pair, because it never comes back. The same when the relay does not run. This holds after a kill,
-after a commit that restarted the relay and for a call in doubt. When the relay says how long it runs, only that decides; when it does not, one that knows none of the calls is taken for a new one.
+**A relay that was started again has forgotten the calls, and they are not ended.** `restore` compares how long the relay runs with the age of what was saved. A call with audio that the relay does not list then
+is brought back like the others: nothing but a BYE or a person ends a call. Its audio is gone, the result counts it (`silent`), and the alarm `signalling.calls.silent` names how many there are. The same when the
+relay does not run. When the relay says how long it runs, only that decides; when it does not, one that knows none of the calls is taken for a new one.
 
-**Just before the BYEs the relay is asked again**, by `confirm`, when signalling is up already: it may have come late, with the sessions of its database, or a call may have got a new session by a re-INVITE. Every call
-it lists is spared, and the result is put right. While the relay is still starting nothing is ended: `confirm` asks for 10 seconds, then `watch` goes on, every 5 seconds. A relay that has not come after
-90 seconds, or that systemd has given up, has lost the calls, and both sides are told. A relay that runs and only does not answer ends no call, however long: its audio may well go on. The same after a kill: the calls of
-the copy come back and wait for the word of the relay.
+**The relay is asked again** when signalling is up, by `confirm`: it may have come late, with the sessions of its database, or a call may have got a new session by a re-INVITE. Every call it lists is taken off the
+count. While the relay is still starting nothing is said: `confirm` asks for 10 seconds, then `watch` goes on, every 5 seconds.
 
-**What the relay is asked** is `list`, `statistics` and nothing else. Its command `cli` has a table that also says which sessions have ended, but the answer is one string, and RTPEngine ends itself with SIGABRT on a string
-of 100,000 bytes, which is some 700 calls: all audio would be gone. A test keeps the command out of the code. With 6,000
-calls without audio the start takes 6.8 s, the BYEs included, and all are over after 37 s when nobody answers the BYEs.
-
+**What the relay is asked** by this service is `list`, `statistics` and nothing else. Its command `cli` has a table that also says which sessions have ended, but the answer is one string, and RTPEngine ends itself with SIGABRT on a string
+of 100,000 bytes, which is some 700 calls: all audio would be gone. A test keeps the command out of the code. 
 On a pair the relay reads its session database before it answers anything (2,000 sessions: 0.6 s to the first answer, all of them in it), so there is nothing more to wait for. That database holds what
 the **other** node wrote: the calls this node took over from it are there and go on, those that began on this node are not.
 
 ### What is brought back
 
-- From **a save of a clean end**: every answered call in it whose longest time is not over. A clean end without calls is a save as well: the copy is not looked at then. (Kamailio does not write a
+- From **a save of a clean end**: every answered call in it. A clean end without calls is a save as well: the copy is not looked at then. (Kamailio does not write a
   table that was empty and stays so. `restore` therefore puts one row of no call into the table of the variables, and a table that still has it was not written.)
 - From **the copy**, when there is no save (a kill): only a call whose session the media relay **on this host** still holds. A call that ended after the copy was made has no
   session any more, so it does not come back. The relay goes on listing a session for 5 seconds after its end (`delete-delay`), and nothing says which those are.
   So a call that ended just before the kill comes back for a moment: `confirm` looks again 7 seconds after the start, when the relay has forgotten what is over, and
-  ends those that have no session any more. It looks at no other call. A relay on another host, or a call without audio (MSRP alone), gives no such proof: those calls are not brought back after a kill.
+  ends those that have no session any more: the relay had their session and dropped it, so a BYE or a person ended them before the kill. A relay that was started since, or does not say since when it runs,
+  proves nothing: no call is ended then. It looks at no other call. A relay on another host, or a call without audio (MSRP alone), gives no such proof: those calls are not brought back after a kill.
 - **What the memory has room for**, calls to 911 and with an emergency marker first ([Memory](#memory)). The rest is counted as lost, with the alarm.
 - On **the standby of a pair**: nothing. Calls end while it is down, and only the active node knows; it sends the calls it has.
 - A call that was not answered never comes back: its transaction is gone.
 
-A save or a copy older than 2 minutes is not used: both sides have given up on what they sent meanwhile, and calls have ended unseen. A call keeps its age: the longest call time does not begin
-again, and the record has the time of the answer and the trunk that answered.
+A save or a copy older than 2 minutes is not used: both sides have given up on what they sent meanwhile, and calls have ended unseen. A call keeps the time it began, and its record has the time of the answer and the trunk that answered. It gets no
+deadline: nothing ends it by its age.
 
 ### What is made again from the calls
 
 The other tables that belong to a call are not saved but made from the call's own data, so one rule holds for both sources: the slot (`calls`), the contacts of topology hiding
-(`topo`), the list of the calls a rule records (`recq`), the call's identifiers for i3 logging (`i3call`), the registry of the calls that may be preempted. Counting: the license's number and
+(`topo`), the list of the calls a rule records (`recq`), the call's identifiers for i3 logging (`i3call`), and what was written of the call when it was answered: `up` (the copy a pair keeps), `live` and `src` (the list of calls), `xdlg` (transfers), `recc` (the codecs of a recorded call), and `age` or
+`longc`. A call that was older than `max_call_seconds` at the start is in `longc` at once; the age of a younger one is counted from this start, so the alarm `calls.long` can come up to that much later. Counting: the license's number and
 the calls of a capped trunk are the dialog's profiles; they are worked out for the configuration that starts, not the one that ended (a trunk that got a cap counts the calls it already has).
 A call remembers the address of its trunk, so a trunk that the commit renames or removes still ends its calls. New calls from it are refused as from any stranger.
 
@@ -149,14 +147,14 @@ At the start a call takes shared memory three times: in the table that was read,
 | 6,000 plain | 8 MB | 186 MB (30 KB a call) | 68 MB | 5 s |
 | 6,000 with SRTP, topology hiding behind two proxies, records, a recording, i3 logging and LoST | 24 MB | 434 MB (73 KB a call) | 143 MB | 15 s |
 
-When the memory is full the service comes up all the same, but calls have lost their variables: a request in such a call is refused, and the call counts for the limits until its longest time is over.
+When the memory is full the service comes up all the same, but calls have lost their variables: a request in such a call is refused, and the call counts for the limits until a person ends it.
 So `restore` works out what the calls need, brings back what fits into four fifths of `security.limits.shared_memory_mb`, and says how many it left out. The default of 256 MB has room for all of 6,000
 plain calls and for about 3,000 of the largest. **An SBC that is to keep 6,000 of the largest calls needs 640 MB.** The memory is taken from the machine only when it is used; 4 GB, the smallest machine of
 [SYSTEM-REQUIREMENTS.md](SYSTEM-REQUIREMENTS.md), has room for it (2.9 GB was the most in use with 256 MB, of which 154 MB were used).
 
 When the license, or the limits of the trunks if every trunk has one, allow more calls than the memory brings back, the configuration has the warning `kept_calls_memory`, with the size to set
 ([CONFIG.md](CONFIG.md#warnings)). It counts 30 KB for a call and adds what is on: topology hiding 17, i3 logging 10, records 9, location 4, SRTP 2, recording 1; that is the 73 KB of the table, divided by what
-each gives a call to remember. An unlimited license is taken for 6,000 calls, the most that was measured.
+each gives a call to remember. An unlimited license is taken for 6,000 calls, the most that was measured. These measurements were made before the tables of an answered call (`up`, `live`, `src`, `age`) were made again at the start; `restore` allows 2 KB a call for them, which has not been measured.
 
 ### To check on a machine with SELinux enforcing
 
@@ -169,14 +167,14 @@ With calls up, once for `systemctl restart kamailio` and once for `kill -9` of i
 4. `journalctl -u kamailio -u osbc-keepcalls`: "calls brought back (from: save)" after the restart and "(from: copy)" after the kill, with the right numbers, and no "calls were lost".
 5. `cat /run/kamailio/osbc-calls.json` has the same numbers; `show alarms` has no `signalling.calls.lost` or `signalling.calls.uncopied`.
 6. A change of the media relay in a commit: the journal shows the end of the wait before the relay stops, and `systemctl show rtpengine` is allowed to `osbc-keepcalls` (no denial for `systemctl` or `init_t`). When
-   it is not, the start does not wait for the relay, and a relay that does not run counts as one that does not answer: its calls are not ended. `osbc-keepcalls watch` also needs port 2223 on this host.
+   it is not, the start does not wait for the relay, and a relay that does not run counts as one that does not answer: its calls are not counted as without audio. `osbc-keepcalls watch` also needs port 2223 on this host.
 
 ## A pair
 
 - **The active node restarts first, the standby after it.** The commit returns when the active node answers again with its calls. Only then, and only when the change does not wait for its
   confirmation, is the standby offered it. The other order would put a configuration on the standby that may still go back by itself. An upgrade keeps its own order, the standby first.
-- **When the active node lost calls in its restart, the standby is not restarted**: it holds the only copies, and gives them back by itself when the nodes find each other again. Calls that were lost without a BYE count here, and a loss whose number is not known.
-  Calls that were ended with a BYE to both sides because their audio is gone do not: nobody waits for them. The offer waits
+- **When the active node lost calls in its restart, the standby is not restarted**: it holds the only copies, and gives them back by itself when the nodes find each other again. A loss whose number is not known counts too.
+  Calls that are back without their audio are not lost. The offer waits
   until the active node has about as many calls as before (2 or 5% may have ended), for a quarter of an hour at most. Meanwhile `signalling.calls.lost` and the state of the replication say why.
 - If the standby does not come back from its restart, nothing waits for it: the active node carries the calls, and the pair's alarms name the standby.
 - **A failover while the active node restarts for a commit:** the other node takes over with the calls and the configuration of before, and **the configuration of the node that is active wins**. It is
@@ -204,15 +202,15 @@ While the service waits before its stop, the overview shows it as `stopping` and
 The new calls that were refused are counted (`restart_refused`, [MONITORING.md](MONITORING.md)).
 
 In the [console](CONSOLE.md) of the SBC, `config import`, `config rollback` and the changes of the network say the same, after the question and before the change, and what came of the calls at its end. `service restart
-signalling` waits for the calls that are being set up like a commit. `service restart media` restarts the relay together with the signalling service (`osbc-relay-restart.service`), so that both sides of each call are told
-of its end. Both say how many calls go on, were lost and were cut.
+signalling` waits for the calls that are being set up like a commit. `service restart media` restarts the relay together with the signalling service (`osbc-relay-restart.service`), and each call goes on without its audio
+until one side or a person ends it. Both say how many calls go on, were lost and were cut.
 
 A commit has 24 minutes at most in the worst case (every step at its limit, forward and back again); each part that waits for it waits a little longer (the service 25, the answer 26, `osbc-cli` 27 minutes).
 
 ## What a commit still does to calls
 
 - **A call that is still being set up** when the wait is over is cut, alone and in a pair.
-- **A change that restarts the media relay** (`rtpengine`, its addresses) ends the calls: their audio is gone, and both sides get a BYE. One that restarts the MSRP relay or the recording client ends the text or the recordings.
+- **A change that restarts the media relay** (`rtpengine`, its addresses) cuts the audio of the calls, and ends none of them: the parties hang up. One that restarts the MSRP relay or the recording client ends the text or the recordings.
 - **A listening address or port that is closed**: its calls keep their audio, but the far side cannot reach the SBC there.
 - **A change of the role in a pair** (the `ha` section).
 - **Calls the shared memory has no room for** ([Memory](#memory)).
@@ -223,8 +221,8 @@ A commit has 24 minutes at most in the worst case (every step at its limit, forw
 Other limits:
 
 - When a call is cut because it rang too long, or the service is killed, its Call-ID is free again after the restart, as after any restart.
-- A call that ended in the last seconds before a `kill -9` is counted for some seconds more, until it is ended a second time; its end can then have two records.
+- A call that ended in the last seconds before a `kill -9` is counted for some seconds more, until it is ended a second time; its end can then have two records. When the relay was started again as well, nothing shows that it ended, and it stays until a person ends it.
 - After `kill -9`: calls answered in the last 5 seconds, calls without audio, and all calls when the relay is on another host are lost.
 - A record of a call that ended in the last second before the stop may not have been read yet by `osbc-cdr`, and is then missing (as before).
 - The first restart after the upgrade from a release without this: the old service saves nothing. Drain or quiesce the node, as [UPGRADE.md](UPGRADE.md) does.
-- If a node loses the active role in the very seconds in which it restarts, a call that ends on the other node in those seconds can stay on the first one as a copy until its longest time is over.
+- If a node loses the active role in the very seconds in which it restarts, a call that ends on the other node in those seconds can stay on the first one as a copy until a person ends it.

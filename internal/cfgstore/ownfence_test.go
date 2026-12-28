@@ -160,7 +160,8 @@ func TestAFenceThatCouldNotBeCheckedIsTold(t *testing.T) {
 		if err != nil || !v.FenceUnchecked {
 			t.Errorf("%s: %v, told %v", name, err, v.FenceUnchecked)
 		}
-		if d := time.Since(start); d > 2*time.Second {
+		// The bound is for a check that never returns; the rest of a commit takes seconds on a loaded runner.
+		if d := time.Since(start); d > 10*time.Second {
 			t.Errorf("%s: took %v", name, d)
 		}
 		if v, err := commitCfg(t, s, withFence(pveFence(ownUUID), 5061), 0); err != nil || v.FenceUnchecked {

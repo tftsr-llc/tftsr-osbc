@@ -129,10 +129,10 @@ func TestCompletingRolesAndKeywords(t *testing.T) {
 	if _, got := completions(s, "config import "); len(got) != 0 {
 		t.Errorf("a file name is not completed: %q", got)
 	}
-	if _, got := completions(s, "config export f.json "); !reflect.DeepEqual(got, []string{"candidate", "capture", "cdr", "classification", "emergency", "ha", "i3_logging", "interfaces", "listen", "logging", "lost", "monitoring", "msrp", "number_rules", "routes", "routing", "rtpengine", "running", "security", "siprec", "snmp", "timers", "tls_contexts", "topology_hiding", "trunks"}) {
+	if _, got := completions(s, "config export f.json "); !reflect.DeepEqual(got, []string{"candidate", "capture", "cdr", "classification", "emergency", "ha", "i3_logging", "interfaces", "listen", "logging", "lost", "monitoring", "msrp", "number_rules", "proxy_sets", "routes", "routing", "rtpengine", "running", "security", "siprec", "snmp", "timers", "tls_contexts", "topology_hiding", "trunks"}) {
 		t.Errorf("%q", got)
 	}
-	if _, got := completions(s, "config export f.json candidate "); !reflect.DeepEqual(got, []string{"capture", "cdr", "classification", "emergency", "ha", "i3_logging", "interfaces", "listen", "logging", "lost", "monitoring", "msrp", "number_rules", "routes", "routing", "rtpengine", "security", "siprec", "snmp", "timers", "tls_contexts", "topology_hiding", "trunks"}) {
+	if _, got := completions(s, "config export f.json candidate "); !reflect.DeepEqual(got, []string{"capture", "cdr", "classification", "emergency", "ha", "i3_logging", "interfaces", "listen", "logging", "lost", "monitoring", "msrp", "number_rules", "proxy_sets", "routes", "routing", "rtpengine", "security", "siprec", "snmp", "timers", "tls_contexts", "topology_hiding", "trunks"}) {
 		t.Errorf("%q", got)
 	}
 	start, got := completions(s, "config export f.json trunks,r")
@@ -146,8 +146,8 @@ func TestCompletingPathsOfTheDocumentBeingEdited(t *testing.T) {
 	e.user("alice", auth.RoleAdmin)
 	s, _, _ := e.loggedIn("alice")
 	run(t, s, "configure", "set listen.address 192.0.2.10", "set listen.udp_port 5060", "set rtpengine.socket udp:127.0.0.1:22222",
-		`append trunks {"name":"carrier-a","host":"203.0.113.5","port":5060,"transport":"udp"}`,
-		`append trunks {"name":"carrier-b","host":"203.0.113.6","port":5060,"transport":"udp"}`,
+		`append trunks {"name":"carrier-a","host":"203.0.113.5","port":5060,"transport":"udp","media_from_sip_addresses":true}`,
+		`append trunks {"name":"carrier-b","host":"203.0.113.6","port":5060,"transport":"udp","media_from_sip_addresses":true}`,
 		`append routes {"name":"us","prefix":"1","trunk":"carrier-a"}`)
 	cases := map[string]struct {
 		before string

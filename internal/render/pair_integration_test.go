@@ -24,11 +24,18 @@ func startPair(t *testing.T) (a, b *sbc) {
 }
 
 // startPairWith is startPair with a change to the configuration of both nodes.
-func startPairWith(t *testing.T, mutate func(*config.Config)) (a, b *sbc) {
+func startPairWith(t *testing.T, mutate func(*config.Config), features ...license.Feature) (a, b *sbc) {
+	t.Helper()
+	return startPairEdited(t, mutate, nil, features...)
+}
+
+// startPairEdited is startPairWith with a change to the generated files of the node id (1 or 2).
+func startPairEdited(t *testing.T, mutate func(*config.Config), edit func(id int, f Files), features ...license.Feature) (a, b *sbc) {
 	t.Helper()
 	a, b = newSBC(t), newSBC(t)
 	e := license.Free()
 	e.Features = append(e.Features, license.FeatureHA, license.FeatureNENA)
+	e.Features = append(e.Features, features...)
 	a.ent, b.ent = &e, &e
 	node := func(self, other *sbc, id int) {
 		hc, _ := haPairConfig()
@@ -51,6 +58,9 @@ func startPairWith(t *testing.T, mutate func(*config.Config)) (a, b *sbc) {
 				mutate(c)
 			}
 		}, func(f Files) {
+			if edit != nil {
+				edit(id, f)
+			}
 			for name, text := range f {
 				text = strings.ReplaceAll(text, local, self.ip)
 				text = strings.ReplaceAll(text, peer, other.ip)
@@ -58,7 +68,12 @@ func startPairWith(t *testing.T, mutate func(*config.Config)) (a, b *sbc) {
 				// ... and as the pattern that finds this SBC's own Record-Route lines has it (topologyOurs)
 				f[name] = strings.ReplaceAll(text, "192[.]0[.]2[.]20", strings.ReplaceAll(self.ip, ".", "[.]"))
 			}
-		}, nil)
+		}, func(string, string) {
+			// the name of a trunk that both nodes know: the probe of the first node
+			if out, err := self.exec("sh", "-c", "echo '"+a.ip+" carrier.test' >> /etc/hosts"); err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+		})
 	}
 	// both addresses are known before either node is configured
 	node(a, b, 1)
@@ -114,6 +129,33 @@ func TestACallThroughOneNodeIsHeldByTheOtherToo(t *testing.T) {
 		}
 		return true
 	})
+}
+
+// The node that takes over has the addresses of the trunks' names before it does: its own resolver runs while it is the standby. A call that already runs has its
+// trunk's address in the dialog, not the name.
+func TestTheOtherNodeKnowsTheAddressesOfTheNames(t *testing.T) {
+	const name = "trunk.example.com"
+	a, b := startPairWith(t, func(c *config.Config) { c.Trunks[0].Host = name })
+	at := a.ip // where the probe plays the trunk
+	for _, n := range []*sbc{a, b} {
+		n.hosts(at + " " + name)
+		wait(t, 80*time.Second, "the name has its address", func() bool { return strings.Contains(n.kamcmd("htable.dump", "dnsname"), at) })
+	}
+	wait(t, 30*time.Second, "the nodes see each other", func() bool {
+		return strings.Count(a.kamcmd("dmq.list_nodes"), "status: active") >= 2 && strings.Count(b.kamcmd("dmq.list_nodes"), "status: active") >= 2
+	})
+	result := a.probeAsync("hold-call")
+	a.waitFor("established", 20*time.Second)
+	wait(t, 10*time.Second, "the other node has the address of the running call", func() bool {
+		return strings.Contains(b.kamcmd("dlg.list"), "to_trunk: sip:"+at+":")
+	})
+	if e := b.dnsState().Names[name]; e == nil || e.Use.String() != at {
+		t.Errorf("the file of the other node: %+v", e)
+	}
+	a.signal("continue")
+	if got := result(); got != "OK" {
+		t.Fatalf("the call did not end: %s", got)
+	}
 }
 
 // Every update of a dialog reaches the other node in an order it can use: a state that is applied before the dialog it belongs to is

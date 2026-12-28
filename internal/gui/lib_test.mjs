@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { configWarnings, commitWarning, takeoverPlan, takeoverProgress, takeoverFailedAt, TAKEOVER_PHRASE, accountsNotice, addsAPair, sshKeyProblem, freezeNote, LIFT_PHRASE, traceLadder, traceProblem, traceStatus, traceLeftOut, cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl, schemaKey, fileField, uploadTarget, uploadedText, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState, peerStateLevel, pairStrip, nodeLines, pairEvents, quiesceStatus, ageText, listedPath, fenceKeys, pruneFence, FENCE_METHODS, hostIdentity, switchoverPlan, switchoverProgress, quiesceHelp, recordingsPlace, recordingsWhy, tokenise, fuzzyScore, buildIndex, search, pathToTarget, deepestPresent, SEARCH_MAX, bmcNetworkRead, referenceField, referenceNames, referenceOptions, peerQuiescePlan, cdrCause, CDR_CAUSES, cdrDirection, cdrDuration, cdrQuery, cdrExportName, cdrTrunkOf, cursorPush, cursorPop, cdrRows, cdrNote, CDR_RANGES, impactLines, supportRequest, supportBusy, supportStatus, supportRefused, supportNode, supportNotes } from './assets/ui/lib.js';
+import { applyBody, FORCE_UPGRADE_PHRASE, FORCE_UPGRADE_RISKS, recordingSound, accountsNotice, addsAPair, configWarnings, sshKeyProblem, commitWarning, takeoverPlan, takeoverProgress, takeoverFailedAt, TAKEOVER_PHRASE, freezeNote, LIFT_PHRASE, traceLadder, traceProblem, traceStatus, traceLeftOut, cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl, schemaKey, fileField, uploadTarget, uploadedText, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState, peerStateLevel, pairStrip, nodeLines, pairEvents, quiesceStatus, ageText, listedPath, fenceKeys, pruneFence, FENCE_METHODS, hostIdentity, switchoverPlan, switchoverProgress, quiesceHelp, recordingsPlace, recordingsWhy, tokenise, fuzzyScore, buildIndex, search, pathToTarget, deepestPresent, SEARCH_MAX, bmcNetworkRead, referenceField, referenceNames, referenceOptions, peerQuiescePlan, cdrCause, CDR_CAUSES, cdrDirection, cdrDuration, cdrKnown, cdrQuery, cdrExportName, cdrTrunkOf, cursorPush, cursorPop, cdrRows, cdrNote, CDR_RANGES, supportRequest, supportBusy, supportStatus, supportRefused, supportNode, supportNotes, mediaRow, switchoverPhrase, audioPhrase, impactLines } from './assets/ui/lib.js';
 import { niceTicks, scaleLinear, yDomain, linePath, downsample, nearestIndex, formatValue, timeTicks, timeLabel, seriesStats, cleanHistory, seriesStyle, markerPath, HISTORY_RANGES, pickRange, chartMode, HISTORY_UNITS, demoNotice, demoLineX, demoLabelX, DEMO_LABEL, measuredOnly } from './assets/ui/lib.js';
 import { grafanaOrigin, grafanaBase, grafanaFrameUrl, grafanaTheme, cleanDashboards, pickDashboard, scrapeJob, hostForScrape, METRICS_TABS, GRAFANA_SETUP, grafanaSameOrigin, frameSrcOk } from './assets/ui/lib.js';
 
@@ -1219,6 +1219,12 @@ test('the deepest key of a chain the page has is the one to go to', () => {
   assert.equal(deepestPresent([], () => true), null);
 });
 
+test('recordingSound names the codec that no recording server took', () => {
+  assert.equal(recordingSound({ recording: true, unheard_codec: 'PCMA/8000' }), 'may have no sound: the call uses the codec PCMA/8000, which the recording server did not take');
+  assert.match(recordingSound({ unheard_codec: 'PC\u202eMA' }), /codec PC MA,/);
+  for (const none of [undefined, null, 'x', {}, { unheard_codec: '' }, { unheard_codec: {} }, { unheard_codec: ' \u202e ' }]) assert.equal(recordingSound(none), '');
+});
+
 test('recordingsWhy says why no call is recorded when the recording servers do not answer', () => {
   const body = { active: [{ id: 'alarm.delivery.failing', detail: 'x' }, { id: 'siprec.no_server', detail: 'a recording was asked for and no recording server answered' }] };
   const w = recordingsWhy(body, 33);
@@ -1237,6 +1243,11 @@ test('the fields that name a trunk or a rule are known by their key in the schem
   for (const k of ['routing[].from_trunks', 'number_rules[].from_trunks', 'number_rules[].to_trunks']) assert.deepEqual(referenceField(k), { source: 'trunks', multi: true });
   for (const k of ['routing[].from_rules', 'number_rules[].from_rules']) assert.deepEqual(referenceField(k), { source: 'rules', multi: true });
   for (const k of ['trunks[].name', 'routing[].prefix', '', 'lost.servers', 'routing[].from_trunks[]', undefined, null, 'constructor', '__proto__']) assert.equal(referenceField(k), null);
+});
+
+test('a trunk picks its proxy sets from those the draft has', () => {
+  assert.deepEqual(referenceField('trunks[].proxy_sets'), { source: 'proxy_sets', multi: true });
+  assert.deepEqual(referenceNames({ proxy_sets: [{ name: 'nodes' }, { name: 'nodes' }, { elements: [] }] }, 'proxy_sets'), ['nodes']);
 });
 
 test('the names of the trunks and rules are those of the draft now, in order, once each', () => {
@@ -2047,6 +2058,40 @@ test('the panels of the console show what the service answers after the page was
   }
 });
 
+test('the table of the recordings has a header over each column, and says which recording may have no sound', async () => {
+  const page = smallPage();
+  const before = { Node: globalThis.Node, document: globalThis.document };
+  Object.assign(globalThis, { Node: page.Node, document: page.document });
+  try {
+    const { recordingsView } = await import('./assets/ui/ops.js');
+    const recordings = [
+      { call_id: 'a@x', recording: true, servers: ['rec1'], since: '2026-12-24T07:05:09Z', emergency: true, unheard_codec: 'PCMA/8000' },
+      { call_id: 'b@x', recording: true, servers: ['rec1'], since: '2026-12-24T07:05:09Z' },
+    ];
+    for (const manage of [true, false]) {
+      let shown;
+      const ctx = {
+        state: { epoch: 1, me: { permissions: manage ? ['recordings.read', 'recordings.manage'] : ['recordings.read'] } },
+        api: async (method, path) => (path === '/v1/recordings' ? { status: 200, body: { recordings } } : { status: 200, body: {} }),
+        shell: (name, body) => { shown = page.document.createElement('main'); shown.append(...body); },
+      };
+      await recordingsView(ctx);
+      const heads = shown.all().filter(n => n.tag === 'th').map(n => n.textContent);
+      const rows = shown.all().filter(n => n.tag === 'tbody')[0].kids.map(r => r.kids.map(c => c.textContent));
+      assert.deepEqual(heads, ['Call-ID', 'State', 'Sound', 'Recording servers', 'Since', 'Emergency', ...(manage ? ['Actions'] : [])]);
+      for (const r of rows) assert.equal(r.length, heads.length, 'a cell under each header');
+      const cell = (row, head) => rows[row][heads.indexOf(head)];
+      assert.match(cell(0, 'Sound'), /may have no sound.*PCMA\/8000/);
+      assert.equal(cell(1, 'Sound'), '');
+      assert.deepEqual([cell(0, 'Emergency'), cell(1, 'Emergency')], ['emergency', '']);
+      assert.deepEqual([cell(0, 'State'), cell(0, 'Recording servers'), cell(0, 'Since')], ['recording', 'rec1', '2026-12-24 07:05:09 UTC']);
+      if (manage) assert.equal(cell(0, 'Actions'), 'End…');
+    }
+  } finally {
+    Object.assign(globalThis, before);
+  }
+});
+
 test('the form of a support bundle becomes a request, or says what is wrong', () => {
   const now = Date.parse('2026-12-23T12:00:00Z');
   assert.deepEqual(supportRequest({ hours: '2', until: '', call_id: ' a@b ', what: ' no sound ', when: '', expected: '' }, now), { body: { from: '2026-12-23T10:00:00.000Z', to: '2026-12-23T12:00:00.000Z', call_id: 'a@b', what: 'no sound' } });
@@ -2078,4 +2123,61 @@ test('the state of a support bundle in words', () => {
 
 test('only who may make a support bundle sees its page', () => {
   assert.deepEqual(pagesFor(['support.manage']).map(p => p.id), ['support', 'account']);
+});
+
+test('the media of the calls on the standby, and the phrase that hands the role over all the same', () => {
+  assert.deepEqual(mediaRow({ media: { state: 'complete', missing: 0 } }).level, 'ok');
+  assert.match(mediaRow({ media: { state: 'incomplete', missing: 3 } }).value, /^3 missing/);
+  for (const ha of [null, {}, { media: { state: 'not_compared' } }, { media: { state: 'incomplete', missing: '<b>' } }]) assert.equal(mediaRow(ha).value, 'not compared');
+  const refusal = m => ({ error: { code: 'refused', message: m } });
+  assert.equal(switchoverPhrase(refusal('… confirm with "3 CALLS LOSE THEIR AUDIO"')), '3 CALLS LOSE THEIR AUDIO');
+  assert.equal(switchoverPhrase(refusal('… confirm with "CALLS MAY LOSE THEIR AUDIO"')), 'CALLS MAY LOSE THEIR AUDIO');
+  for (const b of [null, {}, refusal('the standby is not ready'), refusal('confirm with "ANYTHING"')]) assert.equal(switchoverPhrase(b), null);
+});
+
+test('a field of a call record that the node did not have is said to be not known, not shown as a value', () => {
+  const r = { answered: true, duration_seconds: 0, recorded: false, unknown: ['duration_seconds', 'recorded'] };
+  assert.equal(cdrKnown(r, 'recorded', 'no'), 'not known');
+  assert.equal(cdrKnown(r, 'dst', 'x'), 'x');
+  assert.equal(cdrKnown({}, 'dst', 'x'), 'x');
+  assert.equal(cdrKnown({ unknown: 'dst' }, 'dst', 'x'), 'x', 'not a list');
+  assert.equal(cdrKnown(null, 'dst', 'x'), 'x');
+});
+
+test('a commit or a rollback that would cut live audio names the phrase that allows it, and no other refusal does', () => {
+  const body = (code, message) => ({ error: { code, message } });
+  assert.equal(audioPhrase(body('audio_at_risk', 'nothing was done: 3 calls lose their audio. To go on all the same, confirm with "3 CALLS LOSE THEIR AUDIO"')), '3 CALLS LOSE THEIR AUDIO');
+  assert.equal(audioPhrase(body('audio_at_risk', 'a 911 session carries audio. To go on all the same, confirm with "CUT THE 911 AUDIO IF IN USE"')), 'CUT THE 911 AUDIO IF IN USE');
+  for (const b of [null, {}, body('refused', 'confirm with "3 CALLS LOSE THEIR AUDIO"'), body('audio_at_risk', 'confirm with "ANYTHING"')]) assert.equal(audioPhrase(b), null);
+});
+
+test('a forced upgrade is asked for only when chosen, with its own words', () => {
+  const plainBody = applyBody('aa', 'UPGRADE THIS NODE', 5, false, null);
+  assert.deepEqual(plainBody, { sha256: 'aa', confirm: 'UPGRADE THIS NODE', drain_wait_seconds: 300, drop_calls: false });
+  assert.deepEqual(applyBody('aa', 'UPGRADE THIS NODE', 5, false, FORCE_UPGRADE_PHRASE), { ...plainBody, force: true, confirm_force: FORCE_UPGRADE_PHRASE });
+  assert.match(FORCE_UPGRADE_RISKS.join(' '), /911/);
+});
+
+test('the upgrade page shows the risks of a forced upgrade only when it is chosen', async () => {
+  const page = smallPage();
+  const before = { Node: globalThis.Node, document: globalThis.document };
+  Object.assign(globalThis, { Node: page.Node, document: page.document });
+  try {
+    const { upgradeView } = await import('./assets/ui/ops.js');
+    const sha = 'a'.repeat(64);
+    let shown;
+    const ctx = {
+      state: { epoch: 1, me: { permissions: ['upgrade.manage'] } },
+      api: async (method, path) => ({ status: 200, body: path === '/v1/upgrade' ? { status: { state: 'verified', sha256: sha }, medium: { sha256: sha, size: 1 }, max_size: 1, chunk_size: 1 } : {} }),
+      shell: (name, body) => { shown = page.document.createElement('main'); shown.append(...body); },
+    };
+    await upgradeView(ctx);
+    const text = shown.textContent;
+    assert.match(text, /Forced upgrade/);
+    for (const line of FORCE_UPGRADE_RISKS) assert.ok(text.includes(line), line);
+    const risks = shown.all().find(n => n.tag === 'div' && n.kids.length && n.textContent.startsWith(FORCE_UPGRADE_RISKS[0]));
+    assert.equal(risks.hidden, true);
+  } finally {
+    Object.assign(globalThis, before);
+  }
 });

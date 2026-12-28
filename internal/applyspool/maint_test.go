@@ -10,17 +10,39 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 )
 
 type maintaining struct {
 	fakeApplier
 	got []int // the code of each quiesce, 0 for a resume
 	err error
+	ids []string // the calls ended one by one
 }
 
 func (m *maintaining) Quiesce(code int) error { m.got = append(m.got, code); return m.err }
 func (m *maintaining) Resume() error          { m.got = append(m.got, 0); return m.err }
 func (m *maintaining) Force() error           { m.got = append(m.got, -1); return m.err }
+func (m *maintaining) EndSource(a string) error {
+	m.ids = append(m.ids, "source "+a)
+	return m.err
+}
+
+func (m *maintaining) ReleaseSession(id, confirm, seen string) (time.Time, error) {
+	m.ids = append(m.ids, "release "+id+" "+confirm+" "+seen)
+	return time.Unix(1700000060, 0), m.err
+}
+
+func (m *maintaining) Leftovers() (relay.Leftovers, error) {
+	m.ids = append(m.ids, "leftovers")
+	return relay.Leftovers{Sessions: 3, Emergency: 1}, m.err
+}
+
+func (m *maintaining) EndCall(id string) error {
+	m.ids = append(m.ids, id)
+	return m.err
+}
 
 type paired struct{ error }
 
@@ -75,6 +97,8 @@ func TestAMaintenanceRequestThatIsNotOneIsRefused(t *testing.T) {
 		"quiesce with another code":    id + `"op":"quiesce","tag":"200"}`,
 		"quiesce with a padded code":   id + `"op":"quiesce","tag":"0503"}`,
 		"resume with a code":           id + `"op":"resume","tag":"503"}`,
+		"resume with a confirmation":   id + `"op":"resume","confirm":"x"}`,
+		"a release of no session":      id + `"op":"release-session","confirm":"x"}`,
 	} {
 		dir := newSpool(t)
 		if err := os.WriteFile(filepath.Join(dir, RequestFile), []byte(body), 0o600); err != nil {
@@ -84,5 +108,59 @@ func TestAMaintenanceRequestThatIsNotOneIsRefused(t *testing.T) {
 		if _, err := Handle(dir, ap, os.Geteuid()); err == nil || len(ap.got) != 0 || ap.n() != 0 {
 			t.Errorf("%s: accepted (%v, %v)", name, err, ap.got)
 		}
+	}
+}
+
+func TestOneCallIsEndedThroughTheSpool(t *testing.T) {
+	dir := newSpool(t)
+	ap := &maintaining{}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runHelper(ctx, t, dir, ap)
+	c := &Client{Dir: dir, Timeout: time.Minute, Poll: 5 * time.Millisecond}
+	if err := c.EndCall("a@198.51.100.1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.EndSource("2001:db8::1"); err != nil {
+		t.Fatal(err)
+	}
+	if len(ap.ids) != 2 || ap.ids[0] != "a@198.51.100.1" || ap.ids[1] != "source 2001:db8::1" || ap.n() != 0 {
+		t.Errorf("%q, %d applies", ap.ids, ap.n())
+	}
+}
+
+func TestASessionIsReleasedThroughTheSpool(t *testing.T) {
+	dir := newSpool(t)
+	ap := &maintaining{}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runHelper(ctx, t, dir, ap)
+	c := &Client{Dir: dir, Timeout: time.Minute, Poll: 5 * time.Millisecond}
+	if at, err := c.ReleaseSession("a@198.51.100.1", "CUT IT", "17"); err != nil || !at.Equal(time.Unix(1700000060, 0)) {
+		t.Fatal(err)
+	}
+	if len(ap.ids) != 1 || ap.ids[0] != "release a@198.51.100.1 CUT IT 17" {
+		t.Errorf("%q", ap.ids)
+	}
+}
+
+func TestTheAudioOfSessionsWithoutADialogIsAskedThroughTheSpool(t *testing.T) {
+	dir := newSpool(t)
+	ap := &maintaining{}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runHelper(ctx, t, dir, ap)
+	c := &Client{Dir: dir, Timeout: time.Minute, Poll: 5 * time.Millisecond}
+	if l, err := c.Leftovers(); err != nil || l != (relay.Leftovers{Sessions: 3, Emergency: 1}) {
+		t.Fatal(l, err)
+	}
+	ap.err = errors.New("no")
+	if _, err := c.Leftovers(); err == nil {
+		t.Fatal("a helper that failed")
+	}
+	// nobody answers: not known
+	lone := &Client{Dir: newSpool(t), Timeout: 20 * time.Millisecond, Poll: 5 * time.Millisecond}
+	if _, err := lone.Leftovers(); err == nil {
+		t.Fatal("no helper")
 	}
 }

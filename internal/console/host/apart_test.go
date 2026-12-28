@@ -25,11 +25,11 @@ type passing struct {
 }
 
 var (
-	always  = passing{true, true, true}    // it changes nothing that can go back, or it is what ends the change
-	apart   = passing{false, true, true}   // it has nothing to do with the files of a change
-	upgrade = passing{false, true, true}   // it brings another release, which may be what the change needs to go back; more in TestAnUpgradeWithADamagedJournal
-	repair  = passing{false, true, false}  // another configuration ends the change
-	refused = passing{false, false, false} // it has files that the change has too
+	always    = passing{true, true, true}    // it changes nothing that can go back, or it is what ends the change
+	apart     = passing{false, true, true}   // it has nothing to do with the files of a change
+	upgrading = passing{false, true, true}   // it brings another release, which may be what the change needs to go back; more in TestAnUpgradeWithADamagedJournal
+	repair    = passing{false, true, false}  // another configuration ends the change
+	refused   = passing{false, false, false} // it has files that the change has too
 )
 
 var passes = map[string]passing{
@@ -39,12 +39,13 @@ var passes = map[string]passing{
 	"show routes": always, "show ports": always, "show firewall": always, "show disk": always, "show media": always, "show notices": always,
 
 	"service restart": always, "maintenance status": always, "maintenance quiesce": always, "maintenance resume": always,
+	"media sessions": always, "media release": always,
 
-	"upgrade status": always, "upgrade verify usb": apart, "upgrade verify upload": apart, "upgrade recover": apart, "upgrade apply usb": upgrade, "upgrade apply upload": upgrade,
+	"upgrade status": always, "upgrade verify usb": apart, "upgrade verify upload": apart, "upgrade recover": apart, "upgrade apply usb": upgrading, "upgrade apply upload": upgrading,
 
 	"license show": always, "license host-id": always, "license install paste": refused, "license install usb": refused,
 
-	"ha status": always, "ha switchover": always, "ha takeover": always, "ha key show": always, "ha key create": refused, "ha key enter": refused, "ha leave": refused, "ha join": refused,
+	"ha status": always, "ha switchover": always, "ha switchover anyway": always, "ha takeover": always, "ha key show": always, "ha key create": refused, "ha key enter": refused, "ha leave": refused, "ha join": refused,
 
 	"certificate show": always, "certificate check": always, "certificate request": refused, "certificate self-signed": refused, "certificate install paste": refused,
 	"certificate install usb": refused,
@@ -72,7 +73,7 @@ var passes = map[string]passing{
 
 	"console password": apart, "console keyboard list": always, "console keyboard set": refused, "console key list": always, "console key add": apart, "console key remove": always, // a stolen key does not wait
 
-	"restart": always, "poweroff": always,
+	"restart": always, "poweroff": always, "restart cancel": always, "poweroff cancel": always,
 }
 
 func TestWhichCommandsRunWhileAChangeHasNotComeToItsEnd(t *testing.T) {

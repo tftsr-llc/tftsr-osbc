@@ -40,10 +40,17 @@ var ackOwnerIDs = func(name string) []int {
 	return []int{n}
 }
 
-// tellSignalling puts the number of calls the license allows into the running signalling service (0: no bound), where it takes over from the
-// one of the configuration.
-var tellSignalling = func(calls int, timeout time.Duration) error {
-	_, err := binrpc.Call(strings.TrimPrefix(controlSocket, "unix:"), timeout, "htable.seti", "lic", "cap", calls)
+// tellSignalling puts the number of calls the license allows (0: no bound), and whether a 911 call may go over it, into the running signalling
+// service, where they take over from the ones of the configuration.
+var tellSignalling = func(calls int, over bool, timeout time.Duration) error {
+	socket, o := strings.TrimPrefix(controlSocket, "unix:"), 0
+	if over {
+		o = 1
+	}
+	if _, err := binrpc.Call(socket, timeout, "htable.seti", "lic", "over", o); err != nil {
+		return err
+	}
+	_, err := binrpc.Call(socket, timeout, "htable.seti", "lic", "cap", calls)
 	return err
 }
 
@@ -65,7 +72,8 @@ func push(outFile string, now func() time.Time) error {
 		if err != nil {
 			return err
 		}
-		err = tellSignalling(license.Entitlements{Unlimited: p.Unlimited, MaxSessions: p.MaxSessions}.SessionCap(), min(pushTry, time.Until(end)))
+		e := license.Entitlements{Edition: p.Edition, Unlimited: p.Unlimited, MaxSessions: p.MaxSessions}
+		err = tellSignalling(e.SessionCap(), e.EmergencyOverCap(), min(pushTry, time.Until(end)))
 		if err == nil || time.Until(end) <= pushPause {
 			return err
 		}
@@ -152,7 +160,7 @@ func run(args []string, stdout, stderr io.Writer, hostID func() (string, error),
 		}
 		perr := license.PublishFull(*outFile, stOrig, now(), rep, ts)
 		// after the state is written (a push at the start of the signalling service reads it), and also when it could not be
-		if terr := tellSignalling(st.Entitlements.SessionCap(), 5*time.Second); terr != nil {
+		if terr := tellSignalling(st.Entitlements.SessionCap(), st.Entitlements.EmergencyOverCap(), 5*time.Second); terr != nil {
 			out(stderr, "osbc-license: the signalling service was not told the number of calls (it keeps the one it has):", terr)
 		}
 		if perr != nil {

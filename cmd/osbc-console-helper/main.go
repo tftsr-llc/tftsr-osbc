@@ -70,7 +70,9 @@ func run(args []string) error {
 		}
 		return err
 	case len(args) == 2 && args[0] == "as-api" && !root:
-		return host.AsAPI(ctx, args[1], os.Stdout)
+		return host.AsAPI(ctx, args[1], "", os.Stdout)
+	case len(args) == 3 && args[0] == "as-api" && (args[1] == "switchover" || args[1] == "upgrade-apply") && !root: // with the phrase that a person typed
+		return host.AsAPI(ctx, args[1], args[2], os.Stdout)
 	case len(args) == 2 && args[0] == "as-ha" && !root:
 		return host.AsHA("/etc/osbc-ha", args[1], os.Stdin, os.Stdout)
 	}

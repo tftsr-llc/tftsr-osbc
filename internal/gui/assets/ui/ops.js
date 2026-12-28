@@ -5,7 +5,8 @@ import { h, table } from './dom.js';
 import { overviewBox } from './overview.js';
 import { consoleFilesPanel } from './files.js';
 import { refreshNow } from './pair.js';
-import { activeAlarms, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, upgradeReadiness, UPGRADE_STEPS, QUIESCE_CODES, FORCE_PHRASE, validCallId, maintenanceText, plain, listOf, errorText, formatTime, switchoverPlan, switchoverProgress, takeoverPlan, takeoverProgress, takeoverFailedAt, TAKEOVER_PHRASE, quiesceHelp, peerQuiescePlan, recordingsPlace, recordingsWhy } from './lib.js';
+import { activeAlarms, bytesToBase64, chunkRanges, applyPhrase, applyBody, FORCE_UPGRADE_PHRASE, FORCE_UPGRADE_RISKS, upgradeStatusText, formatBytes, validSha256, upgradeReadiness, UPGRADE_STEPS, QUIESCE_CODES, FORCE_PHRASE, validCallId, maintenanceText, plain, listOf, errorText, formatTime, switchoverPlan, switchoverProgress, switchoverPhrase, takeoverPlan, takeoverProgress, takeoverFailedAt, TAKEOVER_PHRASE, quiesceHelp, peerQuiescePlan, recordingsPlace, recordingSound, recordingsWhy, audioPhrase } from './lib.js';
+import { askAudio } from './config.js';
 
 const notice = (kind, text) => h('p', { class: kind, role: kind === 'error' ? 'alert' : 'status' }, text);
 const has = (ctx, perm) => listOf(ctx.state.me.permissions).includes(perm);
@@ -90,6 +91,30 @@ function takeoverSection(ctx, ha, body) {
   }, 'Take over by hand');
   body.push(h('h2', null, 'Take over by hand'), h('p', null, plan.intro), h('p', { class: 'notice warn', role: 'status' }, plan.warning),
     h('div', { class: 'toolbar' }, h('label', { for: 'tkp' }, `Type ${TAKEOVER_PHRASE} to allow it`), phrase, go), box);
+}
+
+// The switchover was refused because calls would lose their audio: the person may type the phrase that the refusal named and hand the role over all the same.
+function switchoverAnyway(ctx, plan, sw, need, why) {
+  const phrase = h('input', { type: 'text', id: 'swp', autocomplete: 'off', spellcheck: 'false' });
+  const out = h('div');
+  const go = h('button', {
+    type: 'button', class: 'danger', on: {
+      click: async () => {
+        if (phrase.value !== need) { out.replaceChildren(notice('error', `Type ${need} exactly.`)); return; }
+        go.disabled = true;
+        const here = stillHere(ctx);
+        let a = null;
+        try { a = await ctx.api('POST', '/v1/ha/switchover', {}, { confirm: phrase.value }); } catch { /* said below */ }
+        if (!here()) return;
+        if (a && okStatus(a)) { await followSwitchover(ctx, plan, sw, here); return; }
+        const next = a ? switchoverPhrase(a.body) : null; // more calls than a moment ago
+        if (next) { switchoverAnyway(ctx, plan, sw, next, errorText(a.status, a.body)); return; }
+        go.disabled = false;
+        out.replaceChildren(notice('error', a ? errorText(a.status, a.body) : 'The request could not be made.'));
+      },
+    },
+  }, 'Switch over all the same');
+  sw.replaceChildren(notice('error', why), h('div', { class: 'toolbar' }, h('label', { for: 'swp' }, `Type ${need} to allow it`), phrase, go), out);
 }
 
 // The active node of a pair asks its standby to quiesce or resume (the address of the pair is always the active node's, which is never quiesced itself): the standby
@@ -204,6 +229,8 @@ export async function maintenanceView(ctx) {
             const here = stillHere(ctx);
             const a = await ctx.api('POST', '/v1/ha/switchover', {});
             if (!here()) return '';
+            const need = okStatus(a) ? null : switchoverPhrase(a.body);
+            if (need) { switchoverAnyway(ctx, plan, sw, need, errorText(a.status, a.body)); return ''; }
             if (!okStatus(a)) return errorText(a.status, a.body);
             await followSwitchover(ctx, plan, sw, here);
             return '';
@@ -262,7 +289,7 @@ export async function recordingsView(ctx) {
           }, msg)),
         },
       }, 'End…');
-      return h('tr', null, h('td', null, plain(x.call_id)), h('td', null, x.recording ? 'recording' : 'not recording'), h('td', null, listOf(x.servers).map(s => plain(s)).join(', ')), h('td', null, formatTime(x.since)), h('td', null, x.emergency ? 'emergency' : ''), manage ? h('td', null, stop) : h('td'));
+      return h('tr', null, h('td', null, plain(x.call_id)), h('td', null, x.recording ? 'recording' : 'not recording'), h('td', { class: 'wrap' }, recordingSound(x)), h('td', null, listOf(x.servers).map(s => plain(s)).join(', ')), h('td', null, formatTime(x.since)), h('td', null, x.emergency ? 'emergency' : ''), manage ? h('td', null, stop) : null);
     });
     if (rows.length === 0 && !place) {
       const al = await ctx.api('GET', '/v1/alarms', {});
@@ -270,7 +297,7 @@ export async function recordingsView(ctx) {
       const why = recordingsWhy(al && al.body, ovr && ovr.body && typeof ovr.body === 'object' && ovr.body.calls ? Number(ovr.body.calls) : 0);
       if (why) body.push(notice('warn', why));
     }
-    body.push(table(['Call-ID', 'State', 'Recording servers', 'Since', '', ''], rows, place ? 'None here: this node is the standby.' : 'No calls are being recorded.'));
+    body.push(table(['Call-ID', 'State', 'Sound', 'Recording servers', 'Since', 'Emergency', ...(manage ? ['Actions'] : [])], rows, place ? 'None here: this node is the standby.' : 'No calls are being recorded.'));
   }
   if (manage) {
     const id = h('input', { type: 'text', id: 'ci', autocomplete: 'off', required: true });
@@ -427,27 +454,42 @@ function installSection(ctx, initial, rd) {
     const phrase = h('input', { type: 'text', id: 'ph', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Type the words to confirm' });
     const go = h('button', { type: 'button', class: 'danger', disabled: true }, 'Upgrade this node');
     const want = () => applyPhrase(drop.checked);
-    const sync = () => { go.disabled = busyUpload || phrase.value !== want(); };
+    const force = h('input', { type: 'checkbox', id: 'fu' });
+    const forcePhrase = h('input', { type: 'text', id: 'fp', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Type the words that accept the risks of a forced upgrade' });
+    const risks = h('div', { class: 'notice error' }, FORCE_UPGRADE_RISKS.map(l => h('p', null, l)),
+      h('div', { class: 'field' }, h('label', { for: 'fp' }, 'To accept these risks, type ', h('code', null, FORCE_UPGRADE_PHRASE)), forcePhrase));
+    risks.hidden = true; // until the box is ticked
+    const sync = () => { go.disabled = busyUpload || phrase.value !== want() || (force.checked && forcePhrase.value !== FORCE_UPGRADE_PHRASE); };
+    forcePhrase.addEventListener('input', sync);
+    force.addEventListener('change', () => { risks.hidden = !force.checked; forcePhrase.value = ''; sync(); });
     phrase.addEventListener('input', sync);
     drop.addEventListener('change', sync);
     const hint = h('code', null, want());
     drop.addEventListener('change', () => { hint.textContent = want(); });
-    go.addEventListener('click', async () => {
-      const minutes = Number(wait.value.trim());
-      if (!Number.isInteger(minutes) || minutes < 0 || minutes > 1440) { msg.replaceChildren(notice('error', 'The wait for calls is a whole number of minutes, 0 to 1440.')); return; }
-      go.disabled = true;
-      const r = await call('/v1/upgrade/apply', { sha256: cur.medium.sha256, confirm: phrase.value, drain_wait_seconds: minutes * 60, drop_calls: drop.checked });
-      if (r.status !== 200) { go.disabled = false; msg.replaceChildren(notice('error', errorText(r.status, r.body))); return; }
+    const started = () => {
       waiting = true;
       msg.replaceChildren(notice('notice', 'The upgrade was asked for. New calls are refused while the calls that are up end; then the software is installed and the services restart. This page waits.'));
       cur = { ...cur, status: { state: 'running', op: 'apply' } };
       draw(); poll();
+    };
+    go.addEventListener('click', async () => {
+      const minutes = Number(wait.value.trim());
+      if (!Number.isInteger(minutes) || minutes < 0 || minutes > 1440) { msg.replaceChildren(notice('error', 'The wait for calls is a whole number of minutes, 0 to 1440.')); return; }
+      go.disabled = true;
+      const body = applyBody(cur.medium.sha256, phrase.value, minutes, drop.checked, force.checked ? forcePhrase.value : null);
+      const r = await call('/v1/upgrade/apply', body);
+      if (r.status === 200) { started(); return; }
+      go.disabled = false;
+      if (audioPhrase(r.body)) askAudio({ api: (_m, path, _q, b) => call(path, b) }, msg, '/v1/upgrade/apply', body, r, 'End calls and upgrade', started);
+      else msg.replaceChildren(notice('error', errorText(r.status, r.body)));
     });
     return h('div', { class: 'notice warn' },
       h('p', null, h('strong', null, 'This upgrades this node now. '), 'New calls are refused (emergency calls too) while the calls that are up end; then the new release is installed and the services restart. In a pair, only the node that is standby is upgraded: hand the role over first.'),
       rd.ready ? null : h('p', null, 'What stands in the way (above) is not checked again here: read it before you go on.'),
       h('div', { class: 'field' }, h('label', { for: 'dw' }, 'Wait this many minutes for calls to end (0 to 1440)'), wait),
       h('div', { class: 'field check' }, drop, h('label', { for: 'dc' }, 'End the calls that are left when the wait is over (EMERGENCY CALLS TOO)')),
+      h('div', { class: 'field check' }, force, h('label', { for: 'fu' }, 'Forced upgrade: go on when it cannot be known whether the media relay carries audio')),
+      risks,
       h('div', { class: 'field' }, h('label', { for: 'ph' }, 'Type ', hint, ' to confirm'), phrase), go);
   };
 

@@ -35,10 +35,12 @@ func bad(format string, a ...any) error {
 }
 
 var (
-	nameRe      = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
-	prefixRe    = regexp.MustCompile(`^[0-9]{1,32}$`)
-	hexNumberRe = regexp.MustCompile(`^0[xX][0-9a-fA-F]*$`)
-	hostnameRe  = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$`)
+	nameRe   = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
+	prefixRe = regexp.MustCompile(`^[0-9]{1,32}$`)
+	// transferCodeRe is a transfer code: a pattern of wildcards only is taken at a fixed length, never open-ended.
+	transferCodeRe = regexp.MustCompile(`^(X+|X*[0-9*#+][0-9*#+X]*[.]?)$`)
+	hexNumberRe    = regexp.MustCompile(`^0[xX][0-9a-fA-F]*$`)
+	hostnameRe     = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$`)
 )
 
 // Config is the whole SBC configuration.
@@ -46,9 +48,11 @@ type Config struct {
 	Listen    Listen    `json:"listen"`
 	RTPEngine RTPEngine `json:"rtpengine"`
 	Trunks    []Trunk   `json:"trunks"`
-	Routes    []Route   `json:"routes"`
-	Timers    Timers    `json:"timers"`
-	Security  Security  `json:"security"`
+	// ProxySets are named lists of trusted addresses that trunks refer to (trusted.go).
+	ProxySets []ProxySet `json:"proxy_sets,omitempty"`
+	Routes    []Route    `json:"routes"`
+	Timers    Timers     `json:"timers"`
+	Security  Security   `json:"security"`
 	// Classification are the rules that admit or refuse a source before the trunks and security.allowed_sources are read (classification.go).
 	Classification []ClassificationRule `json:"classification,omitempty"`
 	// Routing are the ordered rules that pick a trunk before routes is read (routing.go).
@@ -88,15 +92,17 @@ type Config struct {
 // Timers are the call-handling limits. The zero value means "use the default".
 type Timers struct {
 	// RingSeconds is how long a call may ring or queue before the SBC gives up on it
-	// (default 300). A PSAP may legitimately queue a call far longer than an enterprise.
+	// (default 300). A PSAP may legitimately queue a call far longer than an enterprise. It does not apply to an unanswered 911 call, which is not ended by time.
 	RingSeconds int `json:"ring_seconds"`
-	// MaxCallSeconds caps the length of an answered call (default 12 h). After it Kamailio
-	// forgets the call, so long incidents need a larger value.
+	// MaxCallSeconds is the age at which an answered call is reported as long (default 12 h). The call is not ended: only a BYE or a person ends one.
 	MaxCallSeconds int `json:"max_call_seconds"`
 	// NoProgressSeconds is how long a destination may answer with nothing but 100 Trying before the SBC moves the call to the next destination (a
 	// trunk's alternate address, the default trunk of a location overflow, the next name of a routing rule). 0 (the default) means no limit but the ring
 	// time. A destination that has sent 180 or 183 has taken the call and keeps it.
 	NoProgressSeconds int `json:"no_progress_seconds,omitempty"`
+	// ShutdownWaitSeconds is how long a shutdown or reboot that somebody asked for waits at most for the calls that are up (default 900). Calls still up then
+	// end with the host. See docs/MAINTENANCE.md, "Shutdown and reboot".
+	ShutdownWaitSeconds int `json:"shutdown_wait_seconds,omitempty"`
 }
 
 // Timer defaults and bounds.
@@ -109,6 +115,10 @@ const (
 	MinNoProgressSeconds  = 2
 	MaxNoProgressSeconds  = 20
 	MaxMaxCallSeconds     = 172800
+
+	DefaultShutdownWaitSeconds = 900
+	MinShutdownWaitSeconds     = 60
+	MaxShutdownWaitSeconds     = 3600
 )
 
 // Ring returns the ring timeout in seconds, applying the default.
@@ -127,6 +137,14 @@ func (t Timers) MaxCall() int {
 	return t.MaxCallSeconds
 }
 
+// ShutdownWait returns the most a shutdown waits for calls, in seconds, applying the default.
+func (t Timers) ShutdownWait() int {
+	if t.ShutdownWaitSeconds == 0 {
+		return DefaultShutdownWaitSeconds
+	}
+	return t.ShutdownWaitSeconds
+}
+
 // NoProgress returns the time in seconds a destination may send 100 Trying alone, or 0 for no limit.
 func (t Timers) NoProgress() int { return t.NoProgressSeconds }
 
@@ -139,6 +157,9 @@ func (t Timers) validate() error {
 	}
 	if m := t.MaxCall(); t.MaxCallSeconds < 0 || m < MinMaxCallSeconds || m > MaxMaxCallSeconds {
 		return bad("max_call_seconds must be %d-%d", MinMaxCallSeconds, MaxMaxCallSeconds)
+	}
+	if w := t.ShutdownWait(); t.ShutdownWaitSeconds < 0 || w < MinShutdownWaitSeconds || w > MaxShutdownWaitSeconds {
+		return bad("shutdown_wait_seconds must be %d-%d", MinShutdownWaitSeconds, MaxShutdownWaitSeconds)
 	}
 	return nil
 }
@@ -332,9 +353,7 @@ type Trunk struct {
 	// EmergencyReserved is how many of MaxCalls only emergency calls may use (the emergency class must be configured): regular
 	// calls are refused once MaxCalls minus this many are in use, emergency calls up to MaxCalls.
 	EmergencyReserved int `json:"emergency_reserved,omitempty"`
-	// Preemption lets an emergency call that finds the trunk at MaxCalls end a regular call to make room (newest first, a call still
-	// ringing before an answered one, never an emergency call). It needs MaxCalls and the emergency class; off by default, and then the
-	// emergency call is refused at the cap as before.
+	// Preemption has no effect: no call is ever ended for another (an emergency call goes over MaxCalls instead). It is kept so that an older configuration loads.
 	Preemption bool `json:"preemption,omitempty"`
 	// MaxCPS limits the rate of new calls to this trunk, in calls a second (a token bucket refilled this many tokens a second, judged
 	// in whole seconds); 0 is no limit. A call over the limit is refused with 503 before anything is sent to the trunk, and counted.
@@ -347,6 +366,18 @@ type Trunk struct {
 	// Redirects is what the SBC does with a 3xx answer to a call from this trunk: "block" (the default) refuses it (the caller gets
 	// 502 and never sees the trunk's Contact, which would send the caller to an address the trunk chose), "pass" relays it as it is.
 	Redirects string `json:"redirects,omitempty"`
+	// Refer is what the SBC does with a REFER (a transfer request) this trunk sends inside a call: "refuse" (the default, 405) or "pass", which forwards it to the other
+	// side with its NOTIFY progress, the Refer-To rewritten to the SBC so that the transfer call is a new call under every rule (docs/design/refer.md).
+	Refer string `json:"refer,omitempty"`
+	// PSAP marks the trunk as a 911 center: on an emergency call it took (it is the callee), its REFER is passed on, and the transfer call is treated as an
+	// emergency call by the rate limits (docs/design/refer.md). Needs refer "pass". Never the default.
+	PSAP bool `json:"psap,omitempty"`
+	// ReferTo is where the Refer-To of a passed REFER from this trunk points: "sbc" (the transfer call comes back and is judged here) or "peer" (the
+	// side that receives the REFER performs it). Left out: the SBC, except a psap trunk's transfer of an emergency call, which goes to the peer.
+	ReferTo string `json:"refer_to,omitempty"`
+	// TransferCodes are the targets a psap trunk may transfer to that count as emergency destinations when the transfer call comes back through the SBC
+	// (digits, "*", "#", "+"; X is any digit; a trailing "." one or more).
+	TransferCodes []string `json:"transfer_codes,omitempty"`
 	// LoSTURIs are the service URIs a LoST answer may name this trunk by (the lost section must be present). No two trunks share one.
 	LoSTURIs []string `json:"lost_uris,omitempty"`
 	// MSRP lets MSRP sessions go to this trunk through the relay (the msrp section must be present).
@@ -360,6 +391,18 @@ type Trunk struct {
 	// EmergencyByRules has the calls from this trunk to a number of emergency.numbers follow the routing rules and routes[] instead of a location lookup (the
 	// lost section must be present). A call for a service URN has no number and is still routed by location.
 	EmergencyByRules bool `json:"emergency_by_rules,omitempty"`
+	// MediaSource says from where the media relay takes this trunk's packets: "any" (the default), "learned", "signalled" or "follow" (see mediasource.go).
+	MediaSource string `json:"media_source,omitempty"`
+	// MediaNetworks are the addresses and networks this trunk's media comes from. When everybody who uses the same media address has them, the firewall opens
+	// the media ports of that address to them alone (MediaPeers).
+	MediaNetworks []string `json:"media_networks,omitempty"`
+	// MediaFromSIP states that the trunk's audio comes from its SIP addresses (host, alternates, sources and proxy sets), so that those are let in at the media
+	// ports. A commit needs this or MediaNetworks (MediaUnstated).
+	MediaFromSIP bool `json:"media_from_sip_addresses,omitempty"`
+	// ProxySets names the proxy sets (trusted.go) whose elements are trusted for this trunk's traffic, beside its own addresses.
+	ProxySets []string `json:"proxy_sets,omitempty"`
+	// SendToProxySets has calls sent to the elements of the proxy sets too, after the trunk's own addresses (destinations.go). Off by default.
+	SendToProxySets bool `json:"send_to_proxy_sets,omitempty"`
 }
 
 // Redirect policies.
@@ -374,6 +417,27 @@ func (t Trunk) RedirectPolicy() string {
 		return RedirectsPass
 	}
 	return RedirectsBlock
+}
+
+// Transfer (REFER) policies. ReferHandle, where the SBC places the transfer call itself, is designed and not built.
+const (
+	// ReferToSBC and ReferToPeer are the values of Trunk.ReferTo.
+	ReferToSBC  = "sbc"
+	ReferToPeer = "peer"
+
+	maxTransferCodes = 64
+
+	ReferRefuse = "refuse"
+	ReferPass   = "pass"
+	ReferHandle = "handle"
+)
+
+// ReferPolicy is Refer with its default.
+func (t Trunk) ReferPolicy() string {
+	if t.Refer == ReferPass {
+		return ReferPass
+	}
+	return ReferRefuse
 }
 
 // MaxCallsLimit bounds Trunk.MaxCalls.
@@ -669,7 +733,16 @@ func (c Config) Validate() error {
 		}
 		trunks[t.Name] = true
 	}
+	if err := c.validateProxySets(); err != nil {
+		return err
+	}
+	if err := c.validateProxyDestinations(); err != nil {
+		return err
+	}
 	if err := c.validateMediaLinks(); err != nil {
+		return err
+	}
+	if err := c.validateMediaSource(); err != nil {
 		return err
 	}
 	if err := c.validateCodecs(); err != nil {
@@ -815,6 +888,36 @@ func (t Trunk) validate() error {
 	if t.Redirects != "" && t.Redirects != RedirectsBlock && t.Redirects != RedirectsPass {
 		return bad("trunk %q redirects must be %q or %q", t.Name, RedirectsBlock, RedirectsPass)
 	}
+	switch t.Refer {
+	case "", ReferRefuse, ReferPass:
+	case ReferHandle:
+		return bad("trunk %q refer %q is not available in this release (use %q or %q)", t.Name, ReferHandle, ReferRefuse, ReferPass)
+	default:
+		return bad("trunk %q refer must be %q or %q", t.Name, ReferRefuse, ReferPass)
+	}
+	if t.PSAP && t.Refer != ReferPass {
+		return bad("trunk %q psap needs refer %q", t.Name, ReferPass)
+	}
+	switch t.ReferTo {
+	case "":
+	case ReferToSBC, ReferToPeer:
+		if t.Refer != ReferPass {
+			return bad("trunk %q refer_to needs refer %q", t.Name, ReferPass)
+		}
+	default:
+		return bad("trunk %q refer_to %q: want %q or %q", t.Name, t.ReferTo, ReferToSBC, ReferToPeer)
+	}
+	if len(t.TransferCodes) > 0 && !t.PSAP {
+		return bad("trunk %q transfer_codes need psap", t.Name)
+	}
+	if len(t.TransferCodes) > maxTransferCodes {
+		return bad("trunk %q transfer_codes: more than %d", t.Name, maxTransferCodes)
+	}
+	for _, code := range t.TransferCodes {
+		if len(code) > 32 || !transferCodeRe.MatchString(code) {
+			return bad("trunk %q transfer_codes %q: digits, *, #, + and X (any digit), a trailing . only after one of the first four", t.Name, code)
+		}
+	}
 	switch {
 	case t.MaxReplayBody != 0 && (t.MaxReplayBody < MinReplayBody || t.MaxReplayBody > MaxReplayBody):
 		return bad("trunk %q max_replay_body must be 0 (%d) or %d to %d", t.Name, MaxReplayBody, MinReplayBody, MaxReplayBody)
@@ -946,6 +1049,11 @@ type Security struct {
 	// the SBC offers plain RTP toward a caller or a trunk on such a transport. Only for a lab or a load test (the load generator measures SRTP over UDP); the keys
 	// can be read on the wire.
 	AllowClearSRTPKeys bool `json:"allow_clear_srtp_keys,omitempty"`
+	// MediaSource and MediaNetworks are what a trunk's fields of the same names are, for the calls that come in from a source that is no trunk.
+	MediaSource   string   `json:"media_source,omitempty"`
+	MediaNetworks []string `json:"media_networks,omitempty"`
+	// MediaFromSIP is that of a trunk, for them: their audio comes from the allowed sources and those of the allow rules.
+	MediaFromSIP bool `json:"media_from_sip_addresses,omitempty"`
 }
 
 // Limits are per-second request limits and capacity settings. A zero value means the default.
@@ -965,6 +1073,8 @@ type Limits struct {
 	TCPPerSource int `json:"tcp_per_source"`
 	// SharedMemoryMB is Kamailio's shared memory (-m): call slots, transactions, dialogs, counters.
 	SharedMemoryMB int `json:"shared_memory_mb"`
+	// MaxRefersPerCall is how many REFERs of one call are passed on; the next is refused (403) and the call goes on. Trunks with refer "pass" only.
+	MaxRefersPerCall int `json:"max_refers_per_call,omitempty"`
 }
 
 // Limit defaults and bounds.
@@ -975,6 +1085,8 @@ const (
 	DefaultBanSeconds    = 60
 	DefaultTCPPerSource  = 64
 	DefaultSharedMemory  = 256
+	DefaultMaxRefers     = 10
+	MaxMaxRefers         = 100
 )
 
 func orDefault(v, d int) int {
@@ -1002,6 +1114,9 @@ func (l Limits) TCPLimit() int { return orDefault(l.TCPPerSource, DefaultTCPPerS
 // SharedMemory returns the shared memory size in megabytes, applying the default.
 func (l Limits) SharedMemory() int { return orDefault(l.SharedMemoryMB, DefaultSharedMemory) }
 
+// MaxRefers returns how many REFERs of one call are passed on, applying the default.
+func (l Limits) MaxRefers() int { return orDefault(l.MaxRefersPerCall, DefaultMaxRefers) }
+
 func inRange(v, lo, hi int) bool { return v >= lo && v <= hi }
 
 func (l Limits) validate() error {
@@ -1018,6 +1133,8 @@ func (l Limits) validate() error {
 		return bad("tcp_per_source must be 4-4096")
 	case l.SharedMemoryMB < 0 || !inRange(l.SharedMemory(), 64, 8192):
 		return bad("shared_memory_mb must be 64-8192")
+	case l.MaxRefersPerCall < 0 || !inRange(l.MaxRefers(), 1, MaxMaxRefers):
+		return bad("max_refers_per_call must be 1-%d", MaxMaxRefers)
 	case l.TrustedInvite() < l.UnknownInvite():
 		return bad("trusted_invite_per_sec must not be below unknown_invite_per_sec")
 	case l.GlobalInvite() < l.TrustedInvite():

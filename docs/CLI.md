@@ -54,6 +54,8 @@ osbc# login alice                (asks for the password without showing it)
 | `user create NAME ROLE`, `user role NAME ROLE`, `user reset NAME`, `user delete NAME` | manage users (the first password is asked twice) | `users.manage` |
 | `token create NAME ROLE HOURS`, `token revoke ID` | API tokens | `users.manage` |
 | `support list` / `support show` | what an encrypted support bundle holds / the one of this node, with its SHA-256 ([SUPPORT-BUNDLE.md](SUPPORT-BUNDLE.md)) | `support.manage` |
+| `media sessions` | the sessions of the media relay without a call that stay ([MAINTENANCE.md](MAINTENANCE.md#releasing-a-media-session-without-a-call)) | `maintenance.read` |
+| `media release CALL-ID` | release one, which cuts its audio if it is in use; at a terminal, after the phrase; typed in full; the last packet time shown is as of the list | `maintenance.manage` |
 | `support make [HOURS] [call-id ID] [note TEXT]` | make one (the last 2 hours unless `HOURS` says otherwise, at most 168) and wait for it | `support.manage` |
 | `support download [FILE]` / `support delete` | write it to a **new** file of mode 0600 and compare its SHA-256 / delete it | `support.manage` |
 | `password` | change your own password (the session is renewed) | any |
@@ -100,7 +102,7 @@ reason), so the CLI needs no copy of the schema.
 | `append PATH VALUE` | add to a list (made if absent) |
 | `save` | store the edits as the candidate (needs `config.edit`), and show its warnings |
 | `diff` | what a commit would change (stores first) |
-| `commit [confirm SECONDS]` | make it live (stores first; needs `config.commit`). Before the question it says what the change does to the calls and how many there are, and after it how many go on ([KEEP-CALLS.md](KEEP-CALLS.md)). With `confirm` (10 to 3600 s) it reverts by itself unless confirmed. The warnings of the candidate are shown before the question (without a terminal, after the commit); they never refuse it |
+| `commit [confirm SECONDS]` | make it live (stores first; needs `config.commit`). Before the question it says what the change does to the calls and how many there are, and after it how many go on ([KEEP-CALLS.md](KEEP-CALLS.md)). With `confirm` (10 to 3600 s) it reverts by itself unless confirmed. The warnings of the candidate are shown before the question (without a terminal, after the commit); they never refuse it A change of the HA settings that would cut live audio is refused; at a terminal the phrase that the refusal names is asked for, a script is only told ([HA-REPLICATION.md](HA-REPLICATION.md#actions-that-would-cut-audio)). The same for `rollback` |
 | `confirm` | keep a commit that waits |
 | `rollback VERSION` | make an earlier version the running configuration again |
 | `license ack-clock` | say that the clock is right after a rollback was found (administrator; asks for `yes` at a terminal; typed in full) |
@@ -115,11 +117,14 @@ set listen.address 192.0.2.10
 set listen.udp_port 5060
 set rtpengine.socket udp:127.0.0.1:22222
 set rtpengine.media_addresses ["127.0.0.1"]
-append trunks {"name":"carrier-a","host":"203.0.113.5","port":5060,"transport":"udp"}
+append trunks {"name":"carrier-a","host":"203.0.113.5","port":5060,"transport":"udp","media_from_sip_addresses":true}
 append routes {"name":"us","prefix":"1","trunk":"carrier-a"}
 diff
 commit confirm 120
 ```
+
+A commit needs every trunk to say where its audio comes from: `media_from_sip_addresses` (its SIP addresses) or `media_networks` (the list of addresses and
+networks); callers that are no trunk need the same under `security`, for example `set security.media_from_sip_addresses true`.
 
 A save while someone else changed the candidate is refused (`conflict`); leave and `configure` again to read it. If a commit is refused (the
 check of Kamailio, a feature the license does not carry) the reason is shown and the candidate stays.

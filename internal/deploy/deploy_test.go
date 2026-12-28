@@ -228,8 +228,8 @@ func TestInstallPathsMatchThePathsTheConfigurationNames(t *testing.T) {
 	if "/"+targets["rtpengine.conf"].path != render.RTPEngineConfPath {
 		t.Errorf("relay config installs at %s but the service reads %s", targets["rtpengine.conf"].path, render.RTPEngineConfPath)
 	}
-	if "/"+targets["osbc-dns.sh"].path != render.DNSScriptPath {
-		t.Errorf("resolver installs at %s but kamailio.cfg runs %s", targets["osbc-dns.sh"].path, render.DNSScriptPath)
+	if "/"+targets["osbc-dns.json"].path != render.DNSNamesPath {
+		t.Errorf("resolver installs at %s but kamailio.cfg runs %s", targets["osbc-dns.json"].path, render.DNSNamesPath)
 	}
 }
 

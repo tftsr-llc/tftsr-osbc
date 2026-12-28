@@ -4,7 +4,7 @@
 import { h, warningNotices, table, download } from './dom.js';
 import { mibButtons } from './mibs.js';
 import { PREFILL_EXAMPLES } from './preview.js';
-import { commitWarning, addsAPair, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, errorText, formatTime, startValue, newItem, placeholderOf, isOpen, toggleOpen, plain, bytesToBase64, schemaKey, fileField, uploadTarget, uploadedText, certStatus, hiddenField, fieldVisible, listedPath, pruneFence, hostIdentity, parentChoices, nicChoices, referenceField, referenceNames, referenceOptions, bmcNetworkRead, freezeNote, LIFT_PHRASE, impactLines, textLines } from './lib.js';
+import { commitWarning, addsAPair, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, errorText, formatTime, startValue, newItem, placeholderOf, isOpen, toggleOpen, plain, bytesToBase64, schemaKey, fileField, uploadTarget, uploadedText, certStatus, hiddenField, fieldVisible, listedPath, pruneFence, hostIdentity, parentChoices, nicChoices, referenceField, referenceNames, referenceOptions, bmcNetworkRead, freezeNote, LIFT_PHRASE, audioPhrase, impactLines, textLines } from './lib.js';
 
 const TABS = [['edit', 'Edit'], ['review', 'Review and commit'], ['history', 'History'], ['transfer', 'Export and import']];
 
@@ -228,7 +228,7 @@ function referenceSelect(path, editable, f, id, setValue, ref) {
   return wrap;
 }
 
-// A list of trunks or rules: one box for each configured name, ticked when it is in the list; what the list holds that is not configured stays, ticked and marked.
+// A list of trunks, rules or proxy sets: one box for each configured name, ticked when it is in the list; what the list holds that is not configured stays, ticked and marked.
 function referenceList(path, editable, f, ref) {
   const grid = h('div', { class: 'pickgrid' });
   const note = h('p', { class: 'help' });
@@ -249,7 +249,7 @@ function referenceList(path, editable, f, ref) {
         },
       }), label(o.known ? plain(o.value, 60) : `${plain(o.value, 60)} (not configured)`, id));
     }));
-    const noun = ref.source === 'trunks' ? 'trunks' : 'rules';
+    const noun = ref.source === 'proxy_sets' ? 'proxy sets' : ref.source;
     note.textContent = opts.length === 0 ? `No ${noun} are configured yet: add one in its own section and it appears here.` : have.length ? '' : `Nothing ticked: no ${noun} are named.`;
   };
   draw();
@@ -498,9 +498,12 @@ async function reviewTab(ctx, box, banner) {
         if (page.dirty && !doIt.dataset.sure) { doIt.dataset.sure = '1'; msg.replaceChildren(notice('error', 'There are unsaved changes in the form, which this commit does not include. Press Commit now again to commit the saved candidate as it is.')); return; }
         doIt.disabled = true;
         msg.replaceChildren(notice('notice', 'Committing: the configuration is checked and the services restarted. This can take a minute.'));
+        const done = r => { page.draft = null; page.warning = commitWarning(r.body); page.tab = 'history'; page.calls = textLines(r.body.calls_text); ctx.redraw(); };
         const r = await ctx.api('POST', '/v1/config/commit', {}, body);
         doIt.disabled = false;
-        if (r.status === 200 && r.body) { page.draft = null; page.warning = commitWarning(r.body); page.tab = 'history'; page.calls = textLines(r.body.calls_text); ctx.redraw(); } else msg.replaceChildren(notice('error', errorText(r.status, r.body)));
+        if (r.status === 200 && r.body) done(r);
+        else if (audioPhrase(r.body)) askAudio(ctx, msg, '/v1/config/commit', body, r, 'Commit all the same', done);
+        else msg.replaceChildren(notice('error', errorText(r.status, r.body)));
       },
     },
   }, 'Commit now');
@@ -514,6 +517,24 @@ async function showImpact(ctx, box, query) {
   box.replaceChildren(h('p', null, 'Asking what this does to the calls…'));
   const r = await ctx.api('GET', '/v1/config/impact', {}, undefined, query);
   box.replaceChildren(...impactLines(r.status, r.body).map(l => h('p', null, l)));
+}
+
+// The refusal of a change that would cut live audio, with the box for the phrase it names. The service checks what is typed, and asks again when the count grew.
+export function askAudio(ctx, box, path, body, refused, label, done) {
+  const need = audioPhrase(refused.body);
+  const phrase = h('input', { type: 'text', id: 'audio-phrase', autocomplete: 'off' });
+  const go = h('button', {
+    type: 'button', class: 'danger', on: {
+      click: async () => {
+        go.disabled = true;
+        const r = await ctx.api('POST', path, {}, { ...body, confirm_audio: phrase.value });
+        if (r.status === 200 && r.body) done(r);
+        else if (audioPhrase(r.body)) askAudio(ctx, box, path, body, r, label, done);
+        else { go.disabled = false; box.replaceChildren(notice('error', errorText(r.status, r.body))); }
+      },
+    },
+  }, label);
+  box.replaceChildren(notice('error', errorText(refused.status, refused.body)), h('div', { class: 'toolbar' }, h('label', { for: 'audio-phrase' }, `Type ${need} to allow it`), phrase, go));
 }
 
 async function historyTab(ctx, box, banner, versions) {
@@ -538,8 +559,11 @@ function rollButton(ctx, n, msg) {
           type: 'button', on: {
             click: async () => {
               go.disabled = true;
+              const done = a => { page.draft = null; page.calls = textLines(a.body && a.body.calls_text); page.warning = commitWarning(a.body); ctx.redraw(); };
               const r = await ctx.api('POST', '/v1/config/rollback', {}, { version: n });
-              if (r.status === 200) { page.draft = null; page.calls = textLines(r.body && r.body.calls_text); page.warning = commitWarning(r.body); ctx.redraw(); } else { go.disabled = false; msg.replaceChildren(notice('error', errorText(r.status, r.body))); }
+              if (r.status === 200) done(r);
+              else if (audioPhrase(r.body)) askAudio(ctx, msg, '/v1/config/rollback', { version: n }, r, `Roll back to version ${n} all the same`, done);
+              else { go.disabled = false; msg.replaceChildren(notice('error', errorText(r.status, r.body))); }
             },
           },
         }, `Roll back to version ${n} now`);

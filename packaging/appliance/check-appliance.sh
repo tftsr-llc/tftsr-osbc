@@ -114,7 +114,7 @@ selinux_enforcing() {
 
 # The product: its binaries, its units, drop-ins and settings, byte for byte as the repository has them.
 product_binaries() {
-    for b in osbc-render osbc-audit osbc-api osbc-apply osbc-license osbc-cli osbc-sigstatus osbc-reaper osbc-keepcalls osbc-crl osbc-ha osbc-maint osbc-upgrade osbc-upgrade-web osbc-files osbc-logfwd osbc-lost osbc-lost-setup osbc-i3log osbc-i3log-setup osbc-msrp osbc-msrp-setup osbc-siprec osbc-siprec-setup osbc-dialog osbc-cdr osbc-trace osbc-support osbc-console osbc-snmp osbc-snmp-setup; do
+    for b in osbc-render osbc-audit osbc-api osbc-apply osbc-license osbc-dns osbc-cli osbc-sigstatus osbc-reaper osbc-keepcalls osbc-mediafw osbc-crl osbc-ha osbc-maint osbc-upgrade osbc-upgrade-web osbc-files osbc-logfwd osbc-lost osbc-lost-setup osbc-i3log osbc-i3log-setup osbc-msrp osbc-msrp-setup osbc-siprec osbc-siprec-setup osbc-dialog osbc-cdr osbc-trace osbc-support osbc-console osbc-snmp osbc-snmp-setup; do
         [ -x "$root/usr/sbin/$b" ] || return 1
     done
     [ -x "$root/usr/sbin/kamailio" ] || [ -x "$root/usr/bin/kamailio" ] || return 1
@@ -157,7 +157,7 @@ product_enterprise_number() {
 enabled_at_boot() { find "$root/etc/systemd/system" -name "$1" -type l 2>/dev/null | grep -q .; }
 product_enabled() {
     for u in osbc-license-publish.service osbc-license-publish.path osbc-license-publish.timer osbc-license-clock-ack.path \
-        osbc-sigstatus.timer osbc-firewall.service osbc-hostnet-boot.service osbc-reaper.timer osbc-keepcalls.service osbc-crl-fetch.timer \
+        osbc-sigstatus.timer osbc-firewall.service osbc-hostnet-boot.service osbc-reaper.timer osbc-mediafw.timer osbc-keepcalls.service osbc-crl-fetch.timer \
         osbc-crl-fetch.path osbc-crl-install.timer osbc-crl-install.path osbc-upgrade-recover.service osbc-upgrade-web.path osbc-files.path osbc-files-net.path osbc-cdr.service osbc-trace.service osbc-snmp.service osbc-support.path osbc-support-clean.timer osbc-lost.service osbc-lost.socket osbc-msrp.service osbc-msrp.socket osbc-siprec.service osbc-dialog.service osbc-i3log.service osbc-i3log.socket osbc-maint.path osbc-logfwd.service chronyd.service; do
         enabled_at_boot "$u" || return 1
     done
@@ -221,6 +221,14 @@ right_kind_of_image() {
         1) [ -f "$marker" ] && grep -q 'TEST IMAGE' "$root/etc/issue" ;;
         *) return 1 ;;
     esac
+}
+# What somebody sees who has not logged in: the product, not the operating system and its kernel. The version is on the screen and a serial line only, not on the network.
+names_the_product_alone() {
+    v=$(chroot "$root" rpm -q --qf '%{VERSION}' osbc) || return 1
+    grep -qx 'OSBC Session Border Controller' "$root/etc/issue" && grep -Eq "^Version +$v( \(.*\))?\$" "$root/etc/issue.d/osbc.issue" || return 1
+    [ "$(cat "$root/usr/share/osbc/ssh-banner")" = 'OSBC Session Border Controller' ] && ! grep -qF "$v" "$root/etc/issue.net" || return 1
+    # (a letter behind a backslash is a value of the system: only the host name is one that may be shown)
+    ! cat "$root/etc/issue" "$root/etc/issue.net" "$root"/etc/issue.d/* "$root/usr/share/osbc/ssh-banner" | sed 's/\\n//g' | grep -Eiq 'rocky|linux|kernel|\\'
 }
 # The shell of every account: the console for osbcadmin, none for the others (in a test image root has one).
 only_the_console() {
@@ -385,6 +393,7 @@ check "the MIB modules are installed" product_mibs
 check "a release has its own enterprise number" product_enterprise_number
 check "osbc-api is left for the operator to enable" api_not_enabled
 check "the image is a release, or a test image that the caller asked for (OSBC_TEST_ACCESS)" right_kind_of_image
+check "the login names the product alone, and its version on the screen only" names_the_product_alone
 check "the first start reads the hypervisor's drive and grows the root file system" first_start_units
 check "cloud-init, which runs what a drive names, is not installed" no_cloud_init
 check "the console of the SBC runs at boot" console_ready
@@ -419,8 +428,47 @@ check "/etc/hosts has only the defaults" hosts_default
 check "/etc/resolv.conf has no nameserver of the build" resolv_empty
 check "/var/lib/dbus/machine-id is absent or a link" dbus_id_is_link
 
+# ---- the kept release (docs/UPGRADE.md) ----
+# An upgrade is refused without a verified copy of the release that runs, so a disk without one could never be upgraded. The build keeps it (build.sh) as the
+# installer of the ISO does; the signature was checked there. Asked of a written disk only: the image that goes on the ISO has none, its installer makes it.
+kept_owner=0
+kept_packages="osbc kamailio kamailio-http_client kamailio-tls ngcp-rtpengine ngcp-rtpengine-kmod-src
+    osbc-ffmpeg-libs spandsp bcg729 libtiff libjpeg-turbo libwebp jbigkit-libs"
+# not a link, the trusted user's, and nobody else can write it
+kept_trusted() { [ ! -L "$1" ] && [ -n "$(find "$1" -prune -user "$kept_owner" ! -perm -020 ! -perm -002 2>/dev/null)" ]; }
+# and nobody else can read or enter it
+kept_private() { kept_trusted "$1" && [ -n "$(find "$1" -prune ! -perm -040 ! -perm -010 ! -perm -004 ! -perm -001)" ]; }
+kept_release() {
+    version=$(rpm --root "$root" -q --qf '%{VERSION}' osbc) || return 1
+    [ "$version" != 0.0.0 ] || return 0 # a development build, which is never upgraded
+    prev=$root/var/lib/osbc-upgrade/previous
+    for p in "$root/var/lib/osbc-upgrade" "$prev" "$prev/repo" "$prev/manifest.json" "$prev/manifest.json.sig"; do
+        kept_private "$p" || return 1
+    done
+    kept_trusted "$root/etc/osbc/upgrade-keys" && kept_trusted "$root/etc/osbc/upgrade-keys/release.pub" || return 1
+    # that key and no other is trusted
+    [ "$(ls -A "$root/etc/osbc/upgrade-keys")" = release.pub ] || return 1
+    # written by an upgrade only: with it the kept copy is taken by its hash and its signature is not checked
+    [ ! -e "$prev/accepted-sha256" ] && [ ! -L "$prev/accepted-sha256" ] || return 1
+    # a disk of a release (the packages of a test build are 0.test) keeps no test medium
+    release=$(rpm --root "$root" -q --qf '%{RELEASE}' osbc) || return 1
+    [ "$release" = 0.test ] || ! grep -q '"test"[[:space:]]*:[[:space:]]*true' "$prev/manifest.json" || return 1
+    # the packages of the product and the libraries of its media relay (internal/upgrade: a test compares the lists), each once and the very one that is installed
+    kept=
+    for f in "$prev"/repo/*.rpm; do
+        kept_private "$f" || return 1
+        want=$(rpm -qp --nosignature --qf '%{NAME} %{SHA256HEADER}' "$f") || return 1
+        [ "$(rpm --root "$root" -q --qf '%{NAME} %{SHA256HEADER}' "${want%% *}")" = "$want" ] || return 1
+        kept="$kept ${want%% *}"
+    done
+    # shellcheck disable=SC2086 # one word for each name
+    [ "$(printf '%s\n' $kept | LC_ALL=C sort)" = "$(printf '%s\n' $kept_packages | LC_ALL=C sort)" ]
+}
+# ---- end of the kept release ----
+
 if [ -n "$disk" ]; then
     echo "disk: $disk"
+    check "the release that runs is kept for the way back of its first upgrade, signed packages and public key" kept_release
     check "the disk is GPT: BIOS boot partition, Linux root partition, no EFI partition" disk_layout
     check "the root partition is labelled osbc-root" root_partition_label
     check "the root partition is xfs" root_partition_xfs

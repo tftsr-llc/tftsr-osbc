@@ -94,8 +94,8 @@ route[I3_END] {
 	}
 	$var(i3key) = $dlg_var(i3key);
 	$var(i3ci) = $dlg_var(i3ci);
-	$var(i3c) = $dlg_var(i3c);
-	$var(i3i) = $dlg_var(i3i);
+	$var(i3c) = "" + $dlg_var(i3c);
+	$var(i3i) = "" + $dlg_var(i3i);
 	$var(i3from) = $dlg_var(i3from);
 	$var(i3to) = $dlg_var(i3to);
 	$var(i3tok) = $dlg_var(i3tok);
@@ -108,8 +108,8 @@ route[I3_END_LOCAL] {
 		return;
 	}
 	$var(i3key) = $(ci{s.md5});
-	$var(i3v) = $sht(i3call=>$var(i3key));
-	if ($var(i3v) == $null) {
+	$var(i3v) = "" + $sht(i3call=>$var(i3key));
+	if ($var(i3v) == "") {
 		return;
 	}
 	$var(i3ci) = $ci;
@@ -134,8 +134,8 @@ route[I3_END_ONCE] {
 	sht_unlock("i3done=>$var(i3k)");
 	$var(i3rk) = "r|" + $var(i3tok);
 	$sht(i3done=>$var(i3rk)) = $null;
-	$var(i3v) = $sht(i3call=>$var(i3key));
-	if ($var(i3v) != $null && $(var(i3v){s.select,5, }) == $var(i3tok)) {
+	$var(i3v) = "" + $sht(i3call=>$var(i3key));
+	if ($var(i3v) != "" && $(var(i3v){s.select,5, }) == $var(i3tok)) {
 		$shtex(i3call=>$var(i3key)) = %d;
 	}
 	$var(i3v) = "- " + $var(i3c) + " " + $var(i3i);
@@ -151,8 +151,8 @@ route[I3_RX] {
 		return;
 	}
 	$var(i3key) = $(ci{s.md5});
-	$var(i3v) = $sht(i3call=>$var(i3key));
-	if ($var(i3v) == $null) {
+	$var(i3v) = "" + $sht(i3call=>$var(i3key));
+	if ($var(i3v) == "") {
 		return;
 	}
 	$var(i3t) = $(var(i3v){s.select,0, });
@@ -202,8 +202,8 @@ route[I3_TX] {
 		return;
 	}
 	$var(i3key) = $(ci{s.md5});
-	$var(i3v) = $sht(i3call=>$var(i3key));
-	if ($var(i3v) == $null) {
+	$var(i3v) = "" + $sht(i3call=>$var(i3key));
+	if ($var(i3v) == "") {
 		return;
 	}
 	$var(i3t) = $(var(i3v){s.select,0, });
@@ -216,9 +216,9 @@ route[I3_TX] {
 	if ($(var(i3p){s.replace,$var(i3q),}) == $var(i3p)) {
 		# read again under the lock: another send of the call may be adding one
 		sht_lock("i3call=>$var(i3key)");
-		$var(i3w) = $sht(i3call=>$var(i3key));
+		$var(i3w) = "" + $sht(i3call=>$var(i3key));
 		$var(i3p) = $(var(i3w){s.select,6, });
-		if ($var(i3w) != $null && $(var(i3p){s.replace,$var(i3q),}) == $var(i3p) && $(var(i3p){s.count,,}) <= %d) {
+		if ($var(i3w) != "" && $(var(i3p){s.replace,$var(i3q),}) == $var(i3p) && $(var(i3p){s.count,,}) <= %d) {
 			$sht(i3call=>$var(i3key)) = $var(i3w) + $sndto(ip) + ",";
 		}
 		sht_unlock("i3call=>$var(i3key)");
@@ -253,8 +253,8 @@ route[I3_ROUTE] {
 	$var(i3rk) = "r|" + $(var(i3v){s.select,5, });
 	$var(i3d) = "," + $sndto(ip) + ":" + $sndto(port) + ",";
 	sht_lock("i3done=>$var(i3rk)");
-	$var(i3w) = $sht(i3done=>$var(i3rk));
-	if ($var(i3w) == $null) {
+	$var(i3w) = "" + $sht(i3done=>$var(i3rk));
+	if ($var(i3w) == "") {
 		sht_unlock("i3done=>$var(i3rk)");
 		return;
 	}
@@ -285,8 +285,8 @@ route[I3_MOVED] {
 	}
 	$var(i3rk) = "r|" + $dlg_var(i3tok);
 	sht_lock("i3done=>$var(i3rk)");
-	$var(i3w) = $sht(i3done=>$var(i3rk));
-	if ($var(i3w) != $null) {
+	$var(i3w) = "" + $sht(i3done=>$var(i3rk));
+	if ($var(i3w) != "") {
 		$sht(i3done=>$var(i3rk)) = "overflow " + $(var(i3w){s.select,1, });
 	}
 	sht_unlock("i3done=>$var(i3rk)");
@@ -305,8 +305,8 @@ route[I3_PROTO] {
 `, i3Linger, i3Peers+1)
 	// every address a trunk is configured to send from: the SBC acts on a message from one the call was never sent to (a PSAP's second node)
 	b.WriteString("\n# route[I3_SOURCE]: $var(i3s) = 1 when the source is an address of a trunk. With the call's tag it is enough for a message to be of the call.\nroute[I3_SOURCE] {\n\t$var(i3s) = 0;\n")
-	for _, ip := range i3TrunkAddresses(c) {
-		fmt.Fprintf(&b, "\tif ($si == \"%s\") {\n\t\t$var(i3s) = 1;\n\t}\n", ip)
+	for _, cond := range i3TrunkTests(c) {
+		fmt.Fprintf(&b, "\tif (%s) {\n\t\t$var(i3s) = 1;\n\t}\n", cond)
 	}
 	b.WriteString("}\n")
 	// the mark is made here and only here, from the identifiers the script settled on and the Call-ID the parser read, which comes last
@@ -351,12 +351,23 @@ route[I3_SEND] {
 	return b.String()
 }
 
-// i3TrunkAddresses are the addresses the trunks send from, each once, in order.
-func i3TrunkAddresses(c config.Config) []string {
-	var out []string
+// i3TrunkTests are the conditions that the source is some trunk's (trunkTests), each once: the written addresses in order, then the members of proxy sets.
+func i3TrunkTests(c config.Config) []string {
+	var written, members []string
 	for _, t := range c.Trunks {
-		out = append(out, sourcesOf(t)...)
+		written = append(written, sourcesOf(t)...)
 	}
-	slices.Sort(out)
-	return slices.Compact(out)
+	slices.Sort(written)
+	written = slices.Compact(written)
+	for k, ip := range written {
+		written[k] = fmt.Sprintf("$si == \"%s\"", ip)
+	}
+	for _, t := range c.Trunks {
+		for _, cond := range memberSourceTests(c, t, packetSource) {
+			if !slices.Contains(written, cond) && !slices.Contains(members, cond) {
+				members = append(members, cond)
+			}
+		}
+	}
+	return append(written, members...)
 }

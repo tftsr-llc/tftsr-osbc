@@ -3,11 +3,17 @@
 # behind (internal/relay, cmd/osbc-reaper). It does nothing without a fresh listing of the dialogs, which osbc-sigstatus publishes.
 #
 # It is a user of its own with no group: the listing is a file anyone can read, and the relay's control socket is on the loopback. The relay's protocol has
-# no authentication, so this is the only thing it may do with it: ask, and release sessions.
+# no authentication, so this is the only thing it may do with it: ask, and release sessions. What it cannot release by itself it
+# lists for a person.
+#
+# In the same run it asks where the media of each call comes from and publishes what it saw to /run/osbc-reaper/media.json, for the alarms
+# media.source.unexpected, media.source.changed and media.source.changed.emergency (docs/ALARMS.md).
 
 [Unit]
 Description=OSBC release of media relay sessions that have no dialog
-After=rtpengine.service
+# it runs while a shutdown waits for calls too: sessions of calls that are gone would hold the wait to its limit
+DefaultDependencies=no
+After=rtpengine.service sysinit.target basic.target
 
 [Service]
 Type=oneshot
@@ -16,8 +22,15 @@ Group=osbc-reaper
 # the relay's configuration (its control port) is readable by the relay's group only, because it holds the password of the session database of a pair
 SupplementaryGroups=ngcp-rtpengine
 TimeoutStartSec=60
+# 4: quiet sessions without a dialog stay because their calls may be up (the alarm media.sessions.unproven)
+SuccessExitStatus=4
 ExecStart=/usr/sbin/osbc-reaper
 UMask=0077
+# the list of the sessions that no run releases, for a person (media sessions; readable by everyone, as the listing of the dialogs is), and the report of
+# the watch over the sources of media with its state (state.json, mode 0600). Kept between the runs; the list is stale five minutes after the last one.
+RuntimeDirectory=osbc-reaper
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
 
 CapabilityBoundingSet=
 AmbientCapabilities=

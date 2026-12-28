@@ -11,11 +11,14 @@ osbc-firewall.service
 osbc-hostnet-boot.service
 osbc-reaper.timer
 osbc-keepcalls.service
+osbc-mediafw.timer
 osbc-crl-fetch.timer
 osbc-crl-fetch.path
 osbc-crl-install.timer
 osbc-crl-install.path
 osbc-maint.path
+osbc-quiesce.service
+osbc-shutdown-tidy.timer
 osbc-upgrade-web.path
 osbc-files.path
 osbc-files-net.path

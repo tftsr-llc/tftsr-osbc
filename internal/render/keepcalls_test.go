@@ -12,11 +12,46 @@ import (
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
+	"github.com/tftsr-llc/tftsr-osbc/internal/license"
 )
+
+// Everything the script keeps of an answered call is made again: without one of these tables a call that came back is missing from the list of calls and from the pair's
+// copy, is not reported when it is long, cannot be named by a transfer, or is recorded with unknown codecs.
+func TestTheStateOfAnAnsweredCallIsMadeAgain(t *testing.T) {
+	c := siprecRenderConfig()
+	c.CDR = &config.CDR{}
+	c.Trunks[0].Record = true
+	c.Trunks[0].Refer = config.ReferPass
+	f, err := KamailioFor(c, licenseWith(license.FeatureNENA, license.FeatureSIPREC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := f["kamailio.cfg"]
+	plan, err := keepcalls.ReadPlan(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"up", "age", "longc", "live", "src", "xdlg", "recc", "recq"} {
+		if !slices.Contains(plan.Tables(), name) {
+			t.Errorf("%s is not made", name)
+		}
+	}
+	for _, name := range plan.Tables() {
+		if !strings.Contains(s, "dbmode=0;dbtable=../../../run/osbc-calls/"+name+";") {
+			t.Errorf("%s is not read", name)
+		}
+	}
+	if !slices.Equal(plan.CallState, []string{"trunk_id", "trunk_dyn", "to_trunk", "trunk_ip", "", "", "", "", "msflags", "smode", "cflags", "codecs", "media", "m_tag", "", ""}) {
+		t.Errorf("the places of an entry of up: %q", plan.CallState)
+	}
+	if !plan.Refer || plan.MaxCall != config.DefaultMaxCallSeconds {
+		t.Errorf("%+v", plan)
+	}
+}
 
 func TestTheScriptReadsTheCallsThatWereKept(t *testing.T) {
 	c := emergencyConfig()
-	c.Trunks[0].MaxCalls, c.Trunks[0].Preemption = 5, true
+	c.Trunks[0].MaxCalls = 5
 	c.CDR = &config.CDR{}
 	f, err := KamailioFor(c, nenaLicense())
 	if err != nil {
@@ -35,7 +70,7 @@ func TestTheScriptReadsTheCallsThatWereKept(t *testing.T) {
 			t.Errorf("%+v is of a variable the script does not set", r)
 		}
 	}
-	if len(plan.Trunks) != 1 || !plan.Trunks[0].Preempt || plan.Licensed != licenseProfile {
+	if len(plan.Trunks) != 1 || plan.Licensed != licenseProfile {
 		t.Errorf("%+v", plan)
 	}
 	// every table the plan names is read by the script, and no other of that folder: a table that is not there keeps the service from starting
@@ -87,6 +122,23 @@ func TestACallTo911IsNeverRefusedBeforeARestart(t *testing.T) {
 	// it is forgotten when the service does not restart after all, and not before the wait is over
 	if want := fmt.Sprintf(`"restart=>size=1;autoexpire=%d;"`, int(keepcalls.RefuseFor.Seconds())); !strings.Contains(f["kamailio.cfg"], want) || keepcalls.RefuseFor <= keepcalls.LongestWait {
 		t.Errorf("no %s", want)
+	}
+}
+
+// A 911 center's transfer of a call is urgent whether or not it is to an emergency number (xemg): a restart that waits does not refuse it.
+func TestATransferCallOfA911CenterIsNeverRefusedBeforeARestart(t *testing.T) {
+	c := emergencyConfig()
+	c.Trunks[0].PSAP, c.Trunks[0].Refer = true, config.ReferPass
+	for name, want := range map[string]bool{"a 911 center": true, "no 911 center": false} {
+		c.Trunks[0].PSAP = want
+		f, err := KamailioFor(c, nenaLicense())
+		if err != nil {
+			t.Fatal(err)
+		}
+		line := grepLine(f["kamailio.cfg"], "$sht(restart=>soon)")
+		if strings.Contains(line, "!isflagset(8)") != want {
+			t.Errorf("%s: %s", name, line)
+		}
 	}
 }
 

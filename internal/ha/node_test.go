@@ -1754,3 +1754,62 @@ func TestAStopDoesNotTryTheReleaseBeyondItsTime(t *testing.T) {
 		t.Fatalf("%v, %d left", err, f.fails)
 	}
 }
+
+func TestTheAlarmsOfTheMediaSessionsComeAndGo(t *testing.T) {
+	r := newRig(t, 1)
+	r.peers.p = seenStandby()
+	r.peers.p.Role, r.peers.p.Term = Active, 3 // this node is the standby
+	r.settle()
+	r.n.SetMediaOwned(false, "refused")
+	r.n.SetSessionsMissing(true, 3, 0)
+	_ = r.step(time.Second)
+	if !r.al.has("ha.media.owner") || !r.al.has("ha.sessions.missing") || r.al.has("ha.sessions.missing.emergency") {
+		t.Errorf("%v", r.al.conds)
+	}
+	r.n.SetSessionsMissing(true, 3, 1)
+	_ = r.step(time.Second)
+	if r.al.has("ha.sessions.missing") || !r.al.has("ha.sessions.missing.emergency") {
+		t.Errorf("%v", r.al.conds)
+	}
+	r.n.SetMediaOwned(true, "")
+	r.n.SetSessionsMissing(true, 0, 0)
+	_ = r.step(time.Second)
+	if r.al.has("ha.media.owner") || r.al.has("ha.sessions.missing.emergency") {
+		t.Errorf("%v", r.al.conds)
+	}
+}
+
+// The active node says what its standby reported, with the standby's number.
+func TestTheActiveNodeRaisesTheAlarmOfItsStandbysMissingCalls(t *testing.T) {
+	r := activeRig(t)
+	r.n.SetPeerMedia(true, 2, 0)
+	_ = r.step(time.Second)
+	if !r.al.has("ha.sessions.missing") {
+		t.Fatalf("%v", r.al.conds)
+	}
+	for _, c := range r.al.conds {
+		if c.ID == "ha.sessions.missing" && !strings.Contains(c.Detail, "takeover by node 2") {
+			t.Errorf("%s", c.Detail)
+		}
+	}
+	r.n.SetPeerMedia(true, 0, 0)
+	if _ = r.step(time.Second); r.al.has("ha.sessions.missing") {
+		t.Errorf("%v", r.al.conds)
+	}
+}
+
+func TestSessionsThatStayInDoubtOnTheStandbyAreAnAlarm(t *testing.T) {
+	r := newRig(t, 1)
+	r.peers.p = seenStandby()
+	r.peers.p.Role, r.peers.p.Term = Active, 3
+	r.settle()
+	r.n.SetSessionsKept(2)
+	_ = r.step(time.Second)
+	if !r.al.has("ha.sessions.unproven") {
+		t.Errorf("%v", r.al.conds)
+	}
+	r.n.SetSessionsKept(0)
+	if _ = r.step(time.Second); r.al.has("ha.sessions.unproven") {
+		t.Errorf("%v", r.al.conds)
+	}
+}

@@ -6,6 +6,7 @@
     "listen",
     "rtpengine",
     "trunks",
+    "proxy_sets",
     "routes",
     "timers",
     "security",
@@ -287,6 +288,41 @@
         "add_prefix": "1"
       }
     ],
+    "proxy_sets": [
+      {
+        "name": "carrier-nodes",
+        "elements": [
+          {
+            "address": "203.0.113.128/28",
+            "ports": [
+              "5060",
+              "16384-32767"
+            ],
+            "protocols": [
+              "sip-udp",
+              "rtp"
+            ]
+          },
+          {
+            "address": "sip.carrier.example.net"
+          }
+        ]
+      },
+      {
+        "name": "gateway-nodes",
+        "elements": [
+          {
+            "address": "203.0.113.200",
+            "ports": [
+              "5060"
+            ],
+            "protocols": [
+              "sip-udp"
+            ]
+          }
+        ]
+      }
+    ],
     "routes": [
       {
         "name": "us",
@@ -361,9 +397,15 @@
         "global_invite_per_sec": 200,
         "ban_seconds": 60,
         "tcp_per_source": 20,
-        "shared_memory_mb": 64
+        "shared_memory_mb": 64,
+        "max_refers_per_call": 20
       },
-      "allow_clear_srtp_keys": true
+      "allow_clear_srtp_keys": true,
+      "media_source": "any",
+      "media_networks": [
+        "198.51.100.0/24"
+      ],
+      "media_from_sip_addresses": true
     },
     "siprec": {
       "servers": [
@@ -397,7 +439,8 @@
     "timers": {
       "ring_seconds": 120,
       "max_call_seconds": 7200,
-      "no_progress_seconds": 8
+      "no_progress_seconds": 8,
+      "shutdown_wait_seconds": 600
     },
     "tls_contexts": [
       {
@@ -463,13 +506,27 @@
         "max_cps": 20,
         "cps_burst": 40,
         "redirects": "block",
+        "refer": "pass",
+        "psap": true,
+        "refer_to": "peer",
+        "transfer_codes": [
+          "*9XXXXX"
+        ],
         "lost_uris": [
           "sip:psap@esrp.example.com"
         ],
         "msrp": true,
         "msrp_tls_context": "carrier-msrp",
         "emergency_request_uri": "rewrite",
-        "emergency_by_rules": true
+        "emergency_by_rules": true,
+        "media_source": "signalled",
+        "media_networks": [
+          "203.0.113.64/26"
+        ],
+        "media_from_sip_addresses": true,
+        "proxy_sets": [
+          "carrier-nodes"
+        ]
       },
       {
         "name": "psap-1",
@@ -496,6 +553,16 @@
           "PCMU",
           "PCMA"
         ]
+      },
+      {
+        "name": "gateway",
+        "host": "203.0.113.199",
+        "port": 5060,
+        "transport": "udp",
+        "proxy_sets": [
+          "gateway-nodes"
+        ],
+        "send_to_proxy_sets": true
       }
     ]
   }

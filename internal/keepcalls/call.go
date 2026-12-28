@@ -41,8 +41,8 @@ type Call struct {
 	Vars    map[string]string `json:"variables"`
 	ReqURI  string            `json:"-"` // not in the listing
 	ToRoute string            `json:"-"`
-	// lost and doubt are what the media relay says at the start (state.Over, state.Doubt).
-	lost, doubt bool
+	// silent and doubt are what the media relay says at the start (state.Silent, state.Doubt).
+	silent, doubt bool
 }
 
 // The states of a dialog (dlg_hash.h).
@@ -67,7 +67,7 @@ func (c *Call) check() error {
 		return fmt.Errorf("a part that every call has is missing")
 	case c.Entry != coreHash(c.CallID, hashSize):
 		return fmt.Errorf("it is filed under the wrong entry")
-	case c.ID <= 0 || c.ID > 1<<31-1 || c.Start <= 0 || c.Start > 1<<31-1 || c.Timeout < 0 || c.Timeout > 1<<31-1:
+	case c.ID <= 0 || c.ID > 1<<31-1 || c.Start <= 0 || c.Start > 1<<31-1: // its deadline is not looked at: every call gets a new one (keep)
 		return fmt.Errorf("a number of it is out of range")
 	}
 	if _, err := strconv.ParseUint(c.Caller.CSeq, 10, 32); err != nil {
@@ -94,20 +94,22 @@ func (c *Call) check() error {
 	return nil
 }
 
-// weight is 1 for a call to 911 or with an emergency marker, and -1 for one that comes back only to be ended.
+// emergencyMarks are the variables that say that a call is to 911, has an emergency marker or was routed as an emergency.
+var emergencyMarks = []string{"emergency", "urgent", "g911", "lostc", "xemg"}
+
+// weight is 1 for an emergency call.
 func (c *Call) weight() int {
-	if c.lost {
-		return -1
-	}
-	if c.Vars["emergency"] == "1" || c.Vars["urgent"] == "1" {
-		return 1
+	for _, v := range emergencyMarks {
+		if c.Vars[v] == "1" {
+			return 1
+		}
 	}
 	return 0
 }
 
 // Variables that the script reads only while a call is being set up, and those it reads when the answer is repeated.
 var (
-	setUpOnly  = []string{"failover", "progress", "lostc", "lovf", "oru", "rn1", "rn2", "rn3", "rn4", "rn5", "rn6", "rn7", "rset", "t_early", unreadKey}
+	setUpOnly  = []string{"failover", "lovf", "oru", "rn1", "rn2", "rn3", "rn4", "rn5", "rn6", "rn7", "rset", "t_early", unreadKey}
 	repeatOnly = []string{"a_sdp", "a_ct", "a_tt", "a_cseq", "a_via", "t_cseq", "t_ct", "t_rr", "t_via"}
 )
 

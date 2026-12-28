@@ -41,6 +41,18 @@ func TestTheManagementServiceRunsUnderSystemdFromTheImage(t *testing.T) {
 	if out, err := ex(`i=0; until systemctl is-system-running 2>/dev/null | grep -qE 'running|degraded'; do i=$((i+1)); [ $i -le 60 ] || { systemctl is-system-running; exit 1; }; sleep 1; done`); err != nil {
 		testimage.Missing(t, "systemd did not come up in the container: %v\n%s", err, out)
 	}
+	if emulated(ctx, testimage.Need(t)) {
+		// The emulator reads parts of /proc that ProcSubset=pid hides, so
+		// every program with it dies at start (SIGTRAP). It is opened here
+		// only; on the image's own processor the shipped units run unchanged.
+		t.Log("emulated container: ProcSubset is 'all' for this run")
+		if out, err := ex(`set -e
+mkdir -p /etc/systemd/system/service.d
+printf '[Service]\nProcSubset=all\n' > /etc/systemd/system/service.d/zz-emulation.conf
+systemctl daemon-reload`); err != nil {
+			t.Fatalf("preparing the emulated container: %v\n%s", err, out)
+		}
+	}
 	out, err := ex(`set -eu
 ip=$(hostname -i | cut -d' ' -f1)
 systemd-tmpfiles --create
@@ -67,7 +79,7 @@ if grep -q '"must_change_password":true' /tmp/body; then
 	[ "$(api -X POST https://$ip:8443/v1/password -H "Authorization: Bearer $t" -d '{"old_password":"a very long first password","new_password":"a second very long password"}')" = 200 ]
 	t=$(tok)
 fi
-cfg='{"listen":{"address":"'$ip'","udp_port":5060},"rtpengine":{"socket":"udp:127.0.0.1:22222","media_addresses":["127.0.0.1"]},"trunks":[{"name":"carrier-a","host":"203.0.113.5","port":5060,"transport":"udp"}],"routes":[{"name":"us","prefix":"1","trunk":"carrier-a"}]}'
+cfg='{"listen":{"address":"'$ip'","udp_port":5060},"rtpengine":{"socket":"udp:127.0.0.1:22222","media_addresses":["127.0.0.1"]},"trunks":[{"name":"carrier-a","host":"203.0.113.5","port":5060,"transport":"udp","media_from_sip_addresses":true}],"routes":[{"name":"us","prefix":"1","trunk":"carrier-a"}]}'
 [ "$(api -X PUT https://$ip:8443/v1/config/candidate -H "Authorization: Bearer $t" -d '{"revision":0,"config":'"$cfg"'}')" = 200 ]
 code=$(api -X POST https://$ip:8443/v1/config/commit -H "Authorization: Bearer $t" -d '{"revision":1}')
 [ "$code" = 200 ] || { echo "commit: $code"; cat /tmp/body; journalctl -u osbc-api --no-pager | tail -n 20; exit 1; }
@@ -118,7 +130,7 @@ func licensePhase(t *testing.T, ctx context.Context, name string) {
 ip=$(hostname -i | cut -d' ' -f1)
 t=$(cat /tmp/token)
 api() { curl -s --cacert /etc/osbc-api/api.crt -o /tmp/body -w '%{http_code}' -H 'Content-Type: application/json' -H "Authorization: Bearer $t" "$@"; }
-cfg='{"listen":{"address":"'$ip'","udp_port":5060},"rtpengine":{"socket":"udp:127.0.0.1:22222","media_addresses":["127.0.0.1"]},"trunks":[{"name":"carrier-a","host":"203.0.113.5","port":5060,"transport":"udp"}],"routes":[{"name":"us","prefix":"1","trunk":"carrier-a"}],"emergency":{"numbers":["911"]}}'
+cfg='{"listen":{"address":"'$ip'","udp_port":5060},"rtpengine":{"socket":"udp:127.0.0.1:22222","media_addresses":["127.0.0.1"]},"trunks":[{"name":"carrier-a","host":"203.0.113.5","port":5060,"transport":"udp","media_from_sip_addresses":true}],"routes":[{"name":"us","prefix":"1","trunk":"carrier-a"}],"emergency":{"numbers":["911"]}}'
 `
 	time.Sleep(11 * time.Second) // the helper applies at most one configuration every 10 s, and one was applied just before
 	out, err := sh("", prelude+`
@@ -336,4 +348,12 @@ systemctl show osbc-license-publish.service -p Result | tr '\n' ' '`)
 		t.Fatalf("the path units must stay active under a burst of requests: %v", err)
 	}
 	t.Log("the kernel of this Docker says the clock is synchronised: the mark was corrected (the rollback half is not run)")
+}
+
+// emulated says the image is built for another processor than the Docker
+// host has.
+func emulated(ctx context.Context, image string) bool {
+	host, herr := exec.CommandContext(ctx, "docker", "version", "--format", "{{.Server.Arch}}").Output()                   //nolint:gosec // constants
+	built, ierr := exec.CommandContext(ctx, "docker", "image", "inspect", "--format", "{{.Architecture}}", image).Output() //nolint:gosec // constants
+	return herr == nil && ierr == nil && strings.TrimSpace(string(host)) != strings.TrimSpace(string(built))
 }

@@ -7,6 +7,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -94,6 +96,37 @@ func collectCmds() map[string]string {
 		"systemctl show rtpengine -p LoadState,ActiveState,SubState,NRestarts": "LoadState=loaded\nActiveState=active\nNRestarts=0\n",
 		"kamcmd -s unix:/run/kamailio/kamailio_ctl htable.dump stats":          dumpStats,
 		"kamcmd -s unix:/run/kamailio/kamailio_ctl htable.dump tlsok":          dumpTLS,
+	}
+}
+
+// What the resolver found of the host names; a configuration without host names has no such file, and that is not the same as an empty one.
+func TestTheHostNamesAreRead(t *testing.T) {
+	was, wasCopy := DNSFile, DNSCopy
+	defer func() { DNSFile, DNSCopy = was, wasCopy }()
+	DNSFile, DNSCopy = filepath.Join(t.TempDir(), "addresses.json"), filepath.Join(t.TempDir(), "copy.json")
+	if st := Collect(fakeRun(collectCmds(), nil), time.Now()); st.DNSKnown || st.DNS != nil {
+		t.Errorf("%+v", st)
+	}
+	const file = `{"version":1,"done":1800000000,"names":{"ok.example":{"verdict":"answered","use":"192.0.2.1"},"silent.example":{"verdict":"silent","use":"192.0.2.1","send_end":1800600000,"from_end":1800080000},"gone.example":{"verdict":"gone","use":"","full":"gone.example.corp.example"},"odd.example":{"verdict":"gone","use":"","full":"odd.example.<b>"},"else.example":{"verdict":"gone","use":"","full":"other.example"}}}`
+	if err := os.WriteFile(DNSFile, []byte(file), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st := Collect(fakeRun(collectCmds(), nil), time.Now())
+	want := map[string]DNSName{"ok.example": {State: DNSResolved}, "gone.example": {State: DNSNone, Gone: true, Full: "gone.example.corp.example"}, "odd.example": {State: DNSNone, Gone: true}, "else.example": {State: DNSNone, Gone: true},
+		"silent.example": {State: DNSLastKnown, Use: "192.0.2.1", SendEnd: time.Unix(1800600000, 0).UTC(), FromEnd: time.Unix(1800080000, 0).UTC()}}
+	if !st.DNSKnown || !reflect.DeepEqual(st.DNS, want) || st.DNSRun.Unix() != 1800000000 {
+		t.Errorf("%+v", st)
+	}
+	// the disk cannot be written: the copy in memory is the newer one. A damaged entry takes nothing from the others. One name moved shortly before.
+	const newer = `{"version":1,"seq":9,"done":1800000900,"unkept":1800000300,"names":{"bad.example":7,"ok.example":{"verdict":"silent","use":"192.0.2.2","addrs":[{"ip":"192.0.2.2","state":"in"},{"ip":"192.0.2.1","state":"moved"}],"old":{"ip":"192.0.2.1"},"old_end":1800600000},"long.example":{"verdict":"silent","use":"192.0.2.2","old":{"ip":"192.0.2.1"}}}}`
+	if err := os.WriteFile(DNSCopy, []byte(newer), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st = Collect(fakeRun(collectCmds(), nil), time.Now())
+	want = map[string]DNSName{"ok.example": {State: DNSLastKnown, Addrs: []string{"192.0.2.2"}, Use: "192.0.2.2", Old: "192.0.2.1"},
+		"long.example": {State: DNSLastKnown, Use: "192.0.2.2"}} // (it moved long ago)
+	if !reflect.DeepEqual(st.DNS, want) || st.DNSRun.Unix() != 1800000900 || st.DNSUnkept.Unix() != 1800000300 {
+		t.Errorf("%+v", st)
 	}
 }
 
@@ -497,5 +530,42 @@ func TestTheCallsLeftHaveTheOnesBeingSetUp(t *testing.T) {
 	}
 	if n, err := CallsLeft(noList); err == nil {
 		t.Errorf("a listing that failed was taken for no call: %d", n)
+	}
+}
+
+// The calls that have been up longer than max_call_seconds are read from the table longc: their Call-IDs (values of text), and only those of them that are still listed.
+func TestTheLongCallsAreReadFromTheirTable(t *testing.T) {
+	dump := "{\n\tentry: 3\n\tsize: 2\n\tslot: {\n\t\t{\n\t\t\tname: k1\n\t\t\tvalue: a@198.51.100.1\n\t\t\ttype: str\n\t\t}\n\t\t{\n\t\t\tname: k2\n\t\t\tvalue: gone@198.51.100.1\n\t\t\ttype: str\n\t\t}\n\t\t{\n\t\t\tname: k3\n\t\t\tvalue: bad\u0001id\n\t\t\ttype: str\n\t\t}\n\t}\n}\n"
+	st := Collect(fakeRun(map[string]string{
+		"systemctl show kamailio -p LoadState,ActiveState,SubState,NRestarts": "LoadState=loaded\nActiveState=active\nNRestarts=0\n",
+		"kamcmd -s unix:/run/kamailio/kamailio_ctl htable.dump longc":         dump,
+	}, nil), time.Now())
+	if st.LongCalls == nil || len(*st.LongCalls) != 2 {
+		t.Fatalf("%+v", st.LongCalls)
+	}
+	st.KeepLongCalls([]string{"a@198.51.100.1", "other"})
+	if len(*st.LongCalls) != 1 || (*st.LongCalls)[0] != "a@198.51.100.1" {
+		t.Errorf("%q", *st.LongCalls)
+	}
+}
+
+// The calls for a person to read: every listed dialog, with what the table live holds of the answered ones. What is in the table and no dialog is left out, and a
+// value that does not parse gives no more than the Call-ID.
+func TestTheCallsAreListedWithTheirAgeAndTrunk(t *testing.T) {
+	entry := func(v string) string { return "\t\t{\n\t\t\tname: k\n\t\t\tvalue: " + v + "\n\t\t\ttype: str\n\t\t}\n" }
+	dump := "{\n\tslot: {\n" + entry("1700000000|carrier-a|a@198.51.100.1") + entry("1700000100|<null>|b@h|with|bars") + entry("1700000000|carrier-a|gone@h") + entry("nonsense") + "\t}\n}\n"
+	run := fakeRun(map[string]string{"kamcmd -s unix:/run/kamailio/kamailio_ctl htable.dump live": dump}, nil)
+	got := Calls(run, []string{"a@198.51.100.1", "b@h|with|bars", "ringing@h", "a@198.51.100.1"})
+	want := []Call{
+		{CallID: "a@198.51.100.1", Trunk: "carrier-a", Answered: time.Unix(1700000000, 0).UTC()},
+		{CallID: "b@h|with|bars", Answered: time.Unix(1700000100, 0).UTC()},
+		{CallID: "ringing@h"},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("%+v", got)
+	}
+	// a table that cannot be read still lists the calls
+	if got := Calls(fakeRun(nil, nil), []string{"x@h"}); len(got) != 1 || got[0].CallID != "x@h" {
+		t.Errorf("%+v", got)
 	}
 }

@@ -32,7 +32,7 @@ func sample() config.Config {
 		RTPEngine: config.RTPEngine{Socket: "udp:127.0.0.1:22222", MediaAddresses: []string{"127.0.0.1"}},
 		Trunks:    []config.Trunk{{Name: "carrier-a", Host: "203.0.113.5", Port: 5060, Transport: "udp"}},
 		Routes:    []config.Route{{Name: "us", Prefix: "1", Trunk: "carrier-a"}},
-		Timers:    config.Timers{RingSeconds: 120, MaxCallSeconds: 7200, NoProgressSeconds: 8},
+		Timers:    config.Timers{RingSeconds: 120, MaxCallSeconds: 7200, NoProgressSeconds: 8, ShutdownWaitSeconds: 600},
 	}
 }
 
@@ -49,13 +49,13 @@ func full() config.Config {
 		{Name: "carrier-msrp", CAFile: "/etc/osbc/tls/carrier-msrp-ca.pem"},
 		{Name: "recorders", CAFile: "/etc/osbc/tls/recorders-ca.pem", CertificateFile: "/etc/osbc/tls/recorder-client.crt", PrivateKeyFile: "/etc/osbc/tls/recorder-client.key"}}
 	c.Trunks = []config.Trunk{
-		{Name: "carrier-a", Host: "203.0.113.5", Port: 5060, Transport: "udp", LocalAddress: "192.0.2.20", MediaAddress: "192.0.2.20", MaxCalls: 50, EmergencyReserved: 5, Preemption: true, MaxReplayBody: 16000, MaxCPS: 20, CPSBurst: 40, Redirects: "block", Sources: []string{"203.0.113.7"},
+		{Name: "carrier-a", Host: "203.0.113.5", Port: 5060, Transport: "udp", LocalAddress: "192.0.2.20", MediaAddress: "192.0.2.20", MaxCalls: 50, EmergencyReserved: 5, Preemption: true, MaxReplayBody: 16000, MaxCPS: 20, CPSBurst: 40, Redirects: "block", Refer: "pass", PSAP: true, ReferTo: "peer", TransferCodes: []string{"*9XXXXX"}, Sources: []string{"203.0.113.7"},
 			Distribution: "weighted", Weight: 3, Record: true, Alternates: []config.Alternate{{Host: "203.0.113.6", Port: 5060, Weight: 1}}},
 		{Name: "psap-1", Host: "198.51.100.20", Port: 5061, Transport: "tls", TLSContext: "main", TLSServerName: "psap1.example.net", MediaSecurity: "required", AllowedCodecs: []string{"PCMU", "PCMA"}},
 		{Name: "psap-2", Host: "198.51.100.21", Port: 5061, Transport: "tls", TLSContext: "main", TLSServerName: "psap1.example.net", MediaSecurity: "required", AllowedCodecs: []string{"PCMU", "PCMA"}},
 	}
 	c.Routes = []config.Route{{Name: "us", Prefix: "1", Trunk: "carrier-a"}, {Name: "psap", Prefix: "911", Trunk: "psap-1"}}
-	c.Security = config.Security{AllowedSources: []string{"198.51.100.0/24"}, AllowClearSRTPKeys: true, Limits: config.Limits{UnknownInvitePerSec: 5, TrustedInvitePerSec: 50, GlobalInvitePerSec: 200, BanSeconds: 60, TCPPerSource: 20, SharedMemoryMB: 64}}
+	c.Security = config.Security{AllowedSources: []string{"198.51.100.0/24"}, AllowClearSRTPKeys: true, Limits: config.Limits{MaxRefersPerCall: 20, UnknownInvitePerSec: 5, TrustedInvitePerSec: 50, GlobalInvitePerSec: 200, BanSeconds: 60, TCPPerSource: 20, SharedMemoryMB: 64}}
 	c.RTPEngine.MediaAddresses = []string{"192.0.2.20", "2001:db8::20"}
 	c.Interfaces = []config.Interface{
 		{Name: "eno1", Kind: "ethernet", MAC: "02:00:00:00:00:01"},
@@ -91,6 +91,9 @@ func full() config.Config {
 	c.SIPREC = &config.SIPREC{Servers: []string{"rec1.example.com:5060", "192.0.2.50:5060"}, Mode: "parallel", Parallel: 2, Transport: "tls", TLSContext: "recorders", TimeoutSeconds: 5}
 	c.Trunks[0].EmergencyRequestURI = config.EmergencyURIRewrite
 	c.Trunks[0].EmergencyByRules = true
+	c.Trunks[0].MediaSource, c.Trunks[0].MediaNetworks = config.MediaSourceSignalled, []string{"203.0.113.64/26"}
+	c.Security.MediaSource, c.Security.MediaNetworks = config.MediaSourceAny, []string{"198.51.100.0/24"}
+	c.Trunks[0].MediaFromSIP, c.Security.MediaFromSIP = true, true
 	c.I3Logging = &config.I3Logging{ElementID: "sbc1.example.com", AgencyID: "county.example.org", TLSContext: "main", InsecureHTTP: true, SingleServerOK: true, SpoolMaxMB: 4096, MaxAgeHours: 48,
 		Servers: []config.I3LogServer{{URL: "https://log1.example.com/i3", Name: "primary"}, {URL: "http://198.51.100.61/i3"}},
 		Signing: config.I3Signing{Mode: config.I3SignRequire, Key: "/etc/osbc/tls/i3.key", Cert: "/etc/osbc/tls/i3.pem"}}
@@ -99,6 +102,11 @@ func full() config.Config {
 		{Name: "stats", Type: config.CaptureTypeHEP, Address: "198.51.100.30", Transport: config.CaptureTCP, InsecurePlaintext: true, RTCP: true, CaptureID: 2002, Interface: "eno3.100", AllowLocal: true},
 	}}
 	c.TopologyHiding = &config.TopologyHiding{MaskAddress: c.Listen.Address}
+	c.ProxySets = []config.ProxySet{{Name: "carrier-nodes", Elements: []config.ProxyElement{{Address: "203.0.113.128/28", Ports: []string{"5060", "16384-32767"}, Protocols: []string{"sip-udp", "rtp"}}, {Address: "sip.carrier.example.net"}}}}
+	c.Trunks[0].ProxySets = []string{"carrier-nodes"}
+	// a trunk that sends calls to its proxy sets (the others have a weighted distribution or a parallel rule, which it cannot have)
+	c.ProxySets = append(c.ProxySets, config.ProxySet{Name: "gateway-nodes", Elements: []config.ProxyElement{{Address: "203.0.113.200", Ports: []string{"5060"}, Protocols: []string{"sip-udp"}}}})
+	c.Trunks = append(c.Trunks, config.Trunk{Name: "gateway", Host: "203.0.113.199", Port: 5060, Transport: "udp", ProxySets: []string{"gateway-nodes"}, SendToProxySets: true})
 	return c
 }
 
@@ -1136,6 +1144,17 @@ func TestTheMonitoringSectionTravelsAndIsEmptiedWhenAbsent(t *testing.T) {
 	}
 }
 
+func TestAnExportMadeBeforeMediaSourceStillImports(t *testing.T) {
+	raw, err := os.ReadFile("testdata/v1_full_before_mediasource.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := Import(raw, config.Config{}, ImportOptions{IncludeHostBound: true})
+	if err != nil || res.Config.UsesMediaSource() || res.Config.Trunks[0].MediaNetworks != nil || res.Config.Security.MediaNetworks != nil {
+		t.Fatalf("%v %+v", err, res.Config.Security)
+	}
+}
+
 func TestAnExportMadeBeforeSNMPStillImports(t *testing.T) {
 	raw, err := os.ReadFile("testdata/v1_full_before_snmp.json")
 	if err != nil {
@@ -1157,5 +1176,16 @@ func TestTheSNMPSectionTravelsAndIsEmptiedWhenAbsent(t *testing.T) {
 	res, err = Import(mustExport(t, src, []string{"snmp"}), full(), ImportOptions{})
 	if err != nil || res.Config.SNMP != nil || !reflect.DeepEqual(res.Cleared, []string{"snmp"}) {
 		t.Fatalf("%v %v %+v", err, res.Cleared, res.Config.SNMP)
+	}
+}
+
+func TestAnExportMadeBeforeProxySetsStillImports(t *testing.T) {
+	raw, err := os.ReadFile("testdata/v1_full_before_proxysets.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := Import(raw, config.Config{}, ImportOptions{IncludeHostBound: true})
+	if err != nil || res.Config.ProxySets != nil || res.Config.Trunks[0].ProxySets != nil {
+		t.Fatalf("%v %+v", err, res.Config.ProxySets)
 	}
 }

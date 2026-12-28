@@ -67,8 +67,9 @@ unknown or damaged file stops the service from starting instead of being ignored
 - **Sources today.** The service decides the license, clock, time-source and audit alarms itself, every 30 s, from what its status shows. The
   alarms of the signalling service and the media relay come from `osbc-sigstatus` (a helper run every 30 s by `osbc-sigstatus.timer` as a user of its own in the group of the signalling service, not as root; it
   asks systemd and the signalling service's control socket (mode 0660) and publishes `/run/osbc-sigstatus/status.json`): the service down (`signalling.down`; also when it has been stopping or finishing its start for 3 minutes: a planned stop waits for calls and is no fault, [KEEP-CALLS.md](KEEP-CALLS.md)),
-  three restarts in ten minutes (`signalling.restarting`), the media relay down when it runs on this host (`media.relay.down`), a TLS trunk
-  with no address that showed a certificate naming it for a minute (`trunk.tls`, one per trunk), and an emergency call refused (`emergency.refused`,
+  three restarts in ten minutes (`signalling.restarting`), the media relay down when it runs on this host (`media.relay.down`), a media relay that ended by itself, though systemd had it running again within seconds
+  (`media.relay.crashed`, from the first restart that systemd made, for an hour after the last; save the journal of `rtpengine` for support), a TLS trunk
+  with no address that showed a certificate naming it for a minute (`trunk.tls`, one per trunk), a trunk whose host name does not resolve (`trunk.dns`, one per trunk: after a minute when no address is known, after five when its last known address is in use), an allowed source by name that does not resolve (`source.dns`, one per name, after five minutes), calls from such a trunk or source that will be refused within six hours or are refused (`dns.trust_ending`, `dns.trust_ended`: the text says since or from when and what to enter), a resolver that has not finished a run for five minutes (`dns.stalled`), and an emergency call refused (`emergency.refused`,
   while an emergency refusal counter has risen in the last ten minutes). A control socket that gives no counters is `signalling.counters.unknown`. A status older than two minutes is `signalling.status.unknown` (the helper
   is itself watched), and the alarms of the signalling service stay as they were until a current status says otherwise.
   The LoST sidecar (see [LoST routing](#lost-routing)) is read the same way. **Not built yet:** worker saturation (Kamailio keeps no count of busy workers) (the call detail record alarms are [below](#call-detail-records)).
@@ -77,6 +78,7 @@ unknown or damaged file stops the service from starting instead of being ignored
 
 | Alarm | Severity | Meaning |
 |---|---|---|
+| `license.calls.full` | critical | A hard limit of calls is reached (free tier, trial or lab license): the next call is refused, a 911 call included |
 | `license.grace` | critical | The license has expired: the system is in its grace period and is not operating under a valid license |
 | `license.expired` | critical | The license and its grace period have ended: 911 features and Enterprise capacity are off |
 | `license.support_ended` | major | Updates are no longer covered by the license |
@@ -94,10 +96,17 @@ unknown or damaged file stops the service from starting instead of being ignored
 | `audit.console.records` | major | Records of what was done on the console did not reach the audit log: they were refused, or cannot be taken |
 | `audit.rotation.failing` | major | The audit log cannot be rotated |
 | `trunk.tls` | major | A TLS trunk has no address with a verified certificate that names it |
+| `trunk.dns` | major | The host name of a trunk does not resolve: calls go to its last known address, or are not sent to it when none is known |
+| `source.dns` | major | The host name of an allowed source does not resolve: calls from it are taken from its last known addresses, for a day at most |
+| `dns.trust_ending` | critical | Within 6 hours calls from a trunk or an allowed source, 911 included, will be refused: its host name does not resolve, and the last known addresses are not trusted for longer |
+| `dns.trust_ended` | critical | Calls from a trunk or an allowed source, 911 included, are refused: its host name has not resolved for too long |
+| `dns.not_kept` | major | The last known addresses of the host names cannot be written to the disk: after a restart of the host in an outage of DNS there are none, or old ones |
+| `dns.stalled` | critical | The resolver of the host names has not finished a run for more than 5 minutes: calls from their addresses are refused an hour after its last one |
 | `signalling.down` | critical | The signalling service is not running |
 | `maintenance.quiesced` | critical | The SBC is quiesced and refuses new calls |
 | `signalling.restarting` | critical | The signalling service keeps restarting |
 | `media.relay.down` | critical | The media relay is not running |
+| `media.relay.crashed` | critical | The media relay ended unexpectedly and was started again: every call that was up at that moment lost its audio |
 | `tls.cert.expiring` | major | A TLS certificate or CA file ends within 30 days |
 | `tls.cert.expired` | critical | A TLS certificate or CA file has ended |
 | `tls.cert.notyet` | major | A TLS certificate of the SBC (or every certificate of a CA file) is not valid yet by this host's clock: peers refuse it, or this host refuses theirs |
@@ -123,11 +132,19 @@ unknown or damaged file stops the service from starting instead of being ignored
 | `tls.ocsp.status.unknown` | major | The installer of the OCSP answers does not report: a revoked certificate would not be noticed |
 | `signalling.memory.high` | major | 80% or more of the signalling service's shared memory is in use: dialogs, transactions and tables live there, and at 100% calls fail |
 | `signalling.memory.critical` | critical | 90% or more of the signalling service's shared memory is in use: new calls are about to fail |
-| `signalling.calls.lost` | major | Calls that were up when the signalling service was restarted could not be kept. Those whose audio was gone with the media relay were ended; of the others the audio goes on, but nothing ends them and they have no record |
+| `signalling.calls.lost` | major | Calls that were up when the signalling service was restarted could not be kept: their audio goes on, but nothing ends them and they have no record |
+| `signalling.calls.silent` | major | Calls that were up when the signalling service was restarted go on without audio: the media relay does not hold their sessions. Nothing ends them; the parties hang up, or a person ends them |
 | `signalling.calls.uncopied` | minor | The copy of the calls that are up is not made: if the signalling service is killed now, the calls are lost (a restart keeps them) |
-| `media.ports.high` | major | 70% or more of the media relay's ports are in use: a leaked session holds its ports for hours, and at 100% every new call is refused |
-| `media.ports.critical` | critical | 90% or more of the media relay's ports are in use: new calls, emergency calls too, are about to be refused |
+| `media.dropped` | major | Many media packets are refused: audio comes from addresses that no trunk lists (media_networks or proxy sets), and the calls that send it are silent in that direction |
+| `media.filter` | major | The media filter cannot keep the addresses of its host names current or does not report: audio from a name whose address it does not have is refused |
+| `media.ports.high` | major | 70% or more of the media relay's ports are in use: a session that nothing released keeps its ports until the reaper or a person releases it, and at 100% every new call is refused. Sessions without a call: media sessions lists them, media release releases one |
+| `media.ports.critical` | critical | 90% or more of the media relay's ports are in use: new calls, emergency calls too, are about to be refused. Sessions without a call: media sessions lists them, media release releases one |
 | `media.reaper.stalled` | major | The dialogs of the signalling service have not been listed for some minutes, so no media relay session without a dialog is released |
+| `media.sessions.stuck` | major | Sessions of ended calls are still in the media relay after their release, with their ports: the relay says that it released them and has not. Take a support bundle and call support; a restart of the relay frees them and ends the audio of every call |
+| `media.sessions.unproven` | minor | Sessions of the media relay have no dialog and have been quiet for long, and nothing proves that their calls have ended: the signalling service was restarted, or the node took the calls over, after they began. They stay, with their ports: the relay releases no session by time. An administrator can list them (media sessions) and release one (media release), which cuts its audio if it is in use; a restart of the relay frees them all and ends the audio of every call |
+| `media.source.unexpected` | major | Audio of a call comes from an address the side is not allowed to send from (media_source learned or signalled), or, with a relay that lists RTP sources, from more than one source at once: a stranger may be sending into the call, or a party sends in a way its media_source does not fit |
+| `media.source.changed` | warning | The far media address of a call changed and nothing was signalled: a party that roams or a carrier that moved its media, or somebody who took over the audio |
+| `media.source.changed.emergency` | major | The far media address of an emergency call changed and nothing was signalled: somebody may have taken over the audio, and the caller may no longer hear the other side |
 | `signalling.counters.unknown` | major | The signalling service is running but its counters cannot be read, so refused calls and TLS trunks are not watched |
 | `signalling.status.unknown` | major | The state of the signalling service is not known: its status is missing or out of date |
 | `invite.refused` | major | Calls were refused with a 503 over a trunk's call limit or rate of calls |
@@ -144,21 +161,26 @@ unknown or damaged file stops the service from starting instead of being ignored
 | `msrp.revocation.unchecked` | major | The MSRP relay cannot read the revocation list of a TLS context: it keeps the one it read before until that ends, or checks nothing |
 | `msrp.text.declined` | major | A call that offered audio and text was carried without the text: the text could not be set up, or ended while the call went on |
 | `siprec.status.unknown` | major | The status of the recording client is missing or not current: it may not be running, and calls may not be recorded |
-| `siprec.unrecorded` | critical | An emergency call went on with no recording because no recording server answered (fail open) |
-| `siprec.no_server` | major | A recording was asked for and no recording server answered, or the limit of recordings was reached: the call is not recorded |
+| `siprec.unrecorded` | critical | An emergency call went on with no recording because no recording server answered, the media relay gave no copy, there were no media ports for one, or its recording lost its audio (fail open) |
+| `siprec.no_server` | major | A recording was asked for and no recording server answered, the media relay gave no copy, the limit of recordings was reached, or a recording lost its audio: the call is not recorded |
+| `siprec.calls.not_recorded` | major | Calls that are to be recorded are up and are not recorded: every try failed, a recording lost its audio, the call could not be found as it is listed, or recording may take no more media ports; or the recording server did not take the codec a call uses |
+| `siprec.ports.unknown` | minor | The recording client cannot count the media ports in use: it does not see when few are left for calls (it still takes at most half of them) |
 | `snmp.status.unknown` | minor | The status of the SNMPv3 agent is missing or not current: it may not be running, and a monitoring system gets no answer |
 | `snmp.address.unavailable` | minor | The SNMPv3 agent cannot listen on a management address of this node |
 | `snmp.users.missing` | minor | A user of the SNMPv3 agent has no usable password files on this node, and cannot ask it |
 | `snmp.setup.failed` | minor | The SNMPv3 agent could not be set up with the configuration and the passwords of this SBC: a change is not in effect for it |
 | `snmp.auth.failed` | warning | The SNMPv3 agent refused messages of an allowed source: a user or a password that it does not know, or no encryption |
-| `cdr.write.failing` | major | The call detail record store cannot be written, or its queue cannot be read: finished calls are lost after two minutes |
-| `cdr.records.lost` | major | Call detail records were dropped (a flood of refused calls over the limit, or queue entries that were not records): some calls have no record |
+| `cdr.write.failing` | major | The call detail record store cannot be written, or its queue cannot be read: finished calls are lost after two minutes (one with less than 128 MB of shared memory) |
+| `cdr.records.lost` | major | Call detail records were lost (calls that ended with no data of the call on this node after a takeover, a flood over the limit, records that waited too long in the queue, or queue entries that were not records): some calls have no record |
 | `cdr.status.unknown` | major | The status of the call detail record service is missing or not current: it may not be running, and finished calls may not be recorded |
 | `lost.unreachable` | major | The LoST sidecar does not answer, or every LoST server is unavailable: calls that need a mapping go to the default trunk |
 | `lost.default_routing` | major | Calls went to the default trunk because LoST could not answer (a timeout, an unreachable or failing server, a refusal, an overload, or no answer from the sidecar) |
 | `lost.unmapped_uri` | major | LoST answered with a mapping none of whose URIs is a configured trunk: calls went to the default trunk |
 | `capture.feed_unreachable` | major | A capture feed over tcp or tls cannot be reached or is too slow, or its password file is missing on this host, so its copy is dropped; calls are not affected |
 | `capture.feed_dropping` | minor | A capture feed drops copies because its queue is full, it is over its rate cap, a message is too large, or sends fail; calls are not affected |
+| `calls.emergency.overlimit` | major | An emergency call was let in over a trunk's limit of calls or the licensed number of calls |
+| `calls.ringing.long` | minor | Calls have rung for more than 10 minutes without an answer: they go on; if they are not real calls, end them by their source (calls end) |
+| `calls.long` | minor | A call has been up longer than max_call_seconds: it goes on; end it by its Call-ID (calls end) if it is dead |
 | `emergency.refused` | critical | An emergency call was refused (capacity, source, or a TLS trunk without a verified certificate) |
 | `ha.peer.lost` | major | The peer node cannot be heard on either heartbeat path: an active node is running with no standby; a standby will fence the peer or take over, or wait, as the site chose (see ha.fence.hold and ha.pair.unformed); after a start node 2 first leaves node 1 the time of a whole fence, counted while the gateway answers (the alarm then says how long) |
 | `ha.path.lost` | minor | One of the two heartbeat paths to the peer is lost (the other still works): a second fault would be taken for the loss of the peer |
@@ -177,6 +199,10 @@ unknown or damaged file stops the service from starting instead of being ignored
 | `ha.heartbeat.refused` | minor | The heartbeats that come from the address of the peer have been refused for half a minute or more, and none was authentic: the two nodes have different keys, or the same node id (the alarm says which), so they do not hear each other |
 | `ha.service.crashed` | major | The HA service of this node ended without being stopped and was started again (the alarm says how often in the last ten minutes, and stays for ten minutes after the last time). If this node was the active one, the other node takes the role when it runs, and calls that were being set up may have failed. A node that runs alone takes the role again itself after some seconds when the other one was confirmed powered off before the crash (by its controller, or by a person who took over by hand) or its controller confirms it now. Otherwise, with on_fence_failure: hold, nobody is active and a person has to take over by hand (ha.fence.hold). Once may be chance; when it happens again, take a support bundle and call support, and keep the other node active |
 | `ha.sessions.unwritable` | major | This node cannot write to the session database of its peer (the peer's address on the HA link does not answer, refuses the password, or refuses the write): the media sessions of calls made from now on do not reach the peer, so a failover would lose their media; the reason is in the alarm |
+| `ha.media.owner` | major | The media relay of this node does not follow the role of the node (the reason is in the alarm). On the active node the sessions of calls that were taken over keep their ports after the call, their recordings can go silent, and the next failover can lose them |
+| `ha.sessions.missing.emergency` | critical | Calls that are up, an emergency call among them (or it is not known that there is none), are not in the media relay of the standby and would have no audio after a takeover (the alarm says how many). The standby loads them again by itself every few seconds; when the alarm stays for a minute, do not switch over before the calls have ended, take a support bundle and call support |
+| `ha.sessions.missing` | major | Calls that are up are not in the media relay of the standby and would have no audio after a takeover (the alarm says how many). The standby loads them again by itself every few seconds; when the alarm stays for a minute, do not switch over before the calls have ended, take a support bundle and call support |
+| `ha.sessions.unproven` | minor | Sessions that the active node's media relay does not have stay on the standby, because nothing proves that their calls have ended (a signalling service of one of the nodes was restarted after they began, or does not list its calls). They hold ports there: the relay releases no session by time, and a release by hand (media release) is made on the active node only |
 | `ha.settings.pending` | major | A node of a pair still runs on the HA settings of before the last change: the active node takes new ones only after the standby holds the configuration and can take the role |
 | `ha.active.quiesced` | critical | The active node of a pair is quiesced and refuses new calls, 911 included: resume it, or switch over to the standby |
 | `ha.standby.quiesced` | critical | The standby of a pair is quiesced: it does not take over, so the pair has no failover until an operator resumes it |
@@ -263,12 +289,18 @@ A TLS context with `ocsp_url` and `ocsp_cert_files` has each pinned peer certifi
 a use that hovers at a limit does not raise and clear an alarm each half minute. The size is the one the capacity profile sets (`SHM_MEMORY`). A reading that cannot be made while the service runs raises nothing and ends nothing (a service so short of memory that it cannot answer is seen as `signalling.counters.unknown` when its tables cannot be read either); the alarms end when the service is not running, which `signalling.down` reports. The detail names the percentage, not the bytes, so an alarm that stays raised is not written to disk every half minute. **Not done:** the load of
 the worker processes: Kamailio keeps no count of busy workers to read; an overload shows as 503 answers, which is the next alarm on the list.
 
+## Long calls and calls over a limit
+
+No call is ended by the SBC because of its age, silence or a full trunk. `license.calls.full` (critical) is raised while the calls that are up reach a hard number (free tier, trial, lab); `calls list` shows them ([MAINTENANCE.md](MAINTENANCE.md#seeing-the-calls)).
+
+`calls.long` (minor) is raised while a call is older than `timers.max_call_seconds`; its text names the Call-IDs. Look whether the call is real; if it is dead, end it with `api calls end` ([MAINTENANCE.md](MAINTENANCE.md#ending-one-call)). `calls.ringing.long` (minor) is raised while calls have rung for more than 10 minutes; its text says how many and from which source addresses. A queue may hold a 911 call that long: nothing is done to it. `calls.emergency.overlimit` (major) is raised when an emergency call was let in above a trunk's `max_calls` (counter `cac_exceeded_emergency`) or above the number of calls of a paid license (`license_exceeded_emergency`; its text names which), and held for as long as `emergency.refused` is: size the trunk or the license. A trunk's number never refuses a dialled 911 call or a strongly marked call to an emergency destination; the license's number does not under a paid license ([LICENSING.md](LICENSING.md)).
+
 ## Refused calls
 
 `invite.refused` (major) is raised when `cac_refused`, `cps_refused` or `license_refused` rose between two looks of the management service (30 s apart): a trunk over its call limit or its rate of calls, or the SBC at the number of calls its license allows, which is lost traffic of a peer. `invite.ratelimited`
 (minor) is the same for `rate_refused_source` (a source over `trusted_invite_per_sec`) and `rate_refused_global` (over `global_invite_per_sec`): a flood, which a spoofed source address in a UDP trunk's range can cause without being
 the peer, so it is kept apart and does not hide the first. Both are held for 5 minutes after the last rise, and the detail names the counters that rose in the run and when it began (it does not change while the refusals go on, so the
-alarm file is not written every half minute). Emergency calls have their own alarm, `emergency.refused`; `tls_gate_refused` is `trunk.tls`. A counter that falls (a restart, or the script's reset at 2^30) counts in full; the first look sets
+alarm file is not written every half minute). Emergency calls have their own alarm, `emergency.refused`; `tls_gate_refused` is `trunk.tls`, `dns_refused` is `trunk.dns`. A counter that falls (a restart, or the script's reset at 2^30) counts in full; the first look sets
 the baseline. Refusals of unknown sources (`unknown_invite_per_sec`) are not counted: they are the ban list's business.
 
 ## LoST routing
@@ -288,6 +320,12 @@ alarms as they were, like the other alarms of the status. They end when LoST is 
   after the last rise. The alarm never names the URI: the sidecar does not export it, so look in the server's answer, the configuration and the sidecar's log.
 - `msrp.text.declined` (major): the signalling service's counter `text_declined` rose: a call offered audio and MSRP text and was carried with the audio alone (the trunk does not take MSRP, the relay refused or did
   not answer, the far end declined the stream, or a text session ended under a call that went on). Counted once for a call. Held for 10 minutes after the last rise. See [MSRP](MSRP.md), "Audio with text beside it".
+- `media.source.unexpected` (major), `media.source.changed` (warning) and `media.source.changed.emergency` (major, the same for an emergency call): `osbc-reaper` looks at every call once a minute and, when
+  one is in doubt, a second time two seconds later ([NETWORK.md](NETWORK.md#where-media-may-come-from), which also says **what these alarms do not see**). The detail names up to three Call-IDs (emergency calls
+  first; a character that is not usual in a Call-ID is shown as `?`), the number of calls and the time of the first; a call stays in it for 10 minutes after the last time, so the alarm does not come and go. First
+  ask who the call was with: a party that is held to the wrong address by `media_source` raises `unexpected`, and is silent (with a relay that lists RTP sources, so does one that sends two streams at once, tones in a
+  stream of their own for one). **With the relay this product ships, `unexpected` is raised only for a side held by `media_source` `learned` or `signalled`.** For `changed.emergency` ask the call taker at once whether the caller can still hear him: when he cannot, a hold and resume (a re-INVITE) gives the caller the audio back. When a run could not judge every
+  call, the journal of `osbc-reaper` and the metric `osbc_media_source_watch_incomplete` say so.
 
 **Why the alarms are aggregated:** a LoST server that is down sends every emergency call to the default trunk, and a minute of that is hundreds of calls. There is one alarm for each id, never one for a call, and its detail names the
 reasons that rose in the run and when the run began, not the counts, so it does not change while the failures go on (a detail that changes is written to disk each time). A new run after the hold has its own start.
@@ -325,8 +363,17 @@ is removed. While the status is missing or older than 30 seconds only `msrp.stat
 Raised when the configuration has a `siprec` section, from the status `osbc-siprec` writes every 15 seconds (`/run/osbc-siprec/status.json`: counters only; [SIPREC.md](SIPREC.md)). They end when the section is
 removed. While the status is missing or older than two minutes only `siprec.status.unknown` is decided. The counts are since the service started: what they hold when the management service starts raises nothing.
 
-- `siprec.unrecorded` (critical): an emergency call went on with no recording because no recording server answered. The call itself was not touched. Held for 30 minutes after the last.
-- `siprec.no_server` (major): a recording that an administrator asked for was not made (no server answered, or the limit of recordings was reached). Held for 30 minutes after the last.
+- `siprec.unrecorded` (critical): an emergency call went on with no recording because no recording server answered, the media relay gave no copy, or recording may take no more media ports (counted once for each call), or because its recording stood and got nothing any more ([SIPREC.md](SIPREC.md#a-recording-that-loses-its-audio); counted each time). The journal of `osbc-siprec` names the call. The call itself was not touched. Held for 30 minutes after the last.
+- `siprec.no_server` (major): a recording that an administrator asked for or the configuration asked for was not made (no server answered, the media relay gave no copy, the limit of recordings was reached, or the recording lost its audio). Held for 30 minutes after the last.
+- `siprec.calls.not_recorded` (major): how many calls that are up **now** and are to be recorded are not, and how many of them are emergency calls (rounded down above 20). It holds while there is
+  one: a call that was given up after its last try counts until it ends. A recording that gets nothing of its call's audio is none: the call counts until it is recorded again, which takes a few seconds when the recording server and the media relay work. The text says when the cause is that recording may take no more media ports ([SIPREC.md](SIPREC.md#tries-and-media-ports)). Do then: look at the recording
+  servers and the journal of `osbc-siprec`; with the ports as the cause, at `osbc-dialog` and the number of calls. A call that has carried no audio since a takeover is not counted: there is nothing to record.
+  It also says how many calls are recorded in a codec that the recording server did not take: the server gets the packets and may not be able to play them. Look at the codecs the recording server is set to take, and at `allowed_codecs`
+  of the trunk ([SIPREC.md](SIPREC.md#the-codecs-the-server-takes)).
+  A call that is in the list and cannot be looked up in three rounds (six seconds), or whose dialog is not the one the list names (another From-tag, two answered calls with one Call-ID, a From-tag that is not text), is counted:
+  nobody avoids the recording without this alarm. When what kind of call it is cannot be found out, it is counted as an emergency call. The journal of `osbc-siprec` names it.
+- `siprec.ports.unknown` (minor, a notice): the client cannot read the kernel's table of UDP sockets, so it does not know how many media ports are free. Calls are recorded, and recording still holds at most half of the ports, but
+  it does not stop when few are free. `ports_unknown` in the status says the same. Do then: look at the sandbox of `osbc-siprec.service` (`/proc/self/net/udp` and `udp6`).
 
 ## SNMPv3 agent
 
@@ -343,8 +390,14 @@ Raised while the configuration has an `snmp` section, from the status the agent 
 Raised from the status `osbc-cdr` writes every 5 seconds (`/var/lib/osbc-cdr/status.json`: counts and flags only; [CDR.md](CDR.md)) while the running configuration keeps records (the `cdr` section is not switched off). They end when it is. While the status is
 missing or older than two minutes only `cdr.status.unknown` is decided. A call is never held up by any of them.
 
-- `cdr.write.failing` (major): the store cannot be written (a full or failing disk) or the queue in the signalling service cannot be read. Finished calls wait in the queue for two minutes; after that they are lost. Ends when a write works again.
-- `cdr.records.lost` (major): the signalling service dropped records because more calls ended or were refused in a second than a record budget allows (`cdr_dropped`; the budgets come from the shared memory, see [CDR.md](CDR.md#how-a-record-is-made); a retransmitted INVITE of a refusal that has its record is not counted), or the service took queue entries that were not records out of the queue. Held for 30 minutes after the last. The counts are since the service started: what they hold when the management service starts raises nothing.
+- `cdr.write.failing` (major): the store cannot be written (a full or failing disk) or the queue in the signalling service cannot be read. Finished calls wait in the queue for two minutes (one minute with less than 128 MB of shared memory); after that they are lost. Ends when a write works again.
+- `cdr.records.lost` (major): records of calls are missing for good. The detail says how many since the alarm was raised, and why, each reason by itself:
+  - *calls that ended with no data of the call on this node* (`cdr_unmade`): after a takeover, a call the other node could not tell this node about (the two were not connected when it was answered, or one ran an earlier release), or a call from before this node's signalling service was started again. These calls went through; only the record is missing;
+  - *over the limit of records in a second* (`cdr_dropped`): more calls ended or were refused in a second than a record budget allows (the budgets come from the shared memory, see [CDR.md](CDR.md#how-a-record-is-made); a retransmitted INVITE of a refusal that has its record is not counted);
+  - *waited in the queue for longer than it keeps them* (`cdr_expired`: two minutes, one minute with less than 128 MB of shared memory): `osbc-cdr` did not run or could not write; look for `cdr.write.failing` and `cdr.status.unknown` before it;
+  - *entries of the queue that were not records*: a fault of the SBC. Send a support bundle.
+
+  Held for 30 minutes after the last. The counts are since the services started: what they hold when the management service starts raises nothing.
 
 ## Logins and users
 

@@ -24,24 +24,29 @@ const (
 	fileVersion = "version"
 	fileDialogs = "dialog"
 	fileVars    = "dialog_vars"
-	// SlotTable is the call slots, TopoTable the contacts of topology hiding, RecordTable the calls marked for recording, I3Table the identifiers for i3 logging,
-	// PreemptTable the details of the calls that may be preempted.
-	SlotTable    = "calls"
-	TopoTable    = "topo"
-	RecordTable  = "recq"
-	I3Table      = "i3call"
-	PreemptTable = "pvd"
+	// SlotTable is the call slots, TopoTable the contacts of topology hiding, RecordTable the calls marked for recording, I3Table the identifiers for i3 logging.
+	SlotTable   = "calls"
+	TopoTable   = "topo"
+	RecordTable = "recq"
+	I3Table     = "i3call"
+	// What the script writes of a call when it is answered: what is known of it (UpTable), its age and the list of the long ones, when it was answered and when it began
+	// (for the list of calls), and what a transfer names it by (TransferTable).
+	UpTable       = "up"
+	AgeTable      = "age"
+	LongTable     = "longc"
+	LiveTable     = "live"
+	SourceTable   = "src"
+	TransferTable = "xdlg"
 )
 
-// PreemptList is the table of the calls of the capped trunk with this number that may be preempted.
-func PreemptList(n int) string { return fmt.Sprintf("pv_%d", n) }
+// The variables of an UpTable entry that are the far side's to choose, and are written in hexadecimal (render.callHex).
+var hexState = []string{"m_tag"}
 
 // Trunk is a trunk whose calls are counted.
 type Trunk struct {
 	Name    string `json:"name"`
 	Number  int    `json:"number"`  // its place among the capped trunks
 	Profile string `json:"profile"` // the dialog profile its calls are counted in
-	Preempt bool   `json:"preempt,omitempty"`
 }
 
 // VarRow is a row that each call has in a table and that holds no more than one of its variables: a node that ended has the variable with the call, not the table. The key
@@ -62,6 +67,13 @@ type Plan struct {
 	Record   bool    `json:"record,omitempty"`
 	I3       bool    `json:"i3,omitempty"`
 	Pair     bool    `json:"pair,omitempty"`
+	// CallState is the variables of an UpTable entry in their order, after the three identifiers of the dialog; "" is a place that stays empty. Empty: the script keeps
+	// no such tables.
+	CallState []string `json:"call_state,omitempty"`
+	// MaxCall is the age in seconds at which a call is reported as long. Nothing ends it.
+	MaxCall int `json:"max_call,omitempty"`
+	// Refer says that transfers are on: TransferTable is read.
+	Refer bool `json:"refer,omitempty"`
 	// Rows are the tables that are made of variables alone.
 	Rows []VarRow `json:"rows,omitempty"`
 	// TLSCallers are the addresses of the trunks the SBC can open a TLS connection to: a call from one of them is reached at its Contact when its own connection is gone.
@@ -70,6 +82,8 @@ type Plan struct {
 	Memory int `json:"memory,omitempty"`
 	// Relay is the control address of the media relay on this host; empty when the relay is on another one.
 	Relay string `json:"relay,omitempty"`
+	// now is when the start is (seconds since 1970), for the ages.
+	now int64
 }
 
 // Tables names the tables the script of this plan reads from StateDir.
@@ -84,14 +98,11 @@ func (p Plan) Tables() []string {
 	if p.I3 {
 		out = append(out, I3Table)
 	}
-	some := false
-	for _, t := range p.Trunks {
-		if t.Preempt {
-			out, some = append(out, PreemptList(t.Number)), true
-		}
+	if len(p.CallState) > 0 {
+		out = append(out, UpTable, AgeTable, LongTable, LiveTable, SourceTable)
 	}
-	if some {
-		out = append(out, PreemptTable)
+	if p.Refer {
+		out = append(out, TransferTable)
 	}
 	for _, r := range p.Rows {
 		if !slices.Contains(out, r.Table) {
@@ -150,6 +161,7 @@ const (
 	// What a call takes of the shared memory while the service starts, when its rows are in it three times (the table, the answer to the query, the dialog):
 	// measured with 3400 to 6000 calls, 30 KB for the plainest and 73 KB for one with everything (docs/KEEP-CALLS.md).
 	dialogMemory   = 8000
+	stateMemory    = 2000 // the entries of the tables of CallState
 	variableMemory = 1400
 	textMemory     = 5 // for a byte of the names and values
 	// maxRows is the number of variables the private memory of the main process (192 MB) was seen to take.
@@ -172,6 +184,9 @@ func (p Plan) fit(calls []*Call) (kept []*Call, left int) {
 	free, rows := p.memory()<<20/5*4, maxRows
 	for i, c := range calls {
 		need := dialogMemory + textMemory*(len(c.Caller.RouteSet)+len(c.Callee.RouteSet))
+		if len(p.CallState) > 0 {
+			need += stateMemory
+		}
 		for k, v := range c.Vars {
 			need += variableMemory + textMemory*(len(k)+len(v))
 		}
@@ -186,6 +201,45 @@ func (p Plan) fit(calls []*Call) (kept []*Call, left int) {
 // slotRestored is the value of a slot of a call that was brought back. The slot of a new call holds the branch of its INVITE, so that a repetition of it is absorbed; the
 // INVITE of an answered call is long past, and whatever comes with its Call-ID is another call.
 const slotRestored = "restored"
+
+// state is what route[UP_KEEP] and the dialog's start wrote of an answered call. A call that is older than the age at which it is reported is in the list of the long
+// ones at once; the age of a younger one is counted from this start.
+func (p Plan) state(set func(table, key string, val any), c *Call, vars map[string]string, ckey string) {
+	up := []string{hexa(c.CallID), hexa(c.Caller.Tag), hexa(c.Callee.Tag)}
+	for _, v := range p.CallState {
+		x := vars[v]
+		if slices.Contains(hexState, v) {
+			x = hexa(x)
+		}
+		up = append(up, x)
+	}
+	set(UpTable, ckey, strings.Join(up, "|"))
+	if p.MaxCall > 0 && p.now-c.Start >= int64(p.MaxCall) {
+		set(LongTable, ckey, c.CallID)
+	} else {
+		set(AgeTable, ckey, c.CallID)
+	}
+	since := fmt.Sprint(c.Start)
+	set(LiveTable, ckey, since+"|"+vars["trunk_id"]+"|"+c.CallID)
+	set(SourceTable, ckey, since+"|"+vars["caller_ip"]+"|"+c.CallID)
+}
+
+// transferEntry is what route[XDLG_KEEP] wrote: the caller's address, the trunk, the two tags, whether it is an emergency (marked at all, and verified) and the caller's
+// link.
+func transferEntry(c *Call, vars map[string]string) string {
+	mark := func(names ...string) string {
+		for _, n := range names {
+			if vars[n] == "1" {
+				return "1"
+			}
+		}
+		return "0"
+	}
+	return strings.Join([]string{vars["caller_ip"], vars["trunk_id"], hexa(c.Caller.Tag), hexa(c.Callee.Tag), mark("urgent", "emergency", "g911", "lostc"),
+		mark("emergency", "g911", "lostc", "xemg"), vars["cri"]}, "|")
+}
+
+func hexa(s string) string { return hex.EncodeToString([]byte(s)) }
 
 // build makes the files Kamailio reads. The tables that belong to a call are made from the call itself and not saved, so they always agree with it; the
 // profiles are those of the configuration that starts.
@@ -212,26 +266,9 @@ func (p Plan) build(calls []*Call) map[string][]byte {
 			profiles = append(profiles, trunk.Profile)
 		}
 		ckey := c.Vars["ckey"]
-		seq := c.Vars["pvs"]
 		vars := map[string]string{}
 		for k, x := range c.Vars {
 			vars[k] = x
-		}
-		delete(vars, "pvn")
-		delete(vars, "pvs")
-		if trunk != nil && trunk.Preempt && seq != "" && len(seq) <= 10 && strings.Trim(seq, "0123456789") == "" && vars["emergency"] != "1" {
-			vars["pvn"], vars["pvs"] = fmt.Sprint(trunk.Number), seq
-			pk := vars["pvn"] + "_" + seq
-			tier := 2 // an answered call; 4 is the last resort (route[PV_ADD_n])
-			if vars["pvl"] == "1" {
-				tier = 4
-			}
-			set(PreemptList(trunk.Number), seq, tier)
-			set(PreemptTable, pk+"_c", c.CallID)
-			set(PreemptTable, pk+"_f", c.Caller.Tag)
-			set(PreemptTable, pk+"_t", c.Callee.Tag)
-			set(PreemptTable, pk+"_q", vars["init_cseq"])
-			set(PreemptTable, pk+"_k", ckey)
 		}
 		// The trunk may have another name or be gone in this configuration. Its requests are then taken from the address this SBC sent the call to, as from that
 		// of a trunk that has only a name (route[TRUNK_SOURCE]).
@@ -274,6 +311,12 @@ func (p Plan) build(calls []*Call) map[string][]byte {
 		}
 
 		set(SlotTable, ckey, slotRestored)
+		if len(p.CallState) > 0 {
+			p.state(set, c, vars, ckey)
+		}
+		if p.Refer {
+			set(TransferTable, ckey, transferEntry(c, vars))
+		}
 		for _, r := range p.Rows {
 			if x := vars[r.Var]; x != "" {
 				set(r.Table, r.Before+ckey+r.After, x)

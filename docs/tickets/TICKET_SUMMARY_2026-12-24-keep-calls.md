@@ -20,8 +20,8 @@ Nearly every commit restarts Kamailio. Until now the calls that were up lost the
 - `cfgstore.ImpactOf` (which change ends calls), `GET /v1/config/impact`, `restart` and `calls_text` in the answers of commit and rollback, the same in the console and the web interface.
 - Only as many calls are brought back as the shared memory has room for, emergency calls first, and `confirm` checks that each one is whole. After an unclean end the media relay is asked which sessions are over. Three ends by itself within 2 minutes: the next start is without the calls. The service starts with a full `/run`.
 - A new configuration of the media relay restarts both services together (`osbc-relay-restart.service`), the signalling service waiting for its calls first. A relay that fails or hangs holds the signalling back for about 15 seconds at most, also at boot.
-- The relay is asked only with `list` and `statistics`: its command `cli` makes RTPEngine abort from some 700 calls on. It is asked again just before calls are ended, so that a relay that came late costs nobody a call.
-- Calls whose audio is gone, because the relay was started again or does not run, are ended with a BYE to both sides, counted as lost with the alarm. They do not hold back the standby, because they never come back; calls lost without a BYE, or an unknown number, do.
+- The relay is asked only with `list` and `statistics`: its command `cli` makes RTPEngine abort from some 700 calls on. It is asked again when signalling is up, so that a relay that came late is not reported.
+- Calls whose audio is gone, because the relay was started again or does not run, come back like the others. No BYE is sent: only a BYE or a person ends a call. They are counted (`silent`) and raise `signalling.calls.silent`.
 - Warning `kept_calls_memory`: the license or the trunks allow more calls than the shared memory brings back. The overview says "emergency calls only" while the service waits before a restart.
 - The support bundle has the numbers of the last restart (`status/kept-calls*.json`), never the saved calls.
 - `Priority: psap-callback` from a trusted source is not refused before a restart. New counter `restart_refused`. The overview has the states `stopping` and `starting`.
@@ -29,14 +29,29 @@ Nearly every commit restarts Kamailio. Until now the calls that were up lost the
 - The replication holds the offer to the standby back while the active node misses calls (a quarter of an hour at most).
 - The console of the SBC (`osbcadmin`): `config import` and `config rollback` say what they do to the calls and what came of them; `service restart signalling` waits and reports; `service restart media` restarts both services together. `keepcalls` and `media-restart` are in `show services` and `show logs`. Its limits are longer than those of a commit with a wait.
 - A wait ends when the other node of the pair has the role, or when the host stops.
-- Tests in containers: three kinds of end, with and without topology hiding, TCP and TLS, a TLS trunk, limits and preemption, damaged state, other configurations, a pair in six orders, and the units under systemd.
+- Tests in containers: three kinds of end, with and without topology hiding, TCP and TLS, a TLS trunk, limits, damaged state, other configurations, a pair in six orders, and the units under systemd.
 
 ### For the release notes
 
 - A commit no longer drops calls that are up. A commit can take up to 20 seconds longer, and with emergency calls two and a half minutes, because it waits for calls that are being set up.
 - An SBC for 6,000 calls with SRTP, topology hiding, records and i3 logging needs `security.limits.shared_memory_mb` 640 to keep all of them through a restart; the default of 256 keeps about 3,000 of them.
 - The first restart after the upgrade from an older release still loses the calls that are up: drain the node first.
-- A commit still harms: calls that are being set up when the wait is over; all calls that are up, when the media relay restarts (they get a BYE); text and recordings, when their services restart; calls at a listening address or port that the commit closes; callers on TCP or TLS that do not listen at their Contact (they are not told when the other side hangs up).
+- A commit still harms: calls that are being set up when the wait is over; the audio of all calls, when the media relay restarts (they stay up until a party hangs up); text and recordings, when their services restart; calls at a listening address or port that the commit closes; callers on TCP or TLS that do not listen at their Contact (they are not told when the other side hangs up).
+
+### Brought up to main (branch `feat/keep-calls-main`)
+
+- The branch of the pull request and its follow-on were merged with `main` (closed media, proxy sets, calls to proxy set elements, no automatic ending of calls, no preemption). The newest commit of the follow-on, `e9a8fdac` (a BYE after a crash of the relay), is not part of it.
+- Nothing ends a restored call: no BYE for lost audio, and no deadline (the dialog gets the same ten years as a new one, within 32 bits).
+- The tables `main` writes at the answer are made again: `up`, `live`, `src`, `age`/`longc`, `xdlg`, `recc`. The variables `lostc` and `progress` are kept, as the script reads them after the answer.
+- A transfer call of a 911 center is never refused while a restart waits.
+- A relay started since the save proves nothing about a call that may have ended: it is not ended.
+
+Open:
+
+- The peers' host names that the script resolved (`dnspeer`) are not made again on a node alone: a BYE to a peer whose Contact is such a name may not reach it until the name is resolved again.
+- The review of `577921bb` of the follow-on branch was never done, and this merge has had no independent security review.
+- Uncommitted work in the worktree of the follow-on branch (a local session database for a single node, so a restarted relay reloads its sessions) is not part of this.
+- The first restart after the upgrade from a release without this still loses the calls. A call that is not answered is cut by a restart, also a 911 call that has rung longer than the wait.
 
 ## Testing Needed
 

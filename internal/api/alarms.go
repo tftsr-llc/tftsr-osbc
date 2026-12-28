@@ -220,6 +220,20 @@ func (s *Server) SyncAlarms() error {
 		sc, ids := s.sig.conditions(s.deps.Now(), st, err, trunks)
 		conds = append(conds, sc...)
 		managed = append(managed, ids...)
+		// known only from a current status and a license: otherwise an alarm that was raised stays
+		if err == nil && st.Dialogs != nil && l != nil {
+			if d := callsFullDetail(*l, st.Dialogs.Count); d != "" {
+				conds = append(conds, alarm.Condition{ID: callsFullAlarm, Detail: d})
+			}
+			managed = append(managed, callsFullAlarm)
+		}
+		var named []NamedHost
+		if s.deps.NamedHosts != nil {
+			named = s.deps.NamedHosts()
+		}
+		dc, ids := s.sig.dns(s.deps.Now(), st, err, named)
+		conds = append(conds, dc...)
+		managed = append(managed, ids...)
 	}
 	if s.deps.Maintenance != nil {
 		mc, ids := s.maintenanceConditions()
@@ -245,6 +259,11 @@ func (s *Server) SyncAlarms() error {
 		sc, ids := s.snmpConditions()
 		conds = append(conds, sc...)
 		managed = append(managed, ids...)
+	}
+	if s.deps.MediaFilter != nil {
+		wanted, st, err := s.deps.MediaFilter()
+		conds = append(conds, mediaFilterConditions(s.deps.Now(), wanted, st, err)...)
+		managed = append(managed, mediaFilterIDs...)
 	}
 	if s.deps.CDRStatus != nil {
 		cc, ids := s.cdrConditions()

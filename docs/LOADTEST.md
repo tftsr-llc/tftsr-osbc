@@ -55,7 +55,7 @@ was made, a stream received nothing or a packet failed authentication; 2 the gen
 
 In its configuration ([CONFIG.md](CONFIG.md)):
 
-    "trunks":   [{"name": "loadgen", "host": "192.0.2.20", "port": 5080, "transport": "udp"}],
+    "trunks":   [{"name": "loadgen", "host": "192.0.2.20", "port": 5080, "transport": "udp", "media_from_sip_addresses": true}],
     "routes":   [{"name": "loadgen", "prefix": "1555", "trunk": "loadgen"}],
     "security": {"limits": {"trusted_invite_per_sec": 500, "global_invite_per_sec": 500, "shared_memory_mb": 256}}
 
@@ -183,7 +183,7 @@ calls of signalling; media at 6000 needs 10 GbE. The generator's link carries th
 
 ## What it does not test
 
-- **Transcoding cannot be load tested**: the SBC is built without it ([RTPENGINE-BUILD.md](RTPENGINE-BUILD.md)).
+- **Transcoding cannot be load tested yet**: the relay is built with it, but the SBC has no setting that asks for it ([RTPENGINE-BUILD.md](RTPENGINE-BUILD.md)).
 - TCP, TLS, DTLS-SRTP, SRTP suites other than the two above, IPv6 under load, re-INVITE, hold and transfer, registration, RTCP and codecs other than PCMU.
 - Several generators at once against one SBC have not been tried.
 
