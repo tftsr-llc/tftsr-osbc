@@ -361,7 +361,8 @@
         "global_invite_per_sec": 200,
         "ban_seconds": 60,
         "tcp_per_source": 20,
-        "shared_memory_mb": 64
+        "shared_memory_mb": 64,
+        "max_refers_per_call": 20
       },
       "allow_clear_srtp_keys": true
     },

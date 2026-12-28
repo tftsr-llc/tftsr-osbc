@@ -112,3 +112,19 @@ func TestReferToAndTransferCodes(t *testing.T) {
 		t.Errorf("codes without psap: %v", err)
 	}
 }
+
+func TestMaxRefersPerCallIsBounded(t *testing.T) {
+	for v, ok := range map[int]bool{-1: false, 0: true, 1: true, 100: true, 101: false} {
+		l := Limits{MaxRefersPerCall: v}
+		err := l.validate()
+		if (err == nil) != ok || (err != nil && !strings.Contains(err.Error(), "max_refers_per_call")) {
+			t.Errorf("max_refers_per_call %d: %v", v, err)
+		}
+	}
+	if got := (Limits{}).MaxRefers(); got != 10 {
+		t.Errorf("default %d, want 10", got)
+	}
+	if got := (Limits{MaxRefersPerCall: 25}).MaxRefers(); got != 25 {
+		t.Errorf("set 25, got %d", got)
+	}
+}
