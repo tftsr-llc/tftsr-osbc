@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
@@ -86,6 +87,9 @@ func TestTheHelperAsksThroughItsUnit(t *testing.T) {
 	if got := ringingCommand; len(got) != 3 || got[1] != "start" || got[2] != "osbc-restart-guard.service" {
 		t.Error(got)
 	}
+	if a.SignallingRuns == nil {
+		t.Error("the helper does not ask whether the signalling service runs")
+	}
 	if got := settleCommand; a.Settle == nil || len(got) != 3 || got[1] != "start" || got[2] != "osbc-restart-settle.service" {
 		t.Error(got)
 	}
@@ -111,11 +115,62 @@ func TestTheLastLookBeforeTheRestartSettlesTheCalls(t *testing.T) {
 	to.Trunks[0].Host = "203.0.113.77"
 	*ran = nil
 	var r *keepcalls.RingingError
-	if err := a.Apply(to); !errors.As(err, &r) || slices.Contains(*ran, "kamailio") {
+	if err := a.Apply(to); !errors.As(err, &r) || !r.Late || slices.Contains(*ran, "kamailio") {
 		t.Fatalf("a 911 call came: %v %v", err, *ran)
 	}
 	ringing, looks, *ran = 0, nil, nil
 	if err := a.Apply(to); err != nil || !slices.Equal(looks, []string{"first", "last"}) {
 		t.Fatalf("%v %v", err, looks)
+	}
+}
+
+// The way back after a restart that failed restarts the service again: not over a ringing 911 call, unless the service does not run or a person said so.
+func TestTheWayBackAfterAFailedRestartLooksFirst(t *testing.T) {
+	for name, c := range map[string]struct {
+		runs, cut bool
+		ringing   int
+		lerr      error
+		restarts  int
+	}{
+		"a 911 call rings":                       {true, false, 1, nil, 1},
+		"it is not known, and the service runs":  {true, false, 0, errors.New("the unit failed"), 1},
+		"no 911 call rings":                      {true, false, 0, nil, 2},
+		"the service does not run":               {false, false, 1, nil, 2},
+		"a person has said that the call is cut": {true, true, 1, nil, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, _ := impactHost(t)
+			if err := a.Apply(impactCfg()); err != nil {
+				t.Fatal(err)
+			}
+			restarts := 0
+			a.Restart = func(context.Context) error {
+				if restarts++; restarts == 1 {
+					return errors.New("the job failed")
+				}
+				return nil
+			}
+			a.Ringing = func(context.Context) (int, error) { return 0, nil }
+			a.Settle = func(context.Context) (int, error) {
+				if restarts == 0 {
+					return 0, nil
+				}
+				return c.ringing, c.lerr
+			}
+			a.SignallingRuns = func(context.Context) bool { return c.runs }
+			to := impactCfg()
+			to.Trunks[0].Host = "203.0.113.77"
+			apply := a.Apply
+			if c.cut {
+				apply = a.ApplyCutting
+			}
+			err := apply(to)
+			if err == nil || restarts != c.restarts {
+				t.Errorf("%d restarts: %v", restarts, err)
+			}
+			if c.restarts == 1 && !strings.Contains(err.Error(), "not restarted on the previous files") {
+				t.Errorf("it is not said: %v", err)
+			}
+		})
 	}
 }

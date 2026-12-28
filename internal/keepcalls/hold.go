@@ -31,7 +31,11 @@ type Guard struct {
 const SettledFor = 30 * time.Second
 
 // RingingError is a change that was not made because a 911 call is ringing. Calls is how many, -1 when that could not be found out.
-type RingingError struct{ Calls int }
+type RingingError struct {
+	Calls int
+	// Late says that it was found by the last look before the restart, when things had been changed and were then put back.
+	Late bool
+}
 
 func (e *RingingError) Error() string {
 	what := "a 911 call is still ringing"
@@ -52,8 +56,11 @@ func (s *Store) Hold(ctx context.Context, sv Service, sleep func(time.Duration))
 }
 
 // Settle is the last look before the restart. It waits for the other calls that ring too, as long as the stop would (QuietWait), so that the wait is over while the
-// change can still be refused for a 911 call that comes in it: the stop then follows at once. As at a stop, new calls are refused once it has waited a while, never
-// one to 911; they are let in again when it ends, and no call is answered or ended by it.
+// change can still be refused for a 911 call that comes in it: the stop then follows at once. No call is answered or ended by it.
+//
+// As at a stop, new calls are refused once it has waited a while, never one to 911; only while it waits for the other calls, at most QuietWait: with a 911 call
+// ringing the change will be refused, or waits long, and everyone is let in. When it ends with none ringing the restart follows, and new calls stay refused until
+// then (the new service starts without the refusal, and one that is not restarted forgets it after RefuseFor). Otherwise they are let in again.
 func (s *Store) Settle(ctx context.Context, sv Service, sleep func(time.Duration)) (int, error) {
 	return s.hold(ctx, sv, sleep, true)
 }
@@ -62,10 +69,21 @@ func (s *Store) hold(ctx context.Context, sv Service, sleep func(time.Duration),
 	defer func() { _ = os.Remove(filepath.Join(s.Dir, "hold")) }()
 	start := s.Now()
 	seen := map[place]time.Time{}
-	refused := false
-	defer func() {
+	refused, restarts := false, false
+	refuse := func() {
+		if settle && !refused && sv.Refuse != nil {
+			refused = sv.Refuse() == nil
+		}
+	}
+	allow := func() {
 		if refused && sv.Allow != nil {
 			_ = sv.Allow() // the table forgets the refusal by itself too (RefuseFor)
+		}
+		refused = false
+	}
+	defer func() {
+		if !restarts {
+			allow()
 		}
 	}()
 	for {
@@ -98,14 +116,23 @@ func (s *Store) hold(ctx context.Context, sv Service, sleep func(time.Duration),
 			}
 			wait = wait || now.Sub(seen[at]) < UrgentWait && waited < LongestWait
 		}
-		if n == 0 && !wait || sv.Over != nil && sv.Over() {
+		if n > 0 {
+			allow()
+		}
+		if sv.Over != nil && sv.Over() {
+			restarts = true
 			return 0, nil
 		}
-		if !wait || ctx.Err() != nil {
-			return n, nil //nolint:nilerr // told to stop waiting: what it knows by then is the answer
+		if n == 0 && (!wait || ctx.Err() != nil) {
+			refuse() // until the restart, which follows
+			restarts = true
+			return 0, nil //nolint:nilerr // told to stop waiting: what it knows by then is the answer
 		}
-		if settle && !refused && waited >= refuseAfter && sv.Refuse != nil {
-			refused = sv.Refuse() == nil
+		if !wait || ctx.Err() != nil {
+			return n, nil //nolint:nilerr // as above
+		}
+		if n == 0 && waited >= refuseAfter && waited < QuietWait {
+			refuse()
 		}
 		sleep(drainPoll)
 	}

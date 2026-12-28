@@ -137,6 +137,8 @@ var i3SetupCommand = []string{"/usr/bin/systemctl", "restart", "osbc-i3log-setup
 // mediaActiveCommand succeeds when the media relay is running.
 var mediaActiveCommand = []string{"/usr/bin/systemctl", "is-active", "--quiet", "rtpengine"}
 
+var signallingActiveCommand = []string{"/usr/bin/systemctl", "is-active", "--quiet", "kamailio"}
+
 // checkCommand is Kamailio's own syntax check of the installed configuration, with so much private memory.
 func checkCommand(root string, mb int) []string {
 	return []string{"/usr/sbin/kamailio", "-M", strconv.Itoa(mb), "-c", "-f", filepath.Join(root, "etc/kamailio/kamailio.cfg")}
@@ -239,6 +241,9 @@ type SystemApplier struct {
 	Ringing func(context.Context) (int, error)
 	// Settle is Ringing as the last thing before the restart: it also waits for the other calls that ring, so that the stop follows at once. Nil: Ringing.
 	Settle func(context.Context) (int, error)
+	// SignallingRuns says whether the signalling service runs. The way back after a failed restart does not restart one that runs over a ringing 911 call. Nil:
+	// it is taken not to run.
+	SignallingRuns func(context.Context) bool
 
 	journalFailed atomic.Bool
 	report        atomic.Pointer[keepcalls.Report]
@@ -277,6 +282,7 @@ func NewSystemApplier(root string) *SystemApplier {
 		RestartReport:     keepcalls.ReadReport,
 		Ringing:           lookForRinging,
 		Settle:            settleRinging,
+		SignallingRuns:    func(ctx context.Context) bool { return run(ctx, signallingActiveCommand) == nil },
 	}
 }
 
@@ -879,12 +885,16 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, r *applyR
 			media = false
 		}
 	}
+	lastLook := a.Settle
+	if lastLook == nil {
+		lastLook = a.Ringing
+	}
 	if err == nil && ask && impact.Signalling {
-		look := a.Settle
-		if look == nil {
-			look = a.Ringing
+		err = a.noneRinging(lastLook) // also one that came while the files were checked, or while the other calls that ring are waited for
+		var ringing *keepcalls.RingingError
+		if errors.As(err, &ringing) {
+			ringing.Late = true
 		}
-		err = a.noneRinging(look) // also one that came while the files were checked, or while the other calls that ring are waited for
 	}
 	if err != nil {
 		err = sideFailed(err)
@@ -934,16 +944,33 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, r *applyR
 				}
 			}
 		}
-		if both {
+		// A service that runs is not restarted over a ringing 911 call: a restart that failed has mostly not stopped it at all. One that does not run is.
+		var held error
+		if ask && (both || kamailioTried) {
+			if e := a.noneRinging(lastLook); e != nil && a.SignallingRuns != nil {
+				ctx, cancel := context.WithTimeout(context.Background(), checkTimeout)
+				if a.SignallingRuns(ctx) {
+					held = e
+				}
+				cancel()
+			}
+		}
+		switch {
+		case both && held == nil:
 			if e := restartBoth(); e != nil {
 				errs = append(errs, e)
 			}
-		} else if media && !mediaDownOnly { // a relay whose file did not change is not restarted again
+		case media && !mediaDownOnly && (!both || relayDown()): // a relay whose file did not change is not restarted again
 			if e := restartMedia(); e != nil {
 				errs = append(errs, e)
 			}
 		}
-		if kamailioTried { // never restarted on the way forward: it still runs what it ran
+		if held != nil {
+			// not wrapped: the change was not refused as a whole, and this is no reason to wait and try again by itself
+			log.Printf("cfgstore: the signalling service was not restarted on the previous files: %v", held)
+			err = fmt.Errorf("%w; the previous files are back, but the signalling service was not restarted on the previous files and runs what it loaded last: a 911 call rings, or it is not known. Restart it, or commit again, once the call is over", err)
+		}
+		if kamailioTried && held == nil { // never restarted on the way forward: it still runs what it ran
 			if e := restartKamailio(); e != nil {
 				errs = append(errs, e)
 			}

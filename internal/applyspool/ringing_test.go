@@ -37,6 +37,10 @@ func TestARingingCallGoesThroughTheSpool(t *testing.T) {
 	if err := c.Apply(cfg(5060)); !errors.As(err, &r) || r.Calls != 2 || ap.cut != 0 {
 		t.Fatalf("%v", err)
 	}
+	ap.err = &keepcalls.RingingError{Calls: 1, Late: true}
+	if err := c.Apply(cfg(5060)); !errors.As(err, &r) || !r.Late {
+		t.Fatalf("that it was found after things were changed: %v", err)
+	}
 	ap.err = &keepcalls.RingingError{Calls: -1}
 	if err := c.Apply(cfg(5060)); !errors.As(err, &r) || r.Calls != -1 {
 		t.Fatalf("not known: %v", err)

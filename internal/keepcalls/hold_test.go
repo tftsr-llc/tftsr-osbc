@@ -52,49 +52,81 @@ func TestNothingIsRestartedWhileA911CallRings(t *testing.T) {
 func TestTheLastLookWaitsForTheCallsThatRing(t *testing.T) {
 	ringing := strings.Replace(copied, `"state":4`, `"state":2`, 1)
 	urgent := strings.NewReplacer(`"state":4`, `"state":1`, `"media":"1"`, `"urgent":"1"`).Replace(copied)
+	between := func(from, to time.Duration, in, out string) func(time.Duration) string {
+		return func(d time.Duration) string {
+			if d >= from && d < to {
+				return in
+			}
+			return out
+		}
+	}
 	for name, c := range map[string]struct {
 		listing func(time.Duration) string
 		ringing int
 		waited  time.Duration
-		refused bool
+		// what was told to the service, and when: refusals are lifted only when no restart follows
+		told string
 	}{
-		"no call":                      {func(time.Duration) string { return "" }, 0, 0, false},
-		"an ordinary call is answered": {after(5*time.Second, ringing, copied), 0, 5 * time.Second, false},
-		"an ordinary call rings on":    {func(time.Duration) string { return ringing }, 0, QuietWait, true},
-		"a 911 call comes in the wait": {func(d time.Duration) string {
-			if d < 15*time.Second {
-				return ringing
-			}
-			return ringing + urgent
-		}, 1, 15*time.Second + UrgentWait, true},
-		"a 911 call comes and is answered": {func(d time.Duration) string {
-			if d >= 15*time.Second && d < 30*time.Second {
-				return ringing + urgent
-			}
-			if d < 15*time.Second {
-				return ringing
-			}
-			return copied
-		}, 0, 30 * time.Second, true},
+		"no call":                          {func(time.Duration) string { return "" }, 0, 0, "refuse@0s"},
+		"an ordinary call is answered":     {after(5*time.Second, ringing, copied), 0, 5 * time.Second, "refuse@5s"},
+		"an ordinary call rings on":        {func(time.Duration) string { return ringing }, 0, QuietWait, "refuse@10s"},
+		"a 911 call rings on":              {func(time.Duration) string { return ringing + urgent }, 1, UrgentWait, ""},
+		"a 911 call comes in the wait":     {between(15*time.Second, time.Hour, ringing+urgent, ringing), 1, 15*time.Second + UrgentWait, "refuse@10s allow@15s"},
+		"a 911 call comes and is answered": {between(15*time.Second, 30*time.Second, ringing+urgent, ringing), 0, 30 * time.Second, "refuse@10s allow@15s refuse@30s"},
+		"a short 911 call in the wait":     {between(12*time.Second, 14*time.Second, ringing+urgent, ringing), 0, QuietWait, "refuse@10s allow@12s refuse@14s"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
 			start := f.now
-			refused, allowed := 0, 0
+			var told []string
+			note := func(what string) error { told = append(told, what+"@"+f.now.Sub(start).String()); return nil }
 			n, err := f.Settle(t.Context(), Service{
 				Dump:   func(p string) error { return appendTo(c.listing(f.now.Sub(start)))(p) },
-				Refuse: func() error { refused++; return nil },
-				Allow:  func() error { allowed++; return nil },
+				Refuse: func() error { return note("refuse") },
+				Allow:  func() error { return note("allow") },
 				Reject: func(string, string) error { t.Error("a call was answered before anything was decided"); return nil },
 			}, func(d time.Duration) { f.now = f.now.Add(d) })
 			if err != nil || n != c.ringing || f.now.Sub(start) != c.waited {
 				t.Errorf("%d %v after %v", n, err, f.now.Sub(start))
 			}
-			// refused while it waits, as a stop does, and let in again at its end, whatever the answer is
-			if want := map[bool]int{true: 1}[c.refused]; refused != want || allowed != want {
-				t.Errorf("refused %d, allowed %d", refused, allowed)
+			if got := strings.Join(told, " "); got != c.told {
+				t.Errorf("told %q, want %q", got, c.told)
 			}
 		})
+	}
+}
+
+// A look that fails leads to no restart: who was refused is let in again.
+func TestALastLookThatFailsLetsNewCallsIn(t *testing.T) {
+	f := newFixture(t)
+	start := f.now
+	ringing := strings.Replace(copied, `"state":4`, `"state":2`, 1)
+	allowed := 0
+	_, err := f.Settle(t.Context(), Service{
+		Dump: func(p string) error {
+			if f.now.Sub(start) > 12*time.Second {
+				return errors.New("gone")
+			}
+			return appendTo(ringing)(p)
+		},
+		Refuse: func() error { return nil },
+		Allow:  func() error { allowed++; return nil },
+	}, func(d time.Duration) { f.now = f.now.Add(d) })
+	if err == nil || allowed != 1 {
+		t.Errorf("%v, allowed %d", err, allowed)
+	}
+}
+
+// The stop after the last look refuses new calls before it lists those that ring: one that came then would be cut.
+func TestTheStopAfterTheLastLookRefusesAtOnce(t *testing.T) {
+	f := newFixture(t)
+	var order []string
+	_, err := f.Drain(t.Context(), Service{Settled: true,
+		Dump:   func(p string) error { order = append(order, "list"); return appendTo("")(p) },
+		Refuse: func() error { order = append(order, "refuse"); return nil },
+	}, func(time.Duration) {})
+	if err != nil || strings.Join(order, " ") != "refuse list" {
+		t.Errorf("%v %v", order, err)
 	}
 }
 

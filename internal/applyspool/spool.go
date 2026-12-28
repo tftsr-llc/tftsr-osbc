@@ -180,6 +180,8 @@ type Result struct {
 	Restart *keepcalls.Report `json:"restart,omitempty"`
 	// Ringing is set when nothing was changed because 911 calls still ring: how many, -1 when that is not known.
 	Ringing *int `json:"ringing,omitempty"`
+	// RingingLate goes with it when the calls were found after things had been changed (keepcalls.RingingError.Late).
+	RingingLate bool `json:"ringing_late,omitempty"`
 }
 
 // CuttingApplier is what the helper's Applier offers to make a change although it cuts a ringing 911 call (cfgstore.SystemApplier).
@@ -278,6 +280,10 @@ func (c *Client) ApplySNMP(cfg config.Config) error {
 	return c.do(Request{Op: OpSNMP, Config: doc}, timeout, poll)
 }
 
+// confirmNetworkTimeout is how long a confirmation of the host's network is waited for: a person waits for the answer, and the web server gives them a minute.
+// The helper gives the confirmation itself 30 s. A variable for the tests.
+var confirmNetworkTimeout = 35 * time.Second
+
 // ConfirmNetwork asks the helper to confirm the change of the host's network that belongs to the configuration with this digest.
 func (c *Client) ConfirmNetwork(tag string) error {
 	timeout, poll := c.Timeout, c.Poll
@@ -287,7 +293,7 @@ func (c *Client) ConfirmNetwork(tag string) error {
 	if poll <= 0 {
 		poll = 200 * time.Millisecond
 	}
-	return c.do(Request{Op: OpConfirmNetwork, Tag: tag}, timeout, poll)
+	return c.do(Request{Op: OpConfirmNetwork, Tag: tag}, min(timeout, confirmNetworkTimeout), poll)
 }
 
 func (c *Client) do(req Request, timeout, poll time.Duration) error {
@@ -348,7 +354,7 @@ func (c *Client) exchange(req Request, timeout, poll time.Duration) (Result, err
 			c.restart.Store(res.Restart)
 			if !res.OK {
 				if res.Ringing != nil {
-					return res, &keepcalls.RingingError{Calls: *res.Ringing}
+					return res, &keepcalls.RingingError{Calls: *res.Ringing, Late: res.RingingLate}
 				}
 				if res.NotLicensed {
 					return res, &notLicensedError{text: res.Error}
@@ -580,7 +586,7 @@ func Handle(dir string, ap Applier, owner int) (Result, error) {
 		res.NotLicensed = errors.Is(aerr, render.ErrNotLicensed)
 		var ringing *keepcalls.RingingError
 		if errors.As(aerr, &ringing) {
-			res.Ringing = &ringing.Calls
+			res.Ringing, res.RingingLate = &ringing.Calls, ringing.Late
 		}
 	}
 	if err := writeResult(root, res); err != nil {

@@ -870,6 +870,9 @@ func TestTheLastLookWaitsAndTheStopFollowsAtOnce(t *testing.T) {
 	if a.err != nil || a.g.Ringing != 0 || !a.g.Settled || a.took < keepcalls.QuietWait-time.Second || a.took > keepcalls.QuietWait+10*time.Second {
 		t.Fatalf("an ordinary call that rings on: %+v after %v %v", a.g, a.took, a.err)
 	}
+	if got := s.kamcmd("htable.dump", "restart"); !strings.Contains(got, "soon") {
+		t.Errorf("new calls are let in between the look and the stop: %s", got)
+	}
 	start := time.Now()
 	out, err := s.exec("sh", "-c", keepcallsCommand("drain")+" -guard /tmp/guard.json 2>&1")
 	if took := time.Since(start); err != nil || took > 5*time.Second || !strings.Contains(out, "1 calls that are being set up are cut") {

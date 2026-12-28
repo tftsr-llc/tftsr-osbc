@@ -43,7 +43,9 @@ const (
 	// revert that keeps failing (and restarts the service each time, dropping the calls) is given up and the SBC stays on what it runs.
 	RevertRetry = 30 * time.Second
 	// confirmPause is how long a way back that waits for a 911 call holds off after a confirmation that found it busy.
-	confirmPause   = 3 * time.Minute
+	confirmPause = 3 * time.Minute
+	// maxBackOff is how often the pause after a late refusal doubles: 8 minutes at most.
+	maxBackOff     = 4
 	MaxRevertTries = 3
 	// closeWait is how long Close waits for a change that is being applied: longer than the 31 minutes the service waits for the helper
 	// (applyspool.DefaultTimeout), which is longer than the helper's own 30 minutes.
@@ -57,8 +59,12 @@ const (
 	stateFormat = 1
 )
 
-// confirmWait is how long a confirmation waits for a try of the way back: less than the time the web server has for an answer. A variable for the tests.
-var confirmWait = 45 * time.Second
+// confirmWait is how long a confirmation takes at most, less than the time the web server has for an answer: it waits for a try of the way back, and leaves of
+// that time confirmHostTime to the helper when there is a network to confirm. Variables for the tests.
+var (
+	confirmWait     = 50 * time.Second
+	confirmHostTime = 35 * time.Second
+)
 
 // The errors callers tell apart.
 var (
@@ -163,6 +169,7 @@ type Store struct {
 	waiting         string // why the automatic way back waits (RevertWaiting)
 	revertErr       error
 	retryAt         time.Time
+	lateWaits       int         // late refusals of the way back that waits now
 	confirmAsked    atomic.Bool // a confirmation found a try of the way back running
 	revertFail      int         // failed reverts of the pending commit (or of an interrupted change) so far
 	notify          func(Event)
@@ -1003,7 +1010,7 @@ type cuttingApplier interface {
 func (s *Store) waitsLocked(err error, version int, of string) bool {
 	var ringing *keepcalls.RingingError
 	if !errors.As(err, &ringing) {
-		s.waiting = ""
+		s.waiting, s.lateWaits = "", 0
 		return false
 	}
 	first := s.waiting == ""
@@ -1013,8 +1020,13 @@ func (s *Store) waitsLocked(err error, version int, of string) bool {
 	}
 	// the error of the refusal is kept in it: it says the phrase
 	pause := RevertRetry
+	// a try that got as far as changing things restarted sidecars for nothing: the next one waits longer each time
+	if ringing.Late {
+		pause <<= min(s.lateWaits, maxBackOff)
+		s.lateWaits++
+	}
 	if s.confirmAsked.Swap(false) { // somebody is there who wants to keep it
-		pause = confirmPause
+		pause = max(pause, confirmPause)
 	}
 	s.revertErr, s.retryAt = fmt.Errorf("cfgstore: %s: %w", s.waiting, ringing), s.now().Add(pause)
 	detail := map[string]string{"reason": s.waiting}
@@ -1264,7 +1276,7 @@ func (s *Store) Commit(actor string, baseRev int, confirm time.Duration, opts ..
 
 // Confirm keeps a commit that waited for it. It is refused (ErrBusy) while a change is being applied, a revert included: the answer
 // is then not "kept" but "look at the history". A way back that waits for a ringing 911 call is tried again and again, and each try takes as long as the look for
-// the call: a confirmation waits for the try in hand, at most confirmWait, and is then taken before the next one. When the try takes longer, the answer is ErrBusy
+// the call: a confirmation waits for the try in hand, within confirmWait, and is then taken before the next one. When the try takes longer, the answer is ErrBusy
 // (nothing was taken) and the next one gives way (confirmPause), so that the confirmation can be given again.
 func (s *Store) Confirm(actor string) error {
 	if !s.lockToConfirm() {
@@ -1300,22 +1312,28 @@ func (s *Store) Confirm(actor string) error {
 		s.st.Pending = prev
 		return err
 	}
-	s.revertErr, s.revertFail, s.waiting = nil, 0, ""
+	s.revertErr, s.revertFail, s.waiting, s.lateWaits = nil, 0, "", 0
 	s.sweepLocked()
 	_ = actor
 	return nil
 }
 
-// lockToConfirm takes commitMu for a confirmation: at once, or while a way back waits for a 911 call after the try in hand, when that ends within confirmWait.
+// lockToConfirm takes commitMu for a confirmation: at once, or while a way back waits for a 911 call after the try in hand, when that ends in time.
 func (s *Store) lockToConfirm() bool {
 	if s.commitMu.TryLock() {
 		return true
 	}
 	s.confirmAsked.Store(true)
-	if _, waits := s.RevertWaiting(); !waits {
+	s.mu.Lock()
+	waits, wait := s.waiting != "", confirmWait
+	if s.run != nil && len(s.run.Interfaces) > 0 {
+		wait -= confirmHostTime
+	}
+	s.mu.Unlock()
+	if !waits {
 		return false
 	}
-	for end := time.Now().Add(confirmWait); time.Now().Before(end); {
+	for end := time.Now().Add(wait); time.Now().Before(end); {
 		time.Sleep(5 * time.Millisecond)
 		if s.commitMu.TryLock() {
 			return true

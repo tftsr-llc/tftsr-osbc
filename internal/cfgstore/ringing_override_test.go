@@ -134,3 +134,82 @@ func TestAConfirmationThatFindsATryTooLongCanBeGivenAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A confirmation has one time for all it waits for: with a network to confirm, the wait for the try in hand leaves the helper its share.
+func TestTheWaitOfAConfirmationLeavesTheHelperItsTime(t *testing.T) {
+	old, oldHost := confirmWait, confirmHostTime
+	confirmWait, confirmHostTime = 2*time.Second, 1900*time.Millisecond
+	t.Cleanup(func() { confirmWait, confirmHostTime = old, oldHost })
+	s, a, c, _ := ringingStore(t)
+	look := &slowLook{ringingApplierOf: a, looking: make(chan struct{}, 1)}
+	s.applier = look
+	mustCommit(t, s, 5060)
+	rev := mustCandidate(t, s, 5099)
+	if _, err := s.Commit("alice", rev, 30*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	run := netCfg(5099)
+	s.run = &run
+	a.ringing = 1
+	c.advance(31 * time.Second)
+	s.Tick()
+	gate := make(chan struct{})
+	look.mu.Lock()
+	look.gate = gate
+	look.mu.Unlock()
+	c.advance(RevertRetry + time.Second)
+	ticked := make(chan bool)
+	go func() { ticked <- s.Tick() }()
+	<-look.looking
+	began := time.Now()
+	err := s.Confirm("alice")
+	took := time.Since(began)
+	close(gate)
+	<-ticked
+	if !errors.Is(err, ErrBusy) || took > time.Second {
+		t.Errorf("%v after %v", err, took)
+	}
+	if confirmHostTime <= 0 || old <= oldHost || old >= time.Minute {
+		t.Errorf("the shares: %v of %v", oldHost, old)
+	}
+}
+
+// A 911 call that is found only after things were changed for the way back makes the next try wait longer each time: each such try restarts sidecars.
+func TestAWaitingRevertThatChangesThingsBacksOff(t *testing.T) {
+	for name, late := range map[string]bool{"found after things were changed": true, "found before": false} {
+		t.Run(name, func(t *testing.T) {
+			s, a, c, _ := ringingStore(t)
+			mustCommit(t, s, 5060)
+			rev := mustCandidate(t, s, 5099)
+			if _, err := s.Commit("alice", rev, 30*time.Second); err != nil {
+				t.Fatal(err)
+			}
+			tries := 0
+			s.applier = applyFunc(func(config.Config) error { tries++; return &keepcalls.RingingError{Calls: 1, Late: late} })
+			_ = a
+			c.advance(31 * time.Second)
+			s.Tick()
+			want := []time.Duration{30, 60, 120, 240, 480, 480}
+			if !late {
+				want = []time.Duration{30, 30, 30}
+			}
+			for i, w := range want {
+				before := tries
+				c.advance(w*time.Second - time.Second)
+				s.Tick()
+				if tries != before {
+					t.Fatalf("try %d came before %v s", i+2, w)
+				}
+				c.advance(2 * time.Second)
+				s.Tick()
+				if tries != before+1 {
+					t.Fatalf("try %d did not come after %v s", i+2, w)
+				}
+			}
+		})
+	}
+}
+
+type applyFunc func(config.Config) error
+
+func (f applyFunc) Apply(c config.Config) error { return f(c) }

@@ -485,6 +485,24 @@ func TestTheConfirmationOfTheNetworkGoesThroughTheSpoolWithItsTag(t *testing.T) 
 	}
 }
 
+// A confirmation is answered to a person who waits: it is not waited for as long as an apply.
+func TestAConfirmationIsNotWaitedForForEver(t *testing.T) {
+	old := confirmNetworkTimeout
+	confirmNetworkTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { confirmNetworkTimeout = old })
+	c := &Client{Dir: newSpool(t), Timeout: time.Minute, Poll: 5 * time.Millisecond} // no helper answers
+	said := make(chan error, 1)
+	go func() { said <- c.ConfirmNetwork("0123456789abcdef") }()
+	select {
+	case err := <-said:
+		if err == nil {
+			t.Error("taken for confirmed")
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("still waiting")
+	}
+}
+
 func TestAHelperWithNoHostNetworkRefusesAConfirmation(t *testing.T) {
 	dir := newSpool(t)
 	ctx, cancel := context.WithCancel(context.Background())

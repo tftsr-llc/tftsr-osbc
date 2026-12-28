@@ -89,6 +89,14 @@ Full integration run on `f90f7268`: every package passed but two tests of `inter
 - Only Kamailio's "No such htable" means there is no location lookup; any other fault means not known.
 - A trunk that the start before did not have no longer vouches for where a call was sent.
 
+### Fourth review (of `179d3747`)
+
+- After a last look with no 911 call ringing, new calls stay refused until the restart, and the stop refuses them before it lists.
+- The last look refuses new calls only while it waits for ordinary ones; a ringing 911 call lets everyone in.
+- A waiting revert that is refused only after things were changed backs off (up to 8 minutes).
+- The restart on the previous files after a failed one looks for ringing 911 calls when the service runs.
+- A confirmation has one time limit below the web server's (the lock wait and the helper's share).
+
 ## Testing Needed
 - On the lab pair: a commit while a 911 call rings (refused; forced with the phrase), a commit-confirm that runs out while one rings (`config.revert.waits`, goes back after the answer).
 

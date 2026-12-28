@@ -94,6 +94,9 @@ func (s *Store) Drain(ctx context.Context, sv Service, sleep func(time.Duration)
 	start := s.Now()
 	refused := false
 	seen := map[place]time.Time{} // the emergency calls that are being set up, since when
+	if sv.Settled && sv.Refuse != nil {
+		refused = sv.Refuse() == nil // one that came now would not be waited for, and cut
+	}
 	for {
 		// asked before the calls: one that gets its dialog in between is in the listing
 		looking := 0
