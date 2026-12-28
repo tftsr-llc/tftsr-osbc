@@ -146,8 +146,8 @@ func TestCompletingPathsOfTheDocumentBeingEdited(t *testing.T) {
 	e.user("alice", auth.RoleAdmin)
 	s, _, _ := e.loggedIn("alice")
 	run(t, s, "configure", "set listen.address 192.0.2.10", "set listen.udp_port 5060", "set rtpengine.socket udp:127.0.0.1:22222",
-		`append trunks {"name":"carrier-a","host":"203.0.113.5","port":5060,"transport":"udp"}`,
-		`append trunks {"name":"carrier-b","host":"203.0.113.6","port":5060,"transport":"udp"}`,
+		`append trunks {"name":"carrier-a","host":"203.0.113.5","port":5060,"transport":"udp","media_from_sip_addresses":true}`,
+		`append trunks {"name":"carrier-b","host":"203.0.113.6","port":5060,"transport":"udp","media_from_sip_addresses":true}`,
 		`append routes {"name":"us","prefix":"1","trunk":"carrier-a"}`)
 	cases := map[string]struct {
 		before string

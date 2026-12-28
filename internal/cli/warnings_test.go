@@ -35,7 +35,7 @@ func TestTheWarningsAreShownWhereAConfigurationIsSavedReviewedCommittedAndRead(t
 	e.user("alice", auth.RoleAdmin)
 	s, out, _ := e.loggedIn("alice")
 	run(t, s, "configure", "set listen.address 192.0.2.10", "set listen.udp_port 5060", "set rtpengine.socket udp:127.0.0.1:22222", `set rtpengine.media_addresses ["127.0.0.1"]`,
-		`append trunks {"name":"esinet","host":"203.0.113.5","port":5060,"transport":"udp"}`, `append trunks {"name":"chs","host":"203.0.113.6","port":5060,"transport":"udp"}`)
+		`append trunks {"name":"esinet","host":"203.0.113.5","port":5060,"transport":"udp","media_from_sip_addresses":true}`, `append trunks {"name":"chs","host":"203.0.113.6","port":5060,"transport":"udp","media_from_sip_addresses":true}`)
 	step := func(cmd string, want bool) {
 		t.Helper()
 		out.Reset()
@@ -77,7 +77,7 @@ func TestTheWarningsAreShownWhereAConfigurationIsSavedReviewedCommittedAndRead(t
 	step("show status", false)
 }
 
-var twoTrunks = []config.Trunk{{Name: "esinet", Host: "203.0.113.5", Port: 5060, Transport: "udp"}, {Name: "chs", Host: "203.0.113.6", Port: 5060, Transport: "udp"}}
+var twoTrunks = []config.Trunk{{Name: "esinet", Host: "203.0.113.5", Port: 5060, Transport: "udp", MediaFromSIP: true}, {Name: "chs", Host: "203.0.113.6", Port: 5060, Transport: "udp", MediaFromSIP: true}}
 
 // A server that is not ours, or a name in a warning, must not write to the terminal.
 func TestAWarningCannotWriteToTheTerminal(t *testing.T) {
@@ -100,7 +100,7 @@ func TestTheWarningsComeBeforeTheQuestionOfACommit(t *testing.T) {
 	e.user("alice", auth.RoleAdmin)
 	s, out, _ := e.loggedIn("alice")
 	run(t, s, "configure", "set listen.address 192.0.2.10", "set listen.udp_port 5060", "set rtpengine.socket udp:127.0.0.1:22222", `set rtpengine.media_addresses ["127.0.0.1"]`,
-		`append trunks {"name":"esinet","host":"203.0.113.5","port":5060,"transport":"udp"}`, `append trunks {"name":"chs","host":"203.0.113.6","port":5060,"transport":"udp"}`, "save")
+		`append trunks {"name":"esinet","host":"203.0.113.5","port":5060,"transport":"udp","media_from_sip_addresses":true}`, `append trunks {"name":"chs","host":"203.0.113.6","port":5060,"transport":"udp","media_from_sip_addresses":true}`, "save")
 	out.Reset()
 	s.Interactive = true
 	s.In = bufio.NewReader(strings.NewReader("no\n"))
@@ -121,7 +121,7 @@ func TestAShortDeadTimeOfThePairIsShownBeforeTheCommit(t *testing.T) {
 	e.user("alice", auth.RoleAdmin)
 	s, out, _ := e.loggedIn("alice")
 	run(t, s, "configure", "set listen.address 192.0.2.20", "set listen.udp_port 5060", "set rtpengine.socket udp:127.0.0.1:22222", `set rtpengine.media_addresses ["192.0.2.20"]`,
-		`append trunks {"name":"chs","host":"203.0.113.6","port":5060,"transport":"udp"}`,
+		`append trunks {"name":"chs","host":"203.0.113.6","port":5060,"transport":"udp","media_from_sip_addresses":true}`,
 		`append interfaces {"name":"eno1","kind":"ethernet","role":"management","addresses":["10.0.0.5/24"],"allowed_sources":["10.0.0.0/24"]}`,
 		`append interfaces {"name":"eno2","kind":"ethernet","role":"service","addresses":["192.0.2.10/24"],"gateway":"192.0.2.1","default_route":true}`,
 		`append interfaces {"name":"eno3","kind":"ethernet","role":"ha","addresses":["172.16.0.1/30"]}`,

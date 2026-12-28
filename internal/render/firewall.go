@@ -404,6 +404,12 @@ func closedMedia(c config.Config) (closed bool, names4, names6 []string) {
 	return closed, slices.Compact(names4), slices.Compact(names6)
 }
 
+// MediaFilterWanted says whether the rules of c close a media address: osbc-mediafw then keeps their names current and counts what they refuse.
+func MediaFilterWanted(c config.Config) bool {
+	closed, _, _ := closedMedia(c)
+	return len(c.Interfaces) > 0 && closed
+}
+
 // mediaFilterFile is the file of osbc-mediafw, "" where the rules close nothing.
 func mediaFilterFile(c config.Config) (string, error) {
 	closed, names4, names6 := closedMedia(c)

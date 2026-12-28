@@ -260,6 +260,11 @@ func (s *Server) SyncAlarms() error {
 		conds = append(conds, sc...)
 		managed = append(managed, ids...)
 	}
+	if s.deps.MediaFilter != nil {
+		wanted, st, err := s.deps.MediaFilter()
+		conds = append(conds, mediaFilterConditions(s.deps.Now(), wanted, st, err)...)
+		managed = append(managed, mediaFilterIDs...)
+	}
 	if s.deps.CDRStatus != nil {
 		cc, ids := s.cdrConditions()
 		conds = append(conds, cc...)

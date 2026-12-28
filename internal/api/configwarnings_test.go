@@ -17,7 +17,7 @@ import (
 // warnCfg sends a call to 911 that came in from the first trunk back to it; with a route for 911 to the second it does not.
 func warnCfg(route bool) config.Config {
 	c := testCfg(5060)
-	c.Trunks = append(c.Trunks, config.Trunk{Name: "pbx", Host: "203.0.113.6", Port: 5060, Transport: "udp"})
+	c.Trunks = append(c.Trunks, config.Trunk{Name: "pbx", Host: "203.0.113.6", Port: 5060, Transport: "udp", MediaFromSIP: true})
 	if route {
 		c.Routes = append(c.Routes, config.Route{Name: "sos", Prefix: "911", Trunk: "pbx"})
 	}
@@ -40,8 +40,9 @@ func warningCodes(t *testing.T, r resp, key string) []string {
 		if m["text"] == "" || m["do"] == "" || m["level"] == "" {
 			t.Errorf("half a warning: %v", m)
 		}
-		s, _ := m["code"].(string)
-		out = append(out, s)
+		if s, _ := m["code"].(string); s != config.WarnMediaUnfiltered { // every configuration without interfaces has it
+			out = append(out, s)
+		}
 	}
 	return out
 }
@@ -84,8 +85,9 @@ func TestTheOverviewAndTheStatusShowTheWarningsOfWhatRunsAndNotItsNotes(t *testi
 	none := func(when string) {
 		t.Helper()
 		for _, p := range []string{"/v1/overview", "/v1/status"} {
-			if v, has := h.do("GET", p, viewer, nil).json(t)["config_warnings"]; has {
-				t.Errorf("%s: %s has %v", when, p, v)
+			r := h.do("GET", p, viewer, nil)
+			if _, has := r.json(t)["config_warnings"]; has && len(warningCodes(t, r, "config_warnings")) != 0 {
+				t.Errorf("%s: %s has %s", when, p, r.body)
 			}
 		}
 	}

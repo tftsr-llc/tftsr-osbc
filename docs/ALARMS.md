@@ -132,6 +132,8 @@ unknown or damaged file stops the service from starting instead of being ignored
 | `tls.ocsp.status.unknown` | major | The installer of the OCSP answers does not report: a revoked certificate would not be noticed |
 | `signalling.memory.high` | major | 80% or more of the signalling service's shared memory is in use: dialogs, transactions and tables live there, and at 100% calls fail |
 | `signalling.memory.critical` | critical | 90% or more of the signalling service's shared memory is in use: new calls are about to fail |
+| `media.dropped` | major | Many media packets are refused: audio comes from addresses that no trunk lists (media_networks or proxy sets), and the calls that send it are silent in that direction |
+| `media.filter` | major | The media filter cannot keep the addresses of its host names current or does not report: audio from a name whose address it does not have is refused |
 | `media.ports.high` | major | 70% or more of the media relay's ports are in use: a session that nothing released keeps its ports until the reaper or a person releases it, and at 100% every new call is refused. Sessions without a call: media sessions lists them, media release releases one |
 | `media.ports.critical` | critical | 90% or more of the media relay's ports are in use: new calls, emergency calls too, are about to be refused. Sessions without a call: media sessions lists them, media release releases one |
 | `media.reaper.stalled` | major | The dialogs of the signalling service have not been listed for some minutes, so no media relay session without a dialog is released |

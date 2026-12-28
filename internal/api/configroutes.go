@@ -443,6 +443,10 @@ func (h *configHandlers) commit(c *Call) (any, error) {
 		c.Note("confirm_seconds", strconv.Itoa(req.ConfirmSeconds))
 	}
 	if cand, rev, ok := h.cs.Candidate(); ok && rev == req.Revision { // any other revision is refused by the commit
+		// asked here alone: a rollback, the console's network commands and replication go to the store and are never refused for it
+		if who := cand.MediaUnstated(); len(who) > 0 {
+			return nil, errf(http.StatusUnprocessableEntity, "media_not_stated", "say where the audio of %s comes from before committing: list it in media_networks, or set media_from_sip_addresses to true when it comes from the SIP addresses (an address that is missing is a call with no audio)", strings.Join(who, ", "))
+		}
 		if err := h.audioAllowed(c, cand, req.ConfirmAudio); err != nil {
 			return nil, err
 		}
@@ -483,7 +487,7 @@ func (h *configHandlers) audioAllowed(c *Call, to config.Config, said string) er
 	if !loss.Confirmed(said) {
 		why := "this change restarts the media relay, or changes the addresses of a heartbeat path (the pair is then on one path until the calls end)"
 		if !restarts {
-			why = "this change narrows where the media ports take audio from (media_networks), for the calls that are up too: any of them whose audio comes from elsewhere loses it"
+			why = "this change narrows where the media ports take audio from (media_networks, media_from_sip_addresses, proxy sets), for the calls that are up too: any of them whose audio comes from elsewhere loses it"
 		}
 		return errf(http.StatusConflict, "audio_at_risk", "%s: %s", why, loss.Refusal())
 	}

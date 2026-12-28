@@ -144,7 +144,7 @@ func TestAScriptRunsInOrderAndStopsAtTheFirstFailure(t *testing.T) {
 		"set listen.udp_port 5060",
 		"set rtpengine.socket udp:127.0.0.1:22222",
 		`set rtpengine.media_addresses ["127.0.0.1"]`,
-		`append trunks {"name":"carrier-a","host":"203.0.113.5","port":5060,"transport":"udp"}`,
+		`append trunks {"name":"carrier-a","host":"203.0.113.5","port":5060,"transport":"udp","media_from_sip_addresses":true}`,
 		`append routes {"name":"us","prefix":"1","trunk":"carrier-a"}`,
 		"diff",
 		"commit",

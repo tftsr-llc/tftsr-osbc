@@ -278,7 +278,7 @@ func TestEditingTheCandidateDiffingAndCommitting(t *testing.T) {
 		"set listen.udp_port 5060",
 		`set rtpengine.socket udp:127.0.0.1:22222`,
 		`set rtpengine.media_addresses ["127.0.0.1"]`,
-		`append trunks {"name":"carrier-a","host":"203.0.113.5","port":5060,"transport":"udp"}`,
+		`append trunks {"name":"carrier-a","host":"203.0.113.5","port":5060,"transport":"udp","media_from_sip_addresses":true}`,
 		`append routes {"name":"us","prefix":"1","trunk":"carrier-a"}`)
 	if s.Prompt() != "osbc(config)* # " {
 		t.Errorf("edits not saved are marked in the prompt: %q", s.Prompt())
@@ -335,7 +335,7 @@ func TestACommitWithConfirmationSaysWhenItRevertsAndConfirmKeepsIt(t *testing.T)
 	e.user("alice", auth.RoleAdmin)
 	s, out, _ := e.loggedIn("alice")
 	run(t, s, "configure", "set listen.address 192.0.2.10", "set listen.udp_port 5060", "set rtpengine.socket udp:127.0.0.1:22222", `set rtpengine.media_addresses ["127.0.0.1"]`,
-		`append trunks {"name":"carrier-a","host":"203.0.113.5","port":5060,"transport":"udp"}`, `append routes {"name":"us","prefix":"1","trunk":"carrier-a"}`, "commit")
+		`append trunks {"name":"carrier-a","host":"203.0.113.5","port":5060,"transport":"udp","media_from_sip_addresses":true}`, `append routes {"name":"us","prefix":"1","trunk":"carrier-a"}`, "commit")
 	run(t, s, "set trunks[0].port 5088")
 	fails(t, s, "commit confirm 3", "SECONDS")
 	fails(t, s, "commit nonsense", "usage")
@@ -363,7 +363,7 @@ func TestTheServersRefusalOfAnEditIsShownAndTheEditsStay(t *testing.T) {
 		t.Error("a refused save must leave the edits marked as not saved")
 	}
 	run(t, s, "unset listen.surprise", "set listen.address 192.0.2.10", "set listen.udp_port 5060", "set rtpengine.socket udp:127.0.0.1:22222",
-		`set rtpengine.media_addresses ["127.0.0.1"]`, `append trunks {"name":"carrier-a","host":"203.0.113.5","port":5060,"transport":"udp"}`,
+		`set rtpengine.media_addresses ["127.0.0.1"]`, `append trunks {"name":"carrier-a","host":"203.0.113.5","port":5060,"transport":"udp","media_from_sip_addresses":true}`,
 		`append routes {"name":"us","prefix":"1","trunk":"carrier-a"}`, "save")
 	if s.Prompt() != "osbc(config)# " {
 		t.Error("saved")
@@ -390,7 +390,7 @@ func TestARefusedCommitShowsTheReasonAndTheCandidateStays(t *testing.T) {
 	s, _, _ := e.loggedIn("alice")
 	e.rec.err = errors.New("the kamailio check refused the configuration: syntax error")
 	run(t, s, "configure", "set listen.address 192.0.2.10", "set listen.udp_port 5060", "set rtpengine.socket udp:127.0.0.1:22222", `set rtpengine.media_addresses ["127.0.0.1"]`,
-		`append trunks {"name":"carrier-a","host":"203.0.113.5","port":5060,"transport":"udp"}`, `append routes {"name":"us","prefix":"1","trunk":"carrier-a"}`)
+		`append trunks {"name":"carrier-a","host":"203.0.113.5","port":5060,"transport":"udp","media_from_sip_addresses":true}`, `append routes {"name":"us","prefix":"1","trunk":"carrier-a"}`)
 	fails(t, s, "commit", "syntax error")
 	fails(t, s, "commit", "syntax error") // the candidate was kept, so the commit can be tried again
 	e.rec.err = nil
@@ -405,7 +405,7 @@ func TestDiscardDropsTheCandidateAndLoadRunningStartsAgain(t *testing.T) {
 	e.user("alice", auth.RoleAdmin)
 	s, out, _ := e.loggedIn("alice")
 	run(t, s, "configure", "set listen.address 192.0.2.10", "set listen.udp_port 5060", "set rtpengine.socket udp:127.0.0.1:22222", `set rtpengine.media_addresses ["127.0.0.1"]`,
-		`append trunks {"name":"carrier-a","host":"203.0.113.5","port":5060,"transport":"udp"}`, `append routes {"name":"us","prefix":"1","trunk":"carrier-a"}`, "save", "discard")
+		`append trunks {"name":"carrier-a","host":"203.0.113.5","port":5060,"transport":"udp","media_from_sip_addresses":true}`, `append routes {"name":"us","prefix":"1","trunk":"carrier-a"}`, "save", "discard")
 	out.Reset()
 	run(t, s, "show")
 	if strings.TrimSpace(out.String()) != "{}" {
@@ -434,7 +434,7 @@ func TestEachRoleIsLimitedByTheServerNotByTheClient(t *testing.T) {
 	fails(t, v, "save", "forbidden")
 	o, _, _ := e.loggedIn("oscar")
 	run(t, o, "configure", "set listen.address 192.0.2.10", "set listen.udp_port 5060", "set rtpengine.socket udp:127.0.0.1:22222", `set rtpengine.media_addresses ["127.0.0.1"]`,
-		`append trunks {"name":"carrier-a","host":"203.0.113.5","port":5060,"transport":"udp"}`, `append routes {"name":"us","prefix":"1","trunk":"carrier-a"}`, "save")
+		`append trunks {"name":"carrier-a","host":"203.0.113.5","port":5060,"transport":"udp","media_from_sip_addresses":true}`, `append routes {"name":"us","prefix":"1","trunk":"carrier-a"}`, "save")
 	fails(t, o, "commit", "forbidden")
 }
 
@@ -659,7 +659,7 @@ func TestAnInteractiveCommitAndRollbackAskFirstAndTheDiffIsShown(t *testing.T) {
 	e.user("alice", auth.RoleAdmin)
 	s, out, _ := e.loggedIn("alice")
 	run(t, s, "configure", "set listen.address 192.0.2.10", "set listen.udp_port 5060", "set rtpengine.socket udp:127.0.0.1:22222", `set rtpengine.media_addresses ["127.0.0.1"]`,
-		`append trunks {"name":"carrier-a","host":"203.0.113.5","port":5060,"transport":"udp"}`, `append routes {"name":"us","prefix":"1","trunk":"carrier-a"}`)
+		`append trunks {"name":"carrier-a","host":"203.0.113.5","port":5060,"transport":"udp","media_from_sip_addresses":true}`, `append routes {"name":"us","prefix":"1","trunk":"carrier-a"}`)
 	s.Interactive = true
 	s.In = bufio.NewReader(strings.NewReader("no\n"))
 	out.Reset()

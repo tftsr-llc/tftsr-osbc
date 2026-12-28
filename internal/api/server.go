@@ -28,6 +28,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/crl"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 	"github.com/tftsr-llc/tftsr-osbc/internal/i3log/service"
+	"github.com/tftsr-llc/tftsr-osbc/internal/mediafw"
 	"github.com/tftsr-llc/tftsr-osbc/internal/metricshist"
 	"github.com/tftsr-llc/tftsr-osbc/internal/msrp"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ocsp"
@@ -307,6 +308,8 @@ type Deps struct {
 	CDR func() []*cdr.Store
 	// CDRStatus, when set, gives what the CDR service published (its store cannot be written, its queue cannot be read): the cdr.* alarms.
 	CDRStatus func() (cdr.Status, error)
+	// MediaFilter, when set, gives whether the running configuration closes a media address and what osbc-mediafw saw: the media.dropped and media.filter alarms.
+	MediaFilter func() (wanted bool, st mediafw.Status, err error)
 	// Trace, when set, is the trace service (docs/TRACE.md), and IsTrunk says whether the running configuration has a trunk of the name.
 	Trace   Tracer
 	IsTrunk func(name string) bool
