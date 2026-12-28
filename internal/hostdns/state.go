@@ -398,12 +398,19 @@ func Read(path string) (*File, error) {
 
 // read is Read, with the names that were left out.
 func read(path string) (*File, []string, error) {
-	empty := &File{Version: 1, Names: map[string]*Name{}}
 	f, err := os.Open(path) //nolint:gosec // the program's own file
 	if err != nil {
-		return empty, nil, err
+		return emptyFile(), nil, err
 	}
 	defer func() { _ = f.Close() }()
+	return parse(f)
+}
+
+func emptyFile() *File { return &File{Version: 1, Names: map[string]*Name{}} }
+
+// parse reads the state from an open file.
+func parse(f io.Reader) (*File, []string, error) {
+	empty := emptyFile()
 	b, err := io.ReadAll(io.LimitReader(f, maxStateFile+1))
 	if err != nil {
 		return empty, nil, err
@@ -449,7 +456,9 @@ func (n *Name) whole() bool {
 
 // Newest reads the copies of the state and gives the newest one, with the errors of all: a disk that cannot be written still has an old one. An entry of the newest
 // that cannot be read is taken from the next one that has it.
-func Newest(paths ...string) (*File, error) {
+func Newest(paths ...string) (*File, error) { return newest(read, paths) }
+
+func newest(read func(string) (*File, []string, error), paths []string) (*File, error) {
 	type copied struct {
 		*File
 		bad []string

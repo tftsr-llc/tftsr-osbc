@@ -3029,6 +3029,10 @@ func main() {
 	switch os.Args[2] {
 	case "failover":
 		res = e.failover()
+	case "last-resort":
+		res = e.lastResort()
+	case "last-resort-911":
+		res = e.lastResort911()
 	case "cac":
 		res = e.cac()
 	case "preempt":

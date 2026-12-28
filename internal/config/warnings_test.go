@@ -69,7 +69,7 @@ func TestWarnsThatAnEmergencyCallGoesBackWhereItCameFrom(t *testing.T) {
 	if got := firstFor(c, "esinet", "911"); got != "chs" {
 		t.Fatalf("a call to 911 from the esinet is offered to %s first", got)
 	}
-	if ws := c.Warnings(); len(ws) != 1 || strings.Contains(ws[0].Text, "back") || !strings.Contains(ws[0].Text, `from trunk "esinet" itself is offered to "chs" first`) {
+	if ws := routingWarnings(c); len(ws) != 1 || strings.Contains(ws[0].Text, "back") || !strings.Contains(ws[0].Text, `from trunk "esinet" itself is offered to "chs" first`) {
 		t.Errorf("it does not go back any more: %+v", ws)
 	}
 	// a trunk that cannot be told by its address gets its calls back
@@ -79,7 +79,7 @@ func TestWarnsThatAnEmergencyCallGoesBackWhereItCameFrom(t *testing.T) {
 	if err := c.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	ws := c.Warnings()
+	ws := routingWarnings(c)
 	if len(ws) != 1 || ws[0].Code != WarnEmergencyNoRoute || ws[0].Level != LevelWarning {
 		t.Fatalf("one cause, one warning: %+v", ws)
 	}
@@ -102,7 +102,7 @@ func TestWarnsThatAnEmergencyCallGoesBackWhereItCameFrom(t *testing.T) {
 	if got := firstFor(c, "esinet", "911"); got != "chs" {
 		t.Errorf("offered to %s first", got)
 	}
-	if ws := c.Warnings(); len(ws) != 0 {
+	if ws := routingWarnings(c); len(ws) != 0 {
 		t.Errorf("%+v", ws)
 	}
 }
@@ -112,8 +112,8 @@ func TestWarnsThatAnEmergencyCallGoesBackWhereItCameFrom(t *testing.T) {
 func TestWarnsWhenARouteForAnotherTrunkSendsItBack(t *testing.T) {
 	c := psap()
 	c.Routing = append(c.Routing, RoutingRule{Name: "sos-out", Prefix: "911", FromTrunks: []string{"chs"}, To: []string{"esinet"}})
-	if got := firstFor(c, "esinet", "911"); got != "chs" || len(c.Warnings()) != 0 {
-		t.Fatalf("offered to %s first: %+v", got, c.Warnings())
+	if got := firstFor(c, "esinet", "911"); got != "chs" || len(routingWarnings(c)) != 0 {
+		t.Fatalf("offered to %s first: %+v", got, routingWarnings(c))
 	}
 	c.Routes = []Route{{Name: "sos", Prefix: "911", Trunk: "esinet"}}
 	if got := firstFor(c, "esinet", "911"); got != "esinet" {
@@ -121,17 +121,17 @@ func TestWarnsWhenARouteForAnotherTrunkSendsItBack(t *testing.T) {
 	}
 	// with no emergency section the same shape is an ordinary business too (a carrier that never sends a call to 911, and everything from it to the PBX), and
 	// only a person knows which: a note
-	if ws := c.Warnings(); len(ws) != 1 || ws[0].Code != WarnEmergencyBack || ws[0].Level != LevelNote || !strings.Contains(ws[0].Do, `Nothing, if "esinet" never sends`) {
+	if ws := routingWarnings(c); len(ws) != 1 || ws[0].Code != WarnEmergencyBack || ws[0].Level != LevelNote || !strings.Contains(ws[0].Do, `Nothing, if "esinet" never sends`) {
 		t.Errorf("a site without the emergency class: %+v", ws)
 	}
 	c.Emergency = &Emergency{Numbers: []string{"911"}}
-	w, ok := warned(c.Warnings(), WarnEmergencyBack)
+	w, ok := warned(routingWarnings(c), WarnEmergencyBack)
 	if !ok || w.Level != LevelWarning || !strings.Contains(w.Text, `"esinet"`) || !strings.Contains(w.Do, `from_trunks ["esinet"]`) || !strings.Contains(w.Do, `to ["chs"]`) {
-		t.Fatalf("%+v", c.Warnings())
+		t.Fatalf("%+v", routingWarnings(c))
 	}
 	c.Routing = append(c.Routing, RoutingRule{Name: "sos-in", Prefix: "911", FromTrunks: []string{"esinet"}, To: []string{"chs"}})
 	c.Routes = everywhere("chs")
-	if ws := c.Warnings(); len(ws) != 0 {
+	if ws := routingWarnings(c); len(ws) != 0 {
 		t.Errorf("%+v", ws)
 	}
 }
@@ -139,9 +139,9 @@ func TestWarnsWhenARouteForAnotherTrunkSendsItBack(t *testing.T) {
 func TestWarnsWhenARuleWrittenForATrunkSendsItsEmergencyCallsBackToIt(t *testing.T) {
 	c := psap()
 	c.Routing = []RoutingRule{{Name: "sos", Prefix: "911", FromTrunks: []string{"esinet"}, To: []string{"esinet", "chs"}}}
-	w, ok := warned(c.Warnings(), WarnEmergencyBack)
+	w, ok := warned(routingWarnings(c), WarnEmergencyBack)
 	if !ok || !strings.Contains(w.Text, `"sos"`) || !strings.Contains(w.Text, `"esinet"`) || strings.Contains(w.Text, netPrefix) {
-		t.Errorf("%+v", c.Warnings())
+		t.Errorf("%+v", routingWarnings(c))
 	}
 }
 
@@ -177,7 +177,7 @@ func TestARightConfigurationHasNoWarning(t *testing.T) {
 		if c.Emergency != nil {
 			want = []string{WarnEmergencyBack} // a note: 911 dialled at the call handling system itself comes back to it
 		}
-		if ws := c.Warnings(); !slices.Equal(codes(ws), want) || slices.ContainsFunc(ws, func(w Warning) bool { return w.Level != LevelNote }) {
+		if ws := routingWarnings(c); !slices.Equal(codes(ws), want) || slices.ContainsFunc(ws, func(w Warning) bool { return w.Level != LevelNote }) {
 			t.Errorf("%s: %+v", name, ws)
 		}
 	}
@@ -188,22 +188,22 @@ func TestRoutingByLocationCoversOnlyWhatItTakes(t *testing.T) {
 	c := psap()
 	c.Emergency = &Emergency{Numbers: []string{"112"}}
 	c.LoST = &LoST{Servers: []string{"https://ecrf.example.com/lost"}, DefaultTrunk: "chs"}
-	w, ok := warned(c.Warnings(), WarnEmergencyNoRoute)
+	w, ok := warned(routingWarnings(c), WarnEmergencyNoRoute)
 	if !ok || !strings.Contains(w.Text, "911") || strings.Contains(w.Text, "112") {
-		t.Errorf("911 is not one of its numbers: %+v", c.Warnings())
+		t.Errorf("911 is not one of its numbers: %+v", routingWarnings(c))
 	}
 	c.Emergency.Numbers = []string{"911"}
 	c.Security.AllowedSources = []string{"198.51.100.0/24"}
-	w, ok = warned(c.Warnings(), WarnEmergencyNoRoute)
+	w, ok = warned(routingWarnings(c), WarnEmergencyNoRoute)
 	if !ok || strings.Contains(w.Text, "back") {
-		t.Errorf("an allowed source is not routed by location, and is no trunk to go back to: %+v", c.Warnings())
+		t.Errorf("an allowed source is not routed by location, and is no trunk to go back to: %+v", routingWarnings(c))
 	}
 }
 
 func TestNumbersWithTheSameFaultAreOneWarning(t *testing.T) {
 	c := psap()
 	c.Emergency = &Emergency{Numbers: []string{"112", "933"}}
-	if ws := c.Warnings(); !slices.Equal(codes(ws), []string{WarnEmergencyNoRoute}) || !strings.Contains(ws[0].Text, "112, 911, 933") {
+	if ws := routingWarnings(c); !slices.Equal(codes(ws), []string{WarnEmergencyNoRoute}) || !strings.Contains(ws[0].Text, "112, 911, 933") {
 		t.Errorf("%+v", ws)
 	}
 }
@@ -213,7 +213,7 @@ func TestATrunkThatIsNoFallbackIsANote(t *testing.T) {
 	c := psap()
 	c.Routes = []Route{{Name: "sos", Prefix: "911", Trunk: "chs"}}
 	c.Trunks[0].AllowedCodecs = []string{"PCMU"}
-	ws := c.Warnings()
+	ws := routingWarnings(c)
 	if len(ws) != 1 || ws[0].Code != WarnEmergencyNoFallback || ws[0].Level != LevelNote || !strings.Contains(ws[0].Text, `"esinet"`) || !strings.Contains(ws[0].Text, "codecs") || !strings.Contains(ws[0].Do, "Nothing") {
 		t.Errorf("%+v", ws)
 	}
@@ -227,7 +227,7 @@ func TestALongListOfTrunksIsCutShort(t *testing.T) {
 		c.Trunks = append(c.Trunks, Trunk{Name: fmt.Sprintf("t%d", i), Host: fmt.Sprintf("203.0.113.%d", i+1), Port: 5060, Transport: "udp"})
 	}
 	c.Routes = []Route{{Name: "sos", Prefix: "911", Trunk: "t0"}}
-	ws := c.Warnings()
+	ws := routingWarnings(c)
 	if len(ws) != 1 || len(ws[0].Text) > 600 || !strings.Contains(ws[0].Text, "and 195 more") {
 		t.Errorf("%+v", ws)
 	}
@@ -244,7 +244,7 @@ func TestARuleByClassificationTakesTheCallsOfATrunk(t *testing.T) {
 	if err := c.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if ws := c.Warnings(); len(ws) != 0 {
+	if ws := routingWarnings(c); len(ws) != 0 {
 		t.Errorf("%+v", ws)
 	}
 }
@@ -255,8 +255,8 @@ func TestAWarningHoldsNamesOnly(t *testing.T) {
 	c.Trunks[1].AllowedCodecs = []string{"PCMU"}
 	c.TLSContexts = []TLSContext{{Name: "ctx", CAFile: "/etc/osbc/tls/marker-ca.pem", PrivateKeyFile: "/etc/osbc/tls/marker.key"}}
 	c.Monitoring = &Monitoring{GrafanaURL: "https://marker.example.com"}
-	b, _ := json.Marshal(c.Warnings())
-	if len(c.Warnings()) != 2 {
+	b, _ := json.Marshal(routingWarnings(c))
+	if len(routingWarnings(c)) != 2 {
 		t.Fatalf("%s", b)
 	}
 	for _, bad := range []string{"203.0.113", "marker", "/etc"} {
@@ -264,7 +264,7 @@ func TestAWarningHoldsNamesOnly(t *testing.T) {
 			t.Errorf("%q is in %s", bad, b)
 		}
 	}
-	for _, w := range c.Warnings() {
+	for _, w := range routingWarnings(c) {
 		if w.Text == "" || w.Do == "" {
 			t.Errorf("a warning says what is wrong and what to do: %+v", w)
 		}
@@ -288,26 +288,26 @@ func TestADefaultTrunkOfTheLocationQueryThatIsTheSourceIsTold(t *testing.T) {
 	c.Routes = everywhere("chs")
 	c.Emergency = &Emergency{} // no number: the call asks for the service
 	c.LoST = &LoST{Servers: []string{"https://ecrf.example.com/lost"}, DefaultTrunk: "esinet"}
-	w, ok := about(c.Warnings(), WarnEmergencyBack, "esinet")
+	w, ok := about(routingWarnings(c), WarnEmergencyBack, "esinet")
 	if !ok || w.Level != LevelWarning || !strings.Contains(w.Text, "lost.default_trunk") || !strings.Contains(w.Text, "no answer") || !strings.Contains(w.Do, "lost.default_trunk") || strings.Contains(w.Do, "from_trunks") {
-		t.Errorf("no rule takes such a call, so none cures it: %+v", c.Warnings())
+		t.Errorf("no rule takes such a call, so none cures it: %+v", routingWarnings(c))
 	}
 	c.LoST.DefaultTrunk = "chs"
-	if w, ok := about(c.Warnings(), WarnEmergencyBack, "chs"); !ok || w.Level != LevelNote {
-		t.Errorf("nothing says where the calls of chs go: %+v", c.Warnings())
+	if w, ok := about(routingWarnings(c), WarnEmergencyBack, "chs"); !ok || w.Level != LevelNote {
+		t.Errorf("nothing says where the calls of chs go: %+v", routingWarnings(c))
 	}
 }
 
 func TestATrunkThatNoRuleMentionsIsANoteAtASiteThatTakesEmergencyCalls(t *testing.T) {
 	c := three()
 	c.Routes = []Route{{Name: "sos", Prefix: "911", Trunk: "b"}}
-	if ws := c.Warnings(); len(ws) != 0 {
+	if ws := routingWarnings(c); len(ws) != 0 {
 		t.Errorf("without the emergency section: %+v", ws)
 	}
 	c.Emergency = &Emergency{Numbers: []string{"911"}}
-	w, ok := about(c.Warnings(), WarnEmergencyBack, "b")
-	if !ok || w.Level != LevelNote || len(c.Warnings()) != 1 || !strings.Contains(w.Do, "the trunk that should answer them") {
-		t.Errorf("%+v", c.Warnings())
+	w, ok := about(routingWarnings(c), WarnEmergencyBack, "b")
+	if !ok || w.Level != LevelNote || len(routingWarnings(c)) != 1 || !strings.Contains(w.Do, "the trunk that should answer them") {
+		t.Errorf("%+v", routingWarnings(c))
 	}
 }
 
@@ -341,18 +341,18 @@ func TestAClassificationRuleIsNotBelievedTooEasily(t *testing.T) {
 		if err := c.Validate(); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if w, ok := about(c.Warnings(), WarnEmergencyBack, "esinet"); !ok || w.Level != LevelWarning {
-			t.Errorf("%s: %+v", name, c.Warnings())
+		if w, ok := about(routingWarnings(c), WarnEmergencyBack, "esinet"); !ok || w.Level != LevelWarning {
+			t.Errorf("%s: %+v", name, routingWarnings(c))
 		}
 	}
 	c := base()
 	c.Classification = []ClassificationRule{{Name: "in", Action: ClassAllow, Sources: []string{"203.0.113.1", "203.0.113.9"}, TLSPeerName: "esinet.example.com"}}
-	if _, ok := about(c.Warnings(), WarnEmergencyBack, "esinet"); !ok {
-		t.Errorf("a peer name: %+v", c.Warnings())
+	if _, ok := about(routingWarnings(c), WarnEmergencyBack, "esinet"); !ok {
+		t.Errorf("a peer name: %+v", routingWarnings(c))
 	}
 	c = base()
 	c.Classification[0].Action, c.Routing = ClassReject, nil
-	if w, ok := about(c.Warnings(), WarnEmergencyBack, "esinet"); ok {
+	if w, ok := about(routingWarnings(c), WarnEmergencyBack, "esinet"); ok {
 		t.Errorf("no call comes from it at all: %+v", w)
 	}
 }
@@ -362,12 +362,12 @@ func TestTheSuggestedRuleDoesNotNameTheFax(t *testing.T) {
 	c := three()
 	c.Trunks[1].Name, c.Trunks[2].Name = "fax", "chs"
 	c.Routing = []RoutingRule{{Name: "fax-in", Prefix: "1555", FromTrunks: []string{"a"}, To: []string{"fax"}}}
-	w, ok := warned(c.Warnings(), WarnEmergencyNoRoute)
+	w, ok := warned(routingWarnings(c), WarnEmergencyNoRoute)
 	if !ok || strings.Contains(w.Do, "fax") || !strings.Contains(w.Do, "the trunk that should answer them") {
-		t.Errorf("%+v", c.Warnings())
+		t.Errorf("%+v", routingWarnings(c))
 	}
 	c.Routing = append(c.Routing, RoutingRule{Name: "in", FromTrunks: []string{"a"}, To: []string{"chs"}})
-	if w, _ := warned(c.Warnings(), WarnEmergencyNoRoute); !strings.Contains(w.Do, `to ["chs"]`) {
+	if w, _ := warned(routingWarnings(c), WarnEmergencyNoRoute); !strings.Contains(w.Do, `to ["chs"]`) {
 		t.Errorf("%+v", w)
 	}
 }
@@ -377,12 +377,12 @@ func TestTheCureFitsATrunkARuleCannotName(t *testing.T) {
 	c.Routes = nil
 	c.Trunks[1].Host = c.Trunks[0].Host
 	c.Trunks[1].Port = 5070
-	if w, _ := warned(c.Warnings(), WarnEmergencyNoRoute); !strings.Contains(w.Do, `"b" sends from the same address`) || strings.Contains(w.Do, "sources first") {
+	if w, _ := warned(routingWarnings(c), WarnEmergencyNoRoute); !strings.Contains(w.Do, `"b" sends from the same address`) || strings.Contains(w.Do, "sources first") {
 		t.Errorf("%+v", w)
 	}
 	c = three()
 	c.Trunks[0].Host = "esinet.example.com"
-	if w, _ := warned(c.Warnings(), WarnEmergencyNoRoute); !strings.Contains(w.Do, "sources first") {
+	if w, _ := warned(routingWarnings(c), WarnEmergencyNoRoute); !strings.Contains(w.Do, "sources first") {
 		t.Errorf("%+v", w)
 	}
 }
@@ -391,7 +391,7 @@ func TestTheCureFitsATrunkARuleCannotName(t *testing.T) {
 func TestARuleOnlyForTheTrunkIsChangedNotPrecededByAnother(t *testing.T) {
 	c := psap()
 	c.Routing = []RoutingRule{{Name: "sos", Pattern: "911", FromTrunks: []string{"esinet"}, To: []string{"esinet"}}}
-	w, _ := warned(c.Warnings(), WarnEmergencyBack)
+	w, _ := warned(routingWarnings(c), WarnEmergencyBack)
 	if !strings.Contains(w.Do, `Change rule "sos"`) || strings.Contains(w.Do, "Add a routing rule") || !strings.Contains(w.Do, `to ["chs"]`) {
 		t.Errorf("%+v", w)
 	}
@@ -401,7 +401,7 @@ func TestARuleOnlyForTheTrunkIsChangedNotPrecededByAnother(t *testing.T) {
 func TestAMarkedCallForAnOrdinaryNumberNeedsNoRoute(t *testing.T) {
 	c := psap()
 	c.Emergency = &Emergency{Numbers: []string{"911"}}
-	for _, w := range c.Warnings() {
+	for _, w := range routingWarnings(c) {
 		if strings.Contains(w.Text, "marked") || strings.Contains(w.Text, "404") {
 			t.Errorf("%+v", w)
 		}
@@ -414,9 +414,9 @@ func TestWarnsWhenACallGoesToAnotherTrunkThanItsRuleSays(t *testing.T) {
 	c.Trunks = slices.Insert(c.Trunks, 1, Trunk{Name: "carrier", Host: "203.0.113.9", Port: 5060, Transport: "udp"})
 	c.Emergency = &Emergency{Numbers: []string{"911"}}
 	c.Routing = append(c.Routing, RoutingRule{Name: "sos-out", Prefix: "911", FromTrunks: []string{"chs"}, To: []string{"esinet"}})
-	w, ok := warned(c.Warnings(), WarnEmergencyElsewhere)
+	w, ok := warned(routingWarnings(c), WarnEmergencyElsewhere)
 	if !ok || w.Level != LevelWarning || firstFor(c, "esinet", "911") != "carrier" {
-		t.Fatalf("%+v", c.Warnings())
+		t.Fatalf("%+v", routingWarnings(c))
 	}
 	for _, want := range []string{`from trunk "esinet"`, `"carrier" first`, `"all-in"`} {
 		if !strings.Contains(w.Text, want) {
@@ -427,8 +427,8 @@ func TestWarnsWhenACallGoesToAnotherTrunkThanItsRuleSays(t *testing.T) {
 		t.Errorf("%+v", w)
 	}
 	c.Routing = append(c.Routing, RoutingRule{Name: "sos-in", Prefix: "911", FromTrunks: []string{"esinet"}, To: []string{"chs"}})
-	if _, ok := warned(c.Warnings(), WarnEmergencyElsewhere); ok {
-		t.Errorf("%+v", c.Warnings())
+	if _, ok := warned(routingWarnings(c), WarnEmergencyElsewhere); ok {
+		t.Errorf("%+v", routingWarnings(c))
 	}
 }
 
@@ -438,20 +438,20 @@ func TestATrunkWithEmergencyByRulesIsReadAsTheRulesAre(t *testing.T) {
 	c.Emergency = &Emergency{Numbers: []string{"911"}}
 	c.LoST = &LoST{Servers: []string{"https://ecrf.example.com/lost"}, DefaultTrunk: "chs"}
 	c.Routes = []Route{{Name: "sos", Prefix: "911", Trunk: "chs"}}
-	if w, ok := about(c.Warnings(), WarnEmergencyBack, "chs"); !ok || !strings.Contains(w.Text, "lost.default_trunk") || !strings.Contains(w.Do, "emergency_by_rules") {
-		t.Errorf("the setting is named where it helps: %+v", c.Warnings())
+	if w, ok := about(routingWarnings(c), WarnEmergencyBack, "chs"); !ok || !strings.Contains(w.Text, "lost.default_trunk") || !strings.Contains(w.Do, "emergency_by_rules") {
+		t.Errorf("the setting is named where it helps: %+v", routingWarnings(c))
 	}
 	c.Trunks[1].EmergencyByRules = true
 	var rule, location bool
-	for _, w := range c.Warnings() {
+	for _, w := range routingWarnings(c) {
 		rule = rule || (w.Code == WarnEmergencyBack && strings.HasPrefix(w.Text, "A call to 911 that comes in from trunk \"chs\" is offered back"))
 		location = location || (w.Code == WarnEmergencyBack && strings.HasPrefix(w.Text, "A call for a service URN") && !strings.Contains(w.Do, "emergency_by_rules"))
 	}
 	if !rule || !location {
-		t.Errorf("rule %v, location %v: %+v", rule, location, c.Warnings())
+		t.Errorf("rule %v, location %v: %+v", rule, location, routingWarnings(c))
 	}
 	c.Routing = append(c.Routing, RoutingRule{Name: "sos-out", Prefix: "911", FromTrunks: []string{"chs"}, To: []string{"esinet"}})
-	for _, w := range c.Warnings() {
+	for _, w := range routingWarnings(c) {
 		if strings.HasPrefix(w.Text, "A call to 911") {
 			t.Errorf("%+v", w)
 		}
@@ -462,9 +462,14 @@ func TestATrunkWithEmergencyByRulesIsReadAsTheRulesAre(t *testing.T) {
 func TestWarnsOfAMediaRelayByName(t *testing.T) {
 	for socket, want := range map[string]bool{"udp:relay.example.com:22222": true, "udp:Relay:22222": true, "udp:localhost:22222": false, "udp:127.0.0.1:22222": false, "udp:192.0.2.9:22222": false} {
 		c := Config{RTPEngine: RTPEngine{Socket: socket}, Trunks: []Trunk{{Name: "one", Host: "192.0.2.1"}}}
-		w, ok := warned(c.Warnings(), WarnRelayByName)
+		w, ok := warned(routingWarnings(c), WarnRelayByName)
 		if ok != want || ok && (w.Level != LevelWarning || strings.Contains(strings.ToLower(w.String()), "relay.example")) {
 			t.Errorf("%s: %v %+v", socket, ok, w)
 		}
 	}
+}
+
+// routingWarnings are the warnings without the two that every configuration of these tests has, about the media ports (mediaclosed_test.go has them).
+func routingWarnings(c Config) []Warning {
+	return slices.DeleteFunc(c.Warnings(), func(w Warning) bool { return w.Code == WarnMediaNotStated || w.Code == WarnMediaUnfiltered })
 }

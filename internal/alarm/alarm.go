@@ -107,6 +107,8 @@ var Catalogue = []Def{
 	{"tls.ocsp.status.unknown", Major, "The installer of the OCSP answers does not report: a revoked certificate would not be noticed"},
 	{"signalling.memory.high", Major, "80% or more of the signalling service's shared memory is in use: dialogs, transactions and tables live there, and at 100% calls fail"},
 	{"signalling.memory.critical", Critical, "90% or more of the signalling service's shared memory is in use: new calls are about to fail"},
+	{"media.dropped", Major, "Many media packets are refused: audio comes from addresses that no trunk lists (media_networks or proxy sets), and the calls that send it are silent in that direction"},
+	{"media.filter", Major, "The media filter cannot keep the addresses of its host names current or does not report: audio from a name whose address it does not have is refused"},
 	{"media.ports.high", Major, "70% or more of the media relay's ports are in use: a session that nothing released keeps its ports until the reaper or a person releases it, and at 100% every new call is refused. Sessions without a call: media sessions lists them, media release releases one"},
 	{"media.ports.critical", Critical, "90% or more of the media relay's ports are in use: new calls, emergency calls too, are about to be refused. Sessions without a call: media sessions lists them, media release releases one"},
 	{"media.source.unexpected", Major, "Audio of a call comes from an address the side is not allowed to send from (media_source learned or signalled), or, with a relay that lists RTP sources, from more than one source at once: a stranger may be sending into the call, or a party sends in a way its media_source does not fit"},

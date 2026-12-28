@@ -307,6 +307,20 @@
             "address": "sip.carrier.example.net"
           }
         ]
+      },
+      {
+        "name": "gateway-nodes",
+        "elements": [
+          {
+            "address": "203.0.113.200",
+            "ports": [
+              "5060"
+            ],
+            "protocols": [
+              "sip-udp"
+            ]
+          }
+        ]
       }
     ],
     "routes": [
@@ -390,7 +404,8 @@
       "media_source": "any",
       "media_networks": [
         "198.51.100.0/24"
-      ]
+      ],
+      "media_from_sip_addresses": true
     },
     "siprec": {
       "servers": [
@@ -508,6 +523,7 @@
         "media_networks": [
           "203.0.113.64/26"
         ],
+        "media_from_sip_addresses": true,
         "proxy_sets": [
           "carrier-nodes"
         ]
@@ -537,6 +553,16 @@
           "PCMU",
           "PCMA"
         ]
+      },
+      {
+        "name": "gateway",
+        "host": "203.0.113.199",
+        "port": 5060,
+        "transport": "udp",
+        "proxy_sets": [
+          "gateway-nodes"
+        ],
+        "send_to_proxy_sets": true
       }
     ]
   }

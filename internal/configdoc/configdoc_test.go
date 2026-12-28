@@ -93,6 +93,7 @@ func full() config.Config {
 	c.Trunks[0].EmergencyByRules = true
 	c.Trunks[0].MediaSource, c.Trunks[0].MediaNetworks = config.MediaSourceSignalled, []string{"203.0.113.64/26"}
 	c.Security.MediaSource, c.Security.MediaNetworks = config.MediaSourceAny, []string{"198.51.100.0/24"}
+	c.Trunks[0].MediaFromSIP, c.Security.MediaFromSIP = true, true
 	c.I3Logging = &config.I3Logging{ElementID: "sbc1.example.com", AgencyID: "county.example.org", TLSContext: "main", InsecureHTTP: true, SingleServerOK: true, SpoolMaxMB: 4096, MaxAgeHours: 48,
 		Servers: []config.I3LogServer{{URL: "https://log1.example.com/i3", Name: "primary"}, {URL: "http://198.51.100.61/i3"}},
 		Signing: config.I3Signing{Mode: config.I3SignRequire, Key: "/etc/osbc/tls/i3.key", Cert: "/etc/osbc/tls/i3.pem"}}
@@ -103,6 +104,9 @@ func full() config.Config {
 	c.TopologyHiding = &config.TopologyHiding{MaskAddress: c.Listen.Address}
 	c.ProxySets = []config.ProxySet{{Name: "carrier-nodes", Elements: []config.ProxyElement{{Address: "203.0.113.128/28", Ports: []string{"5060", "16384-32767"}, Protocols: []string{"sip-udp", "rtp"}}, {Address: "sip.carrier.example.net"}}}}
 	c.Trunks[0].ProxySets = []string{"carrier-nodes"}
+	// a trunk that sends calls to its proxy sets (the others have a weighted distribution or a parallel rule, which it cannot have)
+	c.ProxySets = append(c.ProxySets, config.ProxySet{Name: "gateway-nodes", Elements: []config.ProxyElement{{Address: "203.0.113.200", Ports: []string{"5060"}, Protocols: []string{"sip-udp"}}}})
+	c.Trunks = append(c.Trunks, config.Trunk{Name: "gateway", Host: "203.0.113.199", Port: 5060, Transport: "udp", ProxySets: []string{"gateway-nodes"}, SendToProxySets: true})
 	return c
 }
 

@@ -1,0 +1,16 @@
+# Installed as /usr/lib/systemd/system/osbc-mediafw.timer: the addresses of the media filter's host names are kept current, every 10 seconds.
+[Unit]
+# it goes on while a shutdown waits for calls
+DefaultDependencies=no
+After=sysinit.target
+Before=timers.target
+Description=OSBC media firewall addresses, every 10 seconds
+
+[Timer]
+OnBootSec=5s
+OnUnitInactiveSec=10s
+AccuracySec=1s
+Unit=osbc-mediafw.service
+
+[Install]
+WantedBy=timers.target

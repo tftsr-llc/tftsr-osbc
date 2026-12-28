@@ -11,8 +11,8 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/binrpc"
 )
 
-// maxAddresses bounds the addresses read: 1000 trunks of 8.
-const maxAddresses = 8000
+// maxAddresses bounds the addresses read: 1000 trunks of 9 (8 addresses, and one of them a second time).
+const maxAddresses = 9000
 
 // How often the calls of the trunks with a limit are counted: every second time the status is published. One count is one command to the signalling service for each of
 // those trunks. For 1000 of them the helper and the socket take some 10 ms (BenchmarkTheCallsOf1000Trunks) and the service counts in the process of its control

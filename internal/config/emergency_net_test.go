@@ -126,11 +126,11 @@ func TestATrunkThatCannotShareTheMediaIsLeftOutOfAChain(t *testing.T) {
 		t.Errorf("a call that moves on keeps its media session: %v", r.To)
 	}
 	found := false
-	for _, w := range c.Warnings() {
+	for _, w := range routingWarnings(c) {
 		found = found || (strings.Contains(w.Text, `"b"`) && strings.Contains(w.Text, "codecs"))
 	}
 	if !found {
-		t.Errorf("the trunk left out is a warning: %v", c.Warnings())
+		t.Errorf("the trunk left out is a warning: %v", routingWarnings(c))
 	}
 }
 
@@ -161,24 +161,24 @@ func TestTheNetIsAddedOnceAndKeepsTheRulesValidatingTheSameWay(t *testing.T) {
 
 func TestWarnsWhenNoEmergencyRouteIsWritten(t *testing.T) {
 	c := three()
-	if w := c.Warnings(); len(w) != 1 || !strings.Contains(w[0].Text, "911") || !strings.Contains(w[0].Text, "safety net") {
+	if w := routingWarnings(c); len(w) != 1 || !strings.Contains(w[0].Text, "911") || !strings.Contains(w[0].Text, "safety net") {
 		t.Errorf("no route for 911: %v", w)
 	}
 	c.Routes = []Route{{Name: "sos", Prefix: "911", Trunk: "a"}}
-	if w := c.Warnings(); len(w) != 0 {
+	if w := routingWarnings(c); len(w) != 0 {
 		t.Errorf("a route for 911: %v", w)
 	}
 	c.Routes = []Route{{Name: "all", Prefix: "9", Trunk: "a"}}
-	if w := c.Warnings(); len(w) != 0 {
+	if w := routingWarnings(c); len(w) != 0 {
 		t.Errorf("a route whose prefix 911 starts with is one: %v", w)
 	}
 	c.Routes = []Route{{Name: "uk", Prefix: "44", Trunk: "a"}}
-	if w := c.Warnings(); len(w) != 1 {
+	if w := routingWarnings(c); len(w) != 1 {
 		t.Errorf("an unrelated route: %v", w)
 	}
 	c.Routes = nil
 	c.Routing = []RoutingRule{{Name: "sos", FromTrunks: []string{"a"}, Prefix: "911", To: []string{"b"}}}
-	if w := c.Warnings(); len(w) != 0 {
+	if w := routingWarnings(c); len(w) != 0 {
 		t.Errorf("a rule for 911 (even one limited to a trunk): %v", w)
 	}
 }
@@ -187,7 +187,7 @@ func TestWarnsOnceForEachConfiguredNumberWithNoRoute(t *testing.T) {
 	c := three()
 	c.Routes = []Route{{Name: "sos", Prefix: "911", Trunk: "a"}}
 	c.Emergency = &Emergency{Numbers: []string{"112"}}
-	w := c.Warnings()
+	w := routingWarnings(c)
 	if got := codes(w); !slices.Equal(got, []string{WarnEmergencyNoRoute, WarnEmergencyBack}) || !strings.Contains(w[0].Text, "112") || strings.Contains(w[0].Text, "911") {
 		t.Errorf("%v", w)
 	}

@@ -139,21 +139,19 @@ a model with IPv6 are checked by nft (the lab's networks are IPv4).
 ## Where media may come from
 
 A media port of a call is open to the whole network the link is on, and by default the relay takes what comes to it: it has to, because many parties send from another
-address than the one they signal. **So anyone who can reach the media ports can speak into a call, and can take over the audio of a party that is silent.** `media_networks` prevents this. Text (MSRP) has a check of its own.
+address than the one they signal. **So anyone who can reach the media ports can speak into a call, and can take over the audio of a party that is silent.** **Media is therefore closed to everything but trusted endpoints**: each trunk says where its audio comes from, and the firewall lets in nothing else. Text (MSRP) has a check of its own.
 
-Two settings limit this, for each trunk and, in `security`, for the callers that are no trunk. **Neither is on by default, and both can silence a party they do not fit.**
+Two things limit this, for each trunk and, in `security`, for the callers that are no trunk. **Both can silence a party they do not fit.**
 
-**1. `media_networks` closes the ports to everybody else** and is the one to use first: it stops a stranger in every part of the call, for RTP and RTCP, and a party may still change its address inside the
-networks. The firewall is one rule for each media address, so it is limited only when **every** trunk that can use the address has a list (a trunk with a host name can call in on every listener, so it counts at the media
-address of each), and `security.media_networks` too when there are `allowed_sources`
-or a classification rule that admits calls. Otherwise the ports stay open to all and the note `media_ports_open` says for whom. An address nobody uses stays open too (note `media_address_unused`). It needs `interfaces` (without them the SBC writes no firewall), and somebody who can send with a false sender address from
-inside such a network is not stopped. An address the relay already sends to is let in even when it is missing from the list, as the answer to an open flow. A recording server's reports (RTCP) come in the same way once the relay has sent it its own.
+**The statement.** A commit needs every trunk to have `media_networks`, or `media_from_sip_addresses: true` (its audio comes from the addresses its SIP comes from: `host`, `alternates`, `sources` and proxy sets), and `security` the same when there are `allowed_sources` or a rule that admits calls. An address that audio comes from and that is missing is a call with no audio, a 911 call too: ask the carrier for its media nodes. Only a commit asks: a rollback, the console's network commands, replication and the start of a stored configuration do not. A stored configuration without the statement runs as before, its media ports open, with the warning `media_not_stated`, until its next commit.
 
-Elements of a trunk's [proxy sets](CONFIG.md#proxy_sets-named-lists-of-trusted-addresses) that carry `rtp` or `t38` are added to the list of a trunk that has `media_networks`; a change of them is a change of the list. Their host names and source ports are not part of the firewall ([CONFIG.md](CONFIG.md#proxy_sets-named-lists-of-trusted-addresses)).
+**1. The firewall** is what to rely on first: it stops a stranger in every part of the call, for RTP and RTCP, and a party may still change its address inside what is listed. It lets in, at a media address, the union of what every user of the address states: `media_networks`; with `media_from_sip_addresses`, the SIP addresses; and the elements of [proxy sets](CONFIG.md#proxy_sets-named-lists-of-trusted-addresses) that carry `rtp` or `t38`, with their source ports when the element carries no SIP. The address is closed only when **every** trunk that can use it has stated (a trunk with a host name can call in on every listener, so it counts at the media address of each), and `security` too where such callers exist. Otherwise it stays open and `media_not_stated` names who has not said. An address nobody uses stays open (note `media_address_unused`). An address the relay already sends to is let in even when it is missing, as the answer to an open flow. A recording server's reports (RTCP) come in the same way once the relay has sent it its own.
 
-**A change of `media_networks` is taken at once, by the calls that are up too** (it is a firewall rule, not a part of the call). So a commit or a rollback that narrows where a media port takes audio from, while
-calls are up on a node that is not the standby, asks for the phrase of live audio, as a restart of the relay does ([HA-REPLICATION.md](HA-REPLICATION.md#actions-that-would-cut-audio)). It counts every call that
-is up: which of them send from outside the new networks is not known. A widening does not ask. A commit with a time to confirm that goes back by itself asks nobody, also when going back narrows.
+**What stays open.** With `security.media_from_sip_addresses` and a source that is every address (`0.0.0.0/0`, `::/0`), the ports those callers use stay open (warning `media_ports_open`), and a commit is refused. Without an `interfaces` section the SBC writes no firewall, so the media ports (16384 to 65535, UDP) and the signalling ports accept packets from any address whatever the trunks say (warning `media_unfiltered`), and so does a relay on another host. Somebody who can send with a false sender address from inside a listed network is not stopped. MSRP is not part of this filter (it has its own, above).
+
+**Host names** in the lists are looked up by `osbc-mediafw`, every 10 seconds while a media address is closed, with the trust times of SIP: 24 hours while the name servers are silent, 1 hour after an answer that no longer has the address. What `osbc-dns` trusts for SIP is let in as well, so an address that may signal may send audio, also during an outage of DNS. Their addresses are kept in nftables sets, written to `/etc/osbc-firewall/names.d` so that a load of the rules has the last ones. A change of addresses in DNS takes up to the time of the record's next look to be followed, and a name with no address at all lets nothing in: alarm `media.filter`. Packets that are refused are counted; 500 or more in a minute raise `media.dropped`. Both are in [ALARMS.md](ALARMS.md).
+
+**A change of what a media port takes is taken at once, by the calls that are up too** (it is a firewall rule, not a part of the call). So a commit or a rollback that closes a media address or narrows one, while calls are up on a node that is not the standby, asks for the phrase of live audio, as a restart of the relay does ([HA-REPLICATION.md](HA-REPLICATION.md#actions-that-would-cut-audio)). It counts every call that is up: which of them send from outside is not known. A widening does not ask. A commit with a time to confirm that goes back by itself asks nobody, also when going back narrows. An upgrade of the SBC closes nothing that was open: a stored configuration has no statement yet, and one whose lists were complete was closed before.
 
 **2. `media_source` tells the relay which address of a call counts:**
 
@@ -208,7 +206,7 @@ nothing:** it does not count packets from a foreign address, and it lists no RTP
 - A stranger in the place of a party that has been silent **from the start of the call**: to the relay he looks like a party behind NAT. The same after a re-INVITE that gave the party a new address.
 - What lasts less than about a minute, and anything in RTCP.
 
-`media_networks` stops all of these, the alarms do not. An exact count would need a change in the relay.
+The closed media ports stop a stranger outside the lists in all of these, the alarms do not. An exact count would need a change in the relay.
 
 ## Slice 3: the host's network (built)
 

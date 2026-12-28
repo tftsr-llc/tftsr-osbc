@@ -14,7 +14,7 @@ import (
 // it names. Every check of who a packet comes from reads it (TrustedAddresses and what is made of it below). A proxy set only adds: an element never takes away, by a
 // port or a protocol it has, what the trunk's own fields trust.
 //
-// An element that is one address with one port and one SIP transport is also enough to send calls to; nothing does that yet.
+// An element that is one address with one port and one SIP transport is also enough to send calls to (destinations.go).
 
 // ProxySet is a named list of addresses that trunks trust for their traffic.
 type ProxySet struct {

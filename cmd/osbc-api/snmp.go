@@ -50,7 +50,7 @@ func snmpTrunksOf(running func() (config.Config, bool)) func() []api.SNMPTrunk {
 		sets := render.FailoverSets(c)
 		for _, t := range c.Trunks {
 			x := api.SNMPTrunk{Name: t.Name, TLS: t.Transport == "tls", Capped: t.MaxCalls > 0, Host: render.HostKey(t.Host)}
-			for _, a := range t.CheckedAddresses() {
+			for _, a := range c.WithDestinations(t).CheckedAddresses() {
 				x.Addresses = append(x.Addresses, sigstatus.AddressKey(sets[t.Name], a))
 			}
 			out = append(out, x)

@@ -32,7 +32,7 @@ func tlsTrunks(c config.Config) []config.Trunk {
 	var out []config.Trunk
 	for _, t := range c.Trunks {
 		if t.Transport == "tls" {
-			out = append(out, t)
+			out = append(out, c.WithDestinations(t))
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
@@ -274,6 +274,7 @@ func tlsProbeRoutes(c config.Config) string {
 	for _, t := range alts {
 		// the entry of the address the answer came from (a late answer of an address the call has left must not end the one it went on to)
 		fmt.Fprintf(&b, "\tif ($var(tn) == \"%s\") {\n\t\tif ($si =~ \":\") {\n\t\t\t$var(tk) = \"%s|[\" + $si + \"]:\" + $sp;\n\t\t} else {\n\t\t\t$var(tk) = \"%s|\" + $si + \":\" + $sp;\n\t\t}\n\t}\n", t.Name, t.Name, t.Name)
+		b.WriteString(tlsNameKeys(t))
 	}
 	// An answer to a call sent over TLS that arrives any other way is not from the connection that was checked.
 	b.WriteString("\tif ($pr != \"tls\") {\n\t\t$var(tlsbad) = 1;\n\t\t$sht(tlsok=>$var(tk)) = $null;\n")

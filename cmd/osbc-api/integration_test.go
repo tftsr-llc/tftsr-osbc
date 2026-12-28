@@ -79,7 +79,7 @@ if grep -q '"must_change_password":true' /tmp/body; then
 	[ "$(api -X POST https://$ip:8443/v1/password -H "Authorization: Bearer $t" -d '{"old_password":"a very long first password","new_password":"a second very long password"}')" = 200 ]
 	t=$(tok)
 fi
-cfg='{"listen":{"address":"'$ip'","udp_port":5060},"rtpengine":{"socket":"udp:127.0.0.1:22222","media_addresses":["127.0.0.1"]},"trunks":[{"name":"carrier-a","host":"203.0.113.5","port":5060,"transport":"udp"}],"routes":[{"name":"us","prefix":"1","trunk":"carrier-a"}]}'
+cfg='{"listen":{"address":"'$ip'","udp_port":5060},"rtpengine":{"socket":"udp:127.0.0.1:22222","media_addresses":["127.0.0.1"]},"trunks":[{"name":"carrier-a","host":"203.0.113.5","port":5060,"transport":"udp","media_from_sip_addresses":true}],"routes":[{"name":"us","prefix":"1","trunk":"carrier-a"}]}'
 [ "$(api -X PUT https://$ip:8443/v1/config/candidate -H "Authorization: Bearer $t" -d '{"revision":0,"config":'"$cfg"'}')" = 200 ]
 code=$(api -X POST https://$ip:8443/v1/config/commit -H "Authorization: Bearer $t" -d '{"revision":1}')
 [ "$code" = 200 ] || { echo "commit: $code"; cat /tmp/body; journalctl -u osbc-api --no-pager | tail -n 20; exit 1; }
@@ -130,7 +130,7 @@ func licensePhase(t *testing.T, ctx context.Context, name string) {
 ip=$(hostname -i | cut -d' ' -f1)
 t=$(cat /tmp/token)
 api() { curl -s --cacert /etc/osbc-api/api.crt -o /tmp/body -w '%{http_code}' -H 'Content-Type: application/json' -H "Authorization: Bearer $t" "$@"; }
-cfg='{"listen":{"address":"'$ip'","udp_port":5060},"rtpengine":{"socket":"udp:127.0.0.1:22222","media_addresses":["127.0.0.1"]},"trunks":[{"name":"carrier-a","host":"203.0.113.5","port":5060,"transport":"udp"}],"routes":[{"name":"us","prefix":"1","trunk":"carrier-a"}],"emergency":{"numbers":["911"]}}'
+cfg='{"listen":{"address":"'$ip'","udp_port":5060},"rtpengine":{"socket":"udp:127.0.0.1:22222","media_addresses":["127.0.0.1"]},"trunks":[{"name":"carrier-a","host":"203.0.113.5","port":5060,"transport":"udp","media_from_sip_addresses":true}],"routes":[{"name":"us","prefix":"1","trunk":"carrier-a"}],"emergency":{"numbers":["911"]}}'
 `
 	time.Sleep(11 * time.Second) // the helper applies at most one configuration every 10 s, and one was applied just before
 	out, err := sh("", prelude+`

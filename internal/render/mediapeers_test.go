@@ -168,7 +168,7 @@ func TestTheFirewallLetsInTheMediaOfEverybodyTheScriptLetsIn(t *testing.T) {
 									}
 									got := "closed"
 									for _, l := range strings.Split(files["osbc.nft"], "\n") {
-										if _, to, ok := strings.Cut(l, "daddr {"); ok && strings.Contains(l, "16384-65535") && slices.Contains(strings.Fields(strings.NewReplacer(",", " ", "}", " ").Replace(to)), m) {
+										if _, to, ok := strings.Cut(l, "daddr {"); ok && strings.Contains(l, "16384-65535") && strings.HasSuffix(l, "accept") && slices.Contains(strings.Fields(strings.NewReplacer(",", " ", "}", " ").Replace(to)), m) {
 											got = "open"
 											if _, from, ok := strings.Cut(l, "saddr { "); ok {
 												got, _, _ = strings.Cut(from, " }")

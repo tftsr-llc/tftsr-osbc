@@ -224,15 +224,11 @@ func TestProxyMembersAndTheMediaFirewall(t *testing.T) {
 	if len(open) != 0 || !slices.Equal(nets, []string{"198.51.100.0/24", "203.0.113.0/26"}) {
 		t.Errorf("networks %q, open %q", nets, open)
 	}
-	// a name cannot be written into the firewall. A set never widens it: the listed networks stay the limit, and the warning says so
+	// a name is looked up by the media filter: it is let in beside the networks, and nothing else is opened for it (mediaclosed_test.go)
 	c.ProxySets[0].Elements = append(c.ProxySets[0].Elements, ProxyElement{Address: "media.carrier.example", Protocols: []string{"rtp"}})
 	nets, open = c.MediaPeers("192.0.2.11")
 	if len(open) != 0 || !slices.Equal(nets, []string{"198.51.100.0/24", "203.0.113.0/26"}) {
 		t.Errorf("with a host name: networks %q, open %q", nets, open)
-	}
-	w := warningText(c, WarnMediaProxyName)
-	if !strings.Contains(w, c.Trunks[0].Name) || strings.Contains(w, "media.carrier.example") {
-		t.Errorf("warning %q", w)
 	}
 }
 

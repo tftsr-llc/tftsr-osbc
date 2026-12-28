@@ -110,7 +110,7 @@ func TestAChangeThatNarrowsTheMediaPortsTakesThePhrase(t *testing.T) {
 		c.Listen.Address, c.RTPEngine.MediaAddresses = "192.0.2.10", []string{"192.0.2.11"}
 		c.Security.AllowedSources, c.Classification = nil, nil
 		for i := range c.Trunks {
-			c.Trunks[i].MediaNetworks = nets
+			c.Trunks[i].MediaNetworks, c.Trunks[i].MediaFromSIP = nets, len(nets) == 0
 		}
 		return c
 	}

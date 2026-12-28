@@ -1,0 +1,44 @@
+# Installed as /usr/lib/systemd/system/osbc-mediafw.service, run every 10 seconds by osbc-mediafw.timer, and by osbc-apply before the rules are loaded after a
+# change. Looks up the host names whose addresses the media ports accept, writes their nftables sets to /etc/osbc-firewall/names.d (which the rules include),
+# loads them into the running rules and reads the count of refused media packets (internal/mediafw, cmd/osbc-mediafw). The configuration writes the file of
+# the names when a media address is closed; without it the unit does nothing.
+[Unit]
+Description=OSBC media firewall: addresses of host names, and the count of refused media packets
+Documentation=file:///usr/share/doc/osbc/NETWORK.md
+# it goes on while a shutdown waits for calls
+DefaultDependencies=no
+After=local-fs.target osbc-firewall.service
+ConditionPathExists=/etc/osbc-firewall/media-filter.json
+ConditionKernelCommandLine=!osbc.firewall=off
+# the timer runs it often, and an apply restarts it
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/osbc-mediafw /etc/osbc-firewall/media-filter.json
+TimeoutStartSec=90
+StateDirectory=osbc-mediafw
+# the API reads status.json there for its alarms
+RuntimeDirectory=osbc-mediafw
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+ReadWritePaths=-/etc/osbc-firewall/names.d
+# What the signalling service's resolver (osbc-dns) knows is read too, so that no address SIP trusts is refused to audio: its folders are the group kamailio's.
+SupplementaryGroups=kamailio
+# nft talks netlink to the kernel and needs only this; the files are root's
+CapabilityBoundingSet=CAP_NET_ADMIN
+# No NoNewPrivileges, as osbc-firewall.service: it would stop the change of SELinux domain that running nft takes.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_NETLINK AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+UMask=0077

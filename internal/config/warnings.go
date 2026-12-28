@@ -46,10 +46,14 @@ const (
 	WarnReferUnknownSource = "refer_unknown_source"
 	// WarnHACrash: the dead time of a pair is so short that the other node powers a node off whose HA service has only crashed and is on its way back.
 	WarnHACrash = "ha_dead_time_short"
-	// WarnMediaProxyName: a proxy set element with a host name carries media, which the list of media networks cannot follow.
-	WarnMediaProxyName = "media_proxy_name"
+	// WarnMediaNotStated: a trunk, or security, does not say where its audio comes from.
+	WarnMediaNotStated = "media_not_stated"
+	// WarnMediaUnfiltered: nothing of this SBC limits who may send to the media ports.
+	WarnMediaUnfiltered = "media_unfiltered"
 	// WarnProxyNameRules: a rule or emergency_by_rules names a trunk that has a host name element, whose calls they do not match.
 	WarnProxyNameRules = "proxy_name_rules"
+	// WarnProxyMediaClosed: calls are sent to an element of a proxy set whose audio the media firewall does not let in.
+	WarnProxyMediaClosed = "proxy_media_closed"
 )
 
 // Warning is something that is legal in the configuration but worth a person's eye. Everyone who may see the state of the SBC sees it, so it is made of the names

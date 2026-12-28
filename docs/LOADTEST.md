@@ -55,7 +55,7 @@ was made, a stream received nothing or a packet failed authentication; 2 the gen
 
 In its configuration ([CONFIG.md](CONFIG.md)):
 
-    "trunks":   [{"name": "loadgen", "host": "192.0.2.20", "port": 5080, "transport": "udp"}],
+    "trunks":   [{"name": "loadgen", "host": "192.0.2.20", "port": 5080, "transport": "udp", "media_from_sip_addresses": true}],
     "routes":   [{"name": "loadgen", "prefix": "1555", "trunk": "loadgen"}],
     "security": {"limits": {"trusted_invite_per_sec": 500, "global_invite_per_sec": 500, "shared_memory_mb": 256}}
 

@@ -6,7 +6,7 @@
 Description=OSBC: wait for the calls before a shutdown or reboot
 After=kamailio.service rtpengine.service valkey.service osbc-ha.service osbc-firewall.service osbc-hostnet-boot.service
 After=NetworkManager.service network-online.target dbus.service systemd-logind.service systemd-user-sessions.service sshd.service getty.target chronyd.service
-After=osbc-api.service osbc-console.socket osbc-sigstatus.timer osbc-maint.path osbc-reaper.timer
+After=osbc-api.service osbc-console.socket osbc-sigstatus.timer osbc-maint.path osbc-reaper.timer osbc-mediafw.timer
 After=osbc-lost.service osbc-lost.socket osbc-msrp.service osbc-msrp.socket osbc-siprec.service osbc-i3log.service osbc-i3log.socket osbc-cdr.service osbc-trace.service osbc-dialog.service
 
 [Service]

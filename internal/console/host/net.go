@@ -93,7 +93,7 @@ func know(q *nettool.Request, c config.Config) {
 	for _, t := range c.Trunks {
 		add(t.Port)
 		q.Peers = append(q.Peers, t.Host)
-		for _, a := range t.Alternates {
+		for _, a := range c.WithDestinations(t).Alternates {
 			add(a.Port)
 			q.Peers = append(q.Peers, a.Host)
 		}
@@ -166,7 +166,7 @@ func sipCheckTrunk(ctx context.Context, j *job) error {
 	if i < 0 {
 		return errors.New("the configuration has no trunk of this name")
 	}
-	t := c.Trunks[i]
+	t := c.WithDestinations(c.Trunks[i]) // every address calls are sent to
 	if st, pair, err := j.haNode(); pair && (err != nil || st.Role != "active") {
 		other := ""
 		if c.HA != nil {
