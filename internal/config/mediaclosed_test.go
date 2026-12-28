@@ -167,3 +167,42 @@ func TestThePortsOfAMediaElementAreMerged(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 }
+
+// A trunk's host is a SIP address also when sources are listed beside it: audio from there is let in.
+func TestTheHostIsASIPAddressBesideTheSources(t *testing.T) {
+	c := fromSIP(func(c *Config) { c.Trunks[0].Host, c.Trunks[0].Sources = "203.0.113.5", []string{"198.51.100.10"} })
+	nets, open := c.MediaPeers(c.MediaOfFirst(t))
+	if len(open) != 0 || !slices.Contains(nets, "203.0.113.5/32") || !slices.Contains(nets, "198.51.100.10/32") {
+		t.Errorf("%q %q", nets, open)
+	}
+}
+
+// "Anyone may call" is a choice for SIP. For media it would be a filter that accepts all without saying so: it is refused at a commit, and a stored
+// configuration that has it keeps the ports open and says so.
+func TestAnyoneAsASIPAddressDoesNotCloseMedia(t *testing.T) {
+	for name, edit := range map[string]func(*Config){
+		"allowed sources": func(c *Config) { c.Security.AllowedSources = []string{"198.51.100.1", "0.0.0.0/0"} },
+		"an allow rule": func(c *Config) {
+			c.Classification = []ClassificationRule{{Name: "in", Action: ClassAllow, Sources: []string{"0.0.0.0/0"}}}
+		},
+	} {
+		c := fromSIP(func(c *Config) { c.Security.MediaFromSIP = true; edit(c) })
+		if err := c.Validate(); err != nil {
+			t.Fatalf("%s: a stored configuration starts: %v", name, err)
+		}
+		if got := c.MediaAnyone(); len(got) != 1 || !strings.Contains(got[0], "0.0.0.0/0") {
+			t.Errorf("%s: %q", name, got)
+		}
+		if _, open := c.MediaPeers(c.MediaOfFirst(t)); len(open) == 0 {
+			t.Errorf("%s: the ports are not open", name)
+		}
+		w, ok := warningOf(c, WarnMediaPortsOpen)
+		if !ok || w.Level != LevelWarning || !strings.Contains(w.Text, "0.0.0.0/0") {
+			t.Errorf("%s: %+v", name, c.Warnings())
+		}
+		c.Security.MediaFromSIP, c.Security.MediaNetworks = false, []string{"198.51.100.0/24"}
+		if got := c.MediaAnyone(); len(got) != 0 {
+			t.Errorf("%s: with media_networks in its place: %q", name, got)
+		}
+	}
+}

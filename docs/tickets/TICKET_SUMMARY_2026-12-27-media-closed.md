@@ -21,6 +21,10 @@ A media port took packets from any address, so audio could be injected into a ca
 - Commit gate in the API; alarms `media.dropped` and `media.filter`.
 - Documents: CONFIG.md, NETWORK.md, ALARMS.md, ROADMAP.md.
 
+## Upgrade note
+
+The source ports of a media-only proxy set element now limit its media. A configuration that was already closed by `media_networks` and has such an element with `ports` would be restricted at the upgrade, with no commit and so no live-audio phrase. No released or main configuration can be affected: proxy sets are only on unreleased branches, and main has none. Whoever ran a build of those branches should check such elements before upgrading.
+
 ## Testing Needed
 
 - `make integration`, including `TestClosedMediaThroughTheSBC` (written, not run). Its expected string is derived, not observed.

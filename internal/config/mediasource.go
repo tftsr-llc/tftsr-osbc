@@ -253,8 +253,8 @@ func (c Config) trunkMedia(l *mediaList, t Trunk) {
 		for _, s := range t.StaticAddresses() {
 			l.network(s, nil)
 		}
-		if t.Host != "" && net.ParseIP(t.Host) == nil {
-			l.host(t.Host, nil)
+		if t.Host != "" { // a SIP address also when sources are listed beside it
+			l.source(t.Host)
 		}
 		for _, a := range t.Alternates {
 			l.source(a.Host)
@@ -269,6 +269,10 @@ func (c Config) trunkMedia(l *mediaList, t Trunk) {
 
 // otherMedia takes what security says of the audio of the callers that are no trunk.
 func (c Config) otherMedia(l *mediaList) {
+	// anyone may call and their audio is said to come from where they call from: that is everybody, so the ports stay open (and it is said, mediaWarnings)
+	if slices.ContainsFunc(c.anyone(), func(a anyoneSource) bool { return a.six == l.six }) && c.Security.MediaFromSIP {
+		return
+	}
 	for _, s := range c.Security.MediaNetworks {
 		l.network(s, nil)
 	}
@@ -359,6 +363,45 @@ func (c Config) MediaUnstated() []string {
 	return out
 }
 
+// anyoneSource is a source of the callers that are no trunk that is every address of a family.
+type anyoneSource struct {
+	what string
+	six  bool
+}
+
+func (c Config) anyone() []anyoneSource {
+	var out []anyoneSource
+	add := func(where string, sources []string) {
+		for _, s := range sources {
+			if n, _, err := parseSource(s); err == nil && n != nil {
+				if ones, _ := n.Mask.Size(); ones == 0 {
+					out = append(out, anyoneSource{where + " " + s, n.IP.To4() == nil})
+				}
+			}
+		}
+	}
+	add("security.allowed_sources", c.Security.AllowedSources)
+	for _, r := range c.Classification {
+		if r.Action == ClassAllow {
+			add("classification rule "+r.Name, r.Sources)
+		}
+	}
+	return out
+}
+
+// MediaAnyone names the sources that are every address while security.media_from_sip_addresses says that audio comes from the sources: a filter that would let
+// everything in. A commit is refused while there is one; SIP takes anyone as it is written, and a stored configuration runs with its media ports open.
+func (c Config) MediaAnyone() []string {
+	if !c.Security.MediaFromSIP {
+		return nil
+	}
+	var out []string
+	for _, a := range c.anyone() {
+		out = append(out, a.what)
+	}
+	return out
+}
+
 // relayElsewhere says whether the media relay is on another host than this one.
 func (c Config) relayElsewhere() bool {
 	host, _, _ := strings.Cut(strings.TrimPrefix(c.RTPEngine.Socket, "udp:"), ":")
@@ -374,6 +417,12 @@ func (c Config) mediaWarnings() []Warning {
 		out = append(out, Warning{Code: WarnMediaNotStated, Level: LevelWarning,
 			Text: "Nothing says where the audio of " + strings.Join(shorten(unstated), ", ") + " comes from, so the media ports they use stay open to every address. The next commit is refused until each says it.",
 			Do:   "Set media_from_sip_addresses where the audio comes from the SIP addresses, else list media_networks (ask the carrier for its media nodes). An address that is missing is a call with no audio, an emergency call too."})
+	}
+	anyone := c.MediaAnyone()
+	if len(anyone) > 0 {
+		out = append(out, Warning{Code: WarnMediaPortsOpen, Level: LevelWarning,
+			Text: "The media ports of the callers that are no trunk stay open to every address: security.media_from_sip_addresses says their audio comes from where they call from, and " + strings.Join(shorten(anyone), ", ") + " is every address. The next commit is refused.",
+			Do:   "List where their audio comes from in security.media_networks and set security.media_from_sip_addresses to false, or narrow the sources."})
 	}
 	switch {
 	case len(c.Trunks) == 0:
@@ -400,7 +449,7 @@ func (c Config) mediaWarnings() []Warning {
 			}
 		}
 	}
-	if asked && len(why) > 0 {
+	if asked && len(why) > 0 && len(anyone) == 0 {
 		out = append(out, Warning{Code: WarnMediaPortsOpen, Level: LevelNote,
 			Text: "Some media ports stay open to every address although media_networks are written, because these use the same media address and have none: " + strings.Join(shorten(why), ", ") + ".",
 			Do:   "Write media_networks for them too, when the networks their media comes from are known (for the callers that are no trunk: security.media_networks). Otherwise leave it: a network that is missing silences a call."})

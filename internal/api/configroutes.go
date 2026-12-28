@@ -447,6 +447,9 @@ func (h *configHandlers) commit(c *Call) (any, error) {
 		if who := cand.MediaUnstated(); len(who) > 0 {
 			return nil, errf(http.StatusUnprocessableEntity, "media_not_stated", "say where the audio of %s comes from before committing: list it in media_networks, or set media_from_sip_addresses to true when it comes from the SIP addresses (an address that is missing is a call with no audio)", strings.Join(who, ", "))
 		}
+		if anyone := cand.MediaAnyone(); len(anyone) > 0 {
+			return nil, errf(http.StatusUnprocessableEntity, "media_open_to_anyone", "security.media_from_sip_addresses would open the media ports to every address, because of %s: list the media networks in security.media_networks instead, or narrow the sources", strings.Join(anyone, ", "))
+		}
 		if err := h.audioAllowed(c, cand, req.ConfirmAudio); err != nil {
 			return nil, err
 		}

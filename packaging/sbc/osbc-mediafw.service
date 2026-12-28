@@ -23,6 +23,8 @@ RuntimeDirectory=osbc-mediafw
 RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=yes
 ReadWritePaths=-/etc/osbc-firewall/names.d
+# What the signalling service's resolver (osbc-dns) knows is read too, so that no address SIP trusts is refused to audio: its folders are the group kamailio's.
+SupplementaryGroups=kamailio
 # nft talks netlink to the kernel and needs only this; the files are root's
 CapabilityBoundingSet=CAP_NET_ADMIN
 # No NoNewPrivileges, as osbc-firewall.service: it would stop the change of SELinux domain that running nft takes.

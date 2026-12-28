@@ -41,7 +41,7 @@ func run(args []string, stderr io.Writer) int {
 	defer cancel()
 	dns := hostdns.NewResolver("/etc/hosts", "/etc/resolv.conf")
 	r := &mediafw.Runner{
-		Config: c, Own: own(), State: mediafw.StatePath, NamesDir: mediafw.NamesDir, Status: mediafw.StatusPath, Lookup: dns.Lookup, Now: hostdns.Now,
+		Config: c, Own: own(), State: mediafw.StatePath, Shared: []string{hostdns.StatePath, hostdns.RunPath}, NamesDir: mediafw.NamesDir, Status: mediafw.StatusPath, Lookup: dns.Lookup, Now: hostdns.Now,
 		Say: func(s string) { _, _ = fmt.Fprintln(stderr, "osbc-mediafw:", s) },
 		Nft: func(args ...string) ([]byte, error) {
 			cmd := exec.CommandContext(ctx, "/usr/sbin/nft", args...) //nolint:gosec // fixed program; the arguments are constants and our own file

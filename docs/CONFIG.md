@@ -251,7 +251,7 @@ An optional section: without it records are made with the defaults.
 }
 ```
 
-- **`media_from_sip_addresses`** (default `false`): as the trunk field, for the callers that are no trunk: their audio comes from `allowed_sources` and the sources of the allow rules. Refused while an allow rule has no `sources`. A commit needs this or `media_networks` when such callers may call.
+- **`media_from_sip_addresses`** (default `false`): as the trunk field, for the callers that are no trunk: their audio comes from `allowed_sources` and the sources of the allow rules. Refused while an allow rule has no `sources`. A commit is also refused while an entry of `allowed_sources`, or a source of an allow rule, is every address (`0.0.0.0/0`, `::/0`): the media filter would let everything in. A stored configuration with that runs, its media ports open, with the warning `media_ports_open`. A commit needs this or `media_networks` when such callers may call.
 - **`media_source`**, **`media_networks`**: what the trunk fields of the same names are, for calls that come in from a source that is no trunk (`allowed_sources`, classification rules). A `media_source` other than `any`
   needs `sources` at every trunk with a host name, because such a trunk's calls could not be told from the others'. See [NETWORK.md](NETWORK.md#where-media-may-come-from).
 - **`allow_clear_srtp_keys`** (default `false`; lab and load tests only). By default the SBC refuses SDES keys over a signalling that is not encrypted and offers plain RTP toward callers and UDP/TCP trunks on such a transport (see SRTP). With `true` neither rule applies: the keys can be read on the wire. The load generator needs it to measure SRTP over UDP.

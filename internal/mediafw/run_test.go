@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -26,6 +27,9 @@ type host struct {
 	packets uint64
 	loads   []string
 	loadErr error
+
+	listErr, countErr error
+	noCounter         bool
 }
 
 func newHost(t *testing.T) *host {
@@ -50,18 +54,28 @@ func (h *host) runner() *Runner {
 			}
 			return r
 		},
+		Shared: []string{filepath.Join(h.dir, "dns", "addresses.json")},
 		Nft: func(args ...string) ([]byte, error) {
-			switch args[0] {
-			case "list":
-				if !h.table {
-					return nil, errors.New("no such table")
+			switch strings.Join(args[:min(3, len(args))], " ") {
+			case "list tables":
+				if h.listErr != nil {
+					return nil, h.listErr
 				}
-			case "-j":
 				if !h.table {
-					return nil, errors.New("no such table")
+					return []byte("table inet other\n"), nil
 				}
-				return []byte(`{"nftables":[{"metainfo":{}},{"counter":{"family":"inet","name":"media_dropped","table":"osbc","packets":` + itoa(h.packets) + `,"bytes":1}}]}`), nil
-			case "-f":
+				return []byte("table inet other\ntable inet osbc\n"), nil
+			case "-j list table":
+				if h.countErr != nil {
+					return nil, h.countErr
+				}
+				counter := `,{"counter":{"family":"inet","name":"media_dropped","table":"osbc","packets":` + itoa(h.packets) + `,"bytes":1}}`
+				if h.noCounter {
+					counter = ""
+				}
+				return []byte(`{"nftables":[{"metainfo":{}},{"table":{"family":"inet","name":"osbc"}}` + counter + `]}`), nil
+			}
+			if args[0] == "-f" {
 				b, err := os.ReadFile(args[1])
 				if err != nil {
 					h.t.Fatal(err)
@@ -69,6 +83,7 @@ func (h *host) runner() *Runner {
 				h.loads = append(h.loads, string(b))
 				return nil, h.loadErr
 			}
+			h.t.Fatalf("nft %v", args)
 			return nil, nil
 		},
 	}
@@ -161,3 +176,73 @@ func TestDroppedPacketsOfTheLastMinute(t *testing.T) {
 }
 
 func itoa(n uint64) string { return strconv.FormatUint(n, 10) }
+
+// Only a table that is not there (yet) is no fault: an nft that is refused (SELinux, capabilities) must be said.
+func TestAnNftThatIsRefusedIsSaid(t *testing.T) {
+	h := newHost(t)
+	h.listErr = errors.New("Operation not permitted")
+	if s := h.run(0); !strings.Contains(s.Failed, "not permitted") {
+		t.Errorf("%+v", s)
+	}
+	h.listErr, h.countErr = nil, errors.New("Permission denied")
+	if s := h.run(10); !strings.Contains(s.Failed, "Permission denied") {
+		t.Errorf("%+v", s)
+	}
+}
+
+// Rules without the filter are what a commit leaves for a moment; how long they have been so is said.
+func TestSinceWhenTheRulesDoNotFilter(t *testing.T) {
+	h := newHost(t)
+	h.table = false
+	first := h.run(0).NoFilterSince
+	if s := h.run(30); first == 0 || s.NoFilterSince != first || s.Failed != "" {
+		t.Errorf("%d %+v", first, s)
+	}
+	h.table, h.noCounter = true, true
+	if s := h.run(30); s.NoFilterSince != first || s.Failed != "" {
+		t.Errorf("rules without the counter: %+v", s)
+	}
+	h.noCounter = false
+	if s := h.run(10); s.NoFilterSince != 0 {
+		t.Errorf("%+v", s)
+	}
+}
+
+// What the resolver of the signalling service trusts is let in too: a name this program never had an answer for has its addresses, for as long as SIP takes them.
+func TestTheAddressesOfTheSIPSideAreLetInToo(t *testing.T) {
+	h := newHost(t)
+	sip := &hostdns.Runner{
+		Config: hostdns.Config{Trust: []string{"M.example"}, Families: []int{4}}, State: filepath.Join(h.dir, "dns", "addresses.json"),
+		Now: func() hostdns.Clock { return h.clock }, Say: func(string) {},
+		Lookup: func(context.Context, string, int) hostdns.Result {
+			return hostdns.Result{Verdict: hostdns.Answered, Addrs: []netip.Addr{netip.MustParseAddr("198.18.0.77")}}
+		},
+		RPC: func(string, ...any) ([]any, error) { return nil, nil },
+	}
+	for range 62 { // seen for more than an hour
+		h.clock.Uptime += 60
+		h.clock.Wall += 60
+		sip.Run(context.Background())
+	}
+	h.dns["m.example 4"], h.dns["m.example 6"] = "silent", "silent"
+	m := SetName("m.example", false)
+	if s := h.run(0); !strings.Contains(h.file(), "add element inet osbc "+m+" { 198.18.0.77 }") || len(s.Unresolved) != 0 || s.Failed != "" {
+		t.Errorf("%q %+v", h.file(), s)
+	}
+	if h.run(23 * 3600); !strings.Contains(h.file(), "198.18.0.77") {
+		t.Error("it is not trusted as long as SIP trusts it")
+	}
+	if h.run(2 * 3600); strings.Contains(h.file(), "198.18.0.77") {
+		t.Error("it outlives the trust of SIP")
+	}
+}
+
+// A name with sets for both families and addresses of one is served: only one with no address at all is unresolved.
+func TestANameWithOneFamilyIsNotUnresolved(t *testing.T) {
+	h := newHost(t)
+	h.config = Config{Names4: []string{"m.example", "none.example"}, Names6: []string{"m.example", "none.example"}}
+	delete(h.dns, "m.example 6")
+	if s := h.run(0); !slices.Equal(s.Unresolved, []string{"none.example"}) {
+		t.Errorf("%+v", s)
+	}
+}

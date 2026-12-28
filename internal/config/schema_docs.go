@@ -329,7 +329,7 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `["192.0.2.0/24"]`,
 	},
 	"security.media_from_sip_addresses": {
-		Help:    "As media_from_sip_addresses of a trunk, for the callers that are no trunk: their audio comes from allowed_sources and the sources of the allow rules. A commit needs this or security.media_networks when such callers may call. Not with an allow rule that has no sources.",
+		Help:    "As media_from_sip_addresses of a trunk, for the callers that are no trunk: their audio comes from allowed_sources and the sources of the allow rules. A commit needs this or security.media_networks when such callers may call. Not with an allow rule that has no sources, and no commit while a source is every address (0.0.0.0/0).",
 		Example: `false`,
 	},
 	"security.limits.max_refers_per_call": {

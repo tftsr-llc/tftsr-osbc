@@ -66,6 +66,8 @@ func TestTheAlarmsOfTheMediaFilter(t *testing.T) {
 		"stopped":              {true, mediafw.Status{At: at - 121}, nil, []string{"media.filter"}, "does not report"},
 		"a name is unknown":    {true, mediafw.Status{At: at, Unresolved: []string{"m.example"}}, nil, []string{"media.filter"}, "m.example"},
 		"the load was refused": {true, mediafw.Status{At: at, Failed: "nft: refused"}, nil, []string{"media.filter"}, "nft: refused"},
+		"rules just loaded":    {true, mediafw.Status{At: at, NoFilterSince: at - 30}, nil, nil, ""},
+		"rules do not filter":  {true, mediafw.Status{At: at, NoFilterSince: at - 61}, nil, []string{"media.filter"}, "not filter"},
 	} {
 		got := mediaFilterConditions(time.Unix(at, 0), c.wanted, c.st, c.err)
 		var ids []string
@@ -78,5 +80,19 @@ func TestTheAlarmsOfTheMediaFilter(t *testing.T) {
 		if !slices.Equal(ids, c.want) {
 			t.Errorf("%s: %v, want %v", name, ids, c.want)
 		}
+	}
+}
+
+func TestACommitThatLetsAnyoneIntoTheMediaPortsIsRefused(t *testing.T) {
+	h, _, _ := newConfigHarness(t)
+	admin := h.login("alice")
+	c := testCfg(5060)
+	c.Security.AllowedSources, c.Security.MediaFromSIP = []string{"0.0.0.0/0"}, true
+	if r := h.do("PUT", "/v1/config/candidate", admin, CandidateRequest{Config: c}); r.status != 200 {
+		t.Fatalf("saving is not refused: %d %s", r.status, r.body)
+	}
+	r := h.do("POST", "/v1/config/commit", admin, CommitRequest{Revision: 1})
+	if r.status != 422 || r.errCode(t) != "media_open_to_anyone" || !strings.Contains(string(r.body), "0.0.0.0/0") {
+		t.Fatalf("%d %s", r.status, r.body)
 	}
 }
