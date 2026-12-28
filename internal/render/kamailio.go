@@ -895,12 +895,18 @@ route[GUARANTEE] {
 # route[ALT_RURI]: the Request-URI names the address chosen by the dispatcher (the trunk must see its own address). $dd is the
 # host of the destination URI (an IPv6 address keeps its brackets) and $dp its port.
 route[ALT_RURI] {
+{{- if .ProxyDest}}
+	if (!($(ru{s.substr,0,4}) =~ "^urn:")) {
+		$ru = "sip:" + $rU + "@" + $dd + ":" + $dp;
+	}
+{{.DestAddress}}{{- else}}
 {{- if .LoST}}
 	if ($(ru{s.substr,0,4}) =~ "^urn:") {
 		return;
 	}
 {{- end}}
 	$ru = "sip:" + $rU + "@" + $dd + ":" + $dp;
+{{- end}}
 }
 
 {{- end}}
@@ -4048,7 +4054,7 @@ failure_route[MEDIA_FAIL] {
 	# Only an address that never answered, or refused before any provisional reply, hands the call on: a call that rang is not sent
 	# to another address (it would ring twice), and a cancelled call is not sent anywhere.
 	if ($dlg_var(failover) == "1" && is_method("INVITE") && !t_is_canceled() && $dlg_var(progress) == $null && ((t_branch_timeout(){{if not .NoProgMS}} && !t_branch_replied(){{end}}) || t_check_status("408|503"){{if .LoST}} || ($dlg_var(lostc) != $null && t_check_status("500|504")){{end}})) {
-		if (ds_next_dst()) {
+		if (ds_next_dst(){{if .ProxyDest}} && !($avp(dsprim) != $null && $du =~ ";osbc=last"){{end}}) {
 {{- if .TLSAlt}}
 			route(TLSALTNEXT);
 			# An address that has not shown a certificate naming the trunk gets no call: the cleanup below ends this one.
@@ -4056,6 +4062,9 @@ failure_route[MEDIA_FAIL] {
 {{- end}}
 			route(ALT_RURI);
 			$dlg_var(to_trunk) = $du;
+{{- if .ProxyDest}}
+			$dlg_var(trunk_ip) = $null; # learned again from the answer of this address
+{{- end}}
 			route(LOG_OK_R);
 			if ($var(logok) == 1) {
 				xlog("L_WARN", "call $ci: the trunk's address failed, trying $du\n");
@@ -4713,6 +4722,8 @@ type mainData struct {
 	ReplaySet, ReplayMax                         string   // the largest answer kept for retransmissions (trunk max_replay_body)
 	BlockRedirects                               string   // the condition that names the trunks whose 3xx answers are refused
 	DispatcherList                               string   // where dispatcher.list is installed
+	ProxyDest                                    bool     // a trunk sends calls to elements of proxy sets (destinations.go)
+	DestAddress                                  string   // what route[ALT_RURI] does then
 	Routes                                       bool     // the configuration has routes: the route table is loaded from a file
 	RoutesDir                                    string   // the directory of the text database that holds it
 	RoutesTable                                  string   // the table (the file) in that directory
@@ -4807,6 +4818,9 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	if d.NoProgMS > 0 {
 		// every move starts the ring time again: the early dialog and the call slot outlast the most the moves can add
 		extra := config.MaxEmergencyChain * (c.Timers.NoProgress() + config.MaxAlternates*3)
+		if hasDestinations(c) {
+			extra += config.MaxEmergencyChain * 3 // the trunk's own address a second time
+		}
 		if named(c) {
 			extra += config.MaxEmergencyChain * c.Timers.NoProgress() // the address before a name moved, too
 		}
@@ -4885,6 +4899,7 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	d.OCSP = ocspOn(c)
 	d.TLSAlt = len(tlsAltTrunks(c)) > 0
 	d.Failover = len(failoverTrunks(c)) > 0
+	d.ProxyDest, d.DestAddress = hasDestinations(c), destinationAddress(c)
 	d.CAC = len(cappedTrunks(c)) > 0
 	d.Rules = len(c.Routing) > 0
 	d.RouteFailover, d.RouteReplies = listFailover(c), failoverReplyTests(c.Routing)
@@ -5450,7 +5465,7 @@ func dispatchInit(c config.Config) string {
 func trunkBlock(c config.Config, t config.Trunk) string {
 	var b strings.Builder
 	dyn := 0
-	if len(sourcesOf(t)) == 0 {
+	if len(sourcesOf(t)) == 0 || len(c.ProxyDestinations(t)) > 0 { // (destinations.go: the answering address is kept for the call)
 		dyn = 1
 	}
 	fmt.Fprintf(&b, "\t# trunk %s\n", t.Name)
@@ -5483,7 +5498,7 @@ func trunkBlock(c config.Config, t config.Trunk) string {
 	}
 	b.WriteString(capCheck(c, t))
 	b.WriteString(cpsCheck(c, t))
-	b.WriteString(tlsGate(c, t))
+	b.WriteString(tlsGate(c, c.WithDestinations(t)))
 	b.WriteString(tlsSelection(t))
 	if f := mediaFlags(t, c.Security.AllowClearSRTPKeys); f != "" {
 		fmt.Fprintf(&b, "\t\t$var(msflags) = \"%s\";\n", f)
@@ -5509,7 +5524,7 @@ func trunkBlock(c config.Config, t config.Trunk) string {
 	}
 	if set := failoverSet(c, t.Name); set > 0 {
 		b.WriteString(failoverSelect(c, set, t))
-		b.WriteString(tlsAddrGate(c, t, set))
+		b.WriteString(tlsAddrGate(c, c.WithDestinations(t), set))
 		b.WriteString("\t\treturn;\n\t}\n")
 		return b.String()
 	}

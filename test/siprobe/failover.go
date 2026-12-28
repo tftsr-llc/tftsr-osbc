@@ -17,6 +17,7 @@ const (
 	stubDead
 	stubRefusesOptions // answers a call, but its OPTIONS get a 404 (a carrier that does not take an OPTIONS from a stranger)
 	stubDecline        // answers every call with 486 at once, and counts it
+	stubSilentOptions  // answers a call, and never an OPTIONS
 )
 
 const secondTrunkPort = trunkPort + 1
@@ -39,6 +40,9 @@ func (e *env) startStub(p *peer) *stub {
 			}
 			m := string(buf[:n])
 			if s.mode.Load() == stubDead {
+				continue
+			}
+			if strings.HasPrefix(m, "OPTIONS ") && s.mode.Load() == stubSilentOptions {
 				continue
 			}
 			if strings.HasPrefix(m, "OPTIONS ") {
@@ -186,6 +190,21 @@ func (e *env) failover() string {
 	time.Sleep(14 * time.Second) // two probes: an address that answers them with an error is alive
 	res = append(res, e.failoverCall("c5", pri, sec, false))
 	return strings.Join(res, " ")
+}
+
+// lastResort places one call to a trunk that never answers an OPTIONS, while its other address answers nothing at all: once the probes have given up on both, the
+// call still goes to the trunk.
+func (e *env) lastResort() string {
+	pri := e.startStub(e.trunk)
+	secPeer, err := listen(e.ip, e.ip, secondTrunkPort)
+	if err != nil {
+		return "error:" + err.Error()
+	}
+	sec := e.startStub(secPeer)
+	pri.mode.Store(stubSilentOptions)
+	sec.mode.Store(stubDead)
+	time.Sleep(22 * time.Second) // two missed pings 5 s apart, and a margin
+	return e.failoverCall("p1", pri, sec, false)
 }
 
 // distribution places n calls to a trunk of two addresses that decline every call with 486 (nothing is held afterwards, and a 486 does not

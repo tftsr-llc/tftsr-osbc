@@ -65,7 +65,7 @@ func sentNames(c config.Config) []string {
 			}
 		}
 	}
-	return sortedNames(out)
+	return sortedNames(append(out, destinationNames(c)...))
 }
 
 // trustedNames are the host names whose addresses may send calls.
