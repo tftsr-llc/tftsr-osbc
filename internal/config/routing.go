@@ -226,7 +226,7 @@ func unreachable(earlier []RoutingRule, r RoutingRule, emergency []string) bool 
 
 // selectableBySource says why a routing rule cannot name the trunk as where a call comes from: a call's source is known by its address alone.
 func (c Config) selectableBySource(t Trunk) error {
-	if len(c.sipNetworks(t)) == 0 {
+	if len(t.StaticAddresses()) == 0 {
 		return bad("trunk %q cannot be told apart by the source of a call: it has a host name and no sources", t.Name)
 	}
 	multi := len(c.Listen.All()) > 1

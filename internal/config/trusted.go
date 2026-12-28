@@ -268,31 +268,11 @@ func (c Config) sipNetworks(t Trunk) []netip.Prefix {
 	return out
 }
 
-// sharesSource says whether a source of SIP can be either trunk's: their networks overlap, or a host name of a proxy set is in both. (The host names of two trunks
-// are not held against each other: what they resolve to is not known here.)
+// sharesSource says whether a written source of SIP can be either trunk's: their networks overlap. (Host names are not held against each other: what they resolve
+// to is not known here, and they never say which trunk a call is from.)
 func (c Config) sharesSource(a, b Trunk) bool {
 	bn := c.sipNetworks(b)
-	if slices.ContainsFunc(c.sipNetworks(a), func(p netip.Prefix) bool { return slices.ContainsFunc(bn, p.Overlaps) }) {
-		return true
-	}
-	bm := c.SIPMembers(b)
-	return slices.ContainsFunc(c.SIPMembers(a), func(m TrustedAddress) bool {
-		return m.Host != "" && slices.ContainsFunc(bm, func(o TrustedAddress) bool { return o.Host == m.Host })
-	})
-}
-
-// ProxyHosts are the host names of the proxy sets the trunks name, sorted, each once.
-func (c Config) ProxyHosts() []string {
-	var out []string
-	for _, t := range c.Trunks {
-		for _, m := range c.Members(t) {
-			if m.Host != "" {
-				out = append(out, m.Host)
-			}
-		}
-	}
-	slices.Sort(out)
-	return slices.Compact(out)
+	return slices.ContainsFunc(c.sipNetworks(a), func(p netip.Prefix) bool { return slices.ContainsFunc(bn, p.Overlaps) })
 }
 
 func (c Config) validateProxySets() error {

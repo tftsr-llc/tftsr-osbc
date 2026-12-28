@@ -98,6 +98,16 @@ func know(q *nettool.Request, c config.Config) {
 			q.Peers = append(q.Peers, a.Host)
 		}
 		q.Peers = append(q.Peers, t.Sources...)
+		for _, m := range c.Members(t) {
+			switch {
+			case m.Host != "":
+				q.Peers = append(q.Peers, m.Host)
+			case m.Single() != "":
+				q.Peers = append(q.Peers, m.Single())
+			default:
+				q.Peers = append(q.Peers, m.Network.String())
+			}
+		}
 	}
 }
 

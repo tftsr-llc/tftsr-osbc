@@ -661,6 +661,8 @@ func (t *sigTracker) tls(now time.Time, st sigstatus.Status, trunks []string) []
 type NamedHost struct {
 	Key, Host string
 	Trunk     bool
+	// ProxySet names the set of a name that is an element of one.
+	ProxySet string
 	// Listed says that the trunk has sources of its own, and Covered are all addresses and networks of the configuration that calls are taken from whatever a name
 	// resolves to. Calls from any other address of the name are taken only for as long as its addresses are trusted: a list may have some of them only.
 	Listed  bool
@@ -739,6 +741,9 @@ func dnsConditions(now time.Time, age time.Duration, h NamedHost, d sigstatus.DN
 	id, remedy := "source.dns", "enter its addresses under security.allowed_sources"
 	if h.Trunk {
 		id, remedy = "trunk.dns", "enter its addresses under sources of the trunk"
+	}
+	if h.ProxySet != "" {
+		remedy = "enter its addresses as elements of proxy set " + h.ProxySet
 	}
 	if d.Old != "" {
 		why += ", and the name moved shortly before: from " + d.Old + " to " + d.Use

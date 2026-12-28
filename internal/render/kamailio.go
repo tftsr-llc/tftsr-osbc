@@ -362,6 +362,10 @@ modparam("htable", "htable", "trusted=>size=10;")
 # Addresses host names (a trunk's or an allowed one) resolved to. Filled by a timer process, never by a packet; each entry ends at the time the resolver
 # gives it, an hour from now at most, so that a resolver that hangs ends every trust (internal/hostdns).
 modparam("htable", "htable", "dnstrusted=>size=10;autoexpire=3600;")
+{{- if .Bind}}
+# "NAME::ADDRESS" for each trusted address of a host name of a proxy set element (route[SRC_TRUSTED]); the entries end as those of dnstrusted.
+modparam("htable", "htable", "dnsby=>size=10;autoexpire=3600;")
+{{- end}}
 {{- if .Names}}
 modparam("htable", "htable", "dnsctl=>size=4;")
 # The address calls go to of each name this SBC sends to; "-" when no address is known, and no entry before the first lookup. dnsown: the names of the
@@ -4692,6 +4696,7 @@ type mainData struct {
 	LoSTWorkers, LoSTTimeoutMS, LoSTPlaceSeconds int
 	ByRules                                      bool // a trunk has emergency_by_rules
 	MediaSrc                                     bool // a side of some call has a media_source other than any
+	Bind                                         bool // a proxy set element is a host name
 	LoSTURL                                      string
 	MSRP                                         bool     // the MSRP relay is on (docs/MSRP.md)
 	MSRPURL                                      string   // its call interface on the loopback
@@ -4845,6 +4850,7 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	// an entry, entries gone after a few seconds).
 	d.UnknownAll, d.TrustedAll = 2000, 20000
 	d.NamedTrunks = named(c)
+	d.Bind = len(boundNames(c)) > 0
 	d.Names, d.DNSTickUs, d.RelayName = len(dnsNames(c)) > 0, dnsTickMS*1000, relayByName(c)
 	if captureSIP(c) {
 		head, err := captureHead(c, rt, d.Names)
@@ -5167,6 +5173,29 @@ func routes(c config.Config) string {
 				eligibleSource(ip)
 			}
 		}
+		// a member of a proxy set that is one address for every SIP transport and port goes into the tables; the others are tested (memberTests)
+		for _, m := range r.Members {
+			if !m.Plain() {
+				continue
+			}
+			ip := m.Single()
+			if r.Local != "" {
+				if k := ip + "@" + r.Local; !slices.Contains(bound, k) {
+					bound = append(bound, k)
+					if r.Emergency {
+						ebound = append(ebound, k)
+					}
+				}
+				continue
+			}
+			if !trusted[ip] {
+				trusted[ip] = true
+				singles = append(singles, ip)
+			}
+			if r.Emergency {
+				eligibleSource(ip)
+			}
+		}
 		for _, n := range r.Networks {
 			if r.Emergency {
 				eligibleSource(n)
@@ -5219,6 +5248,9 @@ func routes(c config.Config) string {
 	for _, n := range nets {
 		fmt.Fprintf(&b, "\tif (is_in_subnet($si, \"%s\")) {\n\t\t$var(trusted) = 1;\n\t\treturn;\n\t}\n", n)
 	}
+	for _, r := range plan.Classification {
+		b.WriteString(memberTests(r.Members, r.Local, "$var(trusted) = 1;"))
+	}
 	b.WriteString("}\n")
 	b.WriteString(groupRoute(c, plan))
 	b.WriteString(byRulesRoute(c, plan))
@@ -5238,6 +5270,24 @@ func routes(c config.Config) string {
 		}
 		for i, n := range enets {
 			fmt.Fprintf(&b, "\tif (is_in_subnet($si, \"%s\")) {\n\t\t$var(esrc) = 1;\n\t\t$var(eid) = \"net%d\";\n\t\treturn;\n\t}\n", n, i)
+		}
+		// the members of proxy sets that may mark emergency calls and are in no table
+		number := len(enets)
+		for _, r := range plan.Classification {
+			for _, m := range r.Members {
+				if !r.Emergency || !m.EmergencyEligible() || m.Plain() {
+					continue
+				}
+				id := "$si"
+				if m.Single() == "" {
+					id, number = fmt.Sprintf("\"net%d\"", number), number+1
+				}
+				cond := memberCond(m)
+				if r.Local != "" {
+					cond = fmt.Sprintf("$Ri == \"%s\" && %s", r.Local, cond)
+				}
+				fmt.Fprintf(&b, "\tif (%s) {\n\t\t$var(esrc) = 1;\n\t\t$var(eid) = %s;\n\t\treturn;\n\t}\n", cond, id)
+			}
 		}
 		b.WriteString("}\n")
 	}
@@ -5262,12 +5312,19 @@ func routes(c config.Config) string {
 	sort.Strings(names)
 	for _, n := range names {
 		src := sourcesOf(trunks[n])
-		if len(src) == 0 {
+		members := c.SIPMembers(trunks[n])
+		if len(src)+len(members) == 0 {
 			continue
 		}
 		fmt.Fprintf(&b, "\tif ($dlg_var(trunk_id) == \"%s\") {\n", n)
 		for _, ip := range src {
 			fmt.Fprintf(&b, "\t\tif ($si == \"%s\") {\n\t\t\t$var(trunksrc) = 1;\n\t\t}\n", ip)
+		}
+		for _, m := range members {
+			if m.Plain() && slices.Contains(src, m.Single()) {
+				continue
+			}
+			fmt.Fprintf(&b, "\t\tif (%s) {\n\t\t\t$var(trunksrc) = 1;\n\t\t}\n", memberCond(m))
 		}
 		b.WriteString("\t}\n")
 	}
@@ -5444,7 +5501,7 @@ func trunkBlock(c config.Config, t config.Trunk) string {
 	}
 	if c.MSRP != nil && t.MSRP {
 		// the addresses the relay lets connect to the call's session on the trunk's side, and the address of the SBC the trunk knows
-		fmt.Fprintf(&b, "\t\t$var(msrpok) = 1;\n\t\t$var(msrpallow) = \"%s\";\n\t\t$var(msrptloc) = \"%s\";\n", strings.Join(sourcesOf(t), ","), t.Local(c.Listen))
+		fmt.Fprintf(&b, "\t\t$var(msrpok) = 1;\n\t\t$var(msrpallow) = \"%s\";\n\t\t$var(msrptloc) = \"%s\";\n", strings.Join(c.MSRPAddresses(t), ","), t.Local(c.Listen))
 		if c.MSRP.Secure() {
 			fmt.Fprintf(&b, "\t\t$var(msrptls) = \"%s\";\n", t.MSRPTLSContext)
 		}

@@ -20,10 +20,11 @@ import (
 
 // Config is what the program looks up: the file osbc-dns.json beside kamailio.cfg, written with it.
 type Config struct {
-	Trust    []string     `json:"trust"`         // the names whose addresses may send calls
-	Send     []string     `json:"send"`          // the names the SBC sends to
-	Families []int        `json:"families"`      // 4, 6: the families of the listeners, the preferred one first
-	Own      []netip.Addr `json:"own,omitempty"` // the addresses of the SBC itself
+	Trust    []string     `json:"trust"`          // the names whose addresses may send calls
+	Send     []string     `json:"send"`           // the names the SBC sends to
+	Bind     []string     `json:"bind,omitempty"` // the names of proxy set elements: their addresses are told with the name, for as long as trusted ones
+	Families []int        `json:"families"`       // 4, 6: the families of the listeners, the preferred one first
+	Own      []netip.Addr `json:"own,omitempty"`  // the addresses of the SBC itself
 }
 
 // ReadConfig reads the file.
@@ -60,11 +61,13 @@ const (
 	TableTrust = "dnstrusted"
 	TableSend  = "dnsname"
 	TableOld   = "dnsold" // the address a call goes to when the one of TableSend does not answer; no entry: there is none
+	TableBind  = "dnsby"  // "NAME::ADDRESS" for each trusted address of a name of Config.Bind
 	NoAddress  = "-"      // in TableSend: the name was looked up and no address is known; no entry: it was not looked up yet
 )
 
 const (
 	trustCap   = 4096
+	bindCap    = 1024 // the lines of names and addresses given at the start: the script reads a bounded number of lines
 	parallel   = 256
 	nameLimit  = 12 * time.Second // of one name, all its families, servers and tries
 	fullLimit  = 5 * time.Second  // of all looks for names in full
@@ -85,7 +88,7 @@ type Runner struct {
 
 // names are all of them, each once.
 func (c Config) names() []string {
-	out := slices.Concat(c.Trust, c.Send)
+	out := slices.Concat(c.Trust, c.Send, c.Bind)
 	slices.Sort(out)
 	return slices.Compact(out)
 }
@@ -119,6 +122,7 @@ type session struct {
 	now    int64
 	trusts map[string]bool
 	sends  map[string]bool
+	binds  map[string]bool
 	dead   int   // commands in a row that did not reach the signalling service
 	failed error // the first command that failed
 	given  map[netip.Addr]bool
@@ -130,12 +134,15 @@ func (r *Runner) begin() (*session, error) {
 		paths = append(paths, r.Copy)
 	}
 	f, err := Newest(paths...)
-	s := &session{Runner: r, f: f, trusts: map[string]bool{}, sends: map[string]bool{}, given: map[netip.Addr]bool{}}
+	s := &session{Runner: r, f: f, trusts: map[string]bool{}, sends: map[string]bool{}, binds: map[string]bool{}, given: map[netip.Addr]bool{}}
 	for _, n := range r.Config.Trust {
 		s.trusts[n] = true
 	}
 	for _, n := range r.Config.Send {
 		s.sends[n] = true
+	}
+	for _, n := range r.Config.Bind {
+		s.binds[n] = true
 	}
 	s.now = f.start(r.Now())
 	s.removed()
@@ -155,7 +162,7 @@ func (s *session) removed() {
 	var out []string
 	for n := range s.f.Names {
 		switch {
-		case s.trusts[n] || s.sends[n]:
+		case s.trusts[n] || s.sends[n] || s.binds[n]:
 		case s.now-last(n) >= Keep:
 			delete(s.f.Names, n)
 		default:
@@ -202,8 +209,8 @@ func (s *session) keep(bad error) error {
 }
 
 // Known gives the last known addresses for the start of the signalling service, before it takes its first packet: one line for each,
-// "s|NAME|ADDRESS IN A URI|ADDRESS|a or aaaa|SECONDS" for one calls go to, "o|NAME|ADDRESS IN A URI" for the one they go to when that does not answer, and
-// "t|ADDRESS|SECONDS" for one that may send calls. No name server is asked. What can be read is given with an error too.
+// "s|NAME|ADDRESS IN A URI|ADDRESS|a or aaaa|SECONDS" for one calls go to, "o|NAME|ADDRESS IN A URI" for the one they go to when that does not answer,
+// "b|NAME|ADDRESS|SECONDS" for an address of a name of a proxy set, and "t|ADDRESS|SECONDS" for one that may send calls. No name server is asked. What can be read is given with an error too.
 func (r *Runner) Known() ([]string, error) {
 	s, err := r.begin()
 	var out []string
@@ -217,6 +224,7 @@ func (r *Runner) Known() ([]string, error) {
 			}
 		}
 	}
+	out = append(out, s.bound()...)
 	for _, ip := range s.trustOrder() {
 		if left := s.left(ip); left > 0 && len(s.given) < trustCap {
 			s.given[ip] = true
@@ -224,6 +232,23 @@ func (r *Runner) Known() ([]string, error) {
 		}
 	}
 	return out, err
+}
+
+// bound are the lines of the names of proxy sets: the first address of every name, then the second of every name, up to bindCap.
+func (s *session) bound() []string {
+	var out []string
+	for rank := range 2 * maxAddrs {
+		for _, name := range s.Config.Bind {
+			e := s.f.Names[name]
+			if e == nil || rank >= len(e.Addrs) || len(out) >= bindCap {
+				continue
+			}
+			if a := e.Addrs[rank]; a.left(s.now) > 0 {
+				out = append(out, fmt.Sprintf("b|%s|%s|%d", name, a.IP, min(Lapse, a.left(s.now))))
+			}
+		}
+	}
+	return out
 }
 
 // trustOrder are the addresses of the trusted names: the first of every name, then the second of every name, so that a cut takes every name its last ones.
@@ -336,6 +361,16 @@ func (s *session) publish(name string, was netip.Addr, old *Past, each int) {
 				}
 			}
 			s.call("dns.add_"+record(n.Use), name, int(left), n.Use.String(), 0)
+		}
+	}
+	if s.binds[name] {
+		for _, a := range n.Addrs {
+			key := name + "::" + a.IP.String()
+			if left := min(Lapse, a.left(s.now)); left > 0 {
+				s.call("htable.setxs", TableBind, key, "1", int(left))
+			} else {
+				s.call("htable.delete", TableBind, key)
+			}
 		}
 	}
 	if s.trusts[name] {

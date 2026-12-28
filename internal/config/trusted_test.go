@@ -206,12 +206,6 @@ func TestProxyMembersCountWhenTrunksShareAnAddress(t *testing.T) {
 	if err := c.selectableBySource(c.Trunks[2]); err == nil {
 		t.Error("a rule may select a trunk that shares an address")
 	}
-	// one name in two sets of members
-	c = withSet(ProxyElement{Address: "sip.carrier.example"})
-	c.Trunks = append(c.Trunks, Trunk{Name: "other", Host: "198.51.100.9", Port: 5060, Transport: "udp", ProxySets: []string{"nodes"}})
-	if err := c.selectableBySource(c.Trunks[2]); err == nil {
-		t.Error("a rule may select a trunk that shares a name")
-	}
 }
 
 func TestProxyMembersAndTheMediaFirewall(t *testing.T) {

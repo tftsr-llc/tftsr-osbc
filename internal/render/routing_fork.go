@@ -140,6 +140,11 @@ func forkSources(c config.Config) string {
 				fmt.Fprintf(&b, "\tif ($si == %q) {\n\t\t$var(fksrc) = 1;\n\t}\n", ip)
 			}
 		}
+		for _, m := range c.SIPMembers(t) {
+			if !m.Plain() || !seen[m.Single()] {
+				fmt.Fprintf(&b, "\tif (%s) {\n\t\t$var(fksrc) = 1;\n\t}\n", memberCond(m))
+			}
+		}
 	}
 	b.WriteString("}\n")
 	return b.String()

@@ -85,7 +85,7 @@ func sortedNames(names []string) []string {
 
 // dnsNames are all the names the resolver looks up.
 func dnsNames(c config.Config) []string {
-	return sortedNames(append(sentNames(c), trustedNames(c)...))
+	return sortedNames(slices.Concat(sentNames(c), trustedNames(c), boundNames(c)))
 }
 
 // relayByName says whether the media relay is configured by a name that only DNS may know (localhost is in every hosts file).
@@ -218,7 +218,11 @@ func dnsRoutes(c config.Config) string {
 		// the repeated INVITE is handed to a worker again: the first one is not known any more
 		lost = "\t\t\tif ($var(lheld) == 1) {\n\t\t\t\t$var(lraw) = $ci + \"|\" + $via0(branch) + \"|\" + $si;\n\t\t\t\t$var(lk) = $(var(lraw){s.md5});\n\t\t\t\t$sht(lostq=>$var(lk)) = $null;\n\t\t\t}\n"
 	}
-	return strings.Replace(fmt.Sprintf(`
+	bind := ""
+	if len(boundNames(c)) > 0 {
+		bind = "\t\t\t} else if ($var(dkl) =~ \"^b[|]\") {\n\t\t\t\t$var(dkk) = $var(dkn) + \"::\" + $(var(dkl){s.select,2,|});\n\t\t\t\t$sht(dnsby=>$var(dkk)) = 1;\n\t\t\t\t$shtex(dnsby=>$var(dkk)) = $(var(dkl){s.select,3,|}{s.int});\n"
+	}
+	return strings.NewReplacer("@LOST@", lost, "@BIND@", bind).Replace(fmt.Sprintf(`
 # route[DNS_TICK]: the one timer process that runs the resolver (osbc-dns). At once after the start, then every 2 s until every name has an address (30 tries), then
 # every 30 s. The pauses are counted in looks, not read from the clock, which may jump.
 route[DNS_TICK] {
@@ -266,7 +270,7 @@ route[DNS_KNOWN] {
 			if ($var(dkl) =~ "^t[|]") {
 				$sht(dnstrusted=>$var(dkn)) = 1;
 				$shtex(dnstrusted=>$var(dkn)) = $(var(dkl){s.select,2,|}{s.int});
-			} else if ($var(dkl) =~ "^o[|]") {
+@BIND@			} else if ($var(dkl) =~ "^o[|]") {
 				$sht(dnsold=>$var(dkn)) = $(var(dkl){s.select,2,|});
 			} else if ($var(dkl) =~ "^s[|]") {
 				$sht(dnsname=>$var(dkn)) = $(var(dkl){s.select,2,|});
@@ -307,12 +311,12 @@ route[DNS_NONE] {
 		route(STAT_INC);
 	}
 }
-`, DNSProgram, dnsRunSeconds, DNSNamesPath, 30000/dnsTickMS-1, 2000/dnsTickMS-1, dnsKnownSeconds, dnsWaitSeconds), "@LOST@", lost, 1)
+`, DNSProgram, dnsRunSeconds, DNSNamesPath, 30000/dnsTickMS-1, 2000/dnsTickMS-1, dnsKnownSeconds, dnsWaitSeconds))
 }
 
 // dnsConfig is the file of the resolver.
 func dnsConfig(c config.Config) string {
-	f := hostdns.Config{Trust: trustedNames(c), Send: sentNames(c), Families: dnsFamilies(c)}
+	f := hostdns.Config{Trust: trustedNames(c), Send: sentNames(c), Bind: boundNames(c), Families: dnsFamilies(c)}
 	for _, a := range c.Listen.All() {
 		if ip, err := netip.ParseAddr(a); err == nil {
 			f.Own = append(f.Own, ip.Unmap())
