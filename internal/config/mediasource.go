@@ -169,19 +169,12 @@ func (c Config) MediaPeers(media string) (networks, open []string) {
 			open = append(open, "trunk "+t.Name)
 			continue
 		}
-		// the members of its proxy sets that carry media are let in too; one with a host name cannot be written into the firewall
-		var names []string
+		// The members of its proxy sets that carry media are let in too. One with a host name cannot be written into the firewall and is left out (a set never
+		// widens the limit: mediaWarnings says it). The ports of an element are those of signalling: media is not limited by source port.
 		for _, m := range c.Members(t) {
-			switch {
-			case m.Protocols&ProtoMedia == 0:
-			case m.Host != "":
-				names = append(names, m.Host)
-			default:
+			if m.Protocols&ProtoMedia != 0 && m.Host == "" {
 				add([]string{m.Network.String()})
 			}
-		}
-		if len(names) > 0 {
-			open = append(open, "trunk "+t.Name+" (its proxy set has a host name: "+strings.Join(shorten(names), ", ")+")")
 		}
 	}
 	if c.otherCallersAt(media) && !add(c.Security.MediaNetworks) {
@@ -233,6 +226,17 @@ func (c Config) mediaWarnings() []Warning {
 		out = append(out, Warning{Code: WarnMediaUnused, Level: LevelNote,
 			Text: "A media address of the relay is used by no trunk and no caller, so nothing is known about who may send to it: its media ports stay open to every address.",
 			Do:   "Take the address out of rtpengine.media_addresses when nothing else, such as recording, needs it."})
+	}
+	var byName []string
+	for _, t := range c.Trunks {
+		if len(t.MediaNetworks) > 0 && slices.ContainsFunc(c.Members(t), func(m TrustedAddress) bool { return m.Host != "" && m.Protocols&ProtoMedia != 0 }) {
+			byName = append(byName, "trunk "+t.Name)
+		}
+	}
+	if len(byName) > 0 {
+		out = append(out, Warning{Code: WarnMediaProxyName, Level: LevelWarning,
+			Text: "Proxy sets of " + strings.Join(shorten(byName), ", ") + " have host name elements that carry media. A name is not written into the media firewall: media from its addresses is let in only when media_networks lists them, and otherwise the call has no audio.",
+			Do:   "Add the addresses those hosts send media from to media_networks, or take rtp and t38 off the protocols of the element."})
 	}
 	var learned, silencing, followed, follow, untold []string
 	for _, t := range c.Trunks {

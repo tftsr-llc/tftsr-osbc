@@ -224,10 +224,47 @@ func TestProxyMembersAndTheMediaFirewall(t *testing.T) {
 	if len(open) != 0 || !slices.Equal(nets, []string{"198.51.100.0/24", "203.0.113.0/26"}) {
 		t.Errorf("networks %q, open %q", nets, open)
 	}
-	// a name cannot be written into the firewall: the ports stay open rather than shut a member out
+	// a name cannot be written into the firewall. A set never widens it: the listed networks stay the limit, and the warning says so
 	c.ProxySets[0].Elements = append(c.ProxySets[0].Elements, ProxyElement{Address: "media.carrier.example", Protocols: []string{"rtp"}})
-	if _, open = c.MediaPeers("192.0.2.11"); len(open) != 1 || !strings.Contains(open[0], "host name") {
-		t.Errorf("open: %q", open)
+	nets, open = c.MediaPeers("192.0.2.11")
+	if len(open) != 0 || !slices.Equal(nets, []string{"198.51.100.0/24", "203.0.113.0/26"}) {
+		t.Errorf("with a host name: networks %q, open %q", nets, open)
+	}
+	w := warningText(c, WarnMediaProxyName)
+	if !strings.Contains(w, c.Trunks[0].Name) || strings.Contains(w, "media.carrier.example") {
+		t.Errorf("warning %q", w)
+	}
+}
+
+func warningText(c Config, code string) string {
+	w, _ := warningOf(c, code)
+	return w.Text
+}
+
+// A call from an address a name of an element resolved to is not taken for the trunk's by the rules: where a rule or emergency_by_rules names the trunk,
+// that is said at the commit.
+func TestAHostNameElementWhereRulesNameTheTrunkIsWarnedOf(t *testing.T) {
+	for name, edit := range map[string]func(*Config){
+		"a routing rule": func(c *Config) {
+			c.Routing = []RoutingRule{{Name: "r", Pattern: "3*", FromTrunks: []string{c.Trunks[0].Name}, To: []string{c.Trunks[0].Name}}}
+		},
+		"a number rule": func(c *Config) {
+			c.NumberRules = []NumberRule{{Name: "n", Stage: NumberInbound, Pattern: "3*", FromTrunks: []string{c.Trunks[0].Name}}}
+		},
+		"emergency_by_rules": func(c *Config) { c.Trunks[0].EmergencyByRules = true },
+	} {
+		c := withSet(ProxyElement{Address: "sip.carrier.example"})
+		if w := warningText(c, WarnProxyNameRules); w != "" {
+			t.Errorf("%s: warned with no rule: %q", name, w)
+		}
+		edit(&c)
+		if w := warningText(c, WarnProxyNameRules); !strings.Contains(w, c.Trunks[0].Name) || strings.Contains(w, "carrier.example") {
+			t.Errorf("%s: %q", name, w)
+		}
+		c.ProxySets[0].Elements[0].Address = "198.51.100.7"
+		if w := warningText(c, WarnProxyNameRules); w != "" {
+			t.Errorf("%s: warned of an address: %q", name, w)
+		}
 	}
 }
 
