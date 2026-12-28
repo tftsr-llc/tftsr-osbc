@@ -101,7 +101,7 @@ var Table = []*Command{
 	{Name: "media release", Params: ps(p("call-id", "session"), p("seen", "seen")), Help: "release one of them (media sessions lists them, with its SEEN mark), which cuts its audio if it is in use; a session of a call is ended with calls end instead", Perm: auth.PermMaintenance, Asks: AskRelease,
 		Warning: "THE AUDIO OF THIS SESSION IS CUT if it is still in use. If media sessions says EMERGENCY, a 911 caller and the dispatcher may stop hearing each other. No EMERGENCY mark does not prove that the call is not a 911 call."},
 
-	{Name: "upgrade status", Help: "the release that runs, and what the last upgrade did", Perm: auth.PermStatusRead},
+	{Name: "upgrade status", Help: "the release that runs, and what the last upgrade did; an admin also sees the last journal lines of upgrades", Perm: auth.PermStatusRead},
 	{Name: "upgrade verify usb", Help: "check the release on the USB medium or disc; changes nothing", Perm: auth.PermUpgrade},
 	{Name: "upgrade verify upload", Help: "check the release that was uploaded in the web interface; changes nothing", Perm: auth.PermUpgrade},
 	{Name: "upgrade apply usb", Params: ps(flag("anyway")), Help: "install the release from the USB medium or disc; anyway forces it: it goes on although it cannot be known whether the media relay carries audio, once you accept the risks with their phrase", Perm: auth.PermUpgrade, Warning: "The SBC is quiesced, waits up to 30 minutes for the calls to end, installs the release and restarts its services. New calls are refused meanwhile."},

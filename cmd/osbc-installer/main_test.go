@@ -145,3 +145,74 @@ func TestItDoesNotRunOutsideTheISO(t *testing.T) {
 		t.Error("it started")
 	}
 }
+
+// The disk of the qcow2 has no installer: its build keeps the release with the same code (packaging/appliance/build.sh).
+func emptySystem(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	for _, p := range []string{"var/lib/osbc-upgrade", "etc/osbc/upgrade-keys"} {
+		if err := os.MkdirAll(filepath.Join(root, p), 0o755); err != nil { //nolint:gosec // the key folder must be readable
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+func TestTheBuildOfTheDiskKeepsTheReleaseOfItsMedium(t *testing.T) {
+	d, k := testMedium(t)
+	for _, kind := range []string{"release", "test"} {
+		root := emptySystem(t)
+		if err := keepForDisk(kind, d, k, root); err != nil {
+			t.Fatal(kind, err)
+		}
+		keys, _ := upgrade.LoadKeys(filepath.Join(root, "etc/osbc/upgrade-keys"))
+		if _, err := upgrade.Open(filepath.Join(root, "var/lib/osbc-upgrade/previous"), keys); err != nil {
+			t.Error(kind, err)
+		}
+	}
+}
+
+func TestADiskOfAReleaseDoesNotKeepATestMedium(t *testing.T) {
+	d, k := testMedium(t)
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(k, "release.pub"), hex.EncodeToString(pub)+"\n")
+	b, err := os.ReadFile(filepath.Join(d, "manifest.json")) //nolint:gosec // a test file
+	if err != nil {
+		t.Fatal(err)
+	}
+	b = []byte(strings.Replace(string(b), "{", `{"test":true,`, 1))
+	put(t, filepath.Join(d, "manifest.json"), string(b))
+	put(t, filepath.Join(d, "manifest.json.sig"), string(ed25519.Sign(priv, upgrade.SignedBytes(b))))
+	root := emptySystem(t)
+	if err := keepForDisk("release", d, k, root); err == nil {
+		t.Fatal("a test medium was kept in a disk of a release")
+	}
+	if _, err := os.Lstat(filepath.Join(root, "var/lib/osbc-upgrade/previous")); err == nil {
+		t.Error("it is left behind")
+	}
+	if err := keepForDisk("test", d, k, emptySystem(t)); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestADiskKeepsNothingThatIsNotSigned(t *testing.T) {
+	for name, spoil := range map[string]func(d, k string){
+		"a package":  func(d, _ string) { put(t, filepath.Join(d, "repo/osbc.rpm"), "b package") },
+		"no key":     func(_, k string) { _ = os.Remove(filepath.Join(k, "release.pub")) },
+		"no medium":  func(d, _ string) { _ = os.Remove(filepath.Join(d, "manifest.json")) },
+		"other kind": func(_, _ string) {},
+	} {
+		d, k := testMedium(t)
+		spoil(d, k)
+		kind := "release"
+		if name == "other kind" {
+			kind = "both"
+		}
+		if err := keepForDisk(kind, d, k, emptySystem(t)); err == nil {
+			t.Errorf("%s: it was kept", name)
+		}
+	}
+}

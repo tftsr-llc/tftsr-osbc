@@ -52,7 +52,7 @@ Keys are ed25519, ECDSA, RSA from 3072 bits, or one of these on a security key (
 | `maintenance resume` | take calls again | admin |  |
 | `media sessions` | the sessions of the media relay without a call that stay, with their age, last packet and ports | everybody |  |
 | `media release CALL-ID SEEN` | release one of them (media sessions lists them, with its SEEN mark), which cuts its audio if it is in use; a session of a call is ended with calls end instead | admin | yes |
-| `upgrade status` | the release that runs, and what the last upgrade did | everybody |  |
+| `upgrade status` | the release that runs, and what the last upgrade did; an admin also sees the last journal lines of upgrades | everybody |  |
 | `upgrade verify usb` | check the release on the USB medium or disc; changes nothing | admin |  |
 | `upgrade verify upload` | check the release that was uploaded in the web interface; changes nothing | admin |  |
 | `upgrade apply usb [anyway]` | install the release from the USB medium or disc; anyway forces it: it goes on although it cannot be known whether the media relay carries audio, once you accept the risks with their phrase | admin | yes |
