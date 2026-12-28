@@ -24,6 +24,7 @@ The config engine renders `kamailio.cfg` from one JSON document. The renderer re
 | `transport` | `udp`, `tcp` or `tls`. |
 | `media_address` | The address of the media relay this trunk's media goes through: one of `rtpengine.media_addresses`, of the family of `local_address`; the default is the media address of the link `local_address` is on. |
 | `proxy_sets` | Up to 8 names of [`proxy_sets[]`](#proxy_sets-named-lists-of-trusted-addresses) whose elements are trusted for this trunk, beside `host`, `alternates` and `sources`. |
+| `send_to_proxy_sets` | `true` has calls sent to elements of the trunk's proxy sets too ([calls to elements](#calls-to-elements-of-a-proxy-set)). Default off. |
 | `media_source` | From where the relay takes this trunk's audio: `any` (the default), `learned`, `signalled` or `follow`. With `any`, anyone who can reach the media ports can speak into a call, and can take over the audio of a party that is silent: write `media_networks` to prevent this. Every other choice can cost a trunk it does not fit its audio (any trusted source can dial 911, so the warning `media_source_emergency` names every trunk with `signalled` or `follow`; `media_source_caller_any` names the trunks whose incoming calls get `any` all the same): see [NETWORK.md](NETWORK.md#where-media-may-come-from). The trunks of a `parallel` rule must have the same. |
 | `media_networks` | The addresses and networks (CIDR, up to 64, of the trunk's address family) this trunk's audio comes from, **all of them**: a carrier's media nodes often differ from its SIP addresses. When everybody on the same media address has a list, the firewall opens the media ports to these networks alone ([NETWORK.md](NETWORK.md#where-media-may-come-from)). Until then nothing is limited, and the note `media_ports_open` names who has none. The elements of the trunk's proxy sets that carry `rtp` or `t38` are let in too. A commit needs this or `media_from_sip_addresses`. |
 | `media_from_sip_addresses` | `true` says that this trunk's audio comes from its SIP addresses: `host`, `alternates`, `sources` and proxy sets, host names looked up. Those are then let in at the media ports. A commit needs this or `media_networks` for every trunk. **An address the audio comes from and that is not there is a call with no audio**, an emergency call too. |
@@ -56,7 +57,7 @@ A set holds addresses that a carrier or platform sends from beside the trunk's o
 
 **What an element is trusted for.** SIP on its transports: initial requests, requests and replies inside a call, and (an address, or a network of /24 or longer for IPv4 and /48 for IPv6) emergency markers, when the [emergency class](#emergency-the-emergency-class-a-paid-feature) is on. A host name never may mark an emergency call. A member is also known as its trunk's to transfers ([REFER](design/refer.md)), call records, the SIP trace and i3 logging. A transfer is judged by the member's address, a new packet by its port and transport too.
 
-**A set only adds.** What `host`, `alternates` and `sources` trust is trusted as before, whatever ports or protocols an element has for the same address. An element is never a destination: no call is sent to it.
+**A set only adds.** What `host`, `alternates` and `sources` trust is trusted as before, whatever ports or protocols an element has for the same address. Calls are sent to elements only for a trunk with `send_to_proxy_sets` ([below](#calls-to-elements-of-a-proxy-set)).
 
 **Ports** limit SIP over UDP only. The source port of a TCP or TLS connection is picked by the sender's system and is never checked. Element ports are not enforced on media: media is never limited by source port. A request from a port that is not listed is that of an unknown source: it is refused, and too many of them ban the address for `ban_seconds` (the ban is released by a request the SBC trusts).
 
@@ -66,7 +67,21 @@ A set holds addresses that a carrier or platform sends from beside the trunk's o
 
 **Host names** are looked up by `osbc-dns` ([host names](#security-source-acl-and-flood-limits)), with the same 24 hour trust while no name server answers. A host name of an element never says which trunk a call is from: `from_trunks`, `emergency_by_rules` and `media_source` know a trunk by its written addresses and networks only. So on a trunk that `from_trunks` of a routing or number rule names, or that has `emergency_by_rules`, a call from an address of a host name passes those rules by, and an emergency call is routed by location (LoST) where that is set up: the warning `proxy_name_rules` says so at the commit. Two trunks whose addresses or networks overlap cannot be told apart, so a rule cannot name either in `from_trunks`.
 
-**Changes** hold for the calls that are up too: a party at an address that is taken out is refused its later requests, as when a `sources` entry is taken out.
+**Changes** hold for the calls that are up too: a party at an address that is taken out is refused its later requests, as when a `sources` entry is taken out. On a trunk with `send_to_proxy_sets`, the address that answered a call stays accepted for that call.
+
+### Calls to elements of a proxy set
+
+With `trunks[].send_to_proxy_sets`, elements are further addresses of the trunk. They are used like [`alternates`](#trunks): after `host` and the written alternates, in the order of `proxy_sets` and `elements`, each probed with an OPTIONS every 5 s, out of service after 2 misses, and a call moves on when an address answers 408 or 503, or nothing, without having rung. The call stays the trunk's: its limits, header rules, topology hiding, media settings, call records and transfers are those of the trunk.
+
+**Which elements.** One address or host name (not a network) with exactly one port (not a range) and exactly one SIP protocol, that of the trunk's `transport`; it may also list `rtp`, `t38`, `msrp`. Other elements stay trusted and get no call. An element equal to `host` or an alternate is listed once. The trust of an element is unchanged: over UDP it is believed from its own port only.
+
+**Refused at a commit:** no element that can be called; a `host` that is a host name; `distribution` `weighted`; more than 7 elements and alternates together; a `tls` trunk with no `tls_server_name` (every address's certificate must name it); the trunk in a `parallel` rule. A `distribution` other than `failover` still needs written `alternates`.
+
+**A UDP or TCP trunk with no alternates** was not probed before, and every call was sent to `host`. So that the choice never leaves fewer addresses, `host` is also tried last without regard to its probe: a `host` that answers no OPTIONS gets its calls when no other address does (it is then tried after the elements, not first). While probes say that every element is up and calls to them fail, the call tries them all first, 3 s each at most for a silent one, before it goes to the next destination of a rule. A TLS trunk is called only where its certificate was seen, with or without the choice.
+
+**Host names** are looked up by `osbc-dns`, never while a call waits. Such an address takes calls only once a probe of it was answered; the Request-URI carries the name, and the call goes to the address the name has then, until it ends.
+
+**Audio.** A destination's audio must be let in: `media_from_sip_addresses`, or its media addresses in `media_networks`, or `rtp` on the element. **An element that gets calls and whose audio is not let in is a call with no audio.** The same holds for MSRP text: only an element with `msrp` may connect to the relay.
 
 **Limits.** 64 sets, 32 elements a set, 8 sets a trunk. Counted once for every trunk that uses them: 512 elements, of which 256 may be a network, a host name, or limited to ports or protocols.
 
