@@ -134,15 +134,10 @@ func forkSources(c config.Config) string {
 	b.WriteString("\n# route[FORK_SRC]: $var(fksrc) = 1 when the source is an address of a trunk that a parallel rule names.\nroute[FORK_SRC] {\n\t$var(fksrc) = 0;\n")
 	seen := map[string]bool{}
 	for _, t := range forkMembers(c) {
-		for _, ip := range sourcesOf(t) {
-			if !seen[ip] {
-				seen[ip] = true
-				fmt.Fprintf(&b, "\tif ($si == %q) {\n\t\t$var(fksrc) = 1;\n\t}\n", ip)
-			}
-		}
-		for _, m := range c.SIPMembers(t) {
-			if !m.Plain() || !seen[m.Single()] {
-				fmt.Fprintf(&b, "\tif (%s) {\n\t\t$var(fksrc) = 1;\n\t}\n", memberCond(m))
+		for _, cond := range trunkTests(c, t, packetSource) {
+			if !seen[cond] {
+				seen[cond] = true
+				fmt.Fprintf(&b, "\tif (%s) {\n\t\t$var(fksrc) = 1;\n\t}\n", cond)
 			}
 		}
 	}

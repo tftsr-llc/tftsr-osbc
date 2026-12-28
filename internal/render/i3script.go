@@ -304,8 +304,8 @@ route[I3_PROTO] {
 `, i3Linger, i3Peers+1)
 	// every address a trunk is configured to send from: the SBC acts on a message from one the call was never sent to (a PSAP's second node)
 	b.WriteString("\n# route[I3_SOURCE]: $var(i3s) = 1 when the source is an address of a trunk. With the call's tag it is enough for a message to be of the call.\nroute[I3_SOURCE] {\n\t$var(i3s) = 0;\n")
-	for _, ip := range i3TrunkAddresses(c) {
-		fmt.Fprintf(&b, "\tif ($si == \"%s\") {\n\t\t$var(i3s) = 1;\n\t}\n", ip)
+	for _, cond := range i3TrunkTests(c) {
+		fmt.Fprintf(&b, "\tif (%s) {\n\t\t$var(i3s) = 1;\n\t}\n", cond)
 	}
 	b.WriteString("}\n")
 	// the mark is made here and only here, from the identifiers the script settled on and the Call-ID the parser read, which comes last
@@ -350,12 +350,23 @@ route[I3_SEND] {
 	return b.String()
 }
 
-// i3TrunkAddresses are the addresses the trunks send from, each once, in order.
-func i3TrunkAddresses(c config.Config) []string {
-	var out []string
+// i3TrunkTests are the conditions that the source is some trunk's (trunkTests), each once: the written addresses in order, then the members of proxy sets.
+func i3TrunkTests(c config.Config) []string {
+	var written, members []string
 	for _, t := range c.Trunks {
-		out = append(out, sourcesOf(t)...)
+		written = append(written, sourcesOf(t)...)
 	}
-	slices.Sort(out)
-	return slices.Compact(out)
+	slices.Sort(written)
+	written = slices.Compact(written)
+	for k, ip := range written {
+		written[k] = fmt.Sprintf("$si == \"%s\"", ip)
+	}
+	for _, t := range c.Trunks {
+		for _, cond := range memberSourceTests(c, t, packetSource) {
+			if !slices.Contains(written, cond) && !slices.Contains(members, cond) {
+				members = append(members, cond)
+			}
+		}
+	}
+	return append(written, members...)
 }

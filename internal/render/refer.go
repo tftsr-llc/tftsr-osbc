@@ -5,6 +5,7 @@ package render
 import (
 	"fmt"
 	"maps"
+	"net/netip"
 	"regexp"
 	"slices"
 	"sort"
@@ -79,8 +80,8 @@ func referMay(c config.Config) string {
 		if multi {
 			link = fmt.Sprintf(" && $dlg_var(cri) == \"%s\"", t.Local(c.Listen))
 		}
-		for _, ip := range sourcesOf(t) {
-			fmt.Fprintf(&b, "\t\tif ($dlg_var(caller_ip) == \"%s\"%s) {\n\t\t\t$var(%s) = 1;\n\t\t}\n", ip, link, mark)
+		for _, cond := range trunkTests(c, t, callerSource) {
+			fmt.Fprintf(&b, "\t\tif (%s%s) {\n\t\t\t$var(%s) = 1;\n\t\t}\n", cond, link, mark)
 		}
 	}
 	b.WriteString("\t\tif ($var(rno) == 1) {\n\t\t\t$var(rok) = 0;\n\t\t}\n\t\treturn;\n\t}\n")
@@ -131,6 +132,13 @@ func onLink(c config.Config, t config.Trunk, v string) string {
 	return fmt.Sprintf(" && %s == \"%s\"", v, t.Local(c.Listen))
 }
 
+// callerSource and replacedSource are the addresses of the caller of this call and of the caller of the call a Replaces names, as kept. A call's caller was
+// held against the ports and transports of the members when it came in (route[SRC_TRUSTED]); here the address says which trunks it can be.
+var (
+	callerSource   = source{addr: "$dlg_var(caller_ip)"}
+	replacedSource = source{addr: "$var(bip)"}
+)
+
 // peerForCaller sets $var(rpeer) for a REFER the caller sent: its address is one of a trunk with refer_to "peer", on that trunk's link, and every trunk
 // with the address says "peer" too.
 func peerForCaller(c config.Config) string {
@@ -144,8 +152,8 @@ func peerForCaller(c config.Config) string {
 		if t.ReferTo == config.ReferToPeer {
 			mark, link = "rpok", onLink(c, t, "$dlg_var(cri)")
 		}
-		for _, ip := range sourcesOf(t) {
-			fmt.Fprintf(&b, "\tif ($var(rask) == 1 && $dlg_var(caller_ip) == \"%s\"%s) {\n\t\t$var(%s) = 1;\n\t}\n", ip, link, mark)
+		for _, cond := range trunkTests(c, t, callerSource) {
+			fmt.Fprintf(&b, "\tif ($var(rask) == 1 && %s%s) {\n\t\t$var(%s) = 1;\n\t}\n", cond, link, mark)
 		}
 	}
 	b.WriteString("\tif ($var(rpok) == 1 && $var(rpno) == 0) {\n\t\t$var(rpeer) = 1;\n\t}\n")
@@ -555,13 +563,14 @@ route[REFER_REPLACED] {
 `)
 	var sides strings.Builder
 	for _, t := range sortedTrunks(c) {
-		src := sourcesOf(t)
 		name := regexp.QuoteMeta(t.Name)
 		var ours, theirs []string
-		for _, ip := range src {
-			ours = append(ours, fmt.Sprintf("($dlg_var(caller_ip) == \"%s\"%s)", ip, onLink(c, t, "$dlg_var(cri)")))
-			theirs = append(theirs, fmt.Sprintf("($var(bip) == \"%s\"%s)", ip, onLink(c, t, "$var(bcri)")))
-			fmt.Fprintf(&sides, "\tif ($var(bip) == \"%s\"%s) {\n\t\tif ($var(xto) == \"\" || $var(xto) == \"%s\") {\n\t\t\t$var(xto) = \"%s\";\n\t\t} else {\n\t\t\t$var(xto) = \"-\";\n\t\t}\n\t}\n", ip, onLink(c, t, "$var(bcri)"), t.Name, t.Name)
+		for _, cond := range trunkTests(c, t, callerSource) {
+			ours = append(ours, fmt.Sprintf("(%s%s)", cond, onLink(c, t, "$dlg_var(cri)")))
+		}
+		for _, cond := range trunkTests(c, t, replacedSource) {
+			theirs = append(theirs, fmt.Sprintf("(%s%s)", cond, onLink(c, t, "$var(bcri)")))
+			fmt.Fprintf(&sides, "\tif (%s%s) {\n\t\tif ($var(xto) == \"\" || $var(xto) == \"%s\") {\n\t\t\t$var(xto) = \"%s\";\n\t\t} else {\n\t\t\t$var(xto) = \"-\";\n\t\t}\n\t}\n", cond, onLink(c, t, "$var(bcri)"), t.Name, t.Name)
 		}
 		// the sender of this REFER is trunk t: the callee of this call, or the caller at one of its addresses
 		sender := fmt.Sprintf("($var(rc) == 0 && $dlg_var(trunk_id) =~ \"^%s$\")", name)
@@ -580,36 +589,51 @@ route[REFER_REPLACED] {
 	return b.String()
 }
 
-// sideGroups puts the trunks that share an address together: they are one side of a transfer. address is what a trunk's address is known as (with its link,
-// where that tells sides apart). The result is the group's name for each trunk with an address.
+// sideGroups puts the trunks that share a source together: they are one side of a transfer. address is what a trunk's single address is known as (with its link,
+// where that tells sides apart). Networks and names of proxy set members are held against the other trunks' too. The result is the group's name for each trunk
+// with a source.
 func sideGroups(c config.Config, address func(config.Trunk, string) string) map[string]string {
-	of := map[string]string{} // address to group
+	type entry struct {
+		at      string       // what tells links apart, "" with none
+		net     netip.Prefix // or
+		host    string       // the name of a member
+		ofTrunk string
+	}
+	var seen []entry
 	group := map[string]string{}
 	for _, t := range sortedTrunks(c) {
-		src := sourcesOf(t)
-		if len(src) == 0 {
+		at := address(t, "")
+		var mine []entry
+		for _, ip := range sourcesOf(t) {
+			if a, err := netip.ParseAddr(ip); err == nil {
+				mine = append(mine, entry{at: at, net: netip.PrefixFrom(a, a.BitLen())})
+			}
+		}
+		for _, m := range c.SIPMembers(t) {
+			mine = append(mine, entry{at: at, net: m.Network, host: m.Host})
+		}
+		if len(mine) == 0 {
 			continue
 		}
 		name := t.Name
-		for _, ip := range src {
-			if g, ok := of[address(t, ip)]; ok && g != name {
-				old := name
-				name = g
-				for k, v := range group {
-					if v == old {
-						group[k] = g
-					}
-				}
-				for k, v := range of {
-					if v == old {
-						of[k] = g
+		for _, e := range mine {
+			for _, o := range seen {
+				same := e.host != "" && e.host == o.host || e.host == "" && o.host == "" && e.net.Overlaps(o.net)
+				if g := group[o.ofTrunk]; e.at == o.at && same && g != name {
+					old := name
+					name = g
+					for k, v := range group {
+						if v == old {
+							group[k] = g
+						}
 					}
 				}
 			}
 		}
 		group[t.Name] = name
-		for _, ip := range src {
-			of[address(t, ip)] = name
+		for _, e := range mine {
+			e.ofTrunk = t.Name
+			seen = append(seen, e)
 		}
 	}
 	return group
@@ -633,17 +657,55 @@ func referTokens(c config.Config) string {
 	group := sideGroups(c, address)
 	keys := map[string][]string{}    // what the expected call of a side is noted under
 	callers := map[string][]string{} // the tests that say a call's caller is on that side
+	wide := map[string][]string{}    // for a side with networks or names: the tests that say a packet is from one of them
+	tested := map[string]bool{}
 	for _, t := range sortedTrunks(c) {
-		for _, ip := range sourcesOf(t) {
-			g := group[t.Name]
+		g, ok := group[t.Name]
+		if !ok {
+			continue
+		}
+		link := ""
+		if byLink {
+			link = fmt.Sprintf(" && $dlg_var(cri) == \"%s\"", t.Local(c.Listen))
+		}
+		addresses := slices.Clone(sourcesOf(t))
+		for _, m := range c.SIPMembers(t) {
+			if ip := m.Single(); ip != "" && !slices.Contains(addresses, ip) {
+				addresses = append(addresses, ip)
+			}
+		}
+		for _, ip := range addresses {
 			if k := address(t, ip); !slices.Contains(keys[g], k) {
 				keys[g] = append(keys[g], k)
-				test := fmt.Sprintf("$dlg_var(caller_ip) == \"%s\"", ip)
-				if byLink {
-					test += fmt.Sprintf(" && $dlg_var(cri) == \"%s\"", t.Local(c.Listen))
-				}
+			}
+		}
+		for _, cond := range trunkTests(c, t, callerSource) {
+			if test := cond + link; !tested[g+"\n"+test] {
+				tested[g+"\n"+test] = true
 				callers[g] = append(callers[g], test)
 			}
+		}
+		for _, m := range c.SIPMembers(t) {
+			if m.Single() != "" {
+				continue
+			}
+			cond := memberCond(m)
+			if byLink {
+				cond = fmt.Sprintf("$Ri == \"%s\" && %s", t.Local(c.Listen), cond)
+			}
+			if !slices.Contains(wide[g], cond) {
+				wide[g] = append(wide[g], cond)
+			}
+		}
+	}
+	for g := range wide {
+		keys[g] = append(keys[g], "s:"+g)
+	}
+	// from any other address of a network or name: the side is noted under its own name too
+	var bySide strings.Builder
+	for _, g := range slices.Sorted(maps.Keys(wide)) {
+		for _, cond := range wide[g] {
+			fmt.Fprintf(&bySide, "\tif ($sht(xfer=>p|$var(xk)) == $null && (%s)) {\n\t\t$var(xk) = \"s:%s|\" + $var(xkey);\n\t}\n", cond, g)
 		}
 	}
 	var b strings.Builder
@@ -734,7 +796,9 @@ route[XFER_TAKE] {
 		return;
 	}
 	$var(xk) = $si +` + linked + ` "|" + $var(xkey);
-	if ($sht(xfer=>p|$var(xk)) == $null) {
+`)
+	b.WriteString(bySide.String())
+	b.WriteString(`	if ($sht(xfer=>p|$var(xk)) == $null) {
 		return;
 	}
 	$var(xs) = "" + $sht(xfer=>p|$var(xk));

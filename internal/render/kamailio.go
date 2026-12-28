@@ -5311,20 +5311,13 @@ func routes(c config.Config) string {
 	}
 	sort.Strings(names)
 	for _, n := range names {
-		src := sourcesOf(trunks[n])
-		members := c.SIPMembers(trunks[n])
-		if len(src)+len(members) == 0 {
+		tests := trunkTests(c, trunks[n], packetSource)
+		if len(tests) == 0 {
 			continue
 		}
 		fmt.Fprintf(&b, "\tif ($dlg_var(trunk_id) == \"%s\") {\n", n)
-		for _, ip := range src {
-			fmt.Fprintf(&b, "\t\tif ($si == \"%s\") {\n\t\t\t$var(trunksrc) = 1;\n\t\t}\n", ip)
-		}
-		for _, m := range members {
-			if m.Plain() && slices.Contains(src, m.Single()) {
-				continue
-			}
-			fmt.Fprintf(&b, "\t\tif (%s) {\n\t\t\t$var(trunksrc) = 1;\n\t\t}\n", memberCond(m))
+		for _, cond := range tests {
+			fmt.Fprintf(&b, "\t\tif (%s) {\n\t\t\t$var(trunksrc) = 1;\n\t\t}\n", cond)
 		}
 		b.WriteString("\t}\n")
 	}
