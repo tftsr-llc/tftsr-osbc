@@ -83,12 +83,21 @@ func namesUp(trunks []config.Trunk) string {
 	return fmt.Sprintf("\t# a host name is out of service until a probe of it was answered\n\tif (%s) {\n\t\t$var(dsst) = \"a\";\n\t\troute(DSSET);\n\t}\n", strings.Join(tests, " || "))
 }
 
-// destinationSelected notes, after the dispatcher chose an address, whether it is the trunk's own: then the second entry of it is not tried again.
+// destinationSelected is what follows the dispatcher's choice on a trunk that has its own address a second time (lastResort). An emergency call tries that
+// address first, probes or not, as without the choice; the elements the probes say are up follow it. With none of them there is nothing to move to, and the
+// call is not treated as one that can move (no 3 s for a first reply). Then it is noted whether the address is the trunk's own: the second entry of it is then
+// not tried again. Such a trunk has no written alternates, so its distribution is failover and the selection is by priority.
 func destinationSelected(c config.Config, t config.Trunk) string {
 	if !lastResort(c, t.Name) {
 		return ""
 	}
-	return fmt.Sprintf("\t\t$avp(dsprim) = $null;\n\t\tif ($du == \"%s\") {\n\t\t\t$avp(dsprim) = 1;\n\t\t}\n", c.WithDestinations(t).CheckedAddresses()[0])
+	own := c.WithDestinations(t).CheckedAddresses()[0]
+	// a new $xavp(_dsdst_) goes to the head of the dispatcher's list, the place of the address in use: ds_next_dst drops it and takes the one chosen
+	first := fmt.Sprintf("\t\tif (isflagset(2) || isflagset(5)) {\n"+
+		"\t\t\tif ($du =~ \"%[2]s\") {\n\t\t\t\t$var(failover) = 0;\n"+
+		"\t\t\t} else if ($du != \"%[1]s\") {\n\t\t\t\t$xavp(_dsdst_=>uri) = \"%[1]s\";\n\t\t\t\t$du = \"%[1]s\";\n"+
+		"\t\t\t} else if ($xavp(_dsdst_[1]=>uri) =~ \"%[2]s\") {\n\t\t\t\t$var(failover) = 0;\n\t\t\t}\n\t\t}\n", own, lastMark)
+	return first + fmt.Sprintf("\t\t$avp(dsprim) = $null;\n\t\tif ($du == \"%s\") {\n\t\t\t$avp(dsprim) = 1;\n\t\t}\n", own)
 }
 
 // destinationAddress is the end of route[ALT_RURI] with destinations: what the call is sent to, once the Request-URI has its name.

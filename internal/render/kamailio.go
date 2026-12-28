@@ -3732,7 +3732,8 @@ onreply_route[MEDIA_REPLY] {
 {{- end}}
 	# A trunk that has no configured source addresses is pinned to the address of its first
 	# provisional-with-tag or final reply, never a 100 Trying. Trunks with sources never are.
-	if ($var(ok) == 1{{if .Fork}} && ($dlg_var(fkl) == $null || $dlg_var(fkwin) != $null){{end}} && $dlg_var(trunk_dyn) == 1 && $dlg_var(trunk_ip) == $null && status != 100 && $tt != $null) {
+	if ($var(ok) == 1{{if .Fork}} && ($dlg_var(fkl) == $null || $dlg_var(fkwin) != $null){{end}} && $dlg_var(trunk_dyn) == 1 && $dlg_var(trunk_ip) == $null && status != 100 && $tt != $null{{if .ProxyDest}}
+		&& ($dlg_var(dsmoved) != "1" || $(dlg_var(to_trunk){uri.host}) == $si || $(dlg_var(to_trunk){uri.host}) == "[" + $si + "]"){{end}}) {
 		$dlg_var(trunk_ip) = $si;
 	}
 	route(NORMALIZE_CL);
@@ -4064,6 +4065,7 @@ failure_route[MEDIA_FAIL] {
 			$dlg_var(to_trunk) = $du;
 {{- if .ProxyDest}}
 			$dlg_var(trunk_ip) = $null; # learned again from the answer of this address
+			$dlg_var(dsmoved) = "1"; # and from no late reply of the one it left (onreply_route)
 {{- end}}
 			route(LOG_OK_R);
 			if ($var(logok) == 1) {

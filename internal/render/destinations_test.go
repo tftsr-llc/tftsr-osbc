@@ -183,3 +183,60 @@ func TestADestinationAddsItsMovesToTheTimeACallMayTake(t *testing.T) {
 		t.Errorf("a slot lives %d s with destinations, %d without", a, b)
 	}
 }
+
+// The TLS gate looks up the certificate of the address by what the dispatcher chose, the name of a host name element included: route[ALT_RURI], which puts the
+// address the name has now in its place, must not run before it. A probe stored "trunk|<name>:port", and nothing is found under "trunk|<ip>:port".
+func TestTheTLSGateSeesTheDestinationTheDispatcherChose(t *testing.T) {
+	c := withTLS()
+	c.Trunks[1].Host, c.Trunks[1].TLSServerName = "203.0.113.20", "pbx.example.com"
+	c = sendingToSets(c, 1, 5061)
+	setup := block(t, script(t, c), "\nroute[DISPATCH] {")
+	i := strings.Index(setup, `ds_select_dst(`)
+	if i < 0 {
+		t.Fatalf("no selection:\n%s", setup)
+	}
+	setup = setup[i:]
+	gate, alt := strings.Index(setup, "$var(tlskey) ="), strings.Index(setup, "route(ALT_RURI);")
+	if gate < 0 || alt < gate {
+		t.Errorf("the address is rewritten before the certificate is looked up (gate %d, ALT_RURI %d):\n%s", gate, alt, setup)
+	}
+}
+
+// emergencyFirst is what a UDP or TCP trunk with no alternates does with an emergency call: its own address first, as without the choice.
+const emergencyFirst = "\t\tif (isflagset(2) || isflagset(5)) {\n" +
+	"\t\t\tif ($du =~ \";osbc=last\") {\n" +
+	"\t\t\t\t$var(failover) = 0;\n" +
+	"\t\t\t} else if ($du != \"sip:203.0.113.5:5060;transport=udp\") {\n" +
+	"\t\t\t\t$xavp(_dsdst_=>uri) = \"sip:203.0.113.5:5060;transport=udp\";\n" +
+	"\t\t\t\t$du = \"sip:203.0.113.5:5060;transport=udp\";\n" +
+	"\t\t\t} else if ($xavp(_dsdst_[1]=>uri) =~ \";osbc=last\") {\n" +
+	"\t\t\t\t$var(failover) = 0;\n" +
+	"\t\t\t}\n" +
+	"\t\t}\n"
+
+func TestAnEmergencyCallTriesTheTrunksAddressFirstWhereItHadNoProbe(t *testing.T) {
+	setup := block(t, script(t, sending()), "\nroute[DISPATCH] {")
+	first, noted, alt := strings.Index(setup, emergencyFirst), strings.Index(setup, "$avp(dsprim) = $null;"), strings.Index(setup, "route(ALT_RURI);")
+	if first < 0 || noted < first || alt < noted {
+		t.Errorf("first %d, dsprim %d, ALT_RURI %d:\n%s", first, noted, alt, setup)
+	}
+	// a trunk with alternates was probed with or without the choice: nothing changes for it
+	c := sending()
+	c.Trunks[0].Alternates = []config.Alternate{{Host: "203.0.113.6", Port: 5060}}
+	if s := script(t, c); strings.Contains(s, "$xavp(_dsdst_=>uri) =") {
+		t.Error("a trunk with alternates puts its address first")
+	}
+}
+
+// After a call left an address, a late reply from it must not become the address the call accepts.
+func TestALateReplyOfALeftDestinationIsNotLearned(t *testing.T) {
+	cfg := script(t, sending())
+	has(t, "kamailio.cfg", cfg,
+		`($dlg_var(dsmoved) != "1" || $(dlg_var(to_trunk){uri.host}) == $si || $(dlg_var(to_trunk){uri.host}) == "[" + $si + "]")) {`)
+	has(t, "MEDIA_FAIL", block(t, cfg, "\nfailure_route[MEDIA_FAIL] {"), `$dlg_var(dsmoved) = "1";`)
+	plain := sending()
+	plain.Trunks[0].SendToProxySets = false
+	if strings.Contains(script(t, plain), "dsmoved") {
+		t.Error("the choice off changes the script")
+	}
+}

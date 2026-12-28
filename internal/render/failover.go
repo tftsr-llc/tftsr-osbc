@@ -91,10 +91,16 @@ func failoverSelect(c config.Config, set int, t config.Trunk) string {
 		// of the round robin or of the weights)
 		pick = fmt.Sprintf("\t\t$var(failover) = 1;\n\t\t$var(dsok) = 0;\n\t\tif (isflagset(2) || $var(retx) == 1) {\n\t\t\tif (ds_select_dst(\"%d\", \"8\")) {\n\t\t\t\t$var(dsok) = 1;\n\t\t\t}\n\t\t} else if (ds_select_dst(\"%d\", \"%s\")) {\n\t\t\t$var(dsok) = 1;\n\t\t}\n\t\tif ($var(dsok) != 1) {\n", set, set, alg)
 	}
+	// route[ALT_RURI] puts the address a host name element has now in place of its name, and the TLS gate (tlsAddrGate, which ends with it) looks the
+	// certificate up by what the dispatcher chose: with destinations it is left to the gate
+	rewrite := "\t\troute(ALT_RURI);\n"
+	if hasDestinations(c) && tlsAddrGate(c, c.WithDestinations(t), set) != "" {
+		rewrite = ""
+	}
 	return pick + overflowSnippet(c, t, "\t\t\t") + fmt.Sprintf(
 		"\t\t\troute(LOG_OK_T);\n\t\t\tif ($var(logok) == 1) {\n\t\t\t\txlog(\"L_ERR\", \"trunk %s: no address is up, call refused\\n\");\n\t\t\t}\n"+
 			"\t\t\tsl_send_reply(\"503\", \"Service Unavailable\");\n\t\t\texit;\n\t\t}\n"+
-			destinationSelected(c, t)+"\t\troute(ALT_RURI);\n", name)
+			destinationSelected(c, t)+rewrite, name)
 }
 
 // dispatcherAlgorithm is the algorithm number of ds_select_dst for the distribution of the trunk: 8 the first address that is up (the
