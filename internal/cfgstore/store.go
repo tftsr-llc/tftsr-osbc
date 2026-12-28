@@ -41,7 +41,9 @@ const (
 	MaxConfirm = time.Hour
 	// RevertRetry is how long a revert that failed waits before it is tried again, and MaxRevertTries how many times it is tried: a
 	// revert that keeps failing (and restarts the service each time, dropping the calls) is given up and the SBC stays on what it runs.
-	RevertRetry    = 30 * time.Second
+	RevertRetry = 30 * time.Second
+	// confirmPause is how long a way back that waits for a 911 call holds off after a confirmation that found it busy.
+	confirmPause   = 3 * time.Minute
 	MaxRevertTries = 3
 	// closeWait is how long Close waits for a change that is being applied: longer than the 31 minutes the service waits for the helper
 	// (applyspool.DefaultTimeout), which is longer than the helper's own 30 minutes.
@@ -54,6 +56,9 @@ const (
 	cfgPrefix   = "cfg-"
 	stateFormat = 1
 )
+
+// confirmWait is how long a confirmation waits for a try of the way back: less than the time the web server has for an answer. A variable for the tests.
+var confirmWait = 45 * time.Second
 
 // The errors callers tell apart.
 var (
@@ -158,7 +163,8 @@ type Store struct {
 	waiting         string // why the automatic way back waits (RevertWaiting)
 	revertErr       error
 	retryAt         time.Time
-	revertFail      int // failed reverts of the pending commit (or of an interrupted change) so far
+	confirmAsked    atomic.Bool // a confirmation found a try of the way back running
+	revertFail      int         // failed reverts of the pending commit (or of an interrupted change) so far
 	notify          func(Event)
 	lastFailAt      time.Time
 	suppressedFails int                                    // failures not told since
@@ -1006,7 +1012,11 @@ func (s *Store) waitsLocked(err error, version int, of string) bool {
 		s.waiting = "the automatic way back waits: it is not known whether a 911 call is ringing, and the restart would cut it"
 	}
 	// the error of the refusal is kept in it: it says the phrase
-	s.revertErr, s.retryAt = fmt.Errorf("cfgstore: %s: %w", s.waiting, ringing), s.now().Add(RevertRetry)
+	pause := RevertRetry
+	if s.confirmAsked.Swap(false) { // somebody is there who wants to keep it
+		pause = confirmPause
+	}
+	s.revertErr, s.retryAt = fmt.Errorf("cfgstore: %s: %w", s.waiting, ringing), s.now().Add(pause)
 	detail := map[string]string{"reason": s.waiting}
 	if version != 0 {
 		detail["version"] = strconv.Itoa(version)
@@ -1254,13 +1264,11 @@ func (s *Store) Commit(actor string, baseRev int, confirm time.Duration, opts ..
 
 // Confirm keeps a commit that waited for it. It is refused (ErrBusy) while a change is being applied, a revert included: the answer
 // is then not "kept" but "look at the history". A way back that waits for a ringing 911 call is tried again and again, and each try takes as long as the look for
-// the call: a confirmation waits for the try in hand, and is then taken before the next one.
+// the call: a confirmation waits for the try in hand, at most confirmWait, and is then taken before the next one. When the try takes longer, the answer is ErrBusy
+// (nothing was taken) and the next one gives way (confirmPause), so that the confirmation can be given again.
 func (s *Store) Confirm(actor string) error {
-	if !s.commitMu.TryLock() {
-		if _, waits := s.RevertWaiting(); !waits {
-			return ErrBusy
-		}
-		s.commitMu.Lock()
+	if !s.lockToConfirm() {
+		return ErrBusy
 	}
 	defer s.commitMu.Unlock()
 	s.mu.Lock()
@@ -1296,6 +1304,24 @@ func (s *Store) Confirm(actor string) error {
 	s.sweepLocked()
 	_ = actor
 	return nil
+}
+
+// lockToConfirm takes commitMu for a confirmation: at once, or while a way back waits for a 911 call after the try in hand, when that ends within confirmWait.
+func (s *Store) lockToConfirm() bool {
+	if s.commitMu.TryLock() {
+		return true
+	}
+	s.confirmAsked.Store(true)
+	if _, waits := s.RevertWaiting(); !waits {
+		return false
+	}
+	for end := time.Now().Add(confirmWait); time.Now().Before(end); {
+		time.Sleep(5 * time.Millisecond)
+		if s.commitMu.TryLock() {
+			return true
+		}
+	}
+	return false
 }
 
 // Reapply has the signalling service load the TLS profile of the running configuration again, with no new version and no restart: which revocation lists it names
@@ -1355,6 +1381,7 @@ func (s *Store) Tick() bool { return s.tick() }
 func (s *Store) tick(opts ...Option) bool {
 	s.commitMu.Lock()
 	defer s.commitMu.Unlock()
+	s.confirmAsked.Store(false) // what counts is one that comes while this try runs
 	s.mu.Lock()
 	now := s.now()
 	if now.Before(s.retryAt) {

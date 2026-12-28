@@ -59,6 +59,7 @@ const (
 
 type options struct {
 	dir, empty, script, result, drained, now, socket, haStatus, guard string
+	settleCalls                                                       bool
 	stdout, stderr                                                    io.Writer
 }
 
@@ -78,6 +79,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&o.result, "result", keepcalls.ResultFile, "where restore says what it brought back")
 	fs.StringVar(&o.drained, "drained", keepcalls.DrainFile, "where drain says what it came to")
 	fs.StringVar(&o.guard, "guard", keepcalls.GuardFile, "where guard says what it found")
+	fs.BoolVar(&o.settleCalls, "settle", false, "guard: the last look before the restart, which waits for every call that rings")
 	fs.StringVar(&o.now, "now", keepcalls.NowFile, "where watch says how many calls there are")
 	fs.StringVar(&o.socket, "socket", strings.TrimPrefix(sigstatus.ControlSocket, "unix:"), "the control socket of the service")
 	fs.StringVar(&o.haStatus, "ha-status", "/run/osbc-ha/status.json", "the published role of this node of a pair")
@@ -435,6 +437,7 @@ func (o options) drain(ctx context.Context, st *keepcalls.Store, rpc binrpc.RPC)
 		return nil
 	}
 	sv, n, role := keepcalls.Talk(rpc), 0, roleWatch{}
+	sv.Settled = o.settledJustNow()
 	sv.Over = func() bool { // a switchover, a stop of the HA service or of the host can come in the wait
 		n++
 		return role.gone(o.node(), time.Now()) || n%hostEvery == 0 && hostStops(ctx)
@@ -463,14 +466,31 @@ func (o options) look(ctx context.Context, st *keepcalls.Store, rpc binrpc.RPC) 
 	case err == nil && o.role() != "standby":
 		sv, role := keepcalls.Talk(rpc), roleWatch{}
 		sv.Over = func() bool { return role.gone(o.node(), time.Now()) }
-		if n, err = st.Hold(ctx, sv, time.Sleep); err != nil {
+		hold := st.Hold
+		if o.settleCalls {
+			hold = st.Settle
+		}
+		if n, err = hold(ctx, sv, time.Sleep); err != nil {
 			return fmt.Errorf("the signalling service does not say whether a 911 call rings: %w", err)
 		}
 	}
 	if n > 0 {
 		_, _ = fmt.Fprintf(o.stdout, "%d calls to 911 still ring: the service is not restarted\n", n)
 	}
-	return keepcalls.WriteJSON(o.guard, keepcalls.Guard{Time: time.Now(), Ringing: n})
+	return keepcalls.WriteJSON(o.guard, keepcalls.Guard{Time: time.Now(), Ringing: n, Settled: o.settleCalls && n == 0})
+}
+
+// settledJustNow says whether this stop follows the last look of a change at once, and takes the mark: it holds for one stop.
+func (o options) settledJustNow() bool {
+	var g keepcalls.Guard
+	if keepcalls.ReadJSON(o.guard, &g) != nil || !g.Settled || g.Ringing != 0 {
+		return false
+	}
+	if age := time.Since(g.Time); age < -5*time.Second || age > keepcalls.SettledFor {
+		return false
+	}
+	g.Settled = false
+	return keepcalls.WriteJSON(o.guard, g) == nil
 }
 
 // hostEvery is how often a wait asks systemd whether the host goes down: about every five seconds.

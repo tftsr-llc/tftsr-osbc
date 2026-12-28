@@ -26,14 +26,16 @@ func TestACallInItsLocationLookupIsSeen(t *testing.T) {
 	}
 	for want, rpc := range map[int]func(string, ...any) ([]any, error){
 		2: table(1, 2, 3, 1, 4),
-		0: func(string, ...any) ([]any, error) { return nil, &binrpc.Fault{Code: 500, Reason: "no such htable"} },
+		0: func(string, ...any) ([]any, error) { return nil, &binrpc.Fault{Code: 500, Reason: "No such htable"} },
 	} {
 		if n, err := Talk(rpc).Looking(); err != nil || n != want {
 			t.Errorf("%d %v, want %d", n, err, want)
 		}
 	}
-	if _, err := Talk(func(string, ...any) ([]any, error) { return nil, errors.New("no answer") }).Looking(); err == nil {
-		t.Error("no answer counts as none")
+	for what, err := range map[string]error{"no answer": errors.New("no answer"), "another fault": &binrpc.Fault{Code: 500, Reason: "Internal error creating entry rpc"}} {
+		if _, got := Talk(func(string, ...any) ([]any, error) { return nil, err }).Looking(); got == nil {
+			t.Error(what, "counts as none")
+		}
 	}
 
 	empty := func(string) error { return nil }

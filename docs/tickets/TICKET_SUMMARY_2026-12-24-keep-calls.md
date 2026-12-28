@@ -82,7 +82,12 @@ Open:
 
 Full integration run on `f90f7268`: every package passed but two tests of `internal/render`, both of the tests and not of the product: one removed a table's copy to the other node with a pattern that no longer matched the table's line (a second test did the same and passed without testing anything), one expected a restart to lose the call. Both kinds are corrected and the three tests pass; the whole package was not run again after that.
 
-Open: a 911 call that arrives after the last look, also while the drain waits for other ringing calls, is cut at the drain limit with nobody asked.
+### Third review
+
+- The wait for the other ringing calls moved ahead of the restart (`osbc-restart-settle.service`), so that a 911 call that arrives in it still refuses the change; the stop that follows waits for no ordinary call. Open window: from the last look to the drain's first listing (not measured).
+- A confirmation that finds a try of the waiting revert running waits 45 s at most, then answers busy, and the next try is held off for 3 minutes.
+- Only Kamailio's "No such htable" means there is no location lookup; any other fault means not known.
+- A trunk that the start before did not have no longer vouches for where a call was sent.
 
 ## Testing Needed
 - On the lab pair: a commit while a 911 call rings (refused; forced with the phrase), a commit-confirm that runs out while one rings (`config.revert.waits`, goes back after the answer).

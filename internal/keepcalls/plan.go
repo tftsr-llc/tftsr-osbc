@@ -298,9 +298,7 @@ func (p Plan) reconfigured(vars map[string]string) {
 		}
 	}
 	if i < 0 {
-		if named || out {
-			mark(false)
-		}
+		mark(false) // nothing says where it may send now: an address is asked about, and at the restarts after this one too
 		// The trunk has another name or is gone: its requests are taken from that address, as those of a trunk that has only a name (route[TRUNK_SOURCE]).
 		if a, _, _, ok := hostPort(vars["to_trunk"]); ok && vars["trunk_dyn"] != "1" {
 			vars["trunk_dyn"], vars["trunk_ip"] = "1", a.String()
@@ -317,7 +315,9 @@ func (p Plan) reconfigured(vars map[string]string) {
 		vars["tsrc"] = t.Media
 	}
 	// the address the call was sent to is not doubted while the trunk still sends there, whatever it lists as the sources of its requests
-	still := p.stillSends(t, p.before[t.Name], to, named, out)
+	before, known := p.before[t.Name]
+	// a trunk that the start before did not have was removed, or renamed, since this call was set up: what it sends to now says nothing about the call
+	still := p.stillSends(t, before, to, named, out || p.before != nil && !known)
 	mark(still)
 	if t.Learned {
 		if !still && was != "" {

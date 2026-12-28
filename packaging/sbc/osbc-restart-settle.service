@@ -1,0 +1,45 @@
+# Installed as /usr/lib/systemd/system/osbc-restart-settle.service. Started by the apply helper (osbc-apply) as the last thing before it restarts the signalling
+# service; never enabled. It is osbc-restart-guard.service, and waits for every call that rings too (20 s for an ordinary one, as the stop would), with new calls
+# refused after 10 s: the stop then follows at once, and a 911 call that came in the wait can still be refused the change (docs/KEEP-CALLS.md).
+[Unit]
+Description=OSBC last look for ringing calls before a restart
+Documentation=file:///usr/share/doc/osbc/KEEP-CALLS.md
+
+[Service]
+Type=oneshot
+User=kamailio
+Group=kamailio
+ExecStart=/usr/sbin/osbc-keepcalls guard -settle
+RuntimeDirectory=osbc-calls
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+ReadWritePaths=/run/kamailio
+# the wait (keepcalls.LongestWait) and some room
+TimeoutStartSec=180
+UMask=0027
+# the listing of the calls is never to end in a core file
+LimitCORE=0
+
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+IPAddressDeny=any
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectClock=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native

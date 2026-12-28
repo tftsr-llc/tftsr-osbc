@@ -116,6 +116,8 @@ func (e *env) keepScenario(name string) (string, bool) {
 		return e.keepSOS(), true
 	case "keep-wait":
 		return e.keepWait(), true
+	case "keep-settle":
+		return e.keepSettle(), true
 	case "keep-ghost": // one call; the caller hangs up right before the service ends
 		c, rr, ok := e.establish("kghost")
 		if !ok {
@@ -418,6 +420,49 @@ func (e *env) keepSOS() string {
 	e.trunkReply(inv, "200 OK", "tt"+sos.id, true)
 	ok := e.caller.recvMatching(3*time.Second, forCall(sos.id, isStatus("200")))
 	return fmt.Sprintf("answered=%v", ok != "")
+}
+
+// keepSettle: an ordinary call rings while the last look before a restart runs, and a 911 call comes in that wait ("sos"); both are answered ("continue"). Then
+// another ordinary call rings, and is told 503 by the stop.
+func (e *env) keepSettle() string {
+	ring := func(c *call, number string) string {
+		e.caller.send(sbcPort, c.request("INVITE", fmt.Sprintf("sip:%s@%s:%d", number, e.ip, sbcPort), "", 1, nil, ""))
+		inv := e.trunk.recvMatching(3*time.Second, forCall(c.id, isRequest("INVITE")))
+		if inv != "" {
+			e.trunkReply(inv, "180 Ringing", "tt"+c.id, true)
+		}
+		return inv
+	}
+	answered := func(c *call, inv string) bool {
+		e.trunkReply(inv, "200 OK", "tt"+c.id, true)
+		return e.caller.recvMatching(3*time.Second, forCall(c.id, isStatus("200"))) != ""
+	}
+	first := &call{id: "ksa", fromTag: "fksa", ip: e.ip}
+	i1 := ring(first, "1000")
+	if i1 == "" {
+		return "FAIL the first call is not at the trunk"
+	}
+	signal("established")
+	if !waitFor("sos", time.Minute) {
+		return "FAIL no-sos-signal"
+	}
+	sos := &call{id: "kssos", fromTag: "fkssos", ip: e.ip}
+	i2 := ring(sos, "911")
+	if i2 == "" {
+		return "FAIL the 911 call is not at the trunk"
+	}
+	signal("sos-rings")
+	if !waitFor("continue", 3*time.Minute) {
+		return "FAIL no-continue-signal"
+	}
+	out := fmt.Sprintf("first-answered=%v sos-answered=%v", answered(first, i1), answered(sos, i2))
+	second := &call{id: "ksb", fromTag: "fksb", ip: e.ip}
+	if ring(second, "1000") == "" {
+		return "FAIL the second call is not at the trunk"
+	}
+	signal("second")
+	got := e.caller.recvMatching(time.Minute, forCall(second.id, isStatus("503")))
+	return out + fmt.Sprintf(" second-told-503=%v", got != "")
 }
 
 // keepCap: a trunk is full before the restart. After it a regular call is still over the cap, and a call to 911 still ends the newest regular one.

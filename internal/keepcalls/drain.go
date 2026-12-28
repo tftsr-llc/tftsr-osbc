@@ -80,6 +80,10 @@ type Service struct {
 	Reject func(callID, cseq string) error
 	// Looking says how many calls wait for the answer of the location server. They have no dialog yet, and only an emergency call waits for one. It may be nil.
 	Looking func() (int, error)
+	// Allow lets new calls in again, after a look that had them refused. It may be nil.
+	Allow func() error
+	// Settled says that the calls which ring have just been waited for (Settle): the stop waits for no ordinary one again.
+	Settled bool
 	// Over says that there is nothing to wait for any more: the other node of the pair is the active one now, or the host goes down. It may be nil.
 	Over func() bool
 }
@@ -102,7 +106,7 @@ func (s *Store) Drain(ctx context.Context, sv Service, sleep func(time.Duration)
 		}
 		d := Drained{Time: s.Now()}
 		waited := d.Time.Sub(start)
-		wait := waited < QuietWait
+		wait := !sv.Settled && waited < QuietWait
 		var cut []*Call
 		for _, c := range calls {
 			switch {
@@ -157,6 +161,10 @@ func Talk(rpc binrpc.RPC) Service {
 			_, err := rpc("htable.seti", "restart", "soon", 1)
 			return err
 		},
+		Allow: func() error {
+			_, err := rpc("htable.delete", "restart", "soon")
+			return err
+		},
 		Reject: func(callID, cseq string) error {
 			_, err := rpc("tm.reply_callid", 503, "Service Unavailable", callID, cseq, rand.Text(), "Retry-After: 1\r\n", "")
 			return err
@@ -168,12 +176,14 @@ func Talk(rpc binrpc.RPC) Service {
 const (
 	lookupTable = "lostq"
 	lookupWaits = 1
+	// noSuchTable is the htable module's answer for a table the script does not have.
+	noSuchTable = "No such htable"
 )
 
 func looking(rpc binrpc.RPC) (int, error) {
 	values, err := rpc("htable.dump", lookupTable)
 	var fault *binrpc.Fault
-	if errors.As(err, &fault) { // the service answered: it has no such table, so no call is routed by location
+	if errors.As(err, &fault) && fault.Reason == noSuchTable { // the service answered: it has no such table, so no call is routed by location
 		return 0, nil
 	}
 	if err != nil {

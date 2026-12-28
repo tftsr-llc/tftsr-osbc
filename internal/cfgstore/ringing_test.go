@@ -86,4 +86,36 @@ func TestTheHelperAsksThroughItsUnit(t *testing.T) {
 	if got := ringingCommand; len(got) != 3 || got[1] != "start" || got[2] != "osbc-restart-guard.service" {
 		t.Error(got)
 	}
+	if got := settleCommand; a.Settle == nil || len(got) != 3 || got[1] != "start" || got[2] != "osbc-restart-settle.service" {
+		t.Error(got)
+	}
+}
+
+// The look just before the restart is the one that also waits for the other calls that ring; the first one, before anything is touched, is not.
+func TestTheLastLookBeforeTheRestartSettlesTheCalls(t *testing.T) {
+	a, ran := impactHost(t)
+	if err := a.Apply(impactCfg()); err != nil {
+		t.Fatal(err)
+	}
+	var looks []string
+	a.Ringing = func(context.Context) (int, error) { looks = append(looks, "first"); return 0, nil }
+	ringing := 1
+	a.Settle = func(context.Context) (int, error) {
+		looks = append(looks, "last")
+		if !slices.Contains(*ran, "check") || slices.Contains(*ran, "kamailio") {
+			t.Errorf("not just before the restart: %v", *ran)
+		}
+		return ringing, nil
+	}
+	to := impactCfg()
+	to.Trunks[0].Host = "203.0.113.77"
+	*ran = nil
+	var r *keepcalls.RingingError
+	if err := a.Apply(to); !errors.As(err, &r) || slices.Contains(*ran, "kamailio") {
+		t.Fatalf("a 911 call came: %v %v", err, *ran)
+	}
+	ringing, looks, *ran = 0, nil, nil
+	if err := a.Apply(to); err != nil || !slices.Equal(looks, []string{"first", "last"}) {
+		t.Fatalf("%v %v", err, looks)
+	}
 }

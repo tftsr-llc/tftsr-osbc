@@ -3,6 +3,7 @@
 package cfgstore
 
 import (
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -88,5 +89,48 @@ func TestConfirmWorksWhileATryOfTheWaitingRevertRuns(t *testing.T) {
 	}
 	if _, pending := s.Pending(); pending {
 		t.Error("still waits")
+	}
+}
+
+// A try that takes longer than a confirmation can be held: it answers busy before the web server gives up, and the next try gives way, so that it can be given again.
+func TestAConfirmationThatFindsATryTooLongCanBeGivenAgain(t *testing.T) {
+	old := confirmWait
+	confirmWait = 50 * time.Millisecond
+	t.Cleanup(func() { confirmWait = old })
+	s, a, c, _ := ringingStore(t)
+	look := &slowLook{ringingApplierOf: a, looking: make(chan struct{}, 1)}
+	s.applier = look
+	mustCommit(t, s, 5060)
+	rev := mustCandidate(t, s, 5099)
+	if _, err := s.Commit("alice", rev, 30*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	a.ringing = 1
+	c.advance(31 * time.Second)
+	s.Tick()
+	gate := make(chan struct{})
+	look.mu.Lock()
+	look.gate = gate
+	look.mu.Unlock()
+	c.advance(RevertRetry + time.Second)
+	ticked := make(chan bool)
+	go func() { ticked <- s.Tick() }()
+	<-look.looking
+	err := s.Confirm("alice")
+	close(gate)
+	<-ticked
+	if !errors.Is(err, ErrBusy) {
+		t.Fatal(err)
+	}
+	look.mu.Lock()
+	look.gate = nil
+	look.mu.Unlock()
+	a.ringing = 0 // the call is answered: the next try would take the change back
+	c.advance(RevertRetry + time.Second)
+	if s.Tick() {
+		t.Fatal("the way back did not give way to the confirmation that was asked for")
+	}
+	if err := s.Confirm("alice"); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -54,10 +54,18 @@ var restartCommand = []string{"/usr/bin/systemctl", "restart", "kamailio"}
 // ringingCommand has the unit look for 911 calls that still ring, as the user of the signalling service (packaging/sbc/osbc-restart-guard.service).
 var ringingCommand = []string{"/usr/bin/systemctl", "start", "osbc-restart-guard.service"}
 
+// settleCommand is the same look as the last thing before the restart, which also waits for the other calls that ring (keepcalls.Store.Settle).
+var settleCommand = []string{"/usr/bin/systemctl", "start", "osbc-restart-settle.service"}
+
 // lookForRinging runs that unit and reads what it found.
-func lookForRinging(ctx context.Context) (int, error) {
+func lookForRinging(ctx context.Context) (int, error) { return lookWith(ctx, ringingCommand) }
+
+// settleRinging is lookForRinging as the last thing before the restart.
+func settleRinging(ctx context.Context) (int, error) { return lookWith(ctx, settleCommand) }
+
+func lookWith(ctx context.Context, command []string) (int, error) {
 	since := time.Now()
-	if err := run(ctx, ringingCommand); err != nil {
+	if err := run(ctx, command); err != nil {
 		if errors.Is(err, fs.ErrNotExist) { // there is no systemctl: nothing here can restart a service, so no call is cut
 			return 0, nil
 		}
@@ -68,7 +76,7 @@ func lookForRinging(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	if g.Time.Before(since) {
-		return 0, errors.New("osbc-restart-guard.service wrote nothing")
+		return 0, fmt.Errorf("%s wrote nothing", command[len(command)-1])
 	}
 	return g.Ringing, nil
 }
@@ -229,6 +237,8 @@ type SystemApplier struct {
 	// Ringing waits for the 911 calls that ring, as long as a restart may wait for them, and says how many still do. It is asked before a change that restarts the
 	// signalling service; an error counts as a call that may ring. Nil: nothing is asked (a test).
 	Ringing func(context.Context) (int, error)
+	// Settle is Ringing as the last thing before the restart: it also waits for the other calls that ring, so that the stop follows at once. Nil: Ringing.
+	Settle func(context.Context) (int, error)
 
 	journalFailed atomic.Bool
 	report        atomic.Pointer[keepcalls.Report]
@@ -266,6 +276,7 @@ func NewSystemApplier(root string) *SystemApplier {
 		SNMPSetup:         func(ctx context.Context) error { return run(ctx, snmpSetupCommand) },
 		RestartReport:     keepcalls.ReadReport,
 		Ringing:           lookForRinging,
+		Settle:            settleRinging,
 	}
 }
 
@@ -322,10 +333,10 @@ func (a *SystemApplier) ApplyCutting(c config.Config) error {
 type applyRun struct{ idle, cut, netPending bool }
 
 // noneRinging is nil when no 911 call rings that a restart would cut.
-func (a *SystemApplier) noneRinging() error {
+func (a *SystemApplier) noneRinging(look func(context.Context) (int, error)) error {
 	ctx, cancel := context.WithTimeout(context.Background(), guardTimeout)
 	defer cancel()
-	n, err := a.Ringing(ctx)
+	n, err := look(ctx)
 	if err != nil {
 		log.Printf("cfgstore: it cannot be said whether a 911 call rings: %v", err)
 		return &keepcalls.RingingError{Calls: -1}
@@ -621,7 +632,7 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, r *applyR
 			return err
 		}
 		if restartsSignalling(c, before, files) {
-			if err := a.noneRinging(); err != nil {
+			if err := a.noneRinging(a.Ringing); err != nil {
 				return err
 			}
 		}
@@ -833,19 +844,6 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, r *applyR
 	}
 	// Before the restart: the signalling service must not call a port nobody holds.
 	err = setUp(func(s *sidecar) bool { return s.wanted })
-	if err == nil {
-		err = idle() // the last look before the restart
-	}
-	if err == nil && ask && impact.Signalling {
-		err = a.noneRinging() // one that came while the files were checked and the sidecars set up
-	}
-	if err != nil {
-		err = sideFailed(err)
-		if e := firewallBack(); e != nil {
-			err = fmt.Errorf("%w; and the previous firewall rules did not load again: %w", err, e)
-		}
-		return err
-	}
 	// The relay is restarted when its file changed, or when it is not running (an earlier apply may have left it down, and Kamailio
 	// would then start against a relay that is not there).
 	media := localRelay && slices.Contains(changed, "rtpengine.conf")
@@ -871,6 +869,30 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, r *applyR
 		a.noteRestart(since)
 		return err
 	}
+	if err == nil {
+		err = idle() // the last look before the restart
+	}
+	// A relay that was found down with an unchanged file is tried first: nothing is to come between the last look and the restart.
+	if err == nil && mediaDownOnly {
+		if e := restartMedia(); e != nil {
+			fmt.Fprintln(os.Stderr, "osbc-apply:", e, "(the relay was down before this change; the change goes on)")
+			media = false
+		}
+	}
+	if err == nil && ask && impact.Signalling {
+		look := a.Settle
+		if look == nil {
+			look = a.Ringing
+		}
+		err = a.noneRinging(look) // also one that came while the files were checked, or while the other calls that ring are waited for
+	}
+	if err != nil {
+		err = sideFailed(err)
+		if e := firewallBack(); e != nil {
+			err = fmt.Errorf("%w; and the previous firewall rules did not load again: %w", err, e)
+		}
+		return err
+	}
 	// A new file of the relay restarts both, the signalling service waiting for its calls before the relay goes.
 	both := media && !mediaDownOnly && a.RestartBoth != nil
 	restartBoth := func() error {
@@ -889,11 +911,8 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, r *applyR
 	kamailioTried := false
 	if both {
 		rerr = restartBoth()
-	} else if media {
-		if rerr = restartMedia(); rerr != nil && mediaDownOnly {
-			fmt.Fprintln(os.Stderr, "osbc-apply:", rerr, "(the relay was down before this change; the change goes on)")
-			rerr, media = nil, false
-		}
+	} else if media && !mediaDownOnly {
+		rerr = restartMedia()
 	}
 	if rerr == nil && !both {
 		kamailioTried = true

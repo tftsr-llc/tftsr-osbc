@@ -822,3 +822,60 @@ func TestTheLookBeforeAChangeSeesACallInItsLocationLookup(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// The last look before the restart waits for the calls that ring, so that a 911 call that comes in that wait still refuses the change; the stop that follows a
+// look which found none waits for no ordinary call again, so that nothing comes in between.
+func TestTheLastLookWaitsAndTheStopFollowsAtOnce(t *testing.T) {
+	s := startSBCConfig(t, func(c *config.Config) {
+		emergencyCfg(8, 200, "")(c)
+		c.Routes = append(c.Routes, config.Route{Name: "emergency", Prefix: "9", Trunk: "carrier-a"})
+	}, nil)
+	result := s.probeAsyncFor(4*time.Minute, "keep-settle")
+	s.waitFor("established", 30*time.Second)
+	type answer struct {
+		g    keepcalls.Guard
+		took time.Duration
+		err  error
+	}
+	look := func() <-chan answer {
+		ch := make(chan answer, 1)
+		start := time.Now()
+		go func() {
+			var a answer
+			out, err := run(3*time.Minute, "", nil, "docker", "exec", s.name, "sh", "-c", keepcallsCommand("guard")+" -settle -guard /tmp/guard.json 2>&1 && cat /tmp/guard.json")
+			if i := strings.LastIndex(out, "{"); err == nil && i >= 0 {
+				err = json.Unmarshal([]byte(out[i:]), &a.g)
+			} else if err == nil {
+				err = fmt.Errorf("%s", out)
+			}
+			a.err, a.took = err, time.Since(start)
+			ch <- a
+		}()
+		return ch
+	}
+	first := look()
+	time.Sleep(4 * time.Second)
+	s.signal("sos")
+	s.waitFor("sos-rings", 15*time.Second)
+	a := <-first
+	if a.err != nil || a.g.Ringing != 1 || a.g.Settled || a.took < keepcalls.UrgentWait {
+		t.Fatalf("a 911 call that came in the wait: %+v after %v %v", a.g, a.took, a.err)
+	}
+	if got := s.kamcmd("htable.dump", "restart"); strings.Contains(got, "soon") {
+		t.Errorf("new calls are still refused: %s", got)
+	}
+	s.signal("continue")
+	s.waitFor("second", 30*time.Second)
+	a = <-look()
+	if a.err != nil || a.g.Ringing != 0 || !a.g.Settled || a.took < keepcalls.QuietWait-time.Second || a.took > keepcalls.QuietWait+10*time.Second {
+		t.Fatalf("an ordinary call that rings on: %+v after %v %v", a.g, a.took, a.err)
+	}
+	start := time.Now()
+	out, err := s.exec("sh", "-c", keepcallsCommand("drain")+" -guard /tmp/guard.json 2>&1")
+	if took := time.Since(start); err != nil || took > 5*time.Second || !strings.Contains(out, "1 calls that are being set up are cut") {
+		t.Errorf("the stop after it took %v: %s %v", took, out, err)
+	}
+	if got := result(); got != "first-answered=true sos-answered=true second-told-503=true" {
+		t.Error(got)
+	}
+}

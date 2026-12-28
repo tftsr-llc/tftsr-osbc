@@ -95,3 +95,50 @@ func TestTheLookBeforeARestart(t *testing.T) {
 		})
 	}
 }
+
+// The last look (-settle) marks what it found as settled, and the stop that follows takes the mark once.
+func TestTheLastLookMarksTheStopThatFollows(t *testing.T) {
+	ringing := strings.Replace(strings.SplitAfter(calls, "\n")[0], `"state":4`, `"state":2`, 1)
+	dir := t.TempDir()
+	o := options{dir: dir, guard: filepath.Join(t.TempDir(), "guard.json"), haStatus: filepath.Join(t.TempDir(), "none"), stdout: io.Discard, stderr: io.Discard}
+	rpc := func(method string, args ...any) ([]any, error) {
+		if method != "dlg.dump_file" {
+			return nil, nil
+		}
+		return nil, os.WriteFile(args[0].(string), []byte(ringing), 0o600) //nolint:gosec // the test's own file
+	}
+	st := &keepcalls.Store{Dir: dir, Now: time.Now, Up: uptime}
+	read := func() (g keepcalls.Guard) {
+		t.Helper()
+		if err := keepcalls.ReadJSON(o.guard, &g); err != nil {
+			t.Fatal(err)
+		}
+		return g
+	}
+	if err := o.look(t.Context(), st, rpc); err != nil || read().Settled || o.settledJustNow() {
+		t.Fatalf("the first look: %v %+v", err, read())
+	}
+	o.settleCalls = true
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel() // the test does not sit out the wait
+	if err := o.look(ctx, st, rpc); err != nil || !read().Settled {
+		t.Fatalf("the last look: %v %+v", err, read())
+	}
+	if !o.settledJustNow() {
+		t.Error("the stop does not see it")
+	}
+	if o.settledJustNow() {
+		t.Error("it holds for a second stop")
+	}
+	for name, g := range map[string]keepcalls.Guard{
+		"an old one":           {Time: time.Now().Add(-time.Minute), Settled: true},
+		"one that was refused": {Time: time.Now(), Ringing: 1, Settled: true},
+	} {
+		if err := keepcalls.WriteJSON(o.guard, g); err != nil {
+			t.Fatal(err)
+		}
+		if o.settledJustNow() {
+			t.Error(name)
+		}
+	}
+}

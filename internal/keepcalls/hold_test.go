@@ -48,6 +48,78 @@ func TestNothingIsRestartedWhileA911CallRings(t *testing.T) {
 	}
 }
 
+// The last look before the restart also waits for the other calls that ring, as the stop would: a 911 call that comes meanwhile can still be refused the change.
+func TestTheLastLookWaitsForTheCallsThatRing(t *testing.T) {
+	ringing := strings.Replace(copied, `"state":4`, `"state":2`, 1)
+	urgent := strings.NewReplacer(`"state":4`, `"state":1`, `"media":"1"`, `"urgent":"1"`).Replace(copied)
+	for name, c := range map[string]struct {
+		listing func(time.Duration) string
+		ringing int
+		waited  time.Duration
+		refused bool
+	}{
+		"no call":                      {func(time.Duration) string { return "" }, 0, 0, false},
+		"an ordinary call is answered": {after(5*time.Second, ringing, copied), 0, 5 * time.Second, false},
+		"an ordinary call rings on":    {func(time.Duration) string { return ringing }, 0, QuietWait, true},
+		"a 911 call comes in the wait": {func(d time.Duration) string {
+			if d < 15*time.Second {
+				return ringing
+			}
+			return ringing + urgent
+		}, 1, 15*time.Second + UrgentWait, true},
+		"a 911 call comes and is answered": {func(d time.Duration) string {
+			if d >= 15*time.Second && d < 30*time.Second {
+				return ringing + urgent
+			}
+			if d < 15*time.Second {
+				return ringing
+			}
+			return copied
+		}, 0, 30 * time.Second, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			start := f.now
+			refused, allowed := 0, 0
+			n, err := f.Settle(t.Context(), Service{
+				Dump:   func(p string) error { return appendTo(c.listing(f.now.Sub(start)))(p) },
+				Refuse: func() error { refused++; return nil },
+				Allow:  func() error { allowed++; return nil },
+				Reject: func(string, string) error { t.Error("a call was answered before anything was decided"); return nil },
+			}, func(d time.Duration) { f.now = f.now.Add(d) })
+			if err != nil || n != c.ringing || f.now.Sub(start) != c.waited {
+				t.Errorf("%d %v after %v", n, err, f.now.Sub(start))
+			}
+			// refused while it waits, as a stop does, and let in again at its end, whatever the answer is
+			if want := map[bool]int{true: 1}[c.refused]; refused != want || allowed != want {
+				t.Errorf("refused %d, allowed %d", refused, allowed)
+			}
+		})
+	}
+}
+
+// The stop that follows that look at once does not wait for the other calls again: a 911 call that came in such a wait would be cut with nobody asked.
+func TestTheStopAfterTheLastLookWaitsForNoOrdinaryCall(t *testing.T) {
+	ringing := strings.Replace(copied, `"state":4`, `"state":2`, 1)
+	urgent := strings.NewReplacer(`"state":4`, `"state":1`, `"media":"1"`, `"urgent":"1"`).Replace(copied)
+	for name, c := range map[string]struct {
+		listing string
+		waited  time.Duration
+		cut     int
+	}{"an ordinary call": {ringing, 0, 1}, "a 911 call": {urgent, UrgentWait, 1}} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			start := f.now
+			rejected := 0
+			d, err := f.Drain(t.Context(), Service{Settled: true, Dump: appendTo(c.listing), Refuse: func() error { return nil }, Reject: func(string, string) error { rejected++; return nil }},
+				func(d time.Duration) { f.now = f.now.Add(d) })
+			if err != nil || d.Cut != c.cut || rejected != c.cut || f.now.Sub(start) != c.waited {
+				t.Errorf("%+v %v, rejected %d, after %v", d, err, rejected, f.now.Sub(start))
+			}
+		})
+	}
+}
+
 func TestTheHoldWhenItCannotGoOn(t *testing.T) {
 	f := newFixture(t)
 	if _, err := f.Hold(t.Context(), Service{Dump: func(string) error { return errors.New("refused") }}, nil); err == nil {

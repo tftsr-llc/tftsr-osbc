@@ -48,18 +48,25 @@ func TestADestinationThatIsStillConfiguredIsNotDoubted(t *testing.T) {
 		dest, was  string
 		trustedDyn string
 	}{
-		"its address, not among its sources":   {before(sources("192.0.2.10"), "192.0.2.10"), x, "", "ok", "192.0.2.10", ""},
-		"an alternate that stays":              {before(sources("192.0.2.10", "192.0.2.11"), "192.0.2.10", "192.0.2.11"), alt, "", "ok", "192.0.2.11", ""},
-		"an alternate that was taken out":      {before(sources("192.0.2.10"), "192.0.2.10", "192.0.2.11"), alt, "", "gone", "192.0.2.11", ""},
-		"a host name that stays":               {before(sources("pbx.example"), "pbx.example"), x, "", "ok", "192.0.2.10", ""},
-		"a host name that was changed":         {before(sources("new.example"), "pbx.example"), x, "", "gone", "192.0.2.10", ""},
-		"nothing is known of the start before": {sources("pbx.example"), x, "", "ok", "192.0.2.10", ""},
-		"an address replaced by a name":        {before(learned("new.example"), "192.0.2.10"), x, "", "gone", "192.0.2.10", ""},
-		"a learned trunk that stays":           {before(learned("pbx.example"), "pbx.example"), x, "192.0.2.50", "ok", "", "192.0.2.50"},
-		"a learned trunk with another name":    {before(learned("new.example"), "pbx.example"), x, "192.0.2.50", "gone", "192.0.2.50", "192.0.2.50"},
-		"sent to a name that stays":            {before(sources("node.example"), "node.example"), "sip:node.example:5070", "", "ok", "", ""},
-		"sent to a name that was taken out":    {before(sources("192.0.2.10"), "192.0.2.10", "node.example"), "sip:node.example:5070", "", "gone", "", ""},
-		"a trunk that is gone, sent to a name": {before(sources(), "node.example"), "sip:node.example:5070", "", "gone", "", ""},
+		"its address, not among its sources":       {before(sources("192.0.2.10"), "192.0.2.10"), x, "", "ok", "192.0.2.10", ""},
+		"an alternate that stays":                  {before(sources("192.0.2.10", "192.0.2.11"), "192.0.2.10", "192.0.2.11"), alt, "", "ok", "192.0.2.11", ""},
+		"an alternate that was taken out":          {before(sources("192.0.2.10"), "192.0.2.10", "192.0.2.11"), alt, "", "gone", "192.0.2.11", ""},
+		"a host name that stays":                   {before(sources("pbx.example"), "pbx.example"), x, "", "ok", "192.0.2.10", ""},
+		"a host name that was changed":             {before(sources("new.example"), "pbx.example"), x, "", "gone", "192.0.2.10", ""},
+		"nothing is known of the start before":     {sources("pbx.example"), x, "", "ok", "192.0.2.10", ""},
+		"an address replaced by a name":            {before(learned("new.example"), "192.0.2.10"), x, "", "gone", "192.0.2.10", ""},
+		"a learned trunk that stays":               {before(learned("pbx.example"), "pbx.example"), x, "192.0.2.50", "ok", "", "192.0.2.50"},
+		"a learned trunk with another name":        {before(learned("new.example"), "pbx.example"), x, "192.0.2.50", "gone", "192.0.2.50", "192.0.2.50"},
+		"sent to a name that stays":                {before(sources("node.example"), "node.example"), "sip:node.example:5070", "", "ok", "", ""},
+		"sent to a name that was taken out":        {before(sources("192.0.2.10"), "192.0.2.10", "node.example"), "sip:node.example:5070", "", "gone", "", ""},
+		"a trunk that is gone, sent to a name":     {before(sources(), "node.example"), "sip:node.example:5070", "", "gone", "", ""},
+		"a trunk that is gone, sent to an address": {before(sources(), "192.0.2.10"), x, "", "gone", "192.0.2.10", ""},
+		// removed at one restart and added again, with a host name, at the next: the name says nothing about where this call was sent
+		"a trunk the start before did not have": {func() Plan {
+			p := sources("pbx.example")
+			p.before = map[string][]string{"another": {"pbx.example"}}
+			return p
+		}(), x, "", "gone", "192.0.2.10", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			extra := map[string]string{"to_trunk": c.to}
@@ -69,7 +76,7 @@ func TestADestinationThatIsStillConfiguredIsNotDoubted(t *testing.T) {
 			trunk := "t"
 			if strings.HasPrefix(name, "a trunk that is gone") {
 				trunk = "other"
-				c.p.before = map[string][]string{"other": {"node.example"}}
+				c.p.before = map[string][]string{"other": c.p.before["t"]}
 			}
 			got := restoredVars(t, c.p, trunk, extra)
 			if got["kdest"] != c.dest || got["was_ip"] != c.was {
