@@ -36,6 +36,8 @@ const (
 	WarnMediaEmergency = "media_source_emergency"
 	// WarnMediaUnused: media_networks are written, and the ports of a media address nobody uses stay open.
 	WarnMediaUnused = "media_address_unused"
+	// WarnMediaCallerAny: a trunk with a media_source whose incoming calls cannot be told by their address, and get any.
+	WarnMediaCallerAny = "media_source_caller_any"
 	// WarnMediaFollow: media_source follow, which fits a party behind NAT only.
 	WarnMediaFollow = "media_source_follow"
 	// WarnRelayByName: the media relay has a host name, which the signalling service itself looks up.

@@ -186,7 +186,7 @@ packets of a silent party again from his own address, because their key is good.
 | for more than 3 s after a re-INVITE | the other side hears the repeat, he is sent the audio, and the party hears nothing until the next re-INVITE | the same, and then the party is silent both ways until the next re-INVITE | nothing | the other side hears the repeat and he is sent the audio; the party has it back when it talks |
 
 The choice goes with every offer and answer of its side, also after a re-INVITE, and is copied to the other node of a pair with the call. A call that comes in is taken for a trunk's by its address; trunks that send from the same
-address and have different choices get `any`. So does a call from an address that is known only because a host name resolved to it (a trunk's or one of `allowed_sources`): the SBC does not know there which name it was. When a name
+address and have different choices get `any`. So do the calls that come in from a trunk with a host name and no `sources` (the warning `media_source_caller_any` names these trunks). So does a call from an address that is known only because a host name resolved to it (a trunk's or one of `allowed_sources`): the SBC does not know there which name it was. When a name
 resolves to an address that is written for another trunk, the other trunk's choice counts. A change of the setting is for new calls. These tables are measured with the relay this product ships (`internal/relay/mediasource_integration_test.go`), and through the whole SBC
 (`internal/render/mediasource_integration_test.go`), with forwarding in user space; with the kernel module they were not measured.
 

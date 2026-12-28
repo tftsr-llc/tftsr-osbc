@@ -47,6 +47,7 @@ func TestNarrowsMedia(t *testing.T) {
 		"one of two networks removed":           {of(nets("10.1.0.0/24", "10.2.0.0/24")), limited, true},
 		"networks for one of two users only":    {of(second()), of(nets("10.1.0.0/24"), second()), false},
 		"the last user without networks gone":   {of(nets("10.1.0.0/24"), second()), limited, true},
+		"the last unlisted user gets a list":    {of(nets("10.1.0.0/24"), second()), of(nets("10.1.0.0/24"), second("10.2.0.0/24")), true},
 		"a trunk without networks added":        {limited, of(nets("10.1.0.0/24"), second()), false},
 		"a trunk and its network gone":          {of(nets("10.1.0.0/24"), second("10.2.0.0/24")), limited, true},
 		"interfaces added with the restriction": {of(nets("10.1.0.0/24"), noNIC), limited, true},

@@ -189,17 +189,6 @@ func (c Config) MediaPeers(media string) (networks, open []string) {
 	return networks, open
 }
 
-// carriesEmergency says whether a call to an emergency number can be on the trunk: one that comes in from it and is marked, or one that is sent to it.
-func (c Config) carriesEmergency(t Trunk) bool {
-	if c.Emergency != nil {
-		return true
-	}
-	numbers := c.emergencyNumbers()
-	return slices.ContainsFunc(numbers, func(n string) bool {
-		return slices.Contains(c.routedTo(n), t.Name) || slices.Contains(c.chain(nil, n), t.Name)
-	}) || slices.ContainsFunc(c.Routing, func(r RoutingRule) bool { return r.NamesEmergency(numbers) && slices.Contains(r.To, t.Name) })
-}
-
 // mediaWarnings tell where media_networks do not limit the ports although somebody wrote them, where learned can fix on a stranger, and where a choice can cost
 // an emergency call its audio.
 func (c Config) mediaWarnings() []Warning {
@@ -228,18 +217,21 @@ func (c Config) mediaWarnings() []Warning {
 			Text: "A media address of the relay is used by no trunk and no caller, so nothing is known about who may send to it: its media ports stay open to every address.",
 			Do:   "Take the address out of rtpengine.media_addresses when nothing else, such as recording, needs it."})
 	}
-	var learned, silencing, followed, follow []string
+	var learned, silencing, followed, follow, untold []string
 	for _, t := range c.Trunks {
 		who := "trunk " + t.Name
+		if MediaSourceFlags(t.MediaSource) != "" && (c.CallerMediaFlags(t) == "" || net.ParseIP(t.Host) == nil && len(t.Sources) == 0) {
+			untold = append(untold, who)
+		}
 		if t.MediaSource == MediaSourceFollow {
 			follow = append(follow, who)
 		}
 		switch {
 		case t.MediaSource == MediaSourceLearned && slices.ContainsFunc(c.Realms(), func(m string) bool { return exposed[m] && c.mediaAt(t, m) }):
 			learned = append(learned, who)
-		case t.MediaSource == MediaSourceSignalled && c.carriesEmergency(t):
+		case t.MediaSource == MediaSourceSignalled: // every trunk can carry an emergency call: any trusted source can dial 911
 			silencing = append(silencing, who)
-		case t.MediaSource == MediaSourceFollow && c.carriesEmergency(t):
+		case t.MediaSource == MediaSourceFollow:
 			followed = append(followed, who)
 		}
 	}
@@ -250,6 +242,11 @@ func (c Config) mediaWarnings() []Warning {
 		case MediaSourceFollow:
 			followed, follow = append(followed, "the callers that are no trunk"), append(follow, "the callers that are no trunk")
 		}
+	}
+	if len(untold) > 0 {
+		out = append(out, Warning{Code: WarnMediaCallerAny, Level: LevelWarning,
+			Text: "media_source is not applied to the calls that come in from " + strings.Join(shorten(untold), ", ") + ": their media is taken from anywhere (any). The trunk has a host name and no sources, or shares an address with a trunk that has another choice.",
+			Do:   "Give the trunk the sources it sends from, or give the trunks that share an address the same media_source."})
 	}
 	if len(follow) > 0 {
 		out = append(out, Warning{Code: WarnMediaFollow, Level: LevelNote,

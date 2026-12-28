@@ -248,3 +248,31 @@ func TestACallWhoseEndWasNotCopiedStaysOnTheStandbyUntilAPersonEndsIt(t *testing
 	a.moveCallsTo(b)
 	_ = result()
 }
+
+// The media_source of the trunk that took a call after the first one failed is what the node that took it over knows: not that of the trunk its INVITE went to at first.
+func TestTheMediaSourceOfAMovedCallIsTheOtherNodesToo(t *testing.T) {
+	for _, k := range []struct{ name, first, second string }{
+		{"restrictive then any", config.MediaSourceSignalled, ""},
+		{"any then restrictive", "", config.MediaSourceSignalled},
+	} {
+		t.Run(k.name, func(t *testing.T) {
+			a, b := movedPairWith(t, func(c *config.Config, trunk string) {
+				secondTrunk("list")(c, trunk)
+				c.Trunks[len(c.Trunks)-2].MediaSource, c.Trunks[len(c.Trunks)-1].MediaSource = k.first, k.second
+			}, nil)
+			result := a.probeAsync("moved-far-reinvite")
+			a.waitFor("established", 20*time.Second)
+			heldBy(t, b)
+			// the last two places of the entry are tsrc and csrc (callVars)
+			want := regexp.MustCompile(`\|` + config.MediaSourceFlags(k.second) + `\|[^|\n]*\n`)
+			wait(t, 10*time.Second, "the entry names the choice of the trunk that has the call", func() bool {
+				return want.MatchString(b.kamcmd("htable.dump", "up"))
+			})
+			a.killKamailio()
+			a.moveCallsTo(b)
+			if got := result(); got != "OK" {
+				t.Errorf("the call after the takeover: %q", got)
+			}
+		})
+	}
+}

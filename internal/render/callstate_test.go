@@ -5,6 +5,7 @@ package render
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -88,6 +89,18 @@ func TestThePeersNamesAreCopiedOnAPairOnly(t *testing.T) {
 	for _, want := range []string{"dns.add_", "dns.delete_a", "dns.delete_aaaa", `sht_iterator_start("pni", "dnspeer")`, `sht_iterator_start("pnd", "dnspeerin")`} {
 		if !strings.Contains(take, want) {
 			t.Errorf("route[PEER_TAKE] lacks %s", want)
+		}
+	}
+}
+
+// What the script writes into the dialog after the INVITE has gone out is not in the copy the other node got: it is in the table.
+func TestWhatAMoveChangesIsKnownToTheOtherNode(t *testing.T) {
+	for _, v := range []string{"tsrc", "csrc"} {
+		if !slices.Contains(callVars, v) {
+			t.Errorf("%s is not in the table", v)
+		}
+		if !unusedCallVars(mainData{})[v] || unusedCallVars(mainData{MediaSrc: true})[v] {
+			t.Errorf("%s is kept exactly when a choice is used", v)
 		}
 	}
 }

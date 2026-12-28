@@ -304,20 +304,12 @@ func TestAWarningWhenAStrictTrunkCarriesEmergencyCalls(t *testing.T) {
 	if w, ok := warningOf(c, WarnMediaEmergency); ok {
 		t.Errorf("any: %v", w)
 	}
-	// a trunk no emergency call goes to: a call keeps its media address when it moves on, and this one has another
+	// a trunk no emergency call is routed to can still send one: any trusted source can dial 911, with or without an emergency section
 	far := c.Trunks[0]
 	far.Name, far.Host, far.MediaAddress, far.MediaSource = "far", "203.0.113.50", linkB, MediaSourceSignalled
 	c.Trunks, c.Emergency = append(c.Trunks, far), nil
-	if w, ok := warningOf(c, WarnMediaEmergency); ok {
-		t.Errorf("far is not in the way of 911: %v", w)
-	}
-	c.Routing = []RoutingRule{{Name: "sos", Prefix: "911", To: []string{"far"}, FromTrunks: []string{c.Trunks[0].Name}}}
-	if _, ok := warningOf(c, WarnMediaEmergency); !ok {
-		t.Error("a rule sends 911 to far")
-	}
-	c.Routing, c.Emergency = nil, &Emergency{Numbers: []string{"911"}}
-	if _, ok := warningOf(c, WarnMediaEmergency); !ok {
-		t.Error("far may mark its calls as emergency calls")
+	if w, ok := warningOf(c, WarnMediaEmergency); !ok || !strings.Contains(w.Text, "trunk far") {
+		t.Errorf("far can dial 911: %v %v", ok, w)
 	}
 }
 
@@ -362,5 +354,26 @@ func TestTheFormSaysThatMediaNetworksStopEveryStranger(t *testing.T) {
 		if h := fieldDocs[k].Help; !strings.HasPrefix(h, "The one setting that stops every way a stranger outside these networks has to the audio; a network missing from the list costs that audio.") {
 			t.Errorf("%s: %q", k, h)
 		}
+	}
+}
+
+// An incoming call of a trunk is given no choice when the trunk cannot be told by its address: the trunk is named.
+func TestAWarningWhenTheCallsFromATrunkAreTakenFromAnywhere(t *testing.T) {
+	c := linksAB()
+	c.Trunks[0].MediaSource = MediaSourceSignalled
+	if w, ok := warningOf(c, WarnMediaCallerAny); ok {
+		t.Errorf("an address that is written: %v", w)
+	}
+	named := c.Trunks[0]
+	named.Name, named.Host = "named", "carrier.test"
+	c.Trunks = append(c.Trunks, named)
+	if w, ok := warningOf(c, WarnMediaCallerAny); !ok || w.Level != LevelWarning || !strings.Contains(w.Text, "named") || strings.Contains(w.Text, c.Trunks[0].Name+",") {
+		t.Errorf("a host name without sources: %v %v", ok, w)
+	}
+	other := c.Trunks[0]
+	other.Name, other.Port, other.MediaSource = "other", 5070, ""
+	c.Trunks = []Trunk{c.Trunks[0], other}
+	if w, ok := warningOf(c, WarnMediaCallerAny); !ok || !strings.Contains(w.Text, "trunk "+c.Trunks[0].Name) || strings.Contains(w.Text, "trunk other") {
+		t.Errorf("one address, two choices: %v %v", ok, w)
 	}
 }

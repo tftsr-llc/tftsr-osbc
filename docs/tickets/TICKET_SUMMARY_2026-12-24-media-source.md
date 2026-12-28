@@ -37,6 +37,7 @@ A stricter relay is not safe for every peer: a party behind NAT, one that sends 
 - The report and the state of the watch share `/run/osbc-reaper` with the list of held sessions; the unit's `RuntimeDirectory` makes it (no line in tmpfiles).
 - A `$var` that is given a dialog variable as it is holds 0 when the value is missing (a call set up before this release, or whose copy lacks it): the words are read as text now, so nothing is added.
 - A commit or rollback that narrows where the media ports take audio from, with calls up (or a count that cannot be read), asks for the phrase of live audio (`render.NarrowsMedia`).
+- From the security review of c33250a3: the choice of a call that moved to another trunk is written into the table the other node of a pair reads (`tsrc`, `csrc`); every trunk counts as able to carry an emergency call; the warning `media_source_caller_any` names trunks whose incoming calls get `any` although a choice is written.
 - The firewall test reads the resolver's names from `osbc-dns.json`.
 - **Lost by the merge, for the owner to accept or change:** main's relay has `ssrc-reporting = none` (no answer too large for a datagram), so it lists no RTP sources. `media.source.unexpected` is raised only for what a
   `learned` or `signalled` side throws away: a second sender into an `any` or `follow` side raises nothing. `media.source.changed` is as before. The acceptance criterion on an alarm for audio from an unexpected source
