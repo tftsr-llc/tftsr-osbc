@@ -5,6 +5,7 @@
 package render
 
 import (
+	"net"
 	"slices"
 	"strings"
 	"testing"
@@ -37,6 +38,12 @@ func TestRenderedDestinationsPassKamailioCheck(t *testing.T) {
 	checkWithKamailio(t, mustRender(t, sending()))
 	two := sending()
 	two.Listen.Addresses = []string{"192.0.2.20"}
+	// with several listen addresses, a trunk known by name says which addresses it sends from
+	for i := range two.Trunks {
+		if net.ParseIP(two.Trunks[i].Host) == nil && len(two.Trunks[i].Sources) == 0 {
+			two.Trunks[i].Sources = []string{"198.51.100.20"}
+		}
+	}
 	two.Emergency = &config.Emergency{Numbers: []string{"911"}}
 	checkWithKamailio(t, mustRender(t, two))
 	tls := withTLS()
