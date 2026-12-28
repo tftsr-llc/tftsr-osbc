@@ -3,6 +3,7 @@
 package config
 
 import (
+	"strconv"
 	"net"
 	"net/netip"
 	"slices"
@@ -378,7 +379,7 @@ func (c Config) mediaWarnings() []Warning {
 	case len(c.Trunks) == 0:
 	case len(c.Interfaces) == 0:
 		out = append(out, Warning{Code: WarnMediaUnfiltered, Level: LevelWarning,
-			Text: "There is no interfaces section, so the SBC installs no firewall: the media ports (10000 to 20000, UDP) accept packets from any address, whatever media_networks and media_from_sip_addresses say, and so do the signalling ports.",
+			Text: "There is no interfaces section, so the SBC installs no firewall: the media ports (" + strconv.Itoa(MediaPortMin) + " to " + strconv.Itoa(MediaPortMax) + ", UDP) accept packets from any address, whatever media_networks and media_from_sip_addresses say, and so do the signalling ports.",
 			Do:   "Add the interfaces section, or limit these ports with a firewall in front of the SBC."})
 	case c.relayElsewhere():
 		out = append(out, Warning{Code: WarnMediaUnfiltered, Level: LevelWarning,

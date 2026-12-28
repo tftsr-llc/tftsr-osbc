@@ -93,6 +93,7 @@ func full() config.Config {
 	c.Trunks[0].EmergencyByRules = true
 	c.Trunks[0].MediaSource, c.Trunks[0].MediaNetworks = config.MediaSourceSignalled, []string{"203.0.113.64/26"}
 	c.Security.MediaSource, c.Security.MediaNetworks = config.MediaSourceAny, []string{"198.51.100.0/24"}
+	c.Trunks[0].MediaFromSIP, c.Security.MediaFromSIP = true, true
 	c.I3Logging = &config.I3Logging{ElementID: "sbc1.example.com", AgencyID: "county.example.org", TLSContext: "main", InsecureHTTP: true, SingleServerOK: true, SpoolMaxMB: 4096, MaxAgeHours: 48,
 		Servers: []config.I3LogServer{{URL: "https://log1.example.com/i3", Name: "primary"}, {URL: "http://198.51.100.61/i3"}},
 		Signing: config.I3Signing{Mode: config.I3SignRequire, Key: "/etc/osbc/tls/i3.key", Cert: "/etc/osbc/tls/i3.pem"}}
