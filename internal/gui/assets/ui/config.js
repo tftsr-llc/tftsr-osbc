@@ -228,7 +228,7 @@ function referenceSelect(path, editable, f, id, setValue, ref) {
   return wrap;
 }
 
-// A list of trunks or rules: one box for each configured name, ticked when it is in the list; what the list holds that is not configured stays, ticked and marked.
+// A list of trunks, rules or proxy sets: one box for each configured name, ticked when it is in the list; what the list holds that is not configured stays, ticked and marked.
 function referenceList(path, editable, f, ref) {
   const grid = h('div', { class: 'pickgrid' });
   const note = h('p', { class: 'help' });
@@ -249,7 +249,7 @@ function referenceList(path, editable, f, ref) {
         },
       }), label(o.known ? plain(o.value, 60) : `${plain(o.value, 60)} (not configured)`, id));
     }));
-    const noun = ref.source === 'trunks' ? 'trunks' : 'rules';
+    const noun = ref.source === 'proxy_sets' ? 'proxy sets' : ref.source;
     note.textContent = opts.length === 0 ? `No ${noun} are configured yet: add one in its own section and it appears here.` : have.length ? '' : `Nothing ticked: no ${noun} are named.`;
   };
   draw();

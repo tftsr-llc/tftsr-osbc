@@ -1238,6 +1238,11 @@ test('the fields that name a trunk or a rule are known by their key in the schem
   for (const k of ['trunks[].name', 'routing[].prefix', '', 'lost.servers', 'routing[].from_trunks[]', undefined, null, 'constructor', '__proto__']) assert.equal(referenceField(k), null);
 });
 
+test('a trunk picks its proxy sets from those the draft has', () => {
+  assert.deepEqual(referenceField('trunks[].proxy_sets'), { source: 'proxy_sets', multi: true });
+  assert.deepEqual(referenceNames({ proxy_sets: [{ name: 'nodes' }, { name: 'nodes' }, { elements: [] }] }, 'proxy_sets'), ['nodes']);
+});
+
 test('the names of the trunks and rules are those of the draft now, in order, once each', () => {
   const draft = { trunks: [{ name: 'carrier-a' }, { name: 'carrier-b' }, { name: 'carrier-a' }, { name: '' }, { host: 'x' }, null, 7], classification: [{ name: 'psap' }, { name: 'scanner' }] };
   assert.deepEqual(referenceNames(draft, 'trunks'), ['carrier-a', 'carrier-b']);

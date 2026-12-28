@@ -107,7 +107,7 @@ func (c Config) emergencyView() emergencyView {
 	}
 	classes := c.sourceClasses()
 	for i, t := range c.Trunks {
-		addresses := t.StaticAddresses()
+		addresses := c.SIPAddresses(t)
 		o := origins(classes, addresses)
 		naming := slices.Clone(byTrunk[t.Name])
 		for _, class := range o {
@@ -219,7 +219,7 @@ func (c Config) referWarnings() []Warning {
 	}
 	var names []string
 	for _, t := range c.Trunks {
-		if t.ReferPolicy() == ReferRefuse && len(t.StaticAddresses()) == 0 {
+		if t.ReferPolicy() == ReferRefuse && len(c.SIPAddresses(t)) == 0 {
 			names = append(names, t.Name)
 		}
 	}
@@ -386,7 +386,7 @@ func (v emergencyView) faultOf(code string, k int, n string, takes []bool) emerg
 	if f.to == "" && len(v.Trunks) == 2 {
 		f.to = v.Trunks[1-k].Name
 	}
-	addresses := t.StaticAddresses()
+	addresses := v.SIPAddresses(t)
 	f.noSource = len(addresses) == 0
 	for _, a := range addresses {
 		for _, o := range v.senders[v.sender(t, a)] {
@@ -407,7 +407,7 @@ func (c Config) byLocation(n string) bool {
 func (v emergencyView) located(k int) bool { return v.eligible(k) && !v.Trunks[k].EmergencyByRules }
 
 // eligible says whether trunk k may mark its calls as emergencies: only an address written in the configuration may.
-func (v emergencyView) eligible(k int) bool { return len(v.Trunks[k].StaticAddresses()) > 0 }
+func (v emergencyView) eligible(k int) bool { return len(v.SIPAddresses(v.Trunks[k])) > 0 }
 
 // allLocated says whether the calls of everyone who may send one are routed by location: also the allowed sources and those a classification rule admits.
 func (v emergencyView) allLocated() bool {
@@ -416,7 +416,7 @@ func (v emergencyView) allLocated() bool {
 	}
 	known := map[string]bool{}
 	for _, t := range v.Trunks {
-		addresses := t.StaticAddresses()
+		addresses := v.SIPAddresses(t)
 		if len(addresses) == 0 || t.EmergencyByRules {
 			return false
 		}

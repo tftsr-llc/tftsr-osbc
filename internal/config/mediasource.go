@@ -53,13 +53,12 @@ func (c Config) UsesMediaSource() bool {
 // they do not agree, their calls are taken from anywhere, because a wrong choice silences a party.
 func (c Config) CallerMediaFlags(t Trunk) string {
 	words := MediaSourceFlags(t.MediaSource)
-	addresses := t.StaticAddresses()
 	multi := len(c.Listen.All()) > 1
 	for _, o := range c.Trunks {
 		if o.Name == t.Name || (multi && o.Local(c.Listen) != t.Local(c.Listen)) || MediaSourceFlags(o.MediaSource) == words {
 			continue
 		}
-		if slices.ContainsFunc(o.StaticAddresses(), func(a string) bool { return slices.Contains(addresses, a) }) {
+		if c.sharesSource(t, o) {
 			return ""
 		}
 	}
@@ -163,8 +162,26 @@ func (c Config) MediaPeers(media string) (networks, open []string) {
 		return some
 	}
 	for _, t := range c.Trunks {
-		if c.mediaAt(t, media) && !add(t.MediaNetworks) {
+		if !c.mediaAt(t, media) {
+			continue
+		}
+		if !add(t.MediaNetworks) {
 			open = append(open, "trunk "+t.Name)
+			continue
+		}
+		// the members of its proxy sets that carry media are let in too; one with a host name cannot be written into the firewall
+		var names []string
+		for _, m := range c.Members(t) {
+			switch {
+			case m.Protocols&ProtoMedia == 0:
+			case m.Host != "":
+				names = append(names, m.Host)
+			default:
+				add([]string{m.Network.String()})
+			}
+		}
+		if len(names) > 0 {
+			open = append(open, "trunk "+t.Name+" (its proxy set has a host name: "+strings.Join(shorten(names), ", ")+")")
 		}
 	}
 	if c.otherCallersAt(media) && !add(c.Security.MediaNetworks) {

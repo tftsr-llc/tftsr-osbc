@@ -48,9 +48,11 @@ type Config struct {
 	Listen    Listen    `json:"listen"`
 	RTPEngine RTPEngine `json:"rtpengine"`
 	Trunks    []Trunk   `json:"trunks"`
-	Routes    []Route   `json:"routes"`
-	Timers    Timers    `json:"timers"`
-	Security  Security  `json:"security"`
+	// ProxySets are named lists of trusted addresses that trunks refer to (trusted.go).
+	ProxySets []ProxySet `json:"proxy_sets,omitempty"`
+	Routes    []Route    `json:"routes"`
+	Timers    Timers     `json:"timers"`
+	Security  Security   `json:"security"`
 	// Classification are the rules that admit or refuse a source before the trunks and security.allowed_sources are read (classification.go).
 	Classification []ClassificationRule `json:"classification,omitempty"`
 	// Routing are the ordered rules that pick a trunk before routes is read (routing.go).
@@ -394,6 +396,8 @@ type Trunk struct {
 	// MediaNetworks are the addresses and networks this trunk's media comes from. When everybody who uses the same media address has them, the firewall opens
 	// the media ports of that address to them alone (MediaPeers).
 	MediaNetworks []string `json:"media_networks,omitempty"`
+	// ProxySets names the proxy sets (trusted.go) whose elements are trusted for this trunk's traffic, beside its own addresses.
+	ProxySets []string `json:"proxy_sets,omitempty"`
 }
 
 // Redirect policies.
@@ -723,6 +727,9 @@ func (c Config) Validate() error {
 			return bad("duplicate trunk name %q", t.Name)
 		}
 		trunks[t.Name] = true
+	}
+	if err := c.validateProxySets(); err != nil {
+		return err
 	}
 	if err := c.validateMediaLinks(); err != nil {
 		return err

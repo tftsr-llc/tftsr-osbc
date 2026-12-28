@@ -18,12 +18,13 @@ import (
 
 // Shared is what the active node owns and the standby keeps: the whole configuration but the node's own parts.
 type Shared struct {
-	Listen    Listen    `json:"listen"`
-	RTPEngine RTPEngine `json:"rtpengine"`
-	Trunks    []Trunk   `json:"trunks"`
-	Routes    []Route   `json:"routes"`
-	Timers    Timers    `json:"timers"`
-	Security  Security  `json:"security"`
+	Listen    Listen     `json:"listen"`
+	RTPEngine RTPEngine  `json:"rtpengine"`
+	Trunks    []Trunk    `json:"trunks"`
+	ProxySets []ProxySet `json:"proxy_sets,omitempty"`
+	Routes    []Route    `json:"routes"`
+	Timers    Timers     `json:"timers"`
+	Security  Security   `json:"security"`
 	// Classification is the pair's: both nodes admit and refuse alike.
 	Classification []ClassificationRule `json:"classification,omitempty"`
 	Routing        []RoutingRule        `json:"routing,omitempty"`

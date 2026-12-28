@@ -52,6 +52,8 @@ type ClassRule struct {
 	Addresses []string `json:"addresses,omitempty"` // canonical IP addresses
 	Networks  []string `json:"networks,omitempty"`  // canonical CIDRs, a single address as /32 or /128
 	Hosts     []string `json:"hosts,omitempty"`     // host names in lower case: the addresses they resolve to
+	// Members are the elements of a trunk's proxy sets that may send SIP (trusted.go), each with its ports and protocols. Local holds for them too.
+	Members []TrustedAddress `json:"members,omitempty"`
 	// Emergency says that a source in Addresses or Networks may mark a call as an emergency call. An address a host name resolved to never may.
 	Emergency bool `json:"emergency,omitempty"`
 }
@@ -64,7 +66,7 @@ func (c Config) Plan() Plan {
 		p.Classification = append(p.Classification, r.compiled())
 	}
 	for _, t := range c.Trunks {
-		r := ClassRule{Group: t.Name, Addresses: t.StaticAddresses(), Emergency: c.Emergency != nil}
+		r := ClassRule{Group: t.Name, Addresses: t.StaticAddresses(), Members: c.SIPMembers(t), Emergency: c.Emergency != nil}
 		if multi {
 			r.Local = t.Local(c.Listen)
 		}
@@ -115,11 +117,27 @@ func (p Plan) EmergencySources() []string {
 		if !r.Emergency {
 			continue
 		}
-		for _, a := range slices.Concat(r.Addresses, r.Networks) {
+		for _, a := range slices.Concat(r.Addresses, r.Networks, eligibleMembers(r.Members)) {
 			if !seen[a] {
 				seen[a] = true
 				out = append(out, a)
 			}
+		}
+	}
+	return out
+}
+
+// eligibleMembers are the members that may mark emergency calls, written as EmergencySources lists them.
+func eligibleMembers(members []TrustedAddress) []string {
+	var out []string
+	for _, m := range members {
+		if !m.EmergencyEligible() {
+			continue
+		}
+		if a := m.Single(); a != "" {
+			out = append(out, a)
+		} else {
+			out = append(out, m.Network.String())
 		}
 	}
 	return out

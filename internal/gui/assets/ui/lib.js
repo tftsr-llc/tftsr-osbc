@@ -1507,9 +1507,10 @@ export function hostIdentity(method) {
   return null;
 }
 
-// The fields that name a trunk or a classification rule of the configuration: what they may name is what the draft holds now.
+// The fields that name a trunk, a classification rule or a proxy set of the configuration: what they may name is what the draft holds now.
 const REFERENCE_FIELDS = {
   'lost.default_trunk': { source: 'trunks', multi: false },
+  'trunks[].proxy_sets': { source: 'proxy_sets', multi: true },
   'routing[].from_trunks': { source: 'trunks', multi: true },
   'routing[].from_rules': { source: 'rules', multi: true },
   'number_rules[].from_trunks': { source: 'trunks', multi: true },
@@ -1524,7 +1525,7 @@ export function referenceField(skey) {
 
 // The names the draft has now of a kind of thing: the trunks, or the classification rules. In the order of the draft, each once.
 export function referenceNames(draft, source) {
-  const list = !draft || typeof draft !== 'object' ? [] : source === 'trunks' ? draft.trunks : source === 'rules' ? draft.classification : [];
+  const list = !draft || typeof draft !== 'object' ? [] : source === 'trunks' ? draft.trunks : source === 'rules' ? draft.classification : source === 'proxy_sets' ? draft.proxy_sets : [];
   const out = [];
   for (const it of listOf(list)) if (it && typeof it === 'object' && typeof it.name === 'string' && it.name !== '' && !out.includes(it.name)) out.push(it.name);
   return out;
