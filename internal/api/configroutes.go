@@ -5,7 +5,9 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -445,10 +447,10 @@ func (h *configHandlers) commit(c *Call) (any, error) {
 	if cand, rev, ok := h.cs.Candidate(); ok && rev == req.Revision { // any other revision is refused by the commit
 		// asked here alone: a rollback, the console's network commands and replication go to the store and are never refused for it
 		if who := cand.MediaUnstated(); len(who) > 0 {
-			return nil, errf(http.StatusUnprocessableEntity, "media_not_stated", "say where the audio of %s comes from before committing: list it in media_networks, or set media_from_sip_addresses to true when it comes from the SIP addresses (an address that is missing is a call with no audio)", strings.Join(who, ", "))
+			return nil, errf(http.StatusUnprocessableEntity, "media_not_stated", "set media_from_sip_addresses (audio from the SIP addresses) or list media_networks (a missing address is no audio), for: %s", unstatedNames(who))
 		}
 		if anyone := cand.MediaAnyone(); len(anyone) > 0 {
-			return nil, errf(http.StatusUnprocessableEntity, "media_open_to_anyone", "security.media_from_sip_addresses would open the media ports to every address, because of %s: list the media networks in security.media_networks instead, or narrow the sources", strings.Join(anyone, ", "))
+			return nil, errf(http.StatusUnprocessableEntity, "media_open_to_anyone", "list the media networks in security.media_networks, or narrow the sources: security.media_from_sip_addresses would open the media ports to every address (%s)", firstNames(anyone, 1))
 		}
 		if err := h.audioAllowed(c, cand, req.ConfirmAudio); err != nil {
 			return nil, err
@@ -469,6 +471,27 @@ func (h *configHandlers) commit(c *Call) (any, error) {
 		resp.ConfirmBy = &p.Deadline
 	}
 	return resp, nil
+}
+
+// The refusals of a commit are cut at 300 characters by the web interface: what to do stands first, and only some of the names follow.
+func firstNames(names []string, most int) string {
+	if len(names) <= most {
+		return strings.Join(names, ", ")
+	}
+	return fmt.Sprintf("%s, and %d more", strings.Join(names[:most], ", "), len(names)-most)
+}
+
+// unstatedNames are those of config.MediaUnstated: trunks, and "security" for the callers that are no trunk, which is always said.
+func unstatedNames(who []string) string {
+	trunks := slices.DeleteFunc(slices.Clone(who), func(n string) bool { return n == "security" })
+	out := []string{}
+	if len(trunks) > 0 {
+		out = append(out, firstNames(trunks, 2))
+	}
+	if len(trunks) < len(who) {
+		out = append(out, "the callers that are no trunk (under security)")
+	}
+	return strings.Join(out, ", and ")
 }
 
 // audioAllowed refuses a change that would cut live audio, until the person who makes it types the phrase (docs/HA-REPLICATION.md, "Actions that would cut audio").

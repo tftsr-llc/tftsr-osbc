@@ -57,7 +57,7 @@ var fieldDocs = map[string]fieldDoc{
 	},
 	"trunks": {
 		Help:    "The SIP peers the SBC sends calls to and trusts calls from: carriers, PSAPs, PBXes. Up to 1000. Calls to a trunk are chosen by routes or routing rules.",
-		Example: `[{"name": "carrier-a", "host": "198.51.100.20", "port": 5060, "transport": "udp"}]`,
+		Example: `[{"name": "carrier-a", "host": "198.51.100.20", "port": 5060, "transport": "udp", "media_from_sip_addresses": true}]`,
 	},
 	"trunks[].name": {
 		Help:    "The trunk's name, used by routes, routing rules and alarms. Lower case letter first, then lower case letters, digits, '_' or '-', at most 32 characters. Must be unique.",

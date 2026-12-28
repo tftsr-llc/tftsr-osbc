@@ -7,6 +7,7 @@ out = sys.argv[1].rstrip("/") + "/"
 trunks = [{"name": n, "host": h, "port": 5060, "transport": "udp"} for n, h in (("callgen-a", "172.0.0.90"), ("callgen-b", "172.0.0.91"), ("callgen-c", "172.0.0.92"))]
 for t in trunks:  # a pod's SIP leaves the cluster from its node's address: the VIP and the worker nodes are the sources
     t["sources"] = [t["host"], "172.0.0.130", "172.0.0.131", "172.0.0.132"]
+    t["media_from_sip_addresses"] = True  # the pods' audio leaves from the same addresses; a commit needs the statement
 routes = [{"name": "to-b", "prefix": "5", "trunk": "callgen-b"}, {"name": "to-a", "prefix": "6", "trunk": "callgen-a"}]
 for n in (1, 2):
     me = f"172.0.0.{122 + n}"

@@ -3,13 +3,16 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/mediafw"
 )
 
@@ -94,5 +97,51 @@ func TestACommitThatLetsAnyoneIntoTheMediaPortsIsRefused(t *testing.T) {
 	r := h.do("POST", "/v1/config/commit", admin, CommitRequest{Revision: 1})
 	if r.status != 422 || r.errCode(t) != "media_open_to_anyone" || !strings.Contains(string(r.body), "0.0.0.0/0") {
 		t.Fatalf("%d %s", r.status, r.body)
+	}
+}
+
+// The web interface shows 300 characters of a refusal (errorText): what to set stands first, whatever follows is names, and "security" is said to be the callers
+// that are no trunk.
+func TestTheRefusalOfAnUnstatedAudioSourceFitsTheWebInterface(t *testing.T) {
+	h, _, _ := newConfigHarness(t)
+	admin := h.login("alice")
+	c := testCfg(5060)
+	c.Trunks, c.Routes = nil, nil
+	for i := range 40 {
+		c.Trunks = append(c.Trunks, config.Trunk{Name: fmt.Sprintf("carrier-with-a-long-name-%07d", i), Host: fmt.Sprintf("203.0.113.%d", i+1), Port: 5060, Transport: "udp"})
+	}
+	c.Security.AllowedSources = []string{"192.0.2.0/24"}
+	message := func(r resp) string {
+		var body ErrorBody
+		if err := json.Unmarshal(r.body, &body); err != nil {
+			t.Fatal(err)
+		}
+		if len(body.Error.Message) > 300 {
+			t.Errorf("%d characters: %s", len(body.Error.Message), body.Error.Message)
+		}
+		return body.Error.Message
+	}
+	refusal := func(revision int) string {
+		if r := h.do("PUT", "/v1/config/candidate", admin, CandidateRequest{Revision: revision, Config: c}); r.status != 200 {
+			t.Fatalf("saving is not refused: %d %s", r.status, r.body)
+		}
+		return message(h.do("POST", "/v1/config/commit", admin, CommitRequest{Revision: revision + 1}))
+	}
+	got := refusal(0)
+	for _, want := range []string{"media_from_sip_addresses", "media_networks", "trunk carrier-with-a-long-name-0000000", "and 38 more"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("want %q in %q", want, got)
+		}
+	}
+	c.Trunks = c.Trunks[:1]
+	c.Trunks[0].MediaFromSIP = true
+	if got := refusal(1); !strings.Contains(got, "the callers that are no trunk (under security)") {
+		t.Errorf("%q", got)
+	}
+	// the other refusal of the media ports
+	c.Security.AllowedSources, c.Security.MediaFromSIP = []string{"0.0.0.0/0"}, true
+	c.Classification = []config.ClassificationRule{{Name: "everybody-rule-with-a-long-name", Action: config.ClassAllow, Sources: []string{"0.0.0.0/0"}}}
+	if got := refusal(2); !strings.Contains(got, "security.media_networks") || !strings.Contains(got, "0.0.0.0/0") {
+		t.Errorf("%q", got)
 	}
 }

@@ -45,7 +45,7 @@ A set holds addresses that a carrier or platform sends from beside the trunk's o
   {"address": "198.51.100.7", "ports": ["5060"], "protocols": ["sip-udp"]},
   {"address": "sip.carrier.example", "protocols": ["sip-tcp", "sip-tls"]}
 ]}],
-"trunks": [{"name": "carrier-a", "host": "203.0.113.5", "port": 5060, "transport": "udp", "proxy_sets": ["carrier-a-nodes"]}]
+"trunks": [{"name": "carrier-a", "host": "203.0.113.5", "port": 5060, "transport": "udp", "proxy_sets": ["carrier-a-nodes"], "media_from_sip_addresses": true}]
 ```
 
 | Field | Meaning |

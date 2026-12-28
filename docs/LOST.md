@@ -111,7 +111,7 @@ from this trunk to a number of `emergency.numbers` is not looked up, and follows
 rule that sends it to the ESInet:
 
 ```json
-"trunks": [{"name": "chs", "host": "203.0.113.20", "port": 5060, "transport": "udp", "emergency_by_rules": true}],
+"trunks": [{"name": "chs", "host": "203.0.113.20", "port": 5060, "transport": "udp", "emergency_by_rules": true, "media_from_sip_addresses": true}],
 "routing": [{"name": "sos-out", "pattern": "911", "from_trunks": ["chs"], "to": ["esinet"]}]
 ```
 
