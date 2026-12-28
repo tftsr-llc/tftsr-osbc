@@ -5,9 +5,13 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"net"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -240,29 +244,73 @@ func TestForceWaitsForTheRelayToStayUnknown(t *testing.T) {
 	}
 }
 
-// What a forced upgrade did is written to the system journal, not only to the output, which nothing may keep.
-func TestTheForcedUpgradeIsWrittenToTheJournal(t *testing.T) {
+// Every event of a run is written to the system journal, not only to the output, which nothing keeps once a session ends.
+func TestEveryEventIsWrittenToTheJournal(t *testing.T) {
 	r := newEnvRig(t)
 	var journal []string
 	o := r.options(false)
-	o.Force = true
 	o.Journal = func(line string) error { journal = append(journal, line); return nil }
-	o.Leftovers = func() relay.Leftovers { return relay.Leftovers{Sessions: -1} }
 	env := newEnv(o)
-	env.Audit("upgrade-forced-accepted", "by=ada", "from=192.0.2.7")
-	if err := env.Drain(); err != nil {
-		t.Fatal(err)
-	}
-	env.Audit("upgrade-start")
-	want := []string{`osbc-upgrade: upgrade-forced-accepted by="ada" from="192.0.2.7"`, "osbc-upgrade: upgrade-forced-past-unknown-audio"}
+	env.Audit("upgrade-start", "from=1.0.0", "to=1.1.0")
+	env.Audit("rollback-start", "cause=the services did not restart", "to=1.0.0")
+	env.Audit("rollback-done", "version=1.0.0")
+	want := []string{`osbc-upgrade: upgrade-start from="1.0.0" to="1.1.0"`,
+		`osbc-upgrade: rollback-start cause="the services did not restart" to="1.0.0"`,
+		`osbc-upgrade: rollback-done version="1.0.0"`}
 	if !slices.Equal(journal, want) {
 		t.Errorf("%q", journal)
 	}
-	o.Journal = func(string) error { return errors.New("no socket") }
+	for _, l := range want {
+		if !strings.Contains(r.out.String(), l+"\n") {
+			t.Errorf("not printed: %q", l)
+		}
+	}
+	// a journal that takes nothing is said once and not tried again (each try can take seconds while the node is quiesced), and every event is still printed
+	tries := 0
+	o.Journal = func(string) error { tries++; return errors.New("no socket") }
 	r.out.Reset()
-	newEnv(o).Audit("upgrade-forced-accepted")
-	if !strings.Contains(r.out.String(), "did not reach the system journal") {
-		t.Error(r.out.String())
+	env = newEnv(o)
+	env.Audit("upgrade-start")
+	env.Audit("upgrade-done")
+	if out := r.out.String(); strings.Count(out, "did not reach the system journal") != 1 || !strings.Contains(out, "upgrade-done") {
+		t.Error(out)
+	}
+	if tries != 1 {
+		t.Errorf("tried %d times", tries)
+	}
+}
+
+// Under systemd the output of a unit is the journal already: a second line would be a double.
+func TestOutputThatIsTheJournalIsNotWrittenTwice(t *testing.T) {
+	f, err := os.Create(filepath.Join(t.TempDir(), "out"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := fi.Sys().(*syscall.Stat_t)
+	stream := fmt.Sprintf("%d:%d", st.Dev, st.Ino)
+	if !isJournal(f, stream) {
+		t.Error("the stream of the journal is not known")
+	}
+	// the variable is inherited by a program whose output goes elsewhere
+	for _, other := range []string{"", "1:2", "junk"} {
+		if isJournal(f, other) {
+			t.Errorf("%q", other)
+		}
+	}
+}
+
+// The reason of a restart that failed is said once, not by the step and again by what it calls.
+func TestARestartThatFailedIsSaidOnce(t *testing.T) {
+	r := newEnvRig(t)
+	r.errs["systemctl restart"] = errors.New("exit status 1")
+	err := r.env(false).Restart(upgrade.Services{})
+	if err == nil || strings.Contains(err.Error(), "services did not restart") || !strings.Contains(err.Error(), "exit status 1") {
+		t.Errorf("%v", err)
 	}
 }
 

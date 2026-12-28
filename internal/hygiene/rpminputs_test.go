@@ -615,7 +615,7 @@ func TestTheGiteaCIFetchesTheSnapshotAndTheSourceByDigest(t *testing.T) {
 	if strings.Contains(read(t, "packaging/rpms/verify.sh"), `[ -z "" ]`) {
 		t.Error("dead check in verify.sh")
 	}
-	for _, must := range []string{"sh scripts/ci-fetch-inputs.sh rpms", "sh scripts/ci-fetch-inputs.sh rtpengine-src", "\n  inputs:\n"} {
+	for _, must := range []string{"sh scripts/ci-fetch-inputs.sh rpms", "sh scripts/ci-fetch-inputs.sh rtpengine-src", "sh scripts/ci-fetch-inputs.sh ffmpeg-src", "\n  inputs:\n"} {
 		if !strings.Contains(ci, must) {
 			t.Errorf(".gitea/workflows/ci.yml lacks %q", must)
 		}
@@ -639,6 +639,7 @@ func TestCIStopsClearlyWhenTheSnapshotDigestIsMissingOrStale(t *testing.T) {
 	for _, kind := range []struct{ name, file, lockKey, lockFile, image string }{
 		{"rpms", "rpms.digest", "rpms_lock", "rpms.lock", "osbc-rpms"},
 		{"rtpengine-src", "rtpengine-src.digest", "src_lock", "rtpengine-src.lock", "osbc-rtpengine-src"},
+		{"ffmpeg-src", "ffmpeg-src.digest", "src_lock", "ffmpeg-src.lock", "osbc-ffmpeg-src"},
 		{"kamailio-src", "kamailio-src.digest", "src_lock", "kamailio-src.lock", "osbc-kamailio-src"},
 	} {
 		dir := t.TempDir()

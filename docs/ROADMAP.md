@@ -4,12 +4,12 @@ Status key: [ ] not started, [~] in progress or partly built, [x] done. Update t
 
 ## Where things stand (2026-12-27)
 
-`main` is at #305. **No release has been made.** The SBC core, the management plane, the web GUI, licensing, alarms and monitoring, call history, the HA pair with
+`main` is at #309. **No release has been made.** The SBC core, the management plane, the web GUI, licensing, alarms and monitoring, call history, the HA pair with
 call and media replication, maintenance and upgrade from a mounted ISO, SIPREC, the MSRP text relay and parts of NENA i3 (LoST routing, i3 logging) are built.
 What stands between that and a first release is in the first two sections. No conformance testing against any NENA standard has been done, so nothing here is a claim
 of NENA compliance.
 
-Open pull requests: #291 (calls survive a restart of Kamailio), #306 (the qcow2 disk can be upgraded), #307 (media relay built with transcoding).
+Open pull request: #291 (calls survive a restart of Kamailio).
 A branch named below is not merged; what it holds has not been reviewed for this list. Ticket summaries of each merged piece of work are in [tickets/](tickets/).
 
 - [Before the first release](#before-the-first-release): firm blockers, highest risk first.
@@ -22,9 +22,9 @@ A branch named below is not merged; what it holds has not been reviewed for this
 - [ ] **1. An emergency call can be lost at a planned switchover.** The old active node answers `100 Trying` and then gives up the address; the INVITE is not sent again. Seen once on the lab (2026-12-24), not reproduced since, no fix. An untested idea: stop taking new INVITEs silently for a few hundred ms before the address is released.
 - [ ] **2. A commit or a rollback restarts Kamailio, and calls that are up lose their signalling** (their BYE gets 404). Dialogs and the call-slot table live in memory only on a single SBC, and when both nodes of a pair restart: until such a call ends, a new INVITE reusing its Call-ID can rebind the call's media and, once its dialog also fails, receive the trunk's BYE for the original call. PR #291 keeps the calls; it needs the integration run and a lab run (a commit on the pair with calls up, SELinux enforcing, times on real hardware). Its follow-on branch `feat/keep-calls-next` ends calls and has to be reconciled with the rule that only a BYE or a person ends a call.
 - [ ] **3. The license chain.** `main` verifies licenses with the **development** key (`internal/license/vendor.pub`, [LICENSING.md](LICENSING.md)), so a license of the production license server is refused and no paid feature (911 and HA included) can be used under one. On `feat/release-keys` and `feat/release-keys-console`: the root-to-issuer key chain, revocation, installing a license file, clock rules. Still open with License v2 ([LICENSE-V2.md](LICENSE-V2.md)): apply without restart (diff first, previous key kept), sub-issuers with a quota, the attestation record, the license check of the upgrade tool, the grace banners in GUI and CLI. Needs an integration run. 
-- [ ] **4. The qcow2 disk keeps no release**, so it refuses every upgrade. PR #306: a test disk passed the appliance check; the upgrade and the forced way back from that disk have to pass before the merge.
+- [~] **4. Audio is not limited to trusted endpoints.** On `main` a media port takes packets from anyone, so a call's audio can be injected or taken over. Owner decision (2026-12-27): closed by default to everything but trusted endpoints; each trunk lists its media networks or states that its audio comes from its SIP addresses; named proxy sets (extra IPs, subnets, host names) trusted for SIP and audio. In work on `fix/media-source`, not merged.
 - [ ] **5. Release trust.** The RPMs, the relay's included, are not signed (`feat/rpm-signing`; the Kamailio repository is already pinned with `gpgcheck` and `repo_gpgcheck`). The release public key and the support public key are not in `main`: `internal/support/support.pub` is the **test** key and a release build refuses it (the real key lives in Vault). Then `gpgcheck=1` with a key already on the host, never one from the medium, and the repository metadata checked to point only inside the tree ([UPGRADE.md](UPGRADE.md#not-built-yet)). The product's own IANA enterprise number (68265) is in.
-- [ ] **6. Transcoding can be named in a license and is not built.** It stays an add-on (owner, 2026-12-27) and must be usable before any payment link exists. PR #307 only builds the relay with it (its own audio-only FFmpeg): no trunk setting asks for it, the license field is not enforced (`feat/transcoding-license`), and the spoken "no audio path" message is not wired (design on the #307 branch, `docs/design/transcoding.md`). Owner decisions: build it; 911 rescue only when opted in; if the message cannot be played, end the call anyway and alarm (refused media on an answered call). Follow-ups from its reviews: a leftover library with a newer soname can block a later upgrade, and the spec requires `VERSION-RELEASE` without the epoch.
+- [ ] **6. Transcoding can be named in a license and is not built.** It stays an add-on (owner, 2026-12-27) and must be usable before any payment link exists. The relay is built with it (#307, its own audio-only FFmpeg), but: no trunk setting asks for it, the license field is not enforced (`feat/transcoding-license`), and the spoken "no audio path" message is not wired ([design](design/transcoding.md)). Owner decisions: build it; 911 rescue only when opted in; if the message cannot be played, end the call anyway and alarm (refused media on an answered call). Follow-ups from its reviews: a leftover library with a newer soname can block a later upgrade, and the spec requires `VERSION-RELEASE` without the epoch.
 - [ ] **7. The GPL obligations before any image is published** ([THIRD_PARTY_LICENSES.md](../THIRD_PARTY_LICENSES.md)): a mirror of the corresponding source (our Kamailio patch and specs included), a `WRITTEN-OFFER` file in the image, a check of the license texts. Release downloads are public by the owner's decision, so this comes first.
 - [ ] **8. WebRTC gateway** (owner, 2026-12-27: build it; it stays an add-on and must be usable before any payment link exists). Design first. The SBC is the border only: users, registration and sign-in belong to the phone system behind it. Browser calls count against the session limits (a PSAP license covers them; a Business license counts them per session).
 - [ ] **9. The release itself** (owner decisions, 2026-12-24):
@@ -33,7 +33,6 @@ A branch named below is not merged; what it holds has not been reviewed for this
   - Both lab nodes reinstalled from the User's Manual, followed word for word, then released.
   - The **User's Manual** (`docs/users-manual`, not merged and behind `main`; it is not merged until that install has been done). See [The User's Manual](#the-users-manual).
   - `make release-check` passes, and the image build takes `OSBC_VERSION`, `OSBC_RELEASE_DATE` (from the release tag) and `OSBC_RELEASE=1`.
-- [ ] **10. REFER and the call limit** (owner, 2026-12-27): a 911 transfer may go over the limit only when it is both a `REFER` and a FIPS code; without both, the limit holds. The ESInet holds a call only until the PSAP answers; a call goes back to it only by such a `REFER`, so no attended transfer (`Replaces`) toward the ESInet is needed. Check the code against this and test it.
 
 ## Go-live gate (the last step)
 
@@ -56,7 +55,6 @@ OSBC goes live only after everything above is done **and** then:
 - [ ] **Branches that are built and not merged:**
   - `fix/installer-screen`: the installer shown on the screen (not serial only), a restart at any step leaves no half-installed system, keyboard handling.
   - `feat/dead-calls`: a call whose end was lost is never released (it holds ports and counts against the license). The branch asks both ends by OPTIONS and ends the call only after both answer 481. It ends calls, so it needs the owner's word and a two-node test. Open limit: with topology hiding on, a refused re-INVITE moves the target.
-  - `fix/media-source`: further media-path hardening, per trunk.
   - `feat/ha-ask-active`: the active node asks the controller of a silent peer, and an edit on the standby no longer keeps the pair apart.
 - [ ] **Built, not yet proven on a real system.** Which of these must pass before the release?
   - The quiesce on a requested shutdown or reboot: nothing was run on a real systemd ([ticket](tickets/TICKET_SUMMARY_2026-12-25-shutdown-quiesce.md)).
@@ -181,7 +179,7 @@ OSBC goes live only after everything above is done **and** then:
 
 ### The User's Manual
 
-- [ ] TFTSR-branded, in the style of the AudioCodes Mediant Software SBC User's Manual (v7.6); nothing is copied from it. Release blocker 8; until it is merged every feature PR keeps the README and `docs/` accurate.
+- [ ] TFTSR-branded, in the style of the AudioCodes Mediant Software SBC User's Manual (v7.6); nothing is copied from it. Release blocker 9; until it is merged every feature PR keeps the README and `docs/` accurate.
   - Contents: introduction; getting started (ISO install, first boot, default addresses, licensing); management tools (GUI, CLI, API, export and import); system settings; network (NIC roles, VLANs, bonds, virtual addresses); security (source ACL, flood protection, TLS, users and roles); media; trunks, routing, manipulation, CAC; NENA i3 services (LoST, PIDF-LO, SIPREC, MSRP text-to-911); HA; maintenance (upgrade, backup and restore, factory reset); status and reporting (alarms, CDR, logs); diagnostics (SIP trace, test calls, support bundle); appendices (number and URI patterns, parameters, errors and alarms, troubleshooting).
   - Generated where possible (REST reference from the OpenAPI document, CLI from the command tree, parameters and defaults from the schema, alarms from the code), with a test that fails on a documented parameter that no longer exists or an undocumented one.
   - HTML and PDF built in CI for each release, an offline copy on the ISO, linked from the GUI's help.
@@ -228,6 +226,8 @@ One line each; the detail is in the linked document and in [tickets/](tickets/).
 - [x] Web GUI: dashboard, alarms, metrics, configuration, maintenance, recordings, call history, SIP trace, upgrade, channels, users, sign-on, audit ([GUI.md](GUI.md)); the source offer of AGPL section 13 in GUI, CLI and API.
 - [x] Alarm engine with syslog, webhook, InfluxDB, OTLP and SNMPv3, heartbeat, Prometheus and Grafana, SNMPv3 polling with MIBs ([ALARMS.md](ALARMS.md), [MONITORING.md](MONITORING.md)).
 - [x] Call history (CDR) with replication to the standby ([CDR.md](CDR.md)). Encrypted support bundle ([SUPPORT-BUNDLE.md](SUPPORT-BUNDLE.md); the real key: blocker 5).
+- [x] REFER and the call limits (#308): a 911 transfer goes over a limit only when it is both a `REFER` and a FIPS code; county FIPS codes are recognised without being listed; the number of `REFER`s in one call is capped (`security.limits.max_refers_per_call`, default 10).
+- [x] Upgrade events go to the journal; `upgrade status` shows the last ones to administrators (#309).
 - [x] Security audit of 2026-12-01 closed (checked 2026-12-06).
 
 ### M4 HA, maintenance and licensing
@@ -243,7 +243,7 @@ Decisions (owner, 2026-12-04): an active/standby pair on one site, joined by a d
 
 ### M5 Images and upgrade
 
-- [x] qcow2 appliance ([packaging/appliance](../packaging/appliance/README.md)) and our own guided ISO installer for BIOS and UEFI ([INSTALL.md](INSTALL.md)). Release blockers 4, 5 and 8 remain.
+- [x] qcow2 appliance ([packaging/appliance](../packaging/appliance/README.md)) and our own guided ISO installer for BIOS and UEFI ([INSTALL.md](INSTALL.md)). An upgrade and a forced way back from the qcow2 disk were run (#306); not tried: power loss, calls up, a pair, a web or USB upload, the release key, Proxmox. Release blockers 5, 7 and 9 remain.
 - [x] Upgrade from a mounted ISO, with no internet upgrade: signature and manifest checks, no downgrade, quiesce and drain, rollback, recovery after a power loss, the hardening put back, from console, API and GUI, forced path for a relay that does not answer ([UPGRADE.md](UPGRADE.md)).
 
 ### Openness and licensing

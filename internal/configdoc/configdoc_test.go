@@ -55,7 +55,7 @@ func full() config.Config {
 		{Name: "psap-2", Host: "198.51.100.21", Port: 5061, Transport: "tls", TLSContext: "main", TLSServerName: "psap1.example.net", MediaSecurity: "required", AllowedCodecs: []string{"PCMU", "PCMA"}},
 	}
 	c.Routes = []config.Route{{Name: "us", Prefix: "1", Trunk: "carrier-a"}, {Name: "psap", Prefix: "911", Trunk: "psap-1"}}
-	c.Security = config.Security{AllowedSources: []string{"198.51.100.0/24"}, AllowClearSRTPKeys: true, Limits: config.Limits{UnknownInvitePerSec: 5, TrustedInvitePerSec: 50, GlobalInvitePerSec: 200, BanSeconds: 60, TCPPerSource: 20, SharedMemoryMB: 64}}
+	c.Security = config.Security{AllowedSources: []string{"198.51.100.0/24"}, AllowClearSRTPKeys: true, Limits: config.Limits{MaxRefersPerCall: 20, UnknownInvitePerSec: 5, TrustedInvitePerSec: 50, GlobalInvitePerSec: 200, BanSeconds: 60, TCPPerSource: 20, SharedMemoryMB: 64}}
 	c.RTPEngine.MediaAddresses = []string{"192.0.2.20", "2001:db8::20"}
 	c.Interfaces = []config.Interface{
 		{Name: "eno1", Kind: "ethernet", MAC: "02:00:00:00:00:01"},

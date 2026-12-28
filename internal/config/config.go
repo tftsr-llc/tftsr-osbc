@@ -1045,6 +1045,8 @@ type Limits struct {
 	TCPPerSource int `json:"tcp_per_source"`
 	// SharedMemoryMB is Kamailio's shared memory (-m): call slots, transactions, dialogs, counters.
 	SharedMemoryMB int `json:"shared_memory_mb"`
+	// MaxRefersPerCall is how many REFERs of one call are passed on; the next is refused (403) and the call goes on. Trunks with refer "pass" only.
+	MaxRefersPerCall int `json:"max_refers_per_call,omitempty"`
 }
 
 // Limit defaults and bounds.
@@ -1055,6 +1057,8 @@ const (
 	DefaultBanSeconds    = 60
 	DefaultTCPPerSource  = 64
 	DefaultSharedMemory  = 256
+	DefaultMaxRefers     = 10
+	MaxMaxRefers         = 100
 )
 
 func orDefault(v, d int) int {
@@ -1082,6 +1086,9 @@ func (l Limits) TCPLimit() int { return orDefault(l.TCPPerSource, DefaultTCPPerS
 // SharedMemory returns the shared memory size in megabytes, applying the default.
 func (l Limits) SharedMemory() int { return orDefault(l.SharedMemoryMB, DefaultSharedMemory) }
 
+// MaxRefers returns how many REFERs of one call are passed on, applying the default.
+func (l Limits) MaxRefers() int { return orDefault(l.MaxRefersPerCall, DefaultMaxRefers) }
+
 func inRange(v, lo, hi int) bool { return v >= lo && v <= hi }
 
 func (l Limits) validate() error {
@@ -1098,6 +1105,8 @@ func (l Limits) validate() error {
 		return bad("tcp_per_source must be 4-4096")
 	case l.SharedMemoryMB < 0 || !inRange(l.SharedMemory(), 64, 8192):
 		return bad("shared_memory_mb must be 64-8192")
+	case l.MaxRefersPerCall < 0 || !inRange(l.MaxRefers(), 1, MaxMaxRefers):
+		return bad("max_refers_per_call must be 1-%d", MaxMaxRefers)
 	case l.TrustedInvite() < l.UnknownInvite():
 		return bad("trusted_invite_per_sec must not be below unknown_invite_per_sec")
 	case l.GlobalInvite() < l.TrustedInvite():

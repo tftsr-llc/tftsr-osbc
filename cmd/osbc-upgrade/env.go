@@ -57,7 +57,7 @@ type options struct {
 	DropCalls bool // end the calls that are left when the wait is over; without it the upgrade stops
 	// Force goes on although it is not known whether the media relay carries audio: a person accepted the risks (upgrade.ForcePhrase)
 	Force bool
-	// Journal writes a line to the system journal; nil: the events of a forced upgrade are only printed
+	// Journal writes a line to the system journal; nil: the events are only printed, which is enough when that output is the journal
 	Journal func(line string) error
 	// Leftovers asks about sessions of the media relay without a call record that carry audio; nil: the relay of this host is asked
 	Leftovers func() relay.Leftovers
@@ -94,6 +94,16 @@ func journalTo(path string) func(string) error {
 		_, err = fmt.Fprintf(c, "<85>%s", line)
 		return err
 	}
+}
+
+// isJournal says whether f is the stream to the journal that systemd names in JOURNAL_STREAM ("device:inode").
+func isJournal(f *os.File, stream string) bool {
+	fi, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	return ok && stream == fmt.Sprintf("%d:%d", st.Dev, st.Ino)
 }
 
 // newEnv makes the Env of a real host out of the pieces of options.
@@ -135,13 +145,15 @@ func newEnv(o options) upgrade.Env {
 		return helper.Quiesce(quiesceCode)
 	}
 	env.Resume = helper.Resume
+	lost := false // the journal took nothing once: it is not tried again, each try can take seconds while the node is quiesced
 	env.Audit = func(event string, kv ...string) {
 		line := auditLine(event, kv)
 		_, _ = fmt.Fprintln(o.Out, line)
-		// nothing keeps the output of a run from the console or the web interface: what was forced is written where it stays
-		if strings.HasPrefix(event, "upgrade-forced") && o.Journal != nil {
+		// nothing keeps the output of a run from a terminal, the console or the web interface: every event is written where it stays
+		if o.Journal != nil && !lost {
 			if err := o.Journal(line); err != nil {
-				_, _ = fmt.Fprintln(o.Out, "osbc-upgrade: the record of the forced upgrade did not reach the system journal: "+upgrade.CleanLine(err.Error(), 200))
+				lost = true
+				_, _ = fmt.Fprintln(o.Out, "osbc-upgrade: the record of the upgrade did not reach the system journal: "+upgrade.CleanLine(err.Error(), 200))
 			}
 		}
 	}
@@ -337,7 +349,7 @@ func newEnv(o options) upgrade.Env {
 		// last to come up
 		first := append(append([]string{"restart"}, restarted...), "rtpengine.service")
 		if _, err := o.Run("systemctl", first...); err != nil {
-			return fmt.Errorf("the services did not restart: %w", err)
+			return fmt.Errorf("systemctl restart: %w", err)
 		}
 		if _, err := o.Run("systemctl", "restart", "kamailio.service"); err != nil {
 			return fmt.Errorf("the signalling service did not restart: %w", err)

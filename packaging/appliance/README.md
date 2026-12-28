@@ -21,13 +21,30 @@ make sbc-image                                  # the product image (Docker); pa
 sudo CONTAINER_ENGINE=docker sh packaging/appliance/build.sh
 ```
 
+A disk with a version (a release, or a test build made with `OSBC_VERSION`) keeps its own signed release in `/var/lib/osbc-upgrade/previous` and the public key in
+`/etc/osbc/upgrade-keys`: without them every upgrade of a node made of it is refused ([UPGRADE.md](../../docs/UPGRADE.md)). So the ISO is made first, and the disk from
+the same build:
+
+```sh
+make iso OSBC_VERSION=X.Y.Z OSBC_RELEASE_DATE=YYYY-MM-DD OSBC_MIN_FROM=X.Y.Z RELEASE_PUB=FILE SIGN_VAULT_KEY=MOUNT/KEY   # or SIGN_KEY=FILE: a test medium
+sudo CONTAINER_ENGINE=docker RELEASE_PUB=FILE sh packaging/appliance/build.sh
+```
+
+`build.sh` takes the signed medium, the public key and `osbc-installer` from `packaging/iso/out` (`ISO_OUT`), keeps the release with the code of the installer, and stops
+when the medium is not there, is not signed by that key, is a test medium for a disk of a release, or does not hold the packages that are installed in the disk. A
+development build (no version) keeps none and needs no medium: it is never upgraded.
+
+A disk of a release also needs `RELEASE_PUB`, the public key given to `make iso` (on the command line of `sudo`, which drops the environment): `build.sh` stops
+before anything is built when it is not set or is not byte for byte the `release.pub` in `ISO_OUT`. A test build does not need it. The checks of the disk refuse a
+second key, a kept copy with `accepted-sha256` (its signature would not be checked) and a test medium in a release.
+
 Needs root on a Linux x86_64 host (namespaces, loop devices, chroot); it cannot run on macOS. The tools it checks for include `zstd`, `cpio`,
 `xz`, `gzip` and `ssh-keygen` (the check reads a zstd-compressed initramfs). The labels are set through the SELinux
 policy the build host has loaded, so the host's `selinux-policy-targeted` must be the image's version: `build.sh` stops when they
 differ (`dnf update selinux-policy selinux-policy-targeted` on the host).
 
 Environment: `PRODUCT_IMAGE` (default `osbc-sbc:dev`), `CONTAINER_ENGINE` (default `docker`), `DISK_SIZE` (virtual size, default `8G`),
-`OUT_DIR` (default `packaging/appliance/out`), `IMAGE_NAME` (base name of the outputs, default `osbc-appliance`). The name gets `-test` at its end unless the product image is a release (built with `OSBC_VERSION`, and not as a test medium).
+`OUT_DIR` (default `packaging/appliance/out`), `ISO_OUT` (default `packaging/iso/out`), `IMAGE_NAME` (base name of the outputs, default `osbc-appliance`). The name gets `-test` at its end unless the product image is a release (built with `OSBC_VERSION`, and not as a test medium).
 
 `build.sh` runs in a private mount namespace, refuses a symbolic link in `OUT_DIR` or among its outputs, and removes its work
 directory only when nothing is mounted under it. A failed cleanup fails the build.

@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/upgrade"
@@ -152,12 +153,12 @@ func syncFolder(dir string) error {
 
 // verifyPackages asks the package manager which files are not what the packages have. damaged: a program, a unit or another file that nobody changes on purpose, a
 // setting that is there and empty, a package that is not there, or one that is there twice. emptied are those settings.
-func verifyPackages(o options) (damaged bool, emptied []string, err error) {
-	listed, err := o.Run("rpm", append([]string{"-q", "--qf", "%{NAME}\\n"}, upgrade.Packages...)...)
-	if err != nil || len(strings.Split(strings.TrimSpace(string(listed)), "\n")) != len(upgrade.Packages) {
+func verifyPackages(o options, packages []string) (damaged bool, emptied []string, err error) {
+	listed, err := o.Run("rpm", append([]string{"-q", "--qf", "%{NAME}\\n"}, packages...)...)
+	if err != nil || len(strings.Split(strings.TrimSpace(string(listed)), "\n")) != len(packages) {
 		damaged = true
 	}
-	out, err := o.Run("rpm", append([]string{"-V"}, upgrade.Packages...)...)
+	out, err := o.Run("rpm", append([]string{"-V"}, packages...)...)
 	if err != nil && strings.TrimSpace(string(out)) == "" {
 		return false, nil, errors.New("the installed packages cannot be checked")
 	}
@@ -184,9 +185,19 @@ func verifyPackages(o options) (damaged bool, emptied []string, err error) {
 
 // reinstall installs the packages over whatever is there, in one transaction: also over a newer one, the same one, or two at once.
 func reinstall(o options, rpms []string) error {
-	_, emptied, err := verifyPackages(o)
-	if err != nil {
-		return err
+	// only the settings of what is installed here again: one that is taken away and belongs to another package would stay away. The libraries have none.
+	var again []string
+	for _, n := range upgrade.Packages {
+		if slices.ContainsFunc(rpms, func(p string) bool { got, ok := upgrade.PackageName(p); return ok && got == n }) {
+			again = append(again, n)
+		}
+	}
+	var emptied []string
+	if len(again) > 0 {
+		var err error
+		if _, emptied, err = verifyPackages(o, again); err != nil {
+			return err
+		}
 	}
 	for _, p := range emptied { // the package manager keeps a setting that is there
 		if err := os.Remove(p); err != nil {
@@ -210,6 +221,6 @@ func repairSteps(o options, env *upgrade.Env) {
 		}
 		return err
 	}
-	env.Damaged = func() (bool, error) { d, _, err := verifyPackages(o); return d, err }
+	env.Damaged = func(packages []string) (bool, error) { d, _, err := verifyPackages(o, packages); return d, err }
 	env.Reinstall = func(rpms []string) error { return reinstall(o, rpms) }
 }
