@@ -14,7 +14,7 @@
 
 Name:           ngcp-rtpengine
 Version:        %{upstream_version}
-Release:        9%{?dist}
+Release:        10%{?dist}
 Summary:        The Sipwise NGCP rtpengine media proxy (userspace, audio transcoding)
 License:        GPL-3.0-only
 # Upstream fixes not in the tag: a TCP control connection could be closed twice (docs/RTPENGINE-BUILD.md).
@@ -28,6 +28,8 @@ Patch3:         rtpengine-mr26.3.1.5-encoder-failure.patch
 Patch4:         rtpengine-mr26.3.1.5-asked-transcoding.patch
 # A session that cannot be loaded in its new version stays in the one that was there (docs/HA-REPLICATION.md).
 Patch5:         rtpengine-mr26.3.1.5-keep-session.patch
+# Offers and answers go on while "active" writes every session to the peer (a takeover).
+Patch6:         rtpengine-mr26.3.1.5-active-lets-calls-in.patch
 URL:            https://github.com/sipwise/rtpengine
 Source0:        %{name}-%{version}.tar.gz
 # Copied from the verified upstream checkout (el/rtpengine.sysusers).
@@ -182,6 +184,9 @@ install -p -m644 LICENSE $KMOD_SRC/LICENSE
 %{_mandir}/man1/%{binname}-ng-client.1*
 
 %changelog
+* Tue Dec 29 2026 Packaging <packaging@localhost> - %{version}-10
+- Do not hold calls up while "active" writes every session to the session database
+
 * Sun Dec 27 2026 Packaging <packaging@localhost> - %{version}-9
 - Do not transcode into a leg because of the codec it was made with: the copy of a call by its own legs was transcoded
 
