@@ -187,7 +187,7 @@ Two directory sign-ins are built in, side by side, and you can turn on either or
 
 This is the open list in short; the [roadmap](docs/ROADMAP.md) has the detail, the blockers of a first release first.
 
-- **Before a first release:** an emergency call can be lost at a planned switchover (seen once on the lab); a commit or rollback restarts Kamailio, so calls that are up lose their signalling;
+- **Before a first release:** an emergency call can be lost at a planned switchover (seen once on the lab); keeping calls up over a restart (commit, rollback) is not yet tried on a lab pair ([KEEP-CALLS.md](docs/KEEP-CALLS.md));
   `main` still verifies licenses with the development key, so paid features cannot be licensed for production; the qcow2 disk cannot yet be upgraded; the RPMs are unsigned and the release and support keys are not in;
   the GPL source offer for a published image is not there; the installer has not been run on a physical server.
 - **Transcoding** (G.711, G.722, Opus, G.729) is not built: it is not usable, whatever a license names.
