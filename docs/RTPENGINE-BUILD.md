@@ -59,6 +59,11 @@ spec, release `-2`) backports seven commits that are only on upstream master; th
 - One more, `rtpengine-mr26.3.1.5-keep-session.patch` (release `-8`), is our own: the standby of a pair ended a session before it loaded the version the
   active node had just written, and lost the call when the new version could not be loaded (a port of it was taken, often that of a recording's copy). The
   version that was there is now put back ([HA-REPLICATION.md](HA-REPLICATION.md), "Every session on both nodes").
+- One more, `rtpengine-mr26.3.1.5-active-lets-calls-in.patch` (release `-10`), is our own: the `active` command writes every session to the peer's database, and
+  each write holds the lock that every offer and answer needs too. The loop took it again before a waiting thread had woken, so calls were not answered until the
+  command had ended (3 s for 6,000 sessions on an x86-64 test VM, more than the 2 s the signalling service waits). The lock is now left free for a moment after
+  each write; the command takes about 1 s longer for 6,000 sessions, and longer while calls are set up meanwhile (4.4 to 5.9 s where it took 3 to 3.5 s on the
+  test VM).
 - Left out: upstream `9aa4cd06e` ("missing lock in notify_tcp_client"). It locks `tcp_connections_lock` then the stream,
   while closing a stream locks them the other way round, a deadlock when DTMF notification over TCP (`--dtmf-log-ng-tcp`,
   not set by the SBC) is on. The lock adds nothing: closing takes `tcp_connections_lock` to remove the stream before it closes

@@ -1,0 +1,21 @@
+Local change to sipwise rtpengine mr26.3.1.5 (GPL-3.0, same license as the rest of the package). Not an upstream commit.
+
+The "active" command writes every session to the peer's database, one after the other (a takeover, and again when that database comes back). Each write holds
+the lock of the database connection, which every offer, answer and delete needs as well. The lock is a plain mutex: the loop took it again before a thread that
+waited for it had woken, so calls were not answered until the command had ended, 3 s and more for 6,000 sessions. The signalling service waits 2 s for the
+relay and then takes it for dead. The loop now leaves the lock free for a moment after each write: the command takes about 1 s longer for 6,000 sessions, and
+longer still while calls are being set up, which now are served during it.
+
+--- a/daemon/cli.c
++++ b/daemon/cli.c
+@@ -1230,6 +1230,10 @@
+ 		}
+ 		rwlock_unlock_w(&c->master_lock);
+ 		redis_update_onekey(c, rtpe_redis_write);
++		// The write holds the database's lock, which every offer and answer needs too. A plain mutex that is taken again at once
++		// is not handed to the thread that waits for it: a moment without it lets the calls in.
++		if (!foreign && rtpe_redis_write)
++			usleep(50);
+ 	ITERATE_CALL_LIST_NEXT_END(c);
+ 
+ 	cw->cw_printf(cw, "Ok, all calls set to '%s'\n", foreign ? "foreign (standby)" : "owned (active)");

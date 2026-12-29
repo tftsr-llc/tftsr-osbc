@@ -41,7 +41,7 @@ const (
 	mediaCheck   = time.Second            // how often the relay is asked while the role stays: a relay that started again has loaded sessions of both kinds
 	mediaRetry   = time.Second            // after a failure
 	mediaCount   = 3 * time.Second        // for the count of the sessions
-	mediaCommand = 60 * time.Second       // for the command: it writes every session to the peer (6,000 in 3 to 4 s)
+	mediaCommand = 60 * time.Second       // for the command: it writes every session to the peer (6,000 in 3 to 6 s on an x86-64 test VM)
 	mediaGrace   = 30 * time.Second       // how long the relay may be another way before it is an alarm
 	// PushAgain is when the sessions are written once more to a database that came back: the relay leaves one that failed alone for 15 s (redis-disable-time).
 	PushAgain = 20 * time.Second
