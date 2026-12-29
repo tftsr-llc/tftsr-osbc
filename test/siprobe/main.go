@@ -1813,6 +1813,16 @@ func (e *env) aclInviteTo(number string) string {
 	return e.attackWith(c.request("INVITE", fmt.Sprintf("sip:%s@%s:%d", number, e.ip, sbcPort), "", 1, nil, ""))
 }
 
+// firstInviteTo is aclInviteTo for a test of where a call goes first. A trunk that does not answer at all is given 3 s and a 911 call then moves on to another, so
+// this looks for 1 s and is done long before that.
+func (e *env) firstInviteTo(number string) string {
+	c := &call{id: "fi" + number, fromTag: "ffi" + number, ip: e.ip}
+	e.attack.send(sbcPort, c.request("INVITE", fmt.Sprintf("sip:%s@%s:%d", number, e.ip, sbcPort), "", 1, nil, ""))
+	saw := trunkSaw(e)
+	resp := firstLine(e.attack.recvMatching(100*time.Millisecond, func(m string) bool { return strings.HasPrefix(m, "SIP/2.0 ") && !strings.HasPrefix(m, "SIP/2.0 100") }))
+	return fmt.Sprintf("resp=%q trunk=%s", resp, saw)
+}
+
 func (e *env) attackWith(msg string) string {
 	e.attack.send(sbcPort, msg)
 	resp := firstLine(e.attack.recvMatching(2*time.Second, func(m string) bool { return strings.HasPrefix(m, "SIP/2.0 ") && !strings.HasPrefix(m, "SIP/2.0 100") }))
@@ -3178,6 +3188,8 @@ func main() {
 		res = e.aclInvite()
 	case "acl-invite-911":
 		res = e.aclInviteTo("911")
+	case "first-invite-911":
+		res = e.firstInviteTo("911")
 	case "route-invite":
 		res = e.routeInvite()
 	case "flood-unknown":

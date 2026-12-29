@@ -35,3 +35,8 @@ On a native x86-64 test VM (16 vCPU, Rocky 9 kernel 5.14) tests of `internal/rel
 
 The patch adds a sleep of 50 microseconds after each write of the `active` command, which only the control command line of the relay (loopback) can start; it
 reads no input and changes no lock order. The other changes are in tests.
+
+## Also found by the full suite
+
+- `TestRoutingRulesPickTheTrunkBySourceAndNumber`, the case of a rule that names 911: the probe listened for 3 s, and a 911 call moves on from a silent trunk after 3 s, so the result depended on milliseconds. The case now looks within 1 s (`first-invite-911`). The product behaviour is unchanged.
+- The relay test now fails when `active` answers with an error or writes nothing to the peer.

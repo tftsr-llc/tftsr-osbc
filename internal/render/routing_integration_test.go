@@ -47,8 +47,8 @@ func TestRoutingRulesPickTheTrunkBySourceAndNumber(t *testing.T) {
 		"a prefix from anywhere":                    {[]config.RoutingRule{toCarrier("a", "1555", nil, nil)}, "acl-invite", true},
 		"a trunk the caller is not":                 {[]config.RoutingRule{toCarrier("a", "", carrier, nil)}, "acl-invite", false},
 		"the caller's trunk":                        {[]config.RoutingRule{toCarrier("a", "", carrier, nil)}, "route-invite", true},
-		"a catch-all leaves 911 to the route table": {[]config.RoutingRule{{Name: "all", FromRules: lab, To: []string{"elsewhere"}}}, "acl-invite-911", true},
-		"a rule that names 911 takes it":            {[]config.RoutingRule{{Name: "sos", FromRules: lab, Prefix: "911", To: []string{"elsewhere"}}}, "acl-invite-911", false},
+		"a catch-all leaves 911 to the route table": {[]config.RoutingRule{{Name: "all", FromRules: lab, To: []string{"elsewhere"}}}, "first-invite-911", true},
+		"a rule that names 911 takes it":            {[]config.RoutingRule{{Name: "sos", FromRules: lab, Prefix: "911", To: []string{"elsewhere"}}}, "first-invite-911", false},
 		"a pattern of the whole number":             {[]config.RoutingRule{patterned("1[45]55xxxxxxx")}, "acl-invite", true},
 		"a pattern one digit short":                 {[]config.RoutingRule{patterned("1[45]55xxxxxx")}, "acl-invite", false},
 		"the first rule that matches wins": {[]config.RoutingRule{

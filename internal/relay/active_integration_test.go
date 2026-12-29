@@ -6,7 +6,9 @@ package relay
 
 import (
 	"context"
+	"os/exec"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -33,11 +35,23 @@ func TestOffersGoOnWhileEverySessionIsWrittenToThePeer(t *testing.T) {
 	}
 	bulk := &Client{Addr: ng.Addr, TCP: true, Timeout: time.Minute}
 	t.Cleanup(func() { _ = bulk.Close() })
+	// Only what "active" and the offers from here on write is in the peer's database afterwards.
+	peer := func(args ...string) string {
+		t.Helper()
+		out, err := exec.CommandContext(context.Background(), "valkey-cli", append([]string{"-n", "2"}, args...)...).Output() //nolint:gosec // fixed commands of this test
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	peer("flushdb")
 	var took time.Duration
+	var reply string
 	done := make(chan error, 1)
 	go func() {
 		at := time.Now()
-		_, err := bulk.CLI(context.Background(), "active")
+		var err error
+		reply, err = bulk.CLI(context.Background(), "active")
 		took = time.Since(at)
 		done <- err
 	}()
@@ -55,6 +69,12 @@ func TestOffersGoOnWhileEverySessionIsWrittenToThePeer(t *testing.T) {
 		default:
 			time.Sleep(5 * time.Millisecond)
 		}
+	}
+	if !strings.Contains(reply, "owned (active)") {
+		t.Fatalf("active answered %q", reply)
+	}
+	if kept, err := strconv.Atoi(peer("dbsize")); err != nil || kept < calls+n {
+		t.Fatalf("the peer's database holds %d sessions of %d", kept, calls+n)
 	}
 	t.Logf("%d sessions written in %s; the slowest of %d offers meanwhile %s", calls, took, n, worst)
 	if worst > max(took/4, 100*time.Millisecond) {
