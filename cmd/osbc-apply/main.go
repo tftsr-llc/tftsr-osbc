@@ -112,6 +112,19 @@ func (l *limiter) ConfirmNetwork(tag string) error {
 	return errors.New("this host does not manage its network")
 }
 
+// Handle finds what an applier can do by these: the limiter passes on each, or a request is served as less than was asked. (Maintenance has a helper of its own.)
+var (
+	_ applyspool.CuttingApplier   = (*limiter)(nil)
+	_ applyspool.LeftOverApplier  = (*limiter)(nil)
+	_ applyspool.Reapplier        = (*limiter)(nil)
+	_ applyspool.SNMPApplier      = (*limiter)(nil)
+	_ applyspool.NetworkConfirmer = (*limiter)(nil)
+	_ interface {
+		TakeRestartReport() *keepcalls.Report
+		TakeJournalRestartFailed() bool
+	} = (*limiter)(nil)
+)
+
 // limiter refuses an apply that comes sooner than min after the one before (also a failed one: it restarted the service too). The time is
 // kept in a file of the helper's own directory, because the helper is started anew for every request.
 type limiter struct {
@@ -127,6 +140,17 @@ func (l *limiter) Apply(c config.Config) error { return l.limited(l.file, c, l.i
 func (l *limiter) ApplyCutting(c config.Config) error {
 	if a, ok := l.inner.(applyspool.CuttingApplier); ok {
 		return l.limited(l.file, c, a.ApplyCutting)
+	}
+	return l.Apply(c)
+}
+
+// ApplyLeftOver has the same limit. With an applier that cannot do it, it is the apply that was asked for otherwise.
+func (l *limiter) ApplyLeftOver(c config.Config, cut bool) error {
+	if a, ok := l.inner.(applyspool.LeftOverApplier); ok {
+		return l.limited(l.file, c, func(c config.Config) error { return a.ApplyLeftOver(c, cut) })
+	}
+	if cut {
+		return l.ApplyCutting(c)
 	}
 	return l.Apply(c)
 }

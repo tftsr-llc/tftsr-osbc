@@ -1009,6 +1009,7 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, r *applyR
 		if len(errs) == 0 && held == nil {
 			note(keepcalls.Restarted(a.Root, media || !localRelay)) // a relay on another host is not noted here
 		} else {
+			note(keepcalls.MarkLeft(a.Root))
 			err = fmt.Errorf("%w; the signalling service may not run the installed configuration (alarm config.services.stale): a rollback to the running version restarts the services, and asks first where that costs audio", err)
 		}
 		if len(aside) > 0 {

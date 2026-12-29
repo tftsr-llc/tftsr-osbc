@@ -262,8 +262,8 @@ type Deps struct {
 	NotTakenBack func() []string
 	// RevertWaiting, when set, says why the automatic way back of a commit has not happened yet (cfgstore.Store.RevertWaiting): the alarm config.revert.waits.
 	RevertWaiting func() (string, bool)
-	// ServicesStale, when set, says whether the services may not run the installed configuration, and whether the media relay is one of them (keepcalls.Stale):
-	// the alarm config.services.stale, and what a commit or a rollback asks about the audio.
+	// ServicesStale, when set, says whether services were left on other files than the installed ones (not while a restart is under way: the alarm
+	// config.services.stale), and whether the media relay is, or may be, one of them, which a commit or a rollback asks about for the audio (keepcalls.Alarm).
 	ServicesStale func() (bool, bool)
 	// ConsoleWaits, when set, says which change of the console has not come to its end ("": none). Its earlier files may go back, so nobody else changes them meanwhile.
 	ConsoleWaits func() string

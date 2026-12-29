@@ -121,3 +121,8 @@ The unattended retry of the fifth review restarted the media relay once no 911 c
 - The note is under `/run`, so a start of the machine clears it; the restart of an upgrade and a console service restart clear it too.
 - A sidecar that cannot be set up again no longer marks the services.
 - A rollback to the running version from the console now restarts them; before, it answered that the configuration was in force already and did nothing.
+
+### Seventh review
+
+- The root helper's limit on how often did not pass on a person's request to restart what was left, so on an SBC it never happened. It does now, and a test goes through the helper.
+- The alarm `config.services.stale` was raised during every restart. It is now raised for services that were left on other files, or for a restart that has not ended after 30 minutes.

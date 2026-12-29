@@ -22,7 +22,11 @@ func TestServicesLeftOnOtherFilesAreRestartedByAPersonOnly(t *testing.T) {
 	fail := false
 	a.Restart = func(context.Context) error { ran = append(ran, "kamailio"); return nil }
 	a.RestartMedia = func(context.Context) error { ran = append(ran, "relay"); return nil }
+	held, underWay := false, false // the alarm was raised while a restart was under way, before any had failed
 	a.RestartBoth = func(context.Context) error {
+		if alarm, _ := keepcalls.Alarm(a.Root, time.Now()); alarm && !held {
+			underWay = true
+		}
 		ran = append(ran, "both")
 		if fail {
 			fail = false // only the first start fails
@@ -30,7 +34,6 @@ func TestServicesLeftOnOtherFilesAreRestartedByAPersonOnly(t *testing.T) {
 		}
 		return nil
 	}
-	held := false
 	look := func(context.Context) (int, error) {
 		if held && slices.Contains(ran, "both") {
 			return 1, nil
@@ -61,6 +64,9 @@ func TestServicesLeftOnOtherFilesAreRestartedByAPersonOnly(t *testing.T) {
 	}
 	if is, relay := left(); !is || !relay {
 		t.Fatalf("the note: %v %v", is, relay)
+	}
+	if alarm, _ := keepcalls.Alarm(a.Root, time.Now()); !alarm || underWay {
+		t.Fatalf("the alarm: %v, while under way: %v", alarm, underWay)
 	}
 	// the same configuration again, as a revert, an interrupted change or a start of a service applies it: nothing is restarted
 	held, ran = false, nil
