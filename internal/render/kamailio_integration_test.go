@@ -5,6 +5,7 @@
 package render
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -37,6 +38,9 @@ func run(timeout time.Duration, dir string, env []string, name string, args ...s
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
+
+// namePrefix begins the names of the containers. OSBC_IT_NAME gives another one, so that two runs on one host can tell theirs apart.
+var namePrefix = cmp.Or(os.Getenv("OSBC_IT_NAME"), "osbc-sbc-test-")
 
 // mkFixtureDir makes a scratch directory under the package directory (a VM-backed Docker, Colima or Docker Desktop, shares only the home
 // directory, so t.TempDir() is no use) and returns its absolute path. It is removed with the test. The containers run with every capability
@@ -115,22 +119,22 @@ func TestKamailioCheckRejectsBrokenConfig(t *testing.T) {
 
 // sbc is a running Kamailio + RTPEngine pair inside the test image.
 type sbc struct {
-	t    *testing.T
-	name string
-	ip   string
-	dir  string // fixture directory shared with the container as /work
+	deleteDelay int // seconds the relay keeps an ended session (as shipped: 5)
+	t           *testing.T
+	name        string
+	ip          string
+	dir         string // fixture directory shared with the container as /work
 	// ent is what the host's license carries when it is not the usual one of these tests (a pair needs the HA feature)
 	ent *license.Entitlements
 	// capped keeps the license's bound on the calls held at once; every other test runs without one, as they open more calls than the free tier has
 	capped bool
 	// noLabCapture keeps the lab capture feed out of this SBC's configuration: the tests of load and floods are exempt (capture_harness_integration_test.go)
 	noLabCapture bool
-	// kamailio is the command that starts the signalling service (startKamailio)
-	kamailio string
 	// ready says that the signalling service answers, for a configuration the usual OPTIONS cannot reach
 	ready func() bool
 	// captureKeys are the passwords of the capture receivers the host read (Runtime.CaptureKeys)
 	captureKeys map[string]string
+	shm         int // the shared memory the signalling service is started with (MB)
 }
 
 func (s *sbc) exec(args ...string) (string, error) {
@@ -138,12 +142,13 @@ func (s *sbc) exec(args ...string) (string, error) {
 	return run(60*time.Second, "", nil, "docker", append([]string{"exec", s.name}, args...)...)
 }
 
-// startRTPEngine starts the media relay.
+// startRTPEngine starts the media relay. Without s.deleteDelay, --delete-delay=0 makes deletions visible immediately
+// (the default keeps a deleted session for 30 s).
 func (s *sbc) startRTPEngine() {
 	s.t.Helper()
 	// the relay runs on the configuration the renderer produced (its interface lines come from media_addresses), as on an SBC
 	if out, err := run(30*time.Second, "", nil, "docker", "exec", "-d", s.name, "sh", "-c",
-		"exec rtpengine --config-file=/work/rtpengine.conf --foreground --log-stderr >/tmp/rtpengine.log 2>&1"); err != nil {
+		"exec rtpengine --config-file=/work/rtpengine.conf --delete-delay="+strconv.Itoa(s.deleteDelay)+" --foreground --log-stderr >/tmp/rtpengine.log 2>&1"); err != nil {
 		s.t.Fatalf("starting rtpengine: %v\n%s", err, out)
 	}
 	// Kamailio's module tests the relay once at start and again only after a few seconds: a relay that is not yet listening when Kamailio starts leaves the
@@ -329,12 +334,13 @@ func newSBCWith(t *testing.T, dockerArgs ...string) *sbc {
 	}
 
 	// Build the probe for Linux, same architecture as the host's Docker VM.
+	// osbc-keepcalls runs before every start of Kamailio, as in the unit.
 	if out, err := run(120*time.Second, root, append(os.Environ(), "GOOS=linux", "CGO_ENABLED=0"),
-		"go", "build", "-o", dir+string(filepath.Separator), "./test/siprobe", "./cmd/osbc-dns"); err != nil {
-		t.Fatalf("building siprobe: %v\n%s", err, out)
+		"go", "build", "-o", dir+"/", "./test/siprobe", "./cmd/osbc-keepcalls", "./cmd/osbc-dns"); err != nil {
+		t.Fatalf("building siprobe and osbc-keepcalls: %v\n%s", err, out)
 	}
 
-	s := &sbc{t: t, dir: dir, name: fmt.Sprintf("osbc-sbc-test-%d", time.Now().UnixNano())}
+	s := &sbc{t: t, dir: dir, name: fmt.Sprintf("%s%d", namePrefix, time.Now().UnixNano())}
 	if out, err := run(60*time.Second, "", nil, "docker", append(append([]string{"run", "-d", "--rm", "--name", s.name, "-v", dir + ":/work"}, dockerArgs...), testimage.SBC(), "sleep", "600")...); err != nil {
 		t.Fatalf("starting container: %v\n%s", err, out)
 	}
@@ -359,11 +365,21 @@ func newSBCWith(t *testing.T, dockerArgs ...string) *sbc {
 }
 
 func (s *sbc) boot(cfg func(*config.Config), post func(Files), prep func(dir, ip string)) {
-	t, dir := s.t, s.dir
 	if prep != nil {
-		prep(dir, s.ip)
+		prep(s.dir, s.ip)
 	}
+	quiesced := s.install(cfg, post)
+	if out, err := s.exec("mkdir", "-p", "/run/kamailio"); err != nil {
+		s.t.Fatalf("%v\n%s", err, out)
+	}
+	s.startRTPEngine()
+	s.startKamailio(quiesced)
+}
 
+// install writes the files of a configuration to /work, as a commit does; nothing reads them before the next start. It says whether they quiesce the SBC.
+func (s *sbc) install(cfg func(*config.Config), post func(Files)) (quiesced bool) {
+	s.t.Helper()
+	t, dir := s.t, s.dir
 	c := base()
 	c.Listen.Address = s.ip
 	c.Trunks = []config.Trunk{{Name: "carrier-a", Host: s.ip, Port: 5080, Transport: "udp"}}
@@ -417,7 +433,7 @@ func (s *sbc) boot(cfg func(*config.Config), post func(Files), prep func(dir, ip
 			t.Fatal(err)
 		}
 	}
-	quiesced := strings.Contains(files["maint.dbtext"], ":code:")
+	quiesced = strings.Contains(files["maint.dbtext"], ":code:")
 	if tbl, ok := files["maint.dbtext"]; ok {
 		delete(files, "maint.dbtext")
 		if err := os.MkdirAll(filepath.Join(dir, "dbtext"), 0o755); err != nil { //nolint:gosec // fixture read by a container
@@ -436,17 +452,22 @@ func (s *sbc) boot(cfg func(*config.Config), post func(Files), prep func(dir, ip
 	if out, err := s.exec("mkdir", "-p", "/run/kamailio", filepath.Dir(hostdns.StatePath)); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	s.startRTPEngine()
-	s.kamailio = "ulimit -c unlimited; kamailio -m " + strconv.Itoa(c.Security.Limits.SharedMemory()) + " -M " + strconv.Itoa(config.PrivateMemoryMB) + " -DD -E -w /work -f /work/kamailio.cfg >>/work/kamailio.log 2>&1"
-	s.startKamailio(quiesced)
+	s.shm = c.Security.Limits.SharedMemory()
+	return quiesced
 }
 
-// launchKamailio starts the signalling service of the rendered files and does not wait for it: for a test in which a probe holds the port the question needs.
+// launchKamailio starts the signalling service of the rendered files and does not wait for it: for a test in which a probe holds the port the question needs. What
+// it says is added to /work/kamailio.log.
 func (s *sbc) launchKamailio() {
 	s.t.Helper()
-	if out, err := run(30*time.Second, "", nil, "docker", "exec", "-d", s.name, "sh", "-c", s.kamailio); err != nil {
+	if out, err := run(30*time.Second, "", nil, "docker", "exec", "-d", s.name, "sh", "-c", "ulimit -c unlimited; mkdir -p -m 700 /run/osbc-calls; "+keepcallsCommand("restore")+" >>/work/keepcalls.log 2>&1; kamailio -m "+strconv.Itoa(s.shm)+" -M "+strconv.Itoa(config.PrivateMemoryMB)+" -DD -E -w /work -f /work/kamailio.cfg >>/work/kamailio.log 2>&1"); err != nil {
 		s.t.Fatalf("starting kamailio: %v\n%s", err, out)
 	}
+}
+
+// keepcallsCommand is osbc-keepcalls as the unit runs it, on the script of the tests.
+func keepcallsCommand(what string) string {
+	return "/work/osbc-keepcalls " + what + " -script /work/kamailio.cfg"
 }
 
 // startKamailio starts the signalling service of the rendered files and waits until it answers.
@@ -463,7 +484,7 @@ func (s *sbc) startKamailio(quiesced bool) {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("kamailio never answered OPTIONS")
+			s.t.Fatal("kamailio never answered OPTIONS")
 		}
 	}
 }

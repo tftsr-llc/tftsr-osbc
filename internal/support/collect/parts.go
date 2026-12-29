@@ -27,6 +27,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/configdoc"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
+	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
 )
 
 const (
@@ -130,6 +131,10 @@ func (r *run) status() {
 	r.copied("dns.json", "/var/lib/osbc-dns/addresses.json", maxJSON) // the last known addresses of the host names of the configuration
 	r.copied("signalling.json", "/run/osbc-sigstatus/status.json", maxJSON)
 	r.copied("dialogs.json", "/run/osbc-sigstatus/dialogs.json", maxJSON)
+	// what came of the calls at the last restart. The calls themselves, in the same folder, hold the keys of SRTP and what the callers sent: they are in no bundle
+	r.copied("kept-calls.json", keepcalls.ResultFile, smallFile)
+	r.copied("kept-calls-wait.json", keepcalls.DrainFile, smallFile)
+	r.copied("kept-calls-state.json", keepcalls.StateFile, maxJSON)
 	r.copied("call-records.json", cdr.StatusFile, maxJSON)
 	r.copied("crl-fetched.json", "/run/osbc-crl/fetch.json", maxJSON)
 	r.copied("crl-installed.json", "/run/osbc-crl-installed/status.json", maxJSON)

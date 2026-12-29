@@ -214,7 +214,7 @@ func TestACallThatIsTakenOverTwiceHasOneRecord(t *testing.T) {
 func TestACallWhoseRecordDataDidNotArriveIsARecordThatSaysSo(t *testing.T) {
 	a, b := movedPair(t, func(id int, f Files) {
 		if id == 1 {
-			f["kamailio.cfg"] = regexp.MustCompile(`(cdrl=>size=14;autoexpire=\d+;)dmqreplicate=1;`).ReplaceAllString(f["kamailio.cfg"], "$1")
+			notCopied(t, f, "cdrl")
 		}
 	})
 	started := time.Now()

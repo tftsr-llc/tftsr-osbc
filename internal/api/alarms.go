@@ -197,6 +197,19 @@ func (s *Server) SyncAlarms() error {
 		}
 		managed = append(managed, "audit.console.records")
 	}
+	if s.deps.RevertWaiting != nil {
+		if why, waits := s.deps.RevertWaiting(); waits {
+			conds = append(conds, alarm.Condition{ID: "config.revert.waits", Detail: why})
+		}
+		managed = append(managed, "config.revert.waits")
+	}
+	if s.deps.ServicesStale != nil {
+		if is, _ := s.deps.ServicesStale(); is {
+			conds = append(conds, alarm.Condition{ID: "config.services.stale", Detail: "a restart failed and was not taken back, and nothing restarts the services by itself: " +
+				"a rollback to the running version does (config rollback VERSION in the console of the SBC). It asks first where that costs audio"})
+		}
+		managed = append(managed, "config.services.stale")
+	}
 	if s.deps.NotTakenBack != nil {
 		if l := s.deps.NotTakenBack(); len(l) > 0 {
 			conds = append(conds, alarm.Condition{ID: "config.takeback.failed", Detail: console.CleanLine(strings.Join(l, " "), 500)})

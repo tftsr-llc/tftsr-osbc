@@ -44,7 +44,8 @@ type Relay interface {
 // listLimit is the most sessions asked for: well above what the port range can carry.
 const listLimit = 20000
 
-// List returns the call IDs of the sessions the relay holds (at most listLimit).
+// List returns the call IDs of the sessions the relay holds (at most listLimit). The relay keeps an ended session, and lists it, for some seconds (delete-delay), and no answer
+// tells the two apart. Only a table of its command line does, which must never be asked for: that answer is one string, and RTPEngine aborts on one of 100,000 bytes, with all audio.
 func (c *Client) List(ctx context.Context) ([]string, error) {
 	ans, err := c.Do(ctx, map[string]any{"command": "list", "limit": int64(listLimit)})
 	if err != nil {
@@ -63,6 +64,24 @@ func (c *Client) List(ctx context.Context) ([]string, error) {
 		out = append(out, s)
 	}
 	return out, nil
+}
+
+// Uptime is how long the relay has been running, in whole seconds.
+func (c *Client) Uptime(ctx context.Context) (time.Duration, error) {
+	ans, err := c.Do(ctx, map[string]any{"command": "statistics"})
+	if err != nil {
+		return 0, err
+	}
+	stats, _ := ans["statistics"].(map[string]any)
+	total, _ := stats["totalstatistics"].(map[string]any)
+	if s, ok := total["uptime"].(string); ok {
+		if n, err := strconv.ParseInt(s, 10, 64); err == nil && n >= 0 {
+			return time.Duration(n) * time.Second, nil
+		}
+	} else if n, ok := number(total["uptime"]); ok && n >= 0 {
+		return time.Duration(n) * time.Second, nil
+	}
+	return 0, errors.New("relay: the relay does not say how long it runs")
 }
 
 // Query returns the times of one session.

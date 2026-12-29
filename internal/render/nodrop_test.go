@@ -120,7 +120,7 @@ func TestWhatIsKnownOfAnAnsweredCallIsKeptForTheListOfCalls(t *testing.T) {
 		t.Fatal(err)
 	}
 	k := f["kamailio.cfg"]
-	for _, want := range []string{`modparam("htable", "htable", "live=>size=12;")`, `$sht(live=>$dlg_var(ckey)) = "" + $TS + "|" + $dlg_var(trunk_id) + "|" + $dlg(callid);`,
+	for _, want := range []string{`modparam("htable", "htable", "live=>size=12;dbmode=0;dbtable=../../../run/osbc-calls/live;")`, `$sht(live=>$dlg_var(ckey)) = "" + $TS + "|" + $dlg_var(trunk_id) + "|" + $dlg(callid);`,
 		"$sht(live=>$var(ckey)) = $null;", "$sht(live=>$dlg_var(ckey)) = $null;"} {
 		if !strings.Contains(k, want) {
 			t.Errorf("lacks %q", want)

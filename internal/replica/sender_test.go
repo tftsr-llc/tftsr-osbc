@@ -166,6 +166,31 @@ func TestANodeThatBecomesActiveAgainPushesAgain(t *testing.T) {
 	}
 }
 
+// The active node restarts first. Until it has the calls it had, the standby is not told to restart: it holds the only copies.
+func TestTheStandbyIsNotToldToRestartWhileTheActiveNodeMissesCalls(t *testing.T) {
+	r := newRig(t)
+	why := "3 calls are missing"
+	r.s.CallsMissing = func() string { return why }
+	r.step()
+	if r.ops() != "" {
+		t.Fatalf("offered: %s", r.ops())
+	}
+	r.now = r.now.Add(time.Hour)
+	r.step()
+	found := false
+	for _, c := range r.s.Conditions() {
+		found = found || strings.Contains(c.Detail, why)
+	}
+	if !found {
+		t.Errorf("no alarm says why: %+v", r.s.Conditions())
+	}
+	why = ""
+	r.step()
+	if r.ops() != "offer,apply" {
+		t.Fatalf("%s", r.ops())
+	}
+}
+
 func TestTheRoleIsReadAgainBeforeTheApply(t *testing.T) {
 	r := newRig(t)
 	r.answer = func(op string) ([]byte, error) {

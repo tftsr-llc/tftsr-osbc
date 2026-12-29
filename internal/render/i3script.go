@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
 )
 
 // The copies of an emergency call (and of a test call) that the signalling service sends to the i3 logging service (docs/I3-LOGGING.md): every SIP message
@@ -32,7 +33,7 @@ func i3Head(capture, dmq bool, keep int) string {
 	if dmq {
 		replicate = "dmqreplicate=1;"
 	}
-	fmt.Fprintf(&b, "modparam(\"htable\", \"htable\", \"i3call=>size=12;autoexpire=%d;%s\")\nmodparam(\"htable\", \"htable\", \"i3rate=>size=8;autoexpire=3;\")\nmodparam(\"htable\", \"htable\", \"i3done=>size=10;autoexpire=%d;%s\")", keep, replicate, keep, replicate)
+	fmt.Fprintf(&b, "modparam(\"htable\", \"htable\", \"i3call=>size=12;autoexpire=%d;%s%s\")\nmodparam(\"htable\", \"htable\", \"i3rate=>size=8;autoexpire=3;\")\nmodparam(\"htable\", \"htable\", \"i3done=>size=10;autoexpire=%d;%s\")", keep, keepTable(keepcalls.I3Table), replicate, keep, replicate)
 	return b.String()
 }
 

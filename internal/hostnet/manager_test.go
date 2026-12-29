@@ -769,3 +769,41 @@ func TestTheTimersUnitHasNoCapabilityAndTheDirectoriesOfTheManager(t *testing.T)
 		t.Errorf("a timer that reverts the default directories instead of the manager's: %q", got)
 	}
 }
+
+// What WouldChange says is what Apply then does, and asking changes nothing.
+func TestWouldChange(t *testing.T) {
+	l := newLab(t)
+	ask := func(links []config.Interface) bool {
+		t.Helper()
+		before := len(l.cmds)
+		would, err := l.m.WouldChange(links)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(l.cmds) != before {
+			t.Error("asking ran a command")
+		}
+		return would
+	}
+	if ask(nil) {
+		t.Error("no model leaves the host alone")
+	}
+	if !ask(twoLinks()) || l.file("eno1") != "" {
+		t.Error("the first model is a change, and asking writes nothing")
+	}
+	p := l.apply(twoLinks())
+	if !ask(twoLinks()) {
+		t.Error("a change that waits for its confirmation is undone by the next apply")
+	}
+	if err := l.m.Confirm(context.Background(), p.Tag); err != nil {
+		t.Fatal(err)
+	}
+	if ask(twoLinks()) {
+		t.Error("the host has this network")
+	}
+	other := twoLinks()
+	other[1].Addresses = []string{"192.0.2.11/24"}
+	if !ask(other) || !ask(twoLinks()[:1]) {
+		t.Error("another address, or a link less, is a change")
+	}
+}

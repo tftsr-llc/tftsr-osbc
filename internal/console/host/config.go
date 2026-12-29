@@ -19,7 +19,7 @@ import (
 
 // The configuration belongs to the management service: osbc-api config does the work as that user, with the store, the checks and the audit records of the service, while the
 // service itself is stopped for as long as it takes. A commit goes through the same root helper as one of the web interface.
-const commitLimit = 40 * time.Minute
+const commitLimit = 46 * time.Minute
 
 func configRead(what string) func(context.Context, *job) error {
 	return func(ctx context.Context, j *job) error {

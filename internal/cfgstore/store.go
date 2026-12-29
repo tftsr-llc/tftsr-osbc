@@ -29,6 +29,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/cdr"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/hostnet"
+	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
 )
 
 // Bounds.
@@ -40,11 +41,15 @@ const (
 	MaxConfirm = time.Hour
 	// RevertRetry is how long a revert that failed waits before it is tried again, and MaxRevertTries how many times it is tried: a
 	// revert that keeps failing (and restarts the service each time, dropping the calls) is given up and the SBC stays on what it runs.
-	RevertRetry    = 30 * time.Second
+	RevertRetry = 30 * time.Second
+	// confirmPause is how long a way back that waits for a 911 call holds off after a confirmation that found it busy.
+	confirmPause = 3 * time.Minute
+	// maxBackOff is how often the pause after a late refusal doubles: 8 minutes at most.
+	maxBackOff     = 4
 	MaxRevertTries = 3
-	// closeWait is how long Close waits for a change that is being applied: longer than the 16 minutes the service waits for the helper
-	// (applyspool.DefaultTimeout), which is longer than the helper's own 900 s.
-	closeWait = 16*time.Minute + 30*time.Second
+	// closeWait is how long Close waits for a change that is being applied: longer than the 31 minutes the service waits for the helper
+	// (applyspool.DefaultTimeout), which is longer than the helper's own 30 minutes.
+	closeWait = 31*time.Minute + 30*time.Second
 
 	maxDoc      = 16 << 20
 	maxState    = 4 << 20
@@ -52,6 +57,13 @@ const (
 	lockFile    = "store.lock"
 	cfgPrefix   = "cfg-"
 	stateFormat = 1
+)
+
+// confirmWait is how long a confirmation takes at most, less than the time the web server has for an answer: it waits for a try of the way back, and leaves of
+// that time confirmHostTime to the helper when there is a network to confirm. Variables for the tests.
+var (
+	confirmWait     = 50 * time.Second
+	confirmHostTime = 35 * time.Second
 )
 
 // The errors callers tell apart.
@@ -75,7 +87,7 @@ var maxCanonical = config.MaxConfigBytes
 // Event is something that happened to the configuration without a request: a commit that was not confirmed and was reverted, a revert
 // that failed or was given up, a change an earlier run did not finish. The service records them in the audit log.
 type Event struct {
-	Kind   string // "revert", "revert.failed", "revert.abandoned", "commit.interrupted", "reapply", "reapply.failed"
+	Kind   string // "revert", "revert.waits", "revert.failed", "revert.abandoned", "commit.interrupted", "reapply", "reapply.failed"
 	Detail map[string]string
 }
 
@@ -95,6 +107,8 @@ type Version struct {
 	// JournalRestartFailed is set on the Version that Commit and Rollback return when the apply made the configuration live but journald did not take a new log
 	// retention. It is not part of the history (it is not written), and it belongs to this result alone: no other apply can change it.
 	JournalRestartFailed bool `json:"-"`
+	// Restart is, in the same way, what the restart of the signalling service did to the calls; nil when there was none or nothing is known of it.
+	Restart *keepcalls.Report `json:"-"`
 	// FenceUnchecked is set in the same way when the change brought another fence and it could not be checked that it does not name this very machine.
 	FenceUnchecked bool `json:"-"`
 	// HAPathsUnchecked is set in the same way when an address of a heartbeat path changed while there was no HA service to ask (ErrPathsUnchecked).
@@ -152,9 +166,12 @@ type Store struct {
 	st              state
 	run, cand       *config.Config
 	applying        string // the digest of the document a commit is applying: its file must not be swept
+	waiting         string // why the automatic way back waits (RevertWaiting)
 	revertErr       error
 	retryAt         time.Time
-	revertFail      int // failed reverts of the pending commit (or of an interrupted change) so far
+	lateWaits       int         // late refusals of the way back that waits now
+	confirmAsked    atomic.Bool // a confirmation found a try of the way back running
+	revertFail      int         // failed reverts of the pending commit (or of an interrupted change) so far
 	notify          func(Event)
 	lastFailAt      time.Time
 	suppressedFails int                                    // failures not told since
@@ -174,8 +191,10 @@ type Store struct {
 	cdrOwn          func(start bool) ([]cdr.Mark, error)   // the marks of this node's own records, for the active node (SetCDRSource)
 	cdrGive         func([]cdr.Mark) ([]cdr.Record, error) // ... and the records
 
-	pathsUnchecked atomic.Bool // the commit that is made changes a heartbeat path with nobody to ask (commitMu)
-	journalFailed  atomic.Bool // the last apply could not make journald take a new log retention (see RetentionDetail)
+	pathsUnchecked atomic.Bool                      // the commit that is made changes a heartbeat path with nobody to ask (commitMu)
+	journalFailed  atomic.Bool                      // the last apply could not make journald take a new log retention (see RetentionDetail)
+	restart        atomic.Pointer[keepcalls.Report] // what the restart of the last apply did to the calls
+	lastRestart    atomic.Pointer[Restart]          // the last apply that made one
 
 	crashAfterApply bool // tests: the process "dies" after the applier ran, before the state is saved
 	failSave        bool // tests: the state cannot be saved
@@ -840,20 +859,98 @@ func (s *Store) runningText() []byte {
 
 // ---- committing ----------------------------------------------------------------------------------
 
-func (s *Store) apply(c config.Config) error {
+func (s *Store) apply(c config.Config, opts ...Option) error {
 	s.journalFailed.Store(false)
-	if err := s.applier.Apply(c); err != nil {
+	s.restart.Store(nil)
+	var o options
+	for _, f := range opts {
+		f(&o)
+	}
+	apply := s.applier.Apply
+	if a, ok := s.applier.(cuttingApplier); ok && o.cut {
+		apply = a.ApplyCutting
+	}
+	if a, ok := s.applier.(leftOverApplier); ok && o.left {
+		apply = func(c config.Config) error { return a.ApplyLeftOver(c, o.cut) }
+	}
+	err := apply(c)
+	if err != nil {
 		return fmt.Errorf("%w: %w", ErrApply, err)
 	}
 	if r, ok := s.applier.(journalReporter); ok {
 		s.journalFailed.Store(r.TakeJournalRestartFailed())
 	}
+	if r, ok := s.applier.(restartReporter); ok {
+		rep := r.TakeRestartReport()
+		s.restart.Store(rep)
+		if rep != nil {
+			s.lastRestart.Store(&Restart{At: time.Now(), Report: *rep})
+		}
+	}
 	return nil
+}
+
+// Restart is a restart of the signalling service that a change of the configuration made (a commit, a rollback, or going back without a confirmation).
+type Restart struct {
+	At time.Time
+	keepcalls.Report
+}
+
+// LastRestart is the last one since this process started, nil when there was none.
+func (s *Store) LastRestart() *Restart { return s.lastRestart.Load() }
+
+// LostRole says that this node is the standby now. A change of the shared part that was made here while it was the active one does not stay: the configuration of the
+// node that took over wins (docs/HA-REPLICATION.md).
+func (s *Store) LostRole() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.isStandbyLocked()
 }
 
 // journalReporter is what an applier offers that restarts journald for a new log retention (cfgstore.SystemApplier, and the spool client for the helper's).
 type journalReporter interface {
 	TakeJournalRestartFailed() bool
+}
+
+// restartReporter is what an applier offers that knows what its restart did to the calls (the same two).
+type restartReporter interface {
+	TakeRestartReport() *keepcalls.Report
+}
+
+// Impact says what making the candidate the running configuration does to the calls, or making an earlier version it again (version 0 is the candidate). With no
+// running configuration there is no call.
+func (s *Store) Impact(version int) (Impact, error) {
+	s.mu.Lock()
+	digest := ""
+	if version == 0 && s.cand == nil {
+		s.mu.Unlock()
+		return Impact{}, ErrNoCandidate
+	}
+	for _, v := range s.st.Versions {
+		if v.N == version {
+			digest = v.Digest
+		}
+	}
+	var to config.Config
+	if version == 0 {
+		to = *s.cand
+	}
+	run := s.run
+	s.mu.Unlock()
+	if version != 0 {
+		if digest == "" {
+			return Impact{}, ErrNotFound
+		}
+		c, err := s.readDoc(digest)
+		if err != nil {
+			return Impact{}, err
+		}
+		to = c
+	}
+	if run == nil {
+		return Impact{}, nil
+	}
+	return ImpactOf(*run, to)
 }
 
 // RetentionDetail is what the audit record of a change of the configuration says about the retention of the journal, when it changed: the days before and
@@ -898,10 +995,77 @@ func (u *unsettled) Error() string   { return u.err.Error() }
 func (u *unsettled) Unwrap() error   { return u.err }
 func (u *unsettled) Uncertain() bool { return true }
 
+// Option changes how one commit or rollback is made.
+type Option func(*options)
+
+type options struct{ cut, left bool }
+
+// CutRinging makes the change although it cuts a 911 call that is still ringing: a person has typed keepcalls.CutRingingPhrase. Without it such a change is
+// refused with a *keepcalls.RingingError, and nothing is changed.
+func CutRinging() Option { return func(o *options) { o.cut = true } }
+
+// RestartLeftOver says that a person asks for the change, and has been asked about the audio where the media relay is one of the services left: what an earlier
+// change left on other files is restarted too (keepcalls.StaleFile). No change that the machine makes by itself says it.
+func RestartLeftOver() Option { return func(o *options) { o.left = true } }
+
+// leftOverApplier is an applier that can restart what was left on other files (the same two as cuttingApplier).
+type leftOverApplier interface {
+	ApplyLeftOver(c config.Config, cut bool) error
+}
+
+// cuttingApplier is an applier that looks for ringing 911 calls, and can be told not to (SystemApplier, and the spool client for the helper's).
+type cuttingApplier interface {
+	ApplyCutting(c config.Config) error
+}
+
+// waitsLocked says whether err is a revert that waits because a 911 call rings. It is then tried again for as long as that takes, never given up, and said once.
+// The caller holds s.mu, which is released when it is true.
+func (s *Store) waitsLocked(err error, version int, of string) bool {
+	var ringing *keepcalls.RingingError
+	if !errors.As(err, &ringing) {
+		s.waiting, s.lateWaits = "", 0
+		return false
+	}
+	first := s.waiting == ""
+	s.waiting = "the automatic way back waits: a 911 call is ringing, and the restart would cut it"
+	if ringing.Calls < 0 {
+		s.waiting = "the automatic way back waits: it is not known whether a 911 call is ringing, and the restart would cut it"
+	}
+	// the error of the refusal is kept in it: it says the phrase
+	pause := RevertRetry
+	// a try that got as far as changing things restarted sidecars for nothing: the next one waits longer each time
+	if ringing.Late {
+		pause <<= min(s.lateWaits, maxBackOff)
+		s.lateWaits++
+	}
+	if s.confirmAsked.Swap(false) { // somebody is there who wants to keep it
+		pause = max(pause, confirmPause)
+	}
+	s.revertErr, s.retryAt = fmt.Errorf("cfgstore: %s: %w", s.waiting, ringing), s.now().Add(pause)
+	detail := map[string]string{"reason": s.waiting}
+	if version != 0 {
+		detail["version"] = strconv.Itoa(version)
+	} else {
+		detail["of"] = of
+	}
+	s.mu.Unlock()
+	if first {
+		s.emit(Event{Kind: "revert.waits", Detail: detail})
+	}
+	return true
+}
+
+// RevertWaiting says why the automatic way back has not happened yet, while it waits for a ringing 911 call.
+func (s *Store) RevertWaiting() (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.waiting, s.waiting != ""
+}
+
 // applyConfirmed applies c and confirms its network at once: for a change that goes back to a configuration that was confirmed before (a revert, a
 // rollback, the recovery of an interrupted change), or that has nothing to go back to.
-func (s *Store) applyConfirmed(c config.Config) error {
-	if err := s.apply(c); err != nil {
+func (s *Store) applyConfirmed(c config.Config, opts ...Option) error {
+	if err := s.apply(c, opts...); err != nil {
 		return err
 	}
 	if err := s.confirmNetwork(c); err != nil {
@@ -1013,7 +1177,7 @@ func (s *Store) failedLocked() {
 
 // Commit makes the candidate (if baseRev is its revision) the running configuration through the applier. With confirm > 0 the commit
 // goes back by itself after that time unless Confirm is called (it needs a running configuration to go back to).
-func (s *Store) Commit(actor string, baseRev int, confirm time.Duration) (Version, error) {
+func (s *Store) Commit(actor string, baseRev int, confirm time.Duration, opts ...Option) (Version, error) {
 	if confirm != 0 && (confirm < MinConfirm || confirm > MaxConfirm) {
 		return Version{}, fmt.Errorf("%w: the time to confirm is %s to %s", ErrInvalid, MinConfirm, MaxConfirm)
 	}
@@ -1080,9 +1244,9 @@ func (s *Store) Commit(actor string, baseRev int, confirm time.Duration) (Versio
 	// With a time to confirm, the network is confirmed by Confirm; without one the change has nothing to wait for.
 	var err error
 	if confirm > 0 {
-		err = s.apply(cand)
+		err = s.apply(cand, opts...)
 	} else {
-		err = s.applyConfirmed(cand)
+		err = s.applyConfirmed(cand, opts...)
 	}
 	if err == nil && s.crashAfterApply {
 		return Version{}, errCrashed
@@ -1101,6 +1265,7 @@ func (s *Store) Commit(actor string, baseRev int, confirm time.Duration) (Versio
 	prevRender := s.st.NetRender
 	v := s.recordLocked(actor, "", digest, cand)
 	v.JournalRestartFailed = s.journalFailed.Load() // commitMu is held: this is the flag of the apply above
+	v.Restart = s.restart.Load()
 	v.FenceUnchecked = unchecked
 	v.HAPathsUnchecked = s.pathsUnchecked.Load()
 	if confirm > 0 { // the network of this commit is confirmed by Confirm
@@ -1123,9 +1288,11 @@ func (s *Store) Commit(actor string, baseRev int, confirm time.Duration) (Versio
 }
 
 // Confirm keeps a commit that waited for it. It is refused (ErrBusy) while a change is being applied, a revert included: the answer
-// is then not "kept" but "look at the history".
+// is then not "kept" but "look at the history". A way back that waits for a ringing 911 call is tried again and again, and each try takes as long as the look for
+// the call: a confirmation waits for the try in hand, within confirmWait, and is then taken before the next one. When the try takes longer, the answer is ErrBusy
+// (nothing was taken) and the next one gives way (confirmPause), so that the confirmation can be given again.
 func (s *Store) Confirm(actor string) error {
-	if !s.commitMu.TryLock() {
+	if !s.lockToConfirm() {
 		return ErrBusy
 	}
 	defer s.commitMu.Unlock()
@@ -1158,10 +1325,34 @@ func (s *Store) Confirm(actor string) error {
 		s.st.Pending = prev
 		return err
 	}
-	s.revertErr, s.revertFail = nil, 0
+	s.revertErr, s.revertFail, s.waiting, s.lateWaits = nil, 0, "", 0
 	s.sweepLocked()
 	_ = actor
 	return nil
+}
+
+// lockToConfirm takes commitMu for a confirmation: at once, or while a way back waits for a 911 call after the try in hand, when that ends in time.
+func (s *Store) lockToConfirm() bool {
+	if s.commitMu.TryLock() {
+		return true
+	}
+	s.confirmAsked.Store(true)
+	s.mu.Lock()
+	waits, wait := s.waiting != "", confirmWait
+	if s.run != nil && len(s.run.Interfaces) > 0 {
+		wait -= confirmHostTime
+	}
+	s.mu.Unlock()
+	if !waits {
+		return false
+	}
+	for end := time.Now().Add(wait); time.Now().Before(end); {
+		time.Sleep(5 * time.Millisecond)
+		if s.commitMu.TryLock() {
+			return true
+		}
+	}
+	return false
 }
 
 // Reapply has the signalling service load the TLS profile of the running configuration again, with no new version and no restart: which revocation lists it names
@@ -1215,9 +1406,13 @@ func (s *Store) ApplySNMP() (bool, error) {
 // when it did something. A revert that fails is tried again after RevertRetry, at most MaxRevertTries times, and then given up (the
 // SBC stays on what it runs, RevertError says why, and the notifier is told). The service calls it every second and once at its
 // start (a service that was down past a deadline reverts then).
-func (s *Store) Tick() bool {
+func (s *Store) Tick() bool { return s.tick() }
+
+// tick is Tick; the options are those of a person who asks for the way back now (RevertNow).
+func (s *Store) tick(opts ...Option) bool {
 	s.commitMu.Lock()
 	defer s.commitMu.Unlock()
+	s.confirmAsked.Store(false) // what counts is one that comes while this try runs
 	s.mu.Lock()
 	now := s.now()
 	if now.Before(s.retryAt) {
@@ -1227,7 +1422,7 @@ func (s *Store) Tick() bool {
 	if in := s.st.Intent; in != nil {
 		in := *in
 		s.mu.Unlock()
-		return s.reconcile(in)
+		return s.reconcile(in, opts...)
 	}
 	p := s.st.Pending
 	if p == nil || now.Before(p.Deadline) {
@@ -1243,11 +1438,14 @@ func (s *Store) Tick() bool {
 
 	prev, err := s.readDoc(pc.Previous)
 	if err == nil {
-		err = s.applyConfirmed(prev)
+		err = s.applyConfirmed(prev, opts...)
 	}
 	s.mu.Lock()
 	if s.st.Pending == nil || *s.st.Pending != pc { // changed while we were applying (nothing else can: commitMu is held)
 		s.mu.Unlock()
+		return false
+	}
+	if s.waitsLocked(err, pc.Version, "") {
 		return false
 	}
 	if err != nil {
@@ -1297,15 +1495,18 @@ func clip(s string) string {
 // state says the old one, so the recorded running configuration is applied again (nothing is restarted if the files are the same). With
 // no running configuration recorded there is nothing to go back to: the intent is cleared and the event says so. The caller holds
 // commitMu.
-func (s *Store) reconcile(in Intent) bool {
+func (s *Store) reconcile(in Intent, opts ...Option) bool {
 	s.mu.Lock()
 	run := s.run
 	s.mu.Unlock()
 	var err error
 	if run != nil {
-		err = s.applyConfirmed(*run)
+		err = s.applyConfirmed(*run, opts...)
 	}
 	s.mu.Lock()
+	if s.waitsLocked(err, 0, "interrupted "+in.Kind) {
+		return false
+	}
 	if err != nil {
 		s.revertFail++
 		s.revertErr, s.retryAt = err, s.now().Add(RevertRetry)
@@ -1336,7 +1537,7 @@ func (s *Store) reconcile(in Intent) bool {
 }
 
 // Rollback makes an earlier version the running configuration again, as a new version. The candidate is left alone.
-func (s *Store) Rollback(actor string, version int) (Version, error) {
+func (s *Store) Rollback(actor string, version int, opts ...Option) (Version, error) {
 	s.commitMu.Lock()
 	defer s.commitMu.Unlock()
 	s.mu.Lock()
@@ -1389,7 +1590,7 @@ func (s *Store) Rollback(actor string, version int) (Version, error) {
 		return Version{}, err
 	}
 	s.mu.Unlock()
-	err = s.applyConfirmed(c)
+	err = s.applyConfirmed(c, opts...)
 	if err == nil && s.crashAfterApply {
 		return Version{}, errCrashed
 	}
@@ -1405,6 +1606,7 @@ func (s *Store) Rollback(actor string, version int) (Version, error) {
 	}
 	v := s.recordLocked(actor, fmt.Sprintf("rollback to version %d", version), digest, c)
 	v.JournalRestartFailed = s.journalFailed.Load() // commitMu is held: this is the flag of the apply above
+	v.Restart = s.restart.Load()
 	v.FenceUnchecked = unchecked
 	v.HAPathsUnchecked = s.pathsUnchecked.Load()
 	s.st.Intent, s.applying = nil, ""

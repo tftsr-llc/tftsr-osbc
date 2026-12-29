@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
 )
 
 // Transfer by REFER, pass mode (docs/design/refer.md). Kamailio stays a proxy: a REFER and its NOTIFY progress are relayed inside the dialog when the side that
@@ -56,11 +57,12 @@ func referHead(callLife int, pair bool) string {
 		copied = "dmqreplicate=1;"
 	}
 	return fmt.Sprintf(`# Transfer by REFER (docs/design/refer.md): the calls that are up, and the transfer calls expected from the side a REFER went to.
-modparam("htable", "htable", "xdlg=>size=14;autoexpire=%d;%s")
-modparam("htable", "htable", "xfer=>size=8;autoexpire=60;%s")
+modparam("htable", "htable", "xdlg=>size=14;autoexpire=%d;%s%s")
+# written back when the service ends, and by osbc-keepcalls while it runs, so that the call a 911 center sends after a restart is still known
+modparam("htable", "htable", "xfer=>size=8;autoexpire=60;%s%s")
 # Holds no entry: its slot locks serialise the two routes of a token. A lock on a slot of xfer itself, held while other keys of xfer are read or written
 # (each takes its own slot), could deadlock two workers.
-modparam("htable", "htable", "xferlk=>size=8;")`, callLife, copied, copied)
+modparam("htable", "htable", "xferlk=>size=8;")`, callLife, keepTable(keepcalls.TransferTable), copied, strings.Replace(keepTable(keepcalls.ExpectTable), "dbmode=0", "dbmode=1", 1), copied)
 }
 
 // referMay is route[REFER_MAY]: $var(rok) = 1 when the side that asks for the transfer ($var(rask): 1 the caller, 0 the callee) has refer "pass". The callee is

@@ -128,7 +128,7 @@ func (e *Env) answers(ctx context.Context, conf string) error {
 
 // startAPI starts the web interface and waits until it answers. systemd calls it started before it has read its settings.
 func (e *Env) startAPI(ctx context.Context, how, conf string, out io.Writer) error {
-	if err := e.Run(ctx, Proc{Prog: "systemctl", Args: []string{how, apiUnit}, Out: out, Limit: 20 * time.Minute}); err != nil {
+	if err := e.Run(ctx, Proc{Prog: "systemctl", Args: []string{how, apiUnit}, Out: out, Limit: restartLimit}); err != nil {
 		return err
 	}
 	wait := e.apiWait
@@ -158,7 +158,7 @@ func (e *Env) startAPI(ctx context.Context, how, conf string, out io.Writer) err
 }
 
 func (e *Env) stopAPI(ctx context.Context, out io.Writer) error {
-	if err := e.Run(ctx, Proc{Prog: "systemctl", Args: []string{"stop", apiUnit}, Out: out, Limit: 20 * time.Minute}); err != nil {
+	if err := e.Run(ctx, Proc{Prog: "systemctl", Args: []string{"stop", apiUnit}, Out: out, Limit: restartLimit}); err != nil {
 		return errors.New("the web interface could not be stopped: nothing was changed")
 	}
 	return nil
@@ -269,6 +269,7 @@ func (j *job) configChange(ctx context.Context, c change) error {
 		}
 		failed = errors.New("the web interface did not answer with this change. show logs api says why")
 	}
+	j.cut, j.restartLeft = false, false // the way back is taken by the console itself: nobody has said that it may cut a ringing call, or audio
 	conf, was, err := j.takeBack(ctx, w)
 	switch {
 	case err != nil:

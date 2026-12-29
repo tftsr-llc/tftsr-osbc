@@ -1011,7 +1011,27 @@ func TestThePackagePatchesTheRedisEndpointMessage(t *testing.T) {
 		}
 	}
 	spec, _ := os.ReadFile("rtpengine.spec")
-	if !strings.Contains(string(spec), "Release:        9%{?dist}") {
+	if !strings.Contains(string(spec), "Release:        10%{?dist}") {
 		t.Error("the release was not raised: a package with the patch must not have the version of one without it")
+	}
+}
+
+// "active" writes every session to the peer's database under the lock that every offer and answer needs: the package carries the patch that leaves the lock free
+// between two writes (internal/relay, TestOffersGoOnWhileEverySessionIsWrittenToThePeer).
+func TestThePackageLetsCallsInWhileEverySessionIsWritten(t *testing.T) {
+	const patch = "rtpengine-mr26.3.1.5-active-lets-calls-in.patch"
+	for file, want := range map[string]string{
+		patch:            "+\t\tif (!foreign && rtpe_redis_write)\n+\t\t\tusleep(50);",
+		"rtpengine.spec": "Patch6:         " + patch,
+		"Containerfile":  "COPY rtpengine/" + patch + " /root/rpmbuild/SOURCES/",
+		"rpm-current.sh": patch,
+	} {
+		b, err := os.ReadFile(file) //nolint:gosec // fixed names of this directory
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(b), want) {
+			t.Errorf("%s does not hold %q", file, want)
+		}
 	}
 }

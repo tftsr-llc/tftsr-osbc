@@ -24,6 +24,10 @@ func udp(t *testing.T) *net.UDPConn {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The audio of a test is read after it was sent. The kernel's default buffer holds 167 packets on an x86-64 Rocky 9 host, fewer than a test sends.
+	if err := c.SetReadBuffer(1 << 20); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { _ = c.Close() })
 	return c
 }

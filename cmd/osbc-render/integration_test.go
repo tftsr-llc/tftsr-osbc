@@ -118,6 +118,9 @@ as_svc() {
 		runuser -u kamailio -- "$@"
 	fi
 }
+# the tables of the calls, as the unit makes them before every start
+install -d -o kamailio -g kamailio -m 700 /run/osbc-calls
+as_svc osbc-keepcalls restore
 as_svc kamailio -P /run/kamailio/kamailio.pid -f /etc/kamailio/kamailio.cfg -m "$SHM_MEMORY" -M "$PKG_MEMORY"
 i=0
 until as_svc kamcmd htable.get dnstrusted 192.0.2.77 2>/dev/null | grep -q 'value: 1'; do
@@ -185,7 +188,9 @@ func TestTheHardenedServiceRunsUnderSystemd(t *testing.T) {
 	if err != nil {
 		t.Fatal(arch)
 	}
-	goarch := map[string]string{"aarch64": "arm64", "x86_64": "amd64"}[strings.TrimSpace(arch)]
+	// a warning about the platform of the image may stand before it
+	words := strings.Fields(arch)
+	goarch := map[string]string{"aarch64": "arm64", "x86_64": "amd64"}[words[len(words)-1]]
 	if goarch == "" {
 		t.Fatalf("unknown image architecture %q", arch)
 	}
@@ -247,14 +252,32 @@ until grep -q '"psap.example.org".*"ip":"192.0.2.77"' /var/lib/osbc-dns/addresse
 done
 stat -c 'dns-file %U %a' /var/lib/osbc-dns
 echo "sandbox-ok"
+# The folder of the calls: made by the unit, for the service alone, and still there after a stop. The copy runs beside it.
+stat -c 'calls-folder %a %U:%G' /run/osbc-calls
+[ "$(stat -f -c %T /run/osbc-calls)" = tmpfs ] || echo "NOT IN MEMORY: /run/osbc-calls"
+systemctl start osbc-keepcalls
+i=0; until [ -e /run/osbc-calls/copy ] && [ -e /run/kamailio/osbc-calls-now.json ]; do i=$((i+1)); [ $i -le 20 ] || { journalctl -u osbc-keepcalls --no-pager | tail; exit 1; }; sleep 1; done
+s=$(date +%s); systemctl restart kamailio; echo "restart took $(($(date +%s) - s)) s"
+systemctl is-active kamailio osbc-keepcalls
+journalctl -u kamailio --no-pager | grep -F 'no call is being set up; 0 calls are up' | tail -n 1
+[ -e /run/osbc-calls/loading ] && echo "NOT CONFIRMED"
+systemctl kill -s KILL --kill-whom=all kamailio
+i=0; until systemctl is-active --quiet kamailio && kamcmd dlg.stats_active >/dev/null 2>&1; do i=$((i+1)); [ $i -le 60 ] || { systemctl status kamailio --no-pager | tail; exit 1; }; sleep 1; done
+echo "up again after a kill"
+find /run/osbc-calls ! -user kamailio -o -perm /077 | sed 's/^/OPEN: /'
 `)
 	t.Logf("output:\n%s", out)
 	if err != nil {
 		t.Fatalf("deploy and start under systemd failed: %v", err)
 	}
-	for _, want := range []string{"resolver-ok", "ActiveState=active", "User=kamailio", "NoNewPrivileges=yes", "ProtectSystem=strict", "PrivateTmp=yes", "AmbientCapabilities=\n", "run-dir-writable", "dns-file kamailio 750", "sandbox-ok", "NoNewPrivs: 1"} {
+	for _, want := range []string{"resolver-ok", "ActiveState=active", "User=kamailio", "NoNewPrivileges=yes", "ProtectSystem=strict", "PrivateTmp=yes", "AmbientCapabilities=\n", "run-dir-writable", "dns-file kamailio 750", "sandbox-ok", "calls-folder 700 kamailio:kamailio", "no call is being set up; 0 calls are up", "up again after a kill", "NoNewPrivs: 1"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q", want)
+		}
+	}
+	for _, bad := range []string{"NOT IN MEMORY", "NOT CONFIRMED", "OPEN: "} {
+		if strings.Contains(out, bad) {
+			t.Errorf("found %q", bad)
 		}
 	}
 	for _, l := range strings.Split(out, "\n") {

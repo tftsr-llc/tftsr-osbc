@@ -1,0 +1,38 @@
+# Installed as /usr/lib/systemd/system/osbc-relay-restart.service. Started by the apply helper (osbc-apply) for a new configuration of the media relay, and by osbc-upgrade;
+# never enabled. It stops the signalling service, which waits for the calls that are being set up while the relay still works, then restarts the relay, and starts the
+# signalling service whatever became of the relay. It is a unit and not three commands of the helper, so that the signalling service comes back when the helper ends in between.
+[Unit]
+Description=OSBC restart of the media relay with the signalling service
+Documentation=file:///usr/share/doc/osbc/KEEP-CALLS.md
+
+[Service]
+Type=oneshot
+ExecStart=-/usr/bin/systemctl stop kamailio.service
+# not waited for: the start of the signalling service sees that it is under way, and waits for it for some seconds at most
+ExecStart=-/usr/bin/systemctl restart --no-block rtpengine.service
+ExecStopPost=/usr/bin/systemctl start --no-block kamailio.service
+# the stop of the signalling service (TimeoutStopSec=165 there) and some room
+TimeoutStartSec=200
+UMask=0022
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectClock=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX

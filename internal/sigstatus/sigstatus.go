@@ -22,6 +22,7 @@ import (
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/binrpc"
 	"github.com/tftsr-llc/tftsr-osbc/internal/hostdns"
+	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
 	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 )
 
@@ -36,11 +37,17 @@ var ErrStale = errors.New("sigstatus: the published status is stale")
 
 // Service is one systemd unit as the helper saw it.
 type Service struct {
-	Present  bool   `json:"present"` // the unit exists (a relay on another host has no unit here)
-	Active   bool   `json:"active"`
+	Present bool `json:"present"` // the unit exists (a relay on another host has no unit here)
+	Active  bool `json:"active"`
+	// Changing says that it is being stopped, or is at the last steps of its start. It may well take calls: before a stop the signalling service waits for the calls that
+	// are being set up (docs/KEEP-CALLS.md).
+	Changing bool   `json:"changing,omitempty"`
 	State    string `json:"state"` // systemd's ActiveState
 	Restarts int    `json:"restarts"`
 }
+
+// Serves says that the service may answer.
+func (s Service) Serves() bool { return s.Active || s.Changing }
 
 // ReaperStuck is the exit status of osbc-reaper when sessions it released are still in the relay.
 const ReaperStuck = 3
@@ -77,6 +84,10 @@ type Status struct {
 	// Dialogs says when the call IDs of the dialogs were last listed (and how many there were): the listing is what keeps the relay's sessions from
 	// being released, so a listing that stops being made is something to alarm on. Nil when the last attempt failed or Kamailio is not running.
 	Dialogs *DialogsInfo `json:"dialogs,omitempty"`
+	// Calls is how many calls there are, as the copy of the calls was last made (osbc-keepcalls watch); nil when none was made in the last minute.
+	Calls *keepcalls.Now `json:"calls,omitempty"`
+	// Restored is what the last start of the signalling service brought back of the calls that were up before it; nil when nothing says it.
+	Restored *keepcalls.Result `json:"restored,omitempty"`
 	// Certs are the end dates of the certificates the TLS configuration names; CertsKnown says the configuration was there to be read (without TLS there is
 	// nothing to watch, and no alarm about it to clear).
 	CertsKnown bool       `json:"certs_known"`
@@ -224,7 +235,7 @@ func ParseDump(b []byte) (map[string]int64, error) {
 }
 
 func unit(run Run, name string) Service {
-	b, err := run("systemctl", "show", name, "-p", "LoadState,ActiveState,NRestarts")
+	b, err := run("systemctl", "show", name, "-p", "LoadState,ActiveState,SubState,NRestarts")
 	if err != nil {
 		return Service{}
 	}
@@ -240,6 +251,7 @@ func unit(run Run, name string) Service {
 		s.Restarts = n
 	}
 	s.Active = s.Present && err == nil && n >= 0 && kv["ActiveState"] == "active"
+	s.Changing = s.Present && err == nil && n >= 0 && (kv["ActiveState"] == "deactivating" || kv["ActiveState"] == "activating" && kv["SubState"] == "start-post")
 	return s
 }
 
@@ -273,9 +285,12 @@ func Collect(run Run, now time.Time) Status {
 		}
 	}
 	st.Lost = collectLost() // the sidecar is a service of its own: it is asked whether or not the signalling service runs
-	if !st.Kamailio.Active {
+	calls, restored := keptCalls(now)
+	st.Restored = restored // what the last start lost is said also when the service does not run: one that keeps ending is when calls are lost
+	if !st.Kamailio.Serves() {
 		return st // nothing to ask a service that is not running
 	}
+	st.Calls = calls
 	if stats, err := table(run, "stats"); err == nil {
 		st.CountersOK, st.Counters = true, stats
 	}
@@ -299,6 +314,29 @@ func Collect(run Run, now time.Time) Status {
 		st.DNSKnown, st.DNS, st.DNSRun, st.DNSUnkept = true, dnsNames(f), clockTime(f.Done), clockTime(f.Unkept)
 	}
 	return st
+}
+
+// CallsNow and CallsRestored are what osbc-keepcalls publishes (variables so that the tests can point them elsewhere), and maxCallsAge is how old the number of the calls may be.
+var (
+	CallsNow      = keepcalls.NowFile
+	CallsRestored = keepcalls.ResultFile
+)
+
+const maxCallsAge = time.Minute
+
+func keptCalls(now time.Time) (*keepcalls.Now, *keepcalls.Result) {
+	n, r := &keepcalls.Now{}, &keepcalls.Result{}
+	if err := keepcalls.ReadJSON(CallsNow, n); err != nil || now.Sub(n.Time) > maxCallsAge || n.Time.After(now.Add(maxCallsAge)) {
+		n = nil
+	}
+	if err := keepcalls.ReadJSON(CallsRestored, r); err != nil || r.Time.After(now.Add(maxCallsAge)) {
+		return n, nil
+	}
+	r.Problem = keepcalls.Clean(r.Problem)
+	if r.Earlier != nil {
+		r.Earlier.Problem = keepcalls.Clean(r.Earlier.Problem)
+	}
+	return n, r
 }
 
 // DNSFile and DNSCopy are the resolver's file and its copy in memory (a test points them elsewhere).

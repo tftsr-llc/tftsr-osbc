@@ -348,8 +348,10 @@ type Service struct {
 // Services is what show services, show logs and service restart know: nothing else of the host is named.
 var Services = []Service{
 	{"api", "osbc-api.service", "the web interface and the API", true, "the web interface is away for a few seconds; calls go on"},
-	{"signalling", "kamailio.service", "the signalling of the calls (SIP)", true, "CALLS THAT ARE BEING SET UP FAIL, and calls that are up can no longer be ended or changed cleanly. On a pair, use ha switchover first"},
-	{"media", "rtpengine.service", "the audio of the calls", true, "THE AUDIO OF EVERY CALL IS CUT. On a pair, use ha switchover first"},
+	{"signalling", "kamailio.service", "the signalling of the calls (SIP)", true, "calls that are up go on. The restart waits for those that are being set up: 20 seconds, longer for emergency calls, 150 seconds at most. THOSE THAT ARE NOT ANSWERED BY THEN ARE CUT, and new calls other than emergency calls are refused meanwhile"},
+	{"media", "rtpengine.service", "the audio of the calls", true, "THE AUDIO OF EVERY CALL IS CUT, and nothing ends the calls. The signalling restarts with it. On a pair, use ha switchover first"},
+	{"keepcalls", "osbc-keepcalls.service", "copies the calls that are up, so that a restart keeps them", true, "calls go on"},
+	{"media-restart", "osbc-relay-restart.service", "restarts the audio and the signalling together", false, ""},
 	{"ha", "osbc-ha.service", "the pair of nodes", true, "an active node hands the calls to its standby while it stops"},
 	{"apply", "osbc-apply.service", "puts a configuration into force", false, ""},
 	{"firewall", "osbc-firewall.service", "the firewall rules", false, ""},

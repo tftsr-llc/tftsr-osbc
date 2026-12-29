@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
+	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
 
@@ -34,7 +35,7 @@ func up() sigstatus.Status {
 	return sigstatus.Status{Version: 1, Kamailio: sigstatus.Service{Present: true, Active: true, State: "active"}, Relay: sigstatus.Service{Present: true, Active: true, State: "active"},
 		CountersOK: true, Counters: map[string]int64{},
 		// listed far into the future: the tests below move the clock about, and are not about the listing of the dialogs
-		Dialogs: &sigstatus.DialogsInfo{Time: time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)}}
+		Dialogs: &sigstatus.DialogsInfo{Time: time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)}, Calls: &keepcalls.Now{}}
 }
 
 func TestADownServiceAndAMissingStatusAreAlarms(t *testing.T) {
@@ -606,6 +607,29 @@ func TestCertificateAlarmsAreRaisedBytheRealEngineAndEndWhenTheFileIsRenewed(t *
 	st.CertsKnown = false
 	if _, m := tr.conditions(now, st, nil, nil); strings.Contains(strings.Join(m, ","), "tls.cert") {
 		t.Errorf("%v", m)
+	}
+}
+
+func TestAPlannedStopIsNoAlarmUntilItLastsTooLong(t *testing.T) {
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	var tr sigTracker
+	tr.conditions(now, up(), nil, nil)
+	st := up()
+	st.Kamailio = sigstatus.Service{Present: true, Changing: true, State: "deactivating"}
+	for _, s := range []struct {
+		after time.Duration
+		want  string
+	}{{30 * time.Second, ""}, {keepcalls.LongestWait, ""}, {4 * time.Minute, "signalling.down"}} {
+		if c, _ := tr.conditions(now.Add(s.after), st, nil, nil); ids(c) != s.want {
+			t.Errorf("after %v: %q, want %q", s.after, ids(c), s.want)
+		}
+	}
+	tr.conditions(now.Add(5*time.Minute), up(), nil, nil)
+	if c, _ := tr.conditions(now.Add(6*time.Minute), st, nil, nil); ids(c) != "" {
+		t.Errorf("the next one: %q", ids(c))
+	}
+	if changingAfter <= keepcalls.LongestWait {
+		t.Error("a wait that goes on to its end is an alarm")
 	}
 }
 

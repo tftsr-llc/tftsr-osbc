@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -80,7 +81,7 @@ func TestTheOverviewAndTheStatusShowTheWarningsOfWhatRunsAndNotItsNotes(t *testi
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = cs.Close() })
-	h := newHarnessWith(t, func(d *Deps) { d.ConfigWarnings = RunningWarnings(cs, t.Logf) }, ConfigRoutes(cs)...)
+	h := newHarnessWith(t, func(d *Deps) { d.ConfigWarnings = RunningWarnings(cs, nil, t.Logf) }, ConfigRoutes(cs)...)
 	admin, viewer := h.login("alice"), h.login("vera")
 	none := func(when string) {
 		t.Helper()
@@ -125,7 +126,7 @@ func TestAFaultInTheWarningsBreaksNothing(t *testing.T) {
 		defer mu.Unlock()
 		logged = append(logged, fmt.Sprintf(f, a...))
 	}
-	h := newHarnessWith(t, func(d *Deps) { d.ConfigWarnings, d.Logf = RunningWarnings(cs, logf), logf }, ConfigRoutes(cs)...)
+	h := newHarnessWith(t, func(d *Deps) { d.ConfigWarnings, d.Logf = RunningWarnings(cs, nil, logf), logf }, ConfigRoutes(cs)...)
 	admin := h.login("alice")
 	warnings = func(config.Config) []config.Warning { panic("broken") }
 	for _, r := range []resp{
@@ -155,6 +156,36 @@ func TestAFaultInTheWarningsBreaksNothing(t *testing.T) {
 	}
 	if n != 6 {
 		t.Errorf("logged %d times, want once for each answer and once for the overview: %q", n, logged)
+	}
+}
+
+// The license says how many calls may be up, and the configuration how many of them a restart brings back.
+func TestTheLicenseDecidesWhetherTheMemoryIsEnough(t *testing.T) {
+	cs, err := cfgstore.Open(filepath.Join(t.TempDir(), "config"), &recordingApplier{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	lic := LicenseStatus{MaxSessions: 100}
+	get := func() LicenseStatus { return lic }
+	h := newHarnessWith(t, func(d *Deps) { d.License, d.ConfigWarnings = get, RunningWarnings(cs, get, t.Logf) }, ConfigRoutes(cs)...)
+	admin := h.login("alice")
+	h.do("PUT", "/v1/config/candidate", admin, CandidateRequest{Config: warnCfg(true)})
+	h.do("POST", "/v1/config/commit", admin, CommitRequest{Revision: 1})
+	for _, c := range []struct {
+		lic  LicenseStatus
+		want bool
+	}{{lic, false}, {LicenseStatus{MaxSessions: 20000}, true}, {LicenseStatus{Unlimited: true}, false}} {
+		lic = c.lic
+		for path, field := range map[string]string{"/v1/overview": "config_warnings", "/v1/config": "warnings"} {
+			j, got := h.do("GET", path, admin, nil), false
+			if _, has := j.json(t)[field]; has {
+				got = slices.Contains(warningCodes(t, j, field), config.WarnKeptCallsMemory)
+			}
+			if got != c.want {
+				t.Errorf("%+v: %s: %v", c.lic, path, got)
+			}
+		}
 	}
 }
 

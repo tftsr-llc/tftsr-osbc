@@ -24,7 +24,7 @@ func Contents() []Part {
 		{"services", "Services", "The state of every service of the SBC, and those that failed", false, 2 * mb},
 		{"system", "Computer", "Disk, memory, load and the time source", false, 2 * mb},
 		{"alarms", "Alarms", "The active alarms and those that are over", true, 8 * mb},
-		{"status", "State", "Maintenance, high availability with what this node knows of the other one, trunks and calls in progress, revocation lists, call record writer", true, 8 * mb},
+		{"status", "State", "Maintenance, high availability with what this node knows of the other one, trunks and calls in progress, what came of the calls at the last restart, revocation lists, call record writer", true, 8 * mb},
 		{"console", "Console of the SBC", "A change that waits for its confirmation or could not be taken back, how far the system is closed, the SSH keys of osbcadmin (fingerprint and who added them) and when each key was last used and from where, the names of the captures and backups that are kept (not what is in them), and the commands that the audit log does not have yet", true, 8 * mb},
 		{"license", "License", "Its state, limits and dates (not the license file)", false, 1 * mb},
 		{"features", "Recording, i3 logging, text, SNMP", "The state of the call recording, the i3 logging, the text relay and the SNMP agent (no recording and no text)", false, 4 * mb},

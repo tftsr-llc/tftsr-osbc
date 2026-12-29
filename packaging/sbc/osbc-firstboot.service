@@ -14,8 +14,8 @@ Type=oneshot
 User=osbc
 Group=osbc
 ExecStart=/usr/sbin/osbc-api first-config -file /var/lib/osbc-firstboot/config.json
-# the helper has 16 minutes for an answer (docs/OPERATIONS.md)
-TimeoutStartSec=1140
+# the helper has 25 minutes for an answer (docs/OPERATIONS.md)
+TimeoutStartSec=1680
 UMask=0077
 CapabilityBoundingSet=
 AmbientCapabilities=

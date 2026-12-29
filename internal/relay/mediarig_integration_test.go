@@ -12,6 +12,7 @@ import (
 	"crypto/sha1" //nolint:gosec // SRTP's own algorithm (RFC 3711)
 	"encoding/base64"
 	"encoding/binary"
+	"errors"
 	"net"
 	"os"
 	"os/exec"
@@ -19,6 +20,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -246,15 +248,25 @@ func (p *party) drain() {
 	}
 }
 
-// heard counts the packets of each mark that wait at the socket. A packet of an SRTP side that does not open counts under 0.
-func (p *party) heard() map[byte]int {
+// heard counts the packets of each mark that come to the socket, from now until done is closed and it is quiet. A packet of an SRTP side that does not open counts
+// under 0. It reads while the test sends: see listen.
+func (p *party) heard(done <-chan struct{}) map[byte]int {
 	got := map[byte]int{}
 	buf := make([]byte, 2048)
 	for {
+		last := false
+		select {
+		case <-done:
+			last = true
+		default:
+		}
 		_ = p.conn.SetReadDeadline(time.Now().Add(150 * time.Millisecond))
 		n, _, err := p.conn.ReadFromUDP(buf)
 		if err != nil {
-			return got
+			if last || !errors.Is(err, os.ErrDeadlineExceeded) {
+				return got
+			}
+			continue
 		}
 		b := buf[:n]
 		if p.in != nil {
@@ -418,14 +430,40 @@ func (c *mediaCall) talk(n int, callerSends, calleeSends bool, strangers ...*par
 	}
 }
 
-// listen has everybody forget what came, runs f and says what each heard.
+// listen has everybody forget what came, runs f and says what each heard. Every socket is read while f runs: one that nobody reads keeps only as many packets as
+// the kernel's receive buffer holds, and drops the rest.
 func (c *mediaCall) listen(f func(), strangers ...*party) (caller, callee map[byte]int, others []map[byte]int) {
-	for _, p := range append([]*party{c.caller, c.callee}, strangers...) {
+	all := append([]*party{c.caller, c.callee}, strangers...)
+	for _, p := range all {
 		p.drain()
 	}
-	f()
-	for _, s := range strangers {
-		others = append(others, s.heard())
+	got := make([]map[byte]int, len(all))
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	for i, p := range all {
+		wg.Go(func() { got[i] = p.heard(done) })
 	}
-	return c.caller.heard(), c.callee.heard(), others
+	func() {
+		defer wg.Wait()
+		defer close(done) // also when f ends the test
+		f()
+	}()
+	return got[0], got[1], got[2:]
+}
+
+// The rig loses nothing of what a party is sent while a test sends: what a test says was heard is what the relay sent. A socket that nobody reads keeps only as many
+// packets as the kernel's receive buffer holds (167 on an x86-64 Rocky 9 host, fewer than the 800 some cases send).
+func TestTheRigKeepsEveryPacketOfALongListen(t *testing.T) {
+	a, b := newParty(t, "127.0.0.1", callerMark), newParty(t, "127.0.0.1", calleeMark)
+	c := &mediaCall{t: t, caller: a, callee: b}
+	const n = 800
+	caller, _, _ := c.listen(func() {
+		for range n {
+			b.sendTo(a.port())
+			time.Sleep(time.Millisecond)
+		}
+	})
+	if caller[calleeMark] != n {
+		t.Errorf("%d of %d packets were heard", caller[calleeMark], n)
+	}
 }

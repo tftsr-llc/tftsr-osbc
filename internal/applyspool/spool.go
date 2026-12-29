@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
 	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 	"github.com/tftsr-llc/tftsr-osbc/internal/render"
 )
@@ -45,8 +46,8 @@ const (
 	maxResult    = 64 << 10
 	sweepAge     = time.Hour
 	// DefaultTimeout is how long the service waits for the answer. It is longer than the helper's own limit (osbc-apply.service:
-	// TimeoutStartSec=900), so that a helper that is slow answers before the service gives up on it.
-	DefaultTimeout = 16 * time.Minute
+	// TimeoutStartSec=1800), so that a helper that is slow answers before the service gives up on it.
+	DefaultTimeout = 31 * time.Minute
 	// MaintTimeout is how long it waits for a quiesce or a resume: longer than the helper's own limit (osbc-maint.service).
 	MaintTimeout = 6 * time.Minute
 	// SNMPTimeout is how long it waits for the SNMPv3 agent to be set up (the set-up itself has 35 s).
@@ -93,6 +94,10 @@ type Request struct {
 	// Confirm is what a person typed to release a relay session (OpRelease), Seen the session as they were shown it (relay.SeenMark).
 	Confirm string `json:"confirm,omitempty"`
 	Seen    string `json:"seen,omitempty"`
+	// CutRinging: a person has typed keepcalls.CutRingingPhrase, so the apply may cut a 911 call that is still ringing.
+	CutRinging bool `json:"cut_ringing,omitempty"`
+	// RestartLeftOver: a person asks for the change, so what an earlier one left on other files is restarted too (keepcalls.StaleFile).
+	RestartLeftOver bool `json:"restart_left_over,omitempty"`
 }
 
 // OpConfirmNetwork is the operation that confirms the change of the host's network that waits for it.
@@ -173,7 +178,31 @@ type Result struct {
 	Leftovers *relay.Leftovers `json:"leftovers,omitempty"`
 	// JournalRestartFailed is set when the configuration is live but journald did not take a new log retention (the audit record of the change says so).
 	JournalRestartFailed bool `json:"journal_restart_failed,omitempty"`
+	// Restart is what the restart of the signalling service did to the calls, when there was one and it is known.
+	Restart *keepcalls.Report `json:"restart,omitempty"`
+	// Ringing is set when nothing was changed because 911 calls still ring: how many, -1 when that is not known.
+	Ringing *int `json:"ringing,omitempty"`
+	// RingingLate goes with it when the calls were found after things had been changed (keepcalls.RingingError.Late).
+	RingingLate bool `json:"ringing_late,omitempty"`
 }
+
+// CuttingApplier is what the helper's Applier offers to make a change although it cuts a ringing 911 call (cfgstore.SystemApplier).
+type CuttingApplier interface {
+	ApplyCutting(c config.Config) error
+}
+
+// LeftOverApplier is what the helper's Applier offers to restart what an earlier change left on other files (cfgstore.SystemApplier).
+type LeftOverApplier interface {
+	ApplyLeftOver(c config.Config, cut bool) error
+}
+
+// restartReporter is what the helper's Applier offers when it knows what its restart did to the calls (cfgstore.SystemApplier).
+type restartReporter interface {
+	TakeRestartReport() *keepcalls.Report
+}
+
+// TakeRestartReport is what the answer to the last apply said of the calls, and forgets it.
+func (c *Client) TakeRestartReport() *keepcalls.Report { return c.restart.Swap(nil) }
 
 // journalReporter is what the helper's Applier offers when it restarts journald for the log retention (cfgstore.SystemApplier).
 type journalReporter interface {
@@ -209,16 +238,29 @@ type Client struct {
 	Poll    time.Duration // 200 ms when zero
 
 	journalFailed atomic.Bool
+	restart       atomic.Pointer[keepcalls.Report]
 }
 
 // Apply writes a request for c and waits for the answer. It returns the helper's error as it was given, or an error that says the helper did not
 // answer; in that case the request is withdrawn if the helper has not taken it, so it is not applied after the service has given up on it.
 func (c *Client) Apply(cfg config.Config) error { return c.send("", cfg) }
 
+// ApplyCutting is Apply for a change that a person makes knowing that it cuts a ringing 911 call.
+func (c *Client) ApplyCutting(cfg config.Config) error {
+	return c.sendConfig(Request{CutRinging: true}, cfg)
+}
+
+// ApplyLeftOver is Apply, or with cut ApplyCutting, for a person who asks, which also restarts what an earlier change left on other files.
+func (c *Client) ApplyLeftOver(cfg config.Config, cut bool) error {
+	return c.sendConfig(Request{CutRinging: cut, RestartLeftOver: true}, cfg)
+}
+
 // Reapply asks the helper to load the TLS profile of the running configuration again (Apply restarts the signalling service, which ends every call).
 func (c *Client) Reapply(cfg config.Config) error { return c.send(OpReapply, cfg) }
 
-func (c *Client) send(op string, cfg config.Config) error {
+func (c *Client) send(op string, cfg config.Config) error { return c.sendConfig(Request{Op: op}, cfg) }
+
+func (c *Client) sendConfig(req Request, cfg config.Config) error {
 	timeout, poll := c.Timeout, c.Poll
 	if timeout <= 0 {
 		timeout = DefaultTimeout
@@ -230,7 +272,8 @@ func (c *Client) send(op string, cfg config.Config) error {
 	if err != nil {
 		return fmt.Errorf("applyspool: %w", err)
 	}
-	return c.do(Request{Op: op, Config: doc}, timeout, poll)
+	req.Config = doc
+	return c.do(req, timeout, poll)
 }
 
 // ApplySNMP asks the helper to set up the SNMPv3 agent alone.
@@ -249,6 +292,10 @@ func (c *Client) ApplySNMP(cfg config.Config) error {
 	return c.do(Request{Op: OpSNMP, Config: doc}, timeout, poll)
 }
 
+// confirmNetworkTimeout is how long a confirmation of the host's network is waited for: a person waits for the answer, and the web server gives them a minute.
+// The helper gives the confirmation itself 30 s. A variable for the tests.
+var confirmNetworkTimeout = 35 * time.Second
+
 // ConfirmNetwork asks the helper to confirm the change of the host's network that belongs to the configuration with this digest.
 func (c *Client) ConfirmNetwork(tag string) error {
 	timeout, poll := c.Timeout, c.Poll
@@ -258,7 +305,7 @@ func (c *Client) ConfirmNetwork(tag string) error {
 	if poll <= 0 {
 		poll = 200 * time.Millisecond
 	}
-	return c.do(Request{Op: OpConfirmNetwork, Tag: tag}, timeout, poll)
+	return c.do(Request{Op: OpConfirmNetwork, Tag: tag}, min(timeout, confirmNetworkTimeout), poll)
 }
 
 func (c *Client) do(req Request, timeout, poll time.Duration) error {
@@ -316,7 +363,11 @@ func (c *Client) exchange(req Request, timeout, poll time.Duration) (Result, err
 		if ok {
 			_ = root.Remove(name)
 			c.journalFailed.Store(res.OK && res.JournalRestartFailed)
+			c.restart.Store(res.Restart)
 			if !res.OK {
+				if res.Ringing != nil {
+					return res, &keepcalls.RingingError{Calls: *res.Ringing, Late: res.RingingLate}
+				}
 				if res.NotLicensed {
 					return res, &notLicensedError{text: res.Error}
 				}
@@ -501,6 +552,17 @@ func Handle(dir string, ap Applier, owner int) (Result, error) {
 		return handleSNMP(root, ap, req)
 	}
 	apply := ap.Apply
+	if req.CutRinging || req.RestartLeftOver {
+		if req.Op != "" || req.Tag != "" {
+			return Result{}, errors.New("applyspool: the request is not a valid apply")
+		}
+		if a, ok := ap.(CuttingApplier); ok && req.CutRinging {
+			apply = a.ApplyCutting
+		}
+		if a, ok := ap.(LeftOverApplier); ok && req.RestartLeftOver {
+			apply = func(c config.Config) error { return a.ApplyLeftOver(c, req.CutRinging) }
+		}
+	}
 	if req.Op == OpReapply && req.Tag == "" {
 		apply = func(config.Config) error {
 			return errors.New("this helper cannot load the TLS profile without a restart")
@@ -527,6 +589,9 @@ func Handle(dir string, ap Applier, owner int) (Result, error) {
 				res.JournalRestartFailed = failed
 			}
 		}
+		if r, ok := ap.(restartReporter); ok {
+			res.Restart = r.TakeRestartReport()
+		}
 	} else {
 		aerr = perr
 	}
@@ -534,6 +599,10 @@ func Handle(dir string, ap Applier, owner int) (Result, error) {
 	if aerr != nil {
 		res.Error = clip(aerr.Error())
 		res.NotLicensed = errors.Is(aerr, render.ErrNotLicensed)
+		var ringing *keepcalls.RingingError
+		if errors.As(aerr, &ringing) {
+			res.Ringing, res.RingingLate = &ringing.Calls, ringing.Late
+		}
 	}
 	if err := writeResult(root, res); err != nil {
 		return res, err

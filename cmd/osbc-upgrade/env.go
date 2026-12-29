@@ -25,6 +25,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/deploy"
 	"github.com/tftsr-llc/tftsr-osbc/internal/freeze"
+	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
 	"github.com/tftsr-llc/tftsr-osbc/internal/maint"
 	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
@@ -347,14 +348,31 @@ func newEnv(o options) upgrade.Env {
 		_, _ = o.Run("systemctl", slices.Concat([]string{"reset-failed"}, restarted, []string{"rtpengine.service", "kamailio.service"})...)
 		// systemd orders the jobs of one command by the units' own dependencies, not by the order of the names: two commands make the signalling service the
 		// last to come up
-		first := append(append([]string{"restart"}, restarted...), "rtpengine.service")
-		if _, err := o.Run("systemctl", first...); err != nil {
-			return fmt.Errorf("systemctl restart: %w", err)
+		first, last := append(append([]string{"restart"}, restarted...), "rtpengine.service"), []string{"restart", "kamailio.service"}
+		// A release with osbc-relay-restart.service restarts the two together: the signalling service waits for the calls that are being set up while the relay still works,
+		// and does not wait long for a relay that hangs (docs/KEEP-CALLS.md).
+		out, serr := o.Run("systemctl", "show", "osbc-relay-restart.service", "-p", "LoadState")
+		together := serr == nil && strings.TrimSpace(string(out)) == "LoadState=loaded"
+		if together {
+			first, last = first[:len(first)-1], []string{"start", "kamailio.service", "rtpengine.service"}
 		}
-		if _, err := o.Run("systemctl", "restart", "kamailio.service"); err != nil {
+		if len(first) > 1 {
+			if _, err := o.Run("systemctl", first...); err != nil {
+				return fmt.Errorf("systemctl restart: %w", err)
+			}
+		}
+		if together {
+			if _, err := o.Run("systemctl", "start", "osbc-relay-restart.service"); err != nil {
+				return fmt.Errorf("the signalling service and the media relay did not restart: %w", err)
+			}
+		}
+		if _, err := o.Run("systemctl", last...); err != nil {
 			return fmt.Errorf("the signalling service did not restart: %w", err)
 		}
 		restarted = append(restarted, "rtpengine.service", "kamailio.service")
+		if err := keepcalls.Restarted(o.Root, true); err != nil { // both run the installed files
+			env.Audit("units-note-not-cleared", "error="+upgrade.CleanLine(err.Error(), 200))
+		}
 		// what helps the calls and does not carry them never decides whether a release stays, nor whether the way back succeeds: one may have been broken for long
 		again, start, err := enabledUnits(o)
 		if err != nil {

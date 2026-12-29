@@ -14,6 +14,7 @@
 0755 bin/osbc-cli /usr/sbin/osbc-cli
 0755 bin/osbc-sigstatus /usr/sbin/osbc-sigstatus
 0755 bin/osbc-reaper /usr/sbin/osbc-reaper
+0755 bin/osbc-keepcalls /usr/sbin/osbc-keepcalls
 0755 bin/osbc-mediafw /usr/sbin/osbc-mediafw
 0755 bin/osbc-crl /usr/sbin/osbc-crl
 0755 bin/osbc-ha /usr/sbin/osbc-ha
@@ -58,6 +59,7 @@
 0644 packaging/sbc/osbc-firstboot.service /usr/lib/systemd/system/osbc-firstboot.service
 0644 packaging/sbc/osbc-reaper.service /usr/lib/systemd/system/osbc-reaper.service
 0644 packaging/sbc/osbc-reaper.timer /usr/lib/systemd/system/osbc-reaper.timer
+0644 packaging/sbc/osbc-keepcalls.service /usr/lib/systemd/system/osbc-keepcalls.service
 0644 packaging/sbc/osbc-mediafw.service /usr/lib/systemd/system/osbc-mediafw.service
 0644 packaging/sbc/osbc-mediafw.timer /usr/lib/systemd/system/osbc-mediafw.timer
 0644 packaging/sbc/osbc-crl-fetch.service /usr/lib/systemd/system/osbc-crl-fetch.service
@@ -99,6 +101,9 @@
 0644 packaging/sbc/osbc-dialog.service /usr/lib/systemd/system/osbc-dialog.service
 0644 packaging/sbc/osbc-cdr.service /usr/lib/systemd/system/osbc-cdr.service
 0644 packaging/sbc/osbc-trace.service /usr/lib/systemd/system/osbc-trace.service
+0644 packaging/sbc/osbc-relay-restart.service /usr/lib/systemd/system/osbc-relay-restart.service
+0644 packaging/sbc/osbc-restart-guard.service /usr/lib/systemd/system/osbc-restart-guard.service
+0644 packaging/sbc/osbc-restart-settle.service /usr/lib/systemd/system/osbc-restart-settle.service
 0644 packaging/sbc/osbc-support.service /usr/lib/systemd/system/osbc-support.service
 0644 packaging/sbc/osbc-support.path /usr/lib/systemd/system/osbc-support.path
 0644 packaging/sbc/osbc-support-clean.service /usr/lib/systemd/system/osbc-support-clean.service
@@ -137,6 +142,10 @@
 0644 packaging/sbc/osbc-lost-guard.nft /usr/share/osbc/osbc-lost-guard.nft
 0644 packaging/sbc/osbc-i3log-guard.nft /usr/share/osbc/osbc-i3log-guard.nft
 0644 packaging/sbc/osbc-msrp-guard.nft /usr/share/osbc/osbc-msrp-guard.nft
+0644 packaging/sbc/no-calls-version /usr/share/osbc/no-calls/version
+0644 packaging/sbc/no-calls-dialog /usr/share/osbc/no-calls/dialog
+0644 packaging/sbc/no-calls-dialog_vars /usr/share/osbc/no-calls/dialog_vars
+0644 packaging/sbc/no-calls-table /usr/share/osbc/no-calls/table
 0644 packaging/sbc/osbc-siprec-guard.nft /usr/share/osbc/osbc-siprec-guard.nft
 0644 packaging/sbc/chrony.conf /usr/share/osbc/chrony.conf
 

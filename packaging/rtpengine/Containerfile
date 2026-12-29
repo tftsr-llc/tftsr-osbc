@@ -72,6 +72,7 @@ COPY rtpengine/rtpengine-mr26.3.1.5-reply-size.patch /root/rpmbuild/SOURCES/
 COPY rtpengine/rtpengine-mr26.3.1.5-encoder-failure.patch /root/rpmbuild/SOURCES/
 COPY rtpengine/rtpengine-mr26.3.1.5-asked-transcoding.patch /root/rpmbuild/SOURCES/
 COPY rtpengine/rtpengine-mr26.3.1.5-keep-session.patch /root/rpmbuild/SOURCES/
+COPY rtpengine/rtpengine-mr26.3.1.5-active-lets-calls-in.patch /root/rpmbuild/SOURCES/
 COPY rtpengine/rtpengine.spec /root/rpmbuild/SPECS/rtpengine.spec
 COPY rtpengine/codecs-check.sh /tmp/codecs-check.sh
 COPY rtpengine/rtpengine.conf rtpengine/rtpengine-hardening.conf rtpengine/forwarding.sh rtpengine/start.sh rtpengine/rtpengine-forwarding.service rtpengine/rtpengine-forwarding.conf /root/rpmbuild/SOURCES/

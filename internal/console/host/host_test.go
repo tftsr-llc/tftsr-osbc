@@ -16,6 +16,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,12 +25,14 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
+	"github.com/tftsr-llc/tftsr-osbc/internal/applyspool"
 	"github.com/tftsr-llc/tftsr-osbc/internal/audit"
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/configdoc"
 	"github.com/tftsr-llc/tftsr-osbc/internal/console"
 	"github.com/tftsr-llc/tftsr-osbc/internal/console/spool"
+	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
 	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sshkey"
@@ -391,6 +394,101 @@ func TestAServiceThatDidNotStartIsNotRestarted(t *testing.T) {
 		if code != c.code || !strings.Contains(out, c.says) || code != exitOK && strings.Contains(out, "is restarted") {
 			t.Errorf("%q: %d %s", c.state, code, out)
 		}
+	}
+}
+
+// The media relay is restarted with the signalling service, which ends the calls that have lost their audio, and the console says what became of the calls.
+func TestTheRestartOfTheMediaTakesTheSignallingAlong(t *testing.T) {
+	for _, c := range []struct {
+		name, relay, sip string
+		code             int
+		says             []string
+	}{
+		{"both", "active", "active", exitOK, []string{"media is restarted", "signalling is restarted", "3 calls that were up could not be kept"}},
+		{"the relay fails", "failed", "active", exitFailed, []string{"see show logs media", "signalling is restarted"}},
+		{"the signalling fails", "active", "failed", exitFailed, []string{"see show logs signalling"}},
+		{"it never comes", "activating", "active", exitFailed, []string{"see show logs media"}},
+	} {
+		m := newMachine(t)
+		asked := map[string]int{}
+		m.say = func(p Proc) (string, error) {
+			if p.Prog != "systemctl" || p.Args[0] != "show" {
+				return "", nil
+			}
+			u := p.Args[len(p.Args)-1]
+			if asked[u]++; asked[u] < 3 { // each is still on its way when it is asked first
+				return "ActiveState=activating\nConditionResult=yes\n", nil
+			}
+			m.put(t, keepcalls.ResultFile, `{"time":"`+m.Now().Add(time.Hour).Format(time.RFC3339)+`","calls":0,"left_out":3,"byes":3,"problem":"no audio"}`)
+			return "ActiveState=" + map[string]string{"rtpengine.service": c.relay, "kamailio.service": c.sip}[u] + "\nConditionResult=yes\n", nil
+		}
+		out, code := m.line(t, "service restart media")
+		if code != c.code {
+			t.Errorf("%s: %d %s", c.name, code, out)
+		}
+		for _, w := range c.says {
+			if !strings.Contains(out, w) {
+				t.Errorf("%s: %q lacks %q", c.name, out, w)
+			}
+		}
+		if first := m.ran("systemctl")[0]; !slices.Equal(first.Args, []string{"start", "osbc-relay-restart.service"}) {
+			t.Errorf("%s: %q", c.name, first.Args)
+		}
+	}
+}
+
+func TestTheRestartOfTheSignallingSaysWhatBecameOfTheCalls(t *testing.T) {
+	m := newMachine(t)
+	m.put(t, keepcalls.ResultFile, `{"time":"`+m.Now().Add(-time.Hour).Format(time.RFC3339)+`","calls":9}`)
+	if out, code := m.line(t, "service restart signalling"); code != exitOK || strings.Contains(out, "calls") {
+		t.Errorf("a report of an earlier restart: %d %s", code, out)
+	}
+	at := m.Now().Add(time.Hour).Format(time.RFC3339)
+	m.put(t, keepcalls.ResultFile, `{"time":"`+at+`","calls":7}`)
+	m.put(t, keepcalls.DrainFile, `{"time":"`+at+`","waited_seconds":20,"cut":2,"cut_urgent":1}`)
+	out, code := m.line(t, "service restart signalling")
+	if code != exitOK || !strings.Contains(out, "7 calls that were up go on") || !strings.Contains(out, "2 calls that were being set up were cut, 1 of them emergency calls") {
+		t.Errorf("%d %s", code, out)
+	}
+	// the restart by a person ends what an earlier change left on other files: the signalling service's part alone, or both
+	for command, relayStays := range map[string]bool{"service restart signalling": true, "service restart media": false} {
+		m := newMachine(t)
+		if err := keepcalls.MarkStale(m.path("/"), true); err != nil {
+			t.Fatal(err)
+		}
+		m.line(t, command)
+		if is, _ := keepcalls.Stale(m.path("/")); is != relayStays {
+			t.Errorf("%s: noted %v", command, is)
+		}
+	}
+}
+
+// Each limit of the console is longer than what it waits for: it must not call a change failed that is still under way.
+func TestTheWaitsOfTheConsoleNest(t *testing.T) {
+	seconds := func(file, key string) time.Duration {
+		b, err := os.ReadFile("../../../packaging/sbc/" + file) //nolint:gosec // fixed paths of the repository
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := regexp.MustCompile(`(?m)^` + key + `=(\d+)$`).FindSubmatch(b)
+		if m == nil {
+			t.Fatalf("%s has no %s=<seconds>", file, key)
+		}
+		n, _ := strconv.Atoi(string(m[1]))
+		return time.Duration(n) * time.Second
+	}
+	stop := seconds("osbc-api.service", "TimeoutStopSec")
+	if restartLimit <= stop {
+		t.Errorf("the management service may take %s to stop, and is given %s", stop, restartLimit)
+	}
+	if both := seconds("osbc-relay-restart.service", "TimeoutStartSec"); restartLimit <= both {
+		t.Errorf("a restart of both services may take %s, and is given %s", both, restartLimit)
+	}
+	if commitLimit < applyspool.DefaultTimeout+10*time.Minute {
+		t.Errorf("a commit may take %s, and is given %s", applyspool.DefaultTimeout, commitLimit)
+	}
+	if one, limit := stop+commitLimit, seconds("osbc-console-wait.service", "TimeoutStartSec"); limit < one+10*time.Minute {
+		t.Errorf("taking a change back may take %s, and is given %s", one, limit)
 	}
 }
 

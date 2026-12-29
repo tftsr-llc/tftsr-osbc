@@ -10,7 +10,7 @@ and `osbc-apply.path`, the user `osbc` and `/usr/lib/tmpfiles.d/osbc.conf` (`/et
 `/var/spool/osbc-apply` 2770 osbc, `/var/lib/osbc-license` 0700 root (the clock guard), `/var/spool/osbc-license` 2770 osbc (requests to acknowledge a clock rollback); the user osbc has the fixed id 250). The management service runs as **osbc, with no capabilities**;
 it cannot install files, run commands or reach systemd. A configuration commit leaves a request in the spool; the helper `osbc-apply`
 (started as root by `osbc-apply.path` when a request appears, in the group osbc, with no capabilities either) parses the configuration
-again with the strict reader, renders and installs the Kamailio files, runs `kamailio -c`, restarts Kamailio and writes the answer back.
+again with the strict reader, renders and installs the Kamailio files, runs `kamailio -c`, restarts Kamailio (which waits for calls that are being set up, usually up to 20 seconds, at most two and a half minutes with emergency calls, and keeps those that are up: [KEEP-CALLS.md](KEEP-CALLS.md)) and writes the answer back.
 A service that is taken over can at most ask for a valid configuration, which an administrator can do anyway; the helper applies at most one
 request every 10 s (`-min-interval`, the time of the last is in `/var/lib/osbc-apply`), so it cannot be used to keep Kamailio restarting
 in a loop, and every request is a line in the journal with the digest of its configuration and the outcome, written by a process the
@@ -27,7 +27,7 @@ service cannot influence: compare it with the audit log (`show logs apply` in th
    standard input. The stores belong to osbc, so the host commands (`osbc-api user ...`, `osbc-audit ...`) are run as osbc; they need the
    service stopped (they own the stores while they run).
 4. `systemctl enable --now osbc-apply.path osbc-api`. The service starts only once `/etc/osbc-api/osbc-api.conf` exists and does not restart
-   after a mistake in its arguments or files (exit status 2). If `osbc-apply.path` is not active a commit times out after 16 minutes
+   after a mistake in its arguments or files (exit status 2). If `osbc-apply.path` is not active a commit times out after 31 minutes
    ("the helper did not answer").
 
 Both units run in a sandbox (read-only file system except what each needs, no home directories, a private `/tmp` and `/dev`, no kernel
@@ -95,7 +95,7 @@ If the fence or `promote` is there too early, no healthy node is lost and there 
 
 For `ha.link` and `ha.second` (this node's address, or the peer's). From the first commit until the two nodes have heard each other on the new addresses, **neither node takes over by itself**: `ha.pair.unformed` is raised on both and names the path. If the active node dies in that time, a person has to [take over by hand](#take-over-by-hand). So have both changes ready, and do not leave the pair in between.
 
-**Do it in a quiet hour.** A commit that changes an address of the link restarts the signalling service of that node. On the active node (step 3) new calls are refused for a moment, and the SBC no longer knows the calls that are up: the end of such a call does not reach the other side. Measured with 10 calls up: 2 new calls refused, 9 that could not be ended.
+**Do it in a quiet hour.** A commit that changes an address of the link restarts the signalling service of that node. On the active node (step 3) the calls that are up go on, the ones that are being set up are waited for and then cut, and new calls are refused for a moment ([KEEP-CALLS.md](KEEP-CALLS.md)).
 
 1. See on **both** nodes that the other one is `online` with both paths up, and that `ha.settings.pending` is not raised. If a node or its HA service started in the last two minutes, wait: the active node must first learn that the standby holds its configuration.
 2. Change **one** path, on the **standby** first: its own address on the link, `local` and `peer`. Commit and confirm. The HA service starts again by itself; the other path must come up again.

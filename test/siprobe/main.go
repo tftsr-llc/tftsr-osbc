@@ -78,6 +78,8 @@
 // msrp-*   MSRP calls through the relay, see msrp.go
 // silent-dns, named-*, dns-sink   host names and a name server that does not answer, see silentdns.go
 //
+// keep, keep-tcp   calls that are up while the test restarts the signalling service, see keep.go
+//
 // The attacker is this tool bound to 127.0.0.1, so the SBC sees a different source address.
 package main
 
@@ -288,6 +290,7 @@ func reply(req, status, toTag string, record bool) string {
 
 type env struct {
 	trunkLate                      time.Duration // how much later than usual the trunk gets the INVITE (another was tried first)
+	answerPad                      int           // lines of 100 bytes that the trunk adds to its answers
 	ip                             string
 	caller, trunk, victim, attack  *peer
 	lastOK200Anchored              bool
@@ -317,7 +320,11 @@ func newEnv(ip string) (*env, error) {
 }
 
 func (e *env) trunkReply(req, status, tag string, record bool) {
-	e.lastTrunkMsg = fixLength(strings.ReplaceAll(reply(req, status, tag, record), "TRUNKIP", e.ip))
+	e.lastTrunkMsg = reply(req, status, tag, record)
+	if strings.Contains(e.lastTrunkMsg, "m=audio ") {
+		e.lastTrunkMsg += strings.Repeat("a=x-pad:"+strings.Repeat("x", 90)+"\r\n", e.answerPad)
+	}
+	e.lastTrunkMsg = fixLength(strings.ReplaceAll(e.lastTrunkMsg, "TRUNKIP", e.ip))
 	e.trunk.send(sbcPort, e.lastTrunkMsg)
 }
 
@@ -1813,6 +1820,16 @@ func (e *env) aclInviteTo(number string) string {
 	return e.attackWith(c.request("INVITE", fmt.Sprintf("sip:%s@%s:%d", number, e.ip, sbcPort), "", 1, nil, ""))
 }
 
+// firstInviteTo is aclInviteTo for a test of where a call goes first. A trunk that does not answer at all is given 3 s and a 911 call then moves on to another, so
+// this looks for 1 s and is done long before that.
+func (e *env) firstInviteTo(number string) string {
+	c := &call{id: "fi" + number, fromTag: "ffi" + number, ip: e.ip}
+	e.attack.send(sbcPort, c.request("INVITE", fmt.Sprintf("sip:%s@%s:%d", number, e.ip, sbcPort), "", 1, nil, ""))
+	saw := trunkSaw(e)
+	resp := firstLine(e.attack.recvMatching(100*time.Millisecond, func(m string) bool { return strings.HasPrefix(m, "SIP/2.0 ") && !strings.HasPrefix(m, "SIP/2.0 100") }))
+	return fmt.Sprintf("resp=%q trunk=%s", resp, saw)
+}
+
 func (e *env) attackWith(msg string) string {
 	e.attack.send(sbcPort, msg)
 	resp := firstLine(e.attack.recvMatching(2*time.Second, func(m string) bool { return strings.HasPrefix(m, "SIP/2.0 ") && !strings.HasPrefix(m, "SIP/2.0 100") }))
@@ -2912,6 +2929,14 @@ func main() {
 		_, _ = io.Copy(os.Stdout, conn)
 		return
 	}
+	if how, ok := strings.CutPrefix(os.Args[2], "end-kamailio:"); ok {
+		fmt.Println("RESULT " + endKamailio(how))
+		return
+	}
+	if os.Args[2] == "await-sbc" {
+		fmt.Println("RESULT " + awaitSBC(os.Args[1]))
+		return
+	}
 	// the servers of the LoST tests bind no SIP port
 	if os.Args[2] == "lost-server" {
 		fmt.Fprintln(os.Stderr, lostServer(os.Args[1]))
@@ -2959,6 +2984,10 @@ func main() {
 		fmt.Println("RESULT " + res)
 		return
 	}
+	if res, ok := e.keepScenario(os.Args[2]); ok {
+		fmt.Println("RESULT " + res)
+		return
+	}
 	if res, ok := e.forkScenario(os.Args[2]); ok {
 		fmt.Println("RESULT " + res)
 		return
@@ -2975,8 +3004,8 @@ func main() {
 		fmt.Println("RESULT " + e.nenaShape(shape))
 		return
 	}
-	// tls-media:<caller>:<answer>:<reinvite>[:end|:bye]; "end" makes the caller ACK the answer and watch for a BYE from the SBC, "bye" makes it ACK and then hang up
-	if parts := strings.Split(os.Args[2], ":"); (len(parts) == 4 || (len(parts) == 5 && (parts[4] == "end" || parts[4] == "bye"))) && parts[0] == "tls-media" {
+	// tls-media:<caller>:<answer>:<reinvite>[:end|:bye|:restart]; "end" makes the caller ACK the answer and watch for a BYE from the SBC, "bye" makes it ACK and then hang up
+	if parts := strings.Split(os.Args[2], ":"); (len(parts) == 4 || (len(parts) == 5 && (parts[4] == "end" || parts[4] == "bye" || parts[4] == "restart"))) && parts[0] == "tls-media" {
 		after := ""
 		if len(parts) == 5 {
 			after = parts[4]
@@ -3178,6 +3207,8 @@ func main() {
 		res = e.aclInvite()
 	case "acl-invite-911":
 		res = e.aclInviteTo("911")
+	case "first-invite-911":
+		res = e.firstInviteTo("911")
 	case "route-invite":
 		res = e.routeInvite()
 	case "flood-unknown":
@@ -3398,6 +3429,8 @@ func (e *env) emergencyInvite(id, v string) string {
 		msg = addHeader(msg, "Resource-Priority: emergency.0")
 	case "priority":
 		msg = addHeader(msg, "Priority: emergency")
+	case "psap-callback": // RFC 7090: a PSAP calls back; not a marker of an emergency call
+		msg = addHeader(msg, "Priority: PSAP-Callback")
 	case "priority-upper":
 		msg = addHeader(msg, "Priority:  EMERGENCY ")
 	case "number":

@@ -236,6 +236,9 @@ func (s *Server) snmpSnapshot() snmpagent.Snapshot {
 		o, _ = v.(OverviewResponse)
 	}
 	out.TakingCalls, out.Calls, out.MemoryPercent, out.PortsPercent = o.TakingCalls, o.Calls, o.MemoryPercent, o.PortsPercent
+	if out.TakingCalls == "emergency_only" { // the MIB has yes and no
+		out.TakingCalls = "no"
+	}
 	if out.Paired = o.HA.Configured; out.Paired {
 		out.Role = o.HA.Role
 		if p := o.HA.Peer; p != nil {
@@ -317,7 +320,7 @@ func (s *Server) snmpTrunks(trunks []SNMPTrunk, sig *sigstatus.Status, now time.
 			x.State = "down" // nothing can be sent to it
 		case len(t.Addresses) == 0 && !t.TLS:
 			x.State = "not_checked"
-		case sig == nil || !sig.Kamailio.Active:
+		case sig == nil || !sig.Kamailio.Serves():
 		case t.TLS && sig.TLSKnown && !verified[t.Name], all > 0 && up == 0:
 			x.State = "down"
 		case all > 0 && (up < all || all < len(t.Addresses)):

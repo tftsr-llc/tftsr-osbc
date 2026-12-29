@@ -69,6 +69,11 @@ func (m *machine) store(t *testing.T, refuse func(p Proc) bool) {
 			next = m.state
 			next.Pending = false
 		case "back":
+			if m.state.Unfinished { // the services go back to what is recorded: no version of its own
+				next = m.state
+				next.Unfinished = false
+				break
+			}
 			b := old[m.state.Version-1]
 			next.Addresses, next.Port, next.Allow, next.Files, next.Pending = b.Addresses, b.Port, b.Allow, b.Files, false
 			next.By, next.Reverted = "system", append(slices.Clone(m.state.Reverted), m.state.Version)
@@ -325,7 +330,7 @@ func TestABackupGoesAndComesBack(t *testing.T) {
 	}
 	m.leftovers(t)
 	if !slices.ContainsFunc(m.procs, func(p Proc) bool {
-		return p.Prog == "osbc-api" && slices.Equal(p.Args, []string{"config", "import"}) && p.Stdin == `{"the":"configuration"}`
+		return p.Prog == "osbc-api" && slices.Equal(p.Args, []string{"config", "import", "-restart-left-over"}) && p.Stdin == `{"the":"configuration"}`
 	}) {
 		t.Error("the configuration did not come back")
 	}

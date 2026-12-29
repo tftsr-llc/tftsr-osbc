@@ -76,7 +76,7 @@ func run(args []string, stdout, stderr io.Writer, runner sigstatus.Run, rpc binr
 	// one would say that no call is up); the old file grows stale and the reaper does nothing. The status says when the last listing was made, and the
 	// management service alarms when that stops.
 	var dlg *sigstatus.Dialogs
-	if st.Kamailio.Active {
+	if st.Kamailio.Serves() {
 		if isActive(now()) {
 			removed, err := sigstatus.RemoveOrphans(rpc, now(), sigstatus.OrphanAge)
 			if err != nil {

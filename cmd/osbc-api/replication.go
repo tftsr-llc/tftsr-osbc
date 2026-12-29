@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/user"
@@ -26,6 +27,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/freeze"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
+	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
 	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 	"github.com/tftsr-llc/tftsr-osbc/internal/replica"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
@@ -41,6 +43,7 @@ type replicationOpts struct {
 	running     func() (config.Config, bool)                        // the running configuration for the alarm of a node that does not replicate; nil is the store's
 	alarms      *alarm.Engine                                       // the alarm engine of this node; nil keeps the alarm state out of the replication
 	dialogs     func() (int, time.Time, bool)                       // the count of dialogs this node holds as published, and when; nil keeps the calls out of the replication
+	signalling  func() (sigstatus.Status, error)                    // the published state of the signalling service: whether the calls are back after its restart; nil: not looked at
 	auth        *auth.Store                                         // the users, API tokens and sessions of this node; nil keeps them out of the replication
 	record      func(audit.Event) error                             // the audit log, for what the standby takes from the active node
 	maint       *api.Maintenance                                    // this node's own maintenance helper, which carries out the quiesce or resume the active node asks of the standby; nil: none is carried out
@@ -290,6 +293,38 @@ func ownDialogs(read func() (sigstatus.Status, error)) (n int, at time.Time, ok 
 	return st.Dialogs.Count, st.Dialogs.Time, true
 }
 
+// The times of callsMissing. The other node sends its copies within seconds of finding this one again. What has not come back in a quarter of an hour will not, and a
+// standby on the configuration of before for longer is the worse risk.
+const (
+	callsBackAfter = 15 * time.Second
+	callsHoldMax   = 15 * time.Minute
+)
+
+// callsMissing says why the standby must not restart for the new configuration yet: this node lost calls in its own restart, and the copies the standby holds are the
+// only ones. It is "" when nothing is missing, and that needs no word of the helper that counts, so the usual change is not held up.
+func callsMissing(now time.Time, last *cfgstore.Restart, st *sigstatus.Status) string {
+	if st != nil && st.Restored != nil && (last == nil || st.Restored.Time.After(last.At)) { // this service was started again since, or the other one was, or its start is known better by now
+		r := st.Restored
+		last = &cfgstore.Restart{At: r.Time, Report: keepcalls.Report{Kept: r.Calls, Lost: r.LeftOut, Silent: r.Silent, Problem: r.Problem, Unknown: r.Unknown}}
+	}
+	if last == nil {
+		return ""
+	}
+	lost := last.Lost
+	if (lost <= 0 && !last.Unknown && last.Problem == "") || now.Sub(last.At) >= callsHoldMax {
+		return ""
+	}
+	had := last.Kept + max(lost, 0)
+	have := "not known yet"
+	if st != nil && st.Kamailio.Active && st.Calls != nil && st.Calls.Time.Sub(last.At) >= callsBackAfter {
+		if st.Calls.Up >= had-max(2, had/20) { // calls end meanwhile: the same gap as between the counts of the nodes (replica.CallWatch)
+			return ""
+		}
+		have = strconv.Itoa(st.Calls.Up)
+	}
+	return fmt.Sprintf("the restart of the signalling service of this node lost calls that may come back (it had %d, now: %s); the standby keeps its copies and is not restarted until they are back, for %s at most", had, have, callsHoldMax)
+}
+
 // adoptCalls is what the standby does with the count of dialogs the active node tells it: it is kept with the time it arrived by this node's clock (never the
 // active node's). A refusal begins "calls: " so that it is told to the active node as it is.
 func adoptCalls(w *replica.CallWatch, now func() time.Time) func(n int) error {
@@ -512,6 +547,15 @@ func startReplication(ctx context.Context, cs *cfgstore.Store, o replicationOpts
 		watch = &replica.CallWatch{}
 		snd.Calls = func() (int, bool) { n, _, ok := o.dialogs(); return n, ok }
 		cs.SetCallsAdopter(adoptCalls(watch, time.Now))
+	}
+	if o.signalling != nil {
+		snd.CallsMissing = func() string {
+			st, err := o.signalling()
+			if err != nil {
+				return callsMissing(time.Now(), cs.LastRestart(), nil)
+			}
+			return callsMissing(time.Now(), cs.LastRestart(), &st)
+		}
 	}
 	wg.Add(3)
 	if watch != nil {

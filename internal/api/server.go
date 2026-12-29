@@ -77,9 +77,9 @@ const (
 // package's, which are mapped to a status.
 type Handler func(c *Call) (any, error)
 
-// longRunningWrite is the write deadline of a LongRunning route: longer than the whole of an apply (osbc-apply.service allows 900 s: the network, the check,
-// the sidecars and the restarts, and again on the previous files), and so longer than the 16 minutes the spool waits for the answer.
-const longRunningWrite = 17 * time.Minute
+// longRunningWrite is the write deadline of a LongRunning route: longer than the whole of an apply (osbc-apply.service allows 30 minutes: the network, the check,
+// the sidecars and the restarts, and again on the previous files), and so longer than the 31 minutes the spool waits for the answer.
+const longRunningWrite = 32 * time.Minute
 
 // Route is one entry of the route table: the source of the mux's routes, of the permission checks and of the OpenAPI document.
 type Route struct {
@@ -260,6 +260,11 @@ type Deps struct {
 	ConsoleRecords func() []string
 	// NotTakenBack, when set, gives what is left of a change of the console that could not be taken back: the alarm config.takeback.failed.
 	NotTakenBack func() []string
+	// RevertWaiting, when set, says why the automatic way back of a commit has not happened yet (cfgstore.Store.RevertWaiting): the alarm config.revert.waits.
+	RevertWaiting func() (string, bool)
+	// ServicesStale, when set, says whether services were left on other files than the installed ones (not while a restart is under way: the alarm
+	// config.services.stale), and whether the media relay is, or may be, one of them, which a commit or a rollback asks about for the audio (keepcalls.Alarm).
+	ServicesStale func() (bool, bool)
 	// ConsoleWaits, when set, says which change of the console has not come to its end ("": none). Its earlier files may go back, so nobody else changes them meanwhile.
 	ConsoleWaits func() string
 	// UpgradeWaits, when set, says which change of the console has to end before this node is upgraded ("": none, or one that could not be taken back).
