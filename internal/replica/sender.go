@@ -89,8 +89,11 @@ type Sender struct {
 	// Settled says that no change of the configuration is being made or waits for its confirmation: until then the standby is not offered it (it may go back by itself)
 	// and the HA service is told nothing. Nil: always.
 	Settled func() bool
-	Now     func() time.Time
-	Logf    func(format string, args ...any)
+	// CallsMissing says why the standby must not restart its signalling service yet ("" when it may): this node lost calls in its own restart, and the standby
+	// holds the copies it gives back. Nil: never.
+	CallsMissing func() string
+	Now          func() time.Time
+	Logf         func(format string, args ...any)
 
 	noRelease bool      // the standby refused an offer with a release (it is of the release before the field): offers go without it while this node stays active
 	acked     string    // the shared digest the standby has taken
@@ -205,6 +208,13 @@ func (s *Sender) Step(ctx context.Context) {
 		s.lastFail = "the last change of the configuration is still being made or waits for its confirmation, and is offered to the standby after it"
 		s.publish(now)
 		return
+	}
+	if s.CallsMissing != nil {
+		if why := s.CallsMissing(); why != "" {
+			s.lastFail = why
+			s.publish(now)
+			return
+		}
 	}
 	doc, err := json.Marshal(sh)
 	if err != nil {

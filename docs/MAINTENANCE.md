@@ -37,7 +37,7 @@ The state file and the repair before a start share a lock. A second lock keeps a
 
 **What is shown** (`internal/maint`): `in-service`; `quiescing` (with the number of calls when known: `calls` is all that are left, with those being set up, which are in no count yet, and those that ended some seconds ago; `calls_up` is the number the dashboard shows. A script waits for `state` = `drained`, not for a number); `drained` (quiesced, the service confirms it, a count taken at least 5 s after the quiesce began says no call is up or being set up, and no media is left; the dashboard says "Drained" on the same decision, not because it counts no call); `not-in-effect` (the service does not do what was last asked). The status is published every 30 s, so `drained` follows the last call by up to that.
 
-**Why media is looked at.** A signalling service that restarts (a crash, an apply) forgets its calls while the relay may still carry their audio. With the relay on the same host, which a reboot would cut, `drained` also needs its ports to be free. A relay on **another host** is not affected by what is done to this one: `drained` follows the count, and says that calls made before a restart of the signalling service are not counted.
+**Why media is looked at.** A signalling service that is killed can forget calls while the relay still carries their audio ([KEEP-CALLS.md](KEEP-CALLS.md)). With the relay on the same host, which a reboot would cut, `drained` also needs its ports to be free. A relay on **another host** is not affected by what is done to this one: `drained` follows the count, and says that calls made before a restart of the signalling service are not counted.
 
 ## Built: the operator command (M4.8c)
 

@@ -574,6 +574,13 @@ func (e *env) tlsMedia(callerKind, answerKind, reinviteKind, after string) strin
 			}
 			e.caller.send(sbcPort, ack)
 		}
+		if after == "restart" {
+			signal("established")
+			if !waitFor("continue", 60*time.Second) {
+				return out + " no-continue-signal"
+			}
+			after = "bye"
+		}
 		if after == "bye" {
 			e.caller.send(sbcPort, c.request("BYE", fmt.Sprintf("sip:trunk@%s:%d", e.ip, tlsTrunkPort), "tm1", 2, []string{rrs[0]}, ""))
 			time.Sleep(1500 * time.Millisecond)

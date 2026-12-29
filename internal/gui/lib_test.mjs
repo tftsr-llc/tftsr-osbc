@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { applyBody, FORCE_UPGRADE_PHRASE, FORCE_UPGRADE_RISKS, recordingSound, accountsNotice, addsAPair, configWarnings, sshKeyProblem, commitWarning, takeoverPlan, takeoverProgress, takeoverFailedAt, TAKEOVER_PHRASE, freezeNote, LIFT_PHRASE, traceLadder, traceProblem, traceStatus, traceLeftOut, cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl, schemaKey, fileField, uploadTarget, uploadedText, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState, peerStateLevel, pairStrip, nodeLines, pairEvents, quiesceStatus, ageText, listedPath, fenceKeys, pruneFence, FENCE_METHODS, hostIdentity, switchoverPlan, switchoverProgress, quiesceHelp, recordingsPlace, recordingsWhy, tokenise, fuzzyScore, buildIndex, search, pathToTarget, deepestPresent, SEARCH_MAX, bmcNetworkRead, referenceField, referenceNames, referenceOptions, peerQuiescePlan, cdrCause, CDR_CAUSES, cdrDirection, cdrDuration, cdrKnown, cdrQuery, cdrExportName, cdrTrunkOf, cursorPush, cursorPop, cdrRows, cdrNote, CDR_RANGES, supportRequest, supportBusy, supportStatus, supportRefused, supportNode, supportNotes, mediaRow, switchoverPhrase, audioPhrase } from './assets/ui/lib.js';
+import { applyBody, FORCE_UPGRADE_PHRASE, FORCE_UPGRADE_RISKS, recordingSound, accountsNotice, addsAPair, configWarnings, sshKeyProblem, commitWarning, takeoverPlan, takeoverProgress, takeoverFailedAt, TAKEOVER_PHRASE, freezeNote, LIFT_PHRASE, traceLadder, traceProblem, traceStatus, traceLeftOut, cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl, schemaKey, fileField, uploadTarget, uploadedText, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState, peerStateLevel, pairStrip, nodeLines, pairEvents, quiesceStatus, ageText, listedPath, fenceKeys, pruneFence, FENCE_METHODS, hostIdentity, switchoverPlan, switchoverProgress, quiesceHelp, recordingsPlace, recordingsWhy, tokenise, fuzzyScore, buildIndex, search, pathToTarget, deepestPresent, SEARCH_MAX, bmcNetworkRead, referenceField, referenceNames, referenceOptions, peerQuiescePlan, cdrCause, CDR_CAUSES, cdrDirection, cdrDuration, cdrKnown, cdrQuery, cdrExportName, cdrTrunkOf, cursorPush, cursorPop, cdrRows, cdrNote, CDR_RANGES, supportRequest, supportBusy, supportStatus, supportRefused, supportNode, supportNotes, mediaRow, switchoverPhrase, audioPhrase, cutPhrase, impactLines } from './assets/ui/lib.js';
 import { niceTicks, scaleLinear, yDomain, linePath, downsample, nearestIndex, formatValue, timeTicks, timeLabel, seriesStats, cleanHistory, seriesStyle, markerPath, HISTORY_RANGES, pickRange, chartMode, HISTORY_UNITS, demoNotice, demoLineX, demoLabelX, DEMO_LABEL, measuredOnly } from './assets/ui/lib.js';
 import { grafanaOrigin, grafanaBase, grafanaFrameUrl, grafanaTheme, cleanDashboards, pickDashboard, scrapeJob, hostForScrape, METRICS_TABS, GRAFANA_SETUP, grafanaSameOrigin, frameSrcOk } from './assets/ui/lib.js';
 
@@ -418,6 +418,10 @@ test('the overview is drawn as a list of nodes, parts and states, with only what
   assert.equal(overviewDiagram({ signalling: { state: 'up' }, media_relay: { state: 'up' }, taking_calls: 'yes', ha: {} }).takingCalls, true);
   assert.equal(overviewDiagram({ signalling: { state: 'up' }, media_relay: { state: 'up' }, taking_calls: 'unknown', ha: {} }).takingCalls, null, 'up is not the same as taking calls');
   assert.equal(overviewDiagram({ signalling: { state: 'up' }, media_relay: { state: 'up' }, ha: {} }).takingCalls, null, 'an answer without it says nothing');
+  const waits = overviewDiagram({ signalling: { state: 'stopping' }, media_relay: { state: 'up' }, taking_calls: 'emergency_only', ha: {} });
+  assert.equal(waits.takingCalls, null);
+  assert.equal(waits.emergencyOnly, true);
+  assert.equal(quiesceStatus({ calls: 1, taking_calls: 'emergency_only' }, null).kind, 'off');
   assert.deepEqual(u.parts.map(p => p.tone), ['unknown', 'unknown']);
   assert.equal(overviewDiagram(null).role, 'unknown');
   assert.equal(overviewDiagram({ ha: { configured: true, role: 'evil<script>' }, signalling: {}, media_relay: {} }).role, 'unknown');
@@ -844,6 +848,9 @@ test('a standby that takes no calls is as it should be, and an active node that 
   assert.equal(nodeLines(sb, 3).mine.rows.find(r => r.label === 'Calls up').value, "3 (copies of the active node's)", 'the calls of a pair are not counted twice');
   assert.equal(nodeLines(HA({ this_node: { taking_calls: 'no', quiesced: false } }), 0).mine.rows.find(r => r.label === 'Takes new calls').level, 'warn');
   assert.ok(pairStrip(HA({ this_node: { taking_calls: 'no', quiesced: false } }), 'h').flags.some(f => /not taking/.test(f.text)));
+  const eo = HA({ this_node: { taking_calls: 'emergency_only', quiesced: false } });
+  assert.ok(pairStrip(eo, 'h').flags.some(f => /emergency calls only/.test(f.text)));
+  assert.deepEqual(nodeLines(eo, 0).mine.rows.find(r => r.label === 'Takes new calls'), { label: 'Takes new calls', value: 'emergency calls only', level: 'warn' });
 });
 
 test('hostile values from the service do not throw or flood', () => {
@@ -1939,6 +1946,17 @@ test('a change that puts the node into a pair is seen in the diff', () => {
   for (const bad of [undefined, null, 5, '']) assert.equal(addsAPair(bad), false);
 });
 
+test('what a commit does to the calls is said before it, and never left empty', () => {
+  assert.deepEqual(impactLines(200, { text: ['The signalling service restarts.', 'Now: 4 calls are up.'] }), ['The signalling service restarts.', 'Now: 4 calls are up.']);
+  for (const [status, body] of [[500, { text: ['x'] }], [200, null], [200, { text: [] }], [200, { text: [null, {}] }], [0, undefined]]) {
+    assert.match(impactLines(status, body).join(), /not known/);
+  }
+  const src = readFileSync(new URL('./assets/ui/config.js', import.meta.url), 'utf8');
+  const review = src.slice(src.indexOf('async function reviewTab'), src.indexOf('async function showImpact'));
+  assert.ok(review.indexOf('showImpact(ctx, impact, {})') > 0 && /confirmPanel\.append\(impact,/.test(review), 'in the panel with the button that commits');
+  assert.match(src.slice(src.indexOf('function rollButton')), /showImpact\(ctx, impact, \{ version: String\(n\) \}\)/);
+});
+
 test('a private key does not leave the browser', () => {
   for (const t of ['-----BEGIN OPENSSH PRIVATE KEY-----\nabc', '-----BEGIN RSA PRIVATE KEY-----', 'PuTTY-User-Key-File-3: ssh-ed25519']) assert.match(sshKeyProblem(t), /never paste that here/);
   assert.match(sshKeyProblem(' \n'), /Paste a public key/);
@@ -2131,6 +2149,14 @@ test('a commit or a rollback that would cut live audio names the phrase that all
   assert.equal(audioPhrase(body('audio_at_risk', 'nothing was done: 3 calls lose their audio. To go on all the same, confirm with "3 CALLS LOSE THEIR AUDIO"')), '3 CALLS LOSE THEIR AUDIO');
   assert.equal(audioPhrase(body('audio_at_risk', 'a 911 session carries audio. To go on all the same, confirm with "CUT THE 911 AUDIO IF IN USE"')), 'CUT THE 911 AUDIO IF IN USE');
   for (const b of [null, {}, body('refused', 'confirm with "3 CALLS LOSE THEIR AUDIO"'), body('audio_at_risk', 'confirm with "ANYTHING"')]) assert.equal(audioPhrase(b), null);
+});
+
+test('a change refused for live audio or for a ringing 911 call names the phrase and the field it goes in', () => {
+  const body = (code, message) => ({ error: { code, message } });
+  const ringing = 'nothing was changed: a 911 call is still ringing, and the restart would cut it. Try again, or to cut it, confirm with "CUT THE RINGING 911 CALL"';
+  assert.deepEqual(cutPhrase(body('ringing_911', ringing)), { field: 'confirm_ringing', phrase: 'CUT THE RINGING 911 CALL' });
+  assert.deepEqual(cutPhrase(body('audio_at_risk', 'confirm with "3 CALLS LOSE THEIR AUDIO"')), { field: 'confirm_audio', phrase: '3 CALLS LOSE THEIR AUDIO' });
+  for (const b of [null, {}, body('refused', ringing), body('ringing_911', 'confirm with "ANYTHING"'), body('audio_at_risk', ringing)]) assert.equal(cutPhrase(b), null);
 });
 
 test('a forced upgrade is asked for only when chosen, with its own words', () => {

@@ -20,6 +20,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/configdoc"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
+	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
 	"github.com/tftsr-llc/tftsr-osbc/internal/render"
 )
 
@@ -71,6 +72,8 @@ type CommitRequest struct {
 	ConfirmSeconds int `json:"confirm_seconds,omitempty"`
 	// ConfirmAudio is the phrase that a refusal named (audio_at_risk), typed by the one who commits.
 	ConfirmAudio string `json:"confirm_audio,omitempty"`
+	// ConfirmRinging is the phrase that a refusal named (ringing_911): the commit is made although it cuts a 911 call that is still ringing.
+	ConfirmRinging string `json:"confirm_ringing,omitempty"`
 }
 
 // CommitResponse is the version a commit (or a rollback) made, with the warnings of the configuration that runs now.
@@ -80,6 +83,39 @@ type CommitResponse struct {
 	Warnings  []config.Warning `json:"warnings"`
 	// Warning is what the person who committed has to do now: the configuration is live.
 	Warning string `json:"warning,omitempty"`
+	// Restart is what the restart of the signalling service did to the calls; absent when there was none, or when nothing is known of it.
+	Restart *keepcalls.Report `json:"restart,omitempty"`
+	// CallsText says the same in words.
+	CallsText []string `json:"calls_text,omitempty"`
+}
+
+// commitResponse is the answer about a version that runs now.
+func (c *Call) commitResponse(v cfgstore.Version, run config.Config, lost bool) CommitResponse {
+	r := CommitResponse{Version: v, Warning: commitWarning(c, v), Warnings: c.warningsOf(run), Restart: v.Restart}
+	if lost {
+		r.CallsText = []string{LostRoleText}
+	}
+	if v.Restart != nil {
+		r.CallsText = append(r.CallsText, v.Restart.Lines()...)
+		c.Note("calls_kept", strconv.Itoa(v.Restart.Kept))
+		c.Note("calls_lost", strconv.Itoa(v.Restart.Lost))
+		c.Note("calls_cut", strconv.Itoa(v.Restart.Cut))
+	}
+	return r
+}
+
+// LostRoleText is for a change in which the other node of the pair took the role.
+const LostRoleText = "This node lost the active role during the change. The configuration of the other node wins: it replaces this change here within a minute. Commit the change again on the node that is active now."
+
+// ImpactResponse is what a commit of the candidate, or a rollback, does to the calls. It is for the person who decides: nothing is refused because of it.
+type ImpactResponse struct {
+	// Restarts says that the signalling service restarts, EndsCalls that calls that are up end or can end.
+	Restarts  bool `json:"restarts_signalling"`
+	EndsCalls bool `json:"ends_calls"`
+	// Calls is how many calls there are; absent when that is not known.
+	Calls *keepcalls.Now `json:"calls,omitempty"`
+	// Text says it in words, with the number of the calls.
+	Text []string `json:"text"`
 }
 
 // FenceUncheckedText is for a commit or a rollback that brought another fence while this machine did not say what it is (docs/OPERATIONS.md, "Form a pair", step 7).
@@ -98,6 +134,8 @@ type RollbackRequest struct {
 	Version int `json:"version"`
 	// ConfirmAudio is the phrase that a refusal named (audio_at_risk), typed by the one who goes back.
 	ConfirmAudio string `json:"confirm_audio,omitempty"`
+	// ConfirmRinging is as in CommitRequest.
+	ConfirmRinging string `json:"confirm_ringing,omitempty"`
 }
 
 // VersionsResponse is the history, newest first, with the commit that waits for its confirmation and the reason the last automatic revert
@@ -135,7 +173,7 @@ type ImportResponse struct {
 
 // warningsOf is the warnings of a configuration as an answer gives them: a list, also when it is empty.
 func (c *Call) warningsOf(cfg config.Config) []config.Warning {
-	return append([]config.Warning{}, safeWarnings(cfg, c.srv.deps.Logf)...)
+	return append([]config.Warning{}, safeWarnings(cfg, c.srv.licensedCalls(), c.srv.deps.Logf)...)
 }
 
 // warnings is what works them out; a test replaces it.
@@ -143,21 +181,21 @@ var warnings = config.Config.Warnings
 
 // safeWarnings gives none, and says so in the log, when they cannot be worked out. They are a word to the reader: a fault in them must not lose the answer or
 // the audit record of a commit that has already happened.
-func safeWarnings(cfg config.Config, logf func(string, ...any)) (out []config.Warning) {
+func safeWarnings(cfg config.Config, licensed int, logf func(string, ...any)) (out []config.Warning) {
 	defer func() {
 		if r := recover(); r != nil {
 			logf("api: the warnings of a configuration could not be worked out: %v", r)
 			out = nil
 		}
 	}()
-	return warnings(cfg)
+	return append(warnings(cfg), cfg.KeptCallsWarning(licensed)...)
 }
 
 // RunningWarnings gives the warnings of the running configuration for the status and the overview. The pages that stay open ask for the overview every
 // 2 seconds, so they are worked out once for each version.
-func RunningWarnings(cs *cfgstore.Store, logf func(string, ...any)) func() []config.Warning {
+func RunningWarnings(cs *cfgstore.Store, lic func() LicenseStatus, logf func(string, ...any)) func() []config.Warning {
 	var mu sync.Mutex
-	var of int
+	var of, with int
 	var last []config.Warning
 	return func() []config.Warning {
 		vs := cs.Versions() // before the configuration: one that changes in between is worked out again at the next question
@@ -167,12 +205,26 @@ func RunningWarnings(cs *cfgstore.Store, logf func(string, ...any)) func() []con
 		}
 		mu.Lock()
 		defer mu.Unlock()
-		if of != vs[0].N {
-			of, last = vs[0].N, safeWarnings(c, logf)
+		if licensed := licensedCalls(lic); of != vs[0].N || with != licensed {
+			of, with, last = vs[0].N, licensed, safeWarnings(c, licensed, logf)
 		}
 		return last
 	}
 }
+
+// licensedCalls is the number of calls of the license: 0 when it is not known, below 0 when it is unlimited.
+func licensedCalls(lic func() LicenseStatus) int {
+	if lic == nil {
+		return 0
+	}
+	l := lic()
+	if l.Unlimited {
+		return -1
+	}
+	return max(l.MaxSessions, 0)
+}
+
+func (s *Server) licensedCalls() int { return licensedCalls(s.deps.License) }
 
 // importEnvelope is the room an import request has for its own fields around the document.
 const importEnvelope = 4096
@@ -223,7 +275,9 @@ func ConfigRoutes(cs *cfgstore.Store, takingBack ...func() string) []Route {
 			Auth: AuthPermission, Permission: auth.PermConfigEdit, Audited: true, Handler: h.discard},
 		{Method: http.MethodGet, Path: "/v1/config/diff", OperationID: "config.diff", Summary: "What a commit would change: the candidate against the running configuration",
 			Auth: AuthPermission, Permission: auth.PermConfigRead, Response: DiffResponse{}, Handler: h.diff},
-		{Method: http.MethodPost, Path: "/v1/config/commit", OperationID: "config.commit", Summary: "Make the candidate the running configuration (restarts the signalling service, which drops the calls in progress)",
+		{Method: http.MethodGet, Path: "/v1/config/impact", OperationID: "config.impact", Summary: "What a commit of the candidate, or a rollback (query version=N), does to the calls, and how many there are now",
+			Auth: AuthPermission, Permission: auth.PermConfigRead, Response: ImpactResponse{}, Handler: h.impact},
+		{Method: http.MethodPost, Path: "/v1/config/commit", OperationID: "config.commit", Summary: "Make the candidate the running configuration (most changes restart the signalling service: see config.impact)",
 			Auth: AuthPermission, Permission: auth.PermConfigCommit, Request: CommitRequest{}, Response: CommitResponse{}, Audited: true, LongRunning: true, Handler: h.commit},
 		{Method: http.MethodPost, Path: "/v1/config/confirm", OperationID: "config.confirm", Summary: "Keep a commit that waits for its confirmation",
 			Auth: AuthPermission, Permission: auth.PermConfigCommit, Audited: true, Handler: h.confirm},
@@ -389,6 +443,59 @@ func (h *configHandlers) diff(c *Call) (any, error) {
 	return DiffResponse{Changed: d != "", Diff: d, Revision: rev, Warnings: c.warningsOf(cand)}, nil
 }
 
+func (h *configHandlers) impact(c *Call) (any, error) {
+	version := 0
+	if q := c.R.URL.Query().Get("version"); q != "" {
+		n, err := strconv.Atoi(q)
+		if err != nil || n < 1 {
+			return nil, errf(http.StatusBadRequest, "invalid", "version is the number of a version")
+		}
+		version = n
+	}
+	i, err := h.cs.Impact(version)
+	if err != nil {
+		return nil, err
+	}
+	if c.srv.deps.ServicesStale != nil { // as audioAllowed asks
+		_, relay := c.srv.deps.ServicesStale()
+		LeftOver(&i, relay)
+	}
+	resp := ImpactResponse{Restarts: i.Signalling, EndsCalls: i.EndsCalls()}
+	if c.srv.deps.Signalling != nil {
+		if st, err := c.srv.deps.Signalling(); err == nil {
+			resp.Calls = st.Calls
+		}
+	}
+	resp.Text = ImpactText(i, resp.Calls)
+	return resp, nil
+}
+
+// LeftOver adds to what a change does that it restarts the media relay, which an earlier change left on other files.
+func LeftOver(i *cfgstore.Impact, relay bool) {
+	if relay {
+		i.Media, i.Signalling = true, true
+	}
+}
+
+// ImpactText says in words what a change does to the calls; n is how many there are now (nil: not known).
+func ImpactText(i cfgstore.Impact, n *keepcalls.Now) []string {
+	if !i.Any() {
+		return []string{"No service that carries calls is restarted."}
+	}
+	out := i.Reasons()
+	for k, s := range out {
+		out[k] = strings.ToUpper(s[:1]) + s[1:] + "."
+	}
+	if n == nil {
+		return append(out, "How many calls there are now is not known.")
+	}
+	out = append(out, fmt.Sprintf("Now: %d calls are up, %d are being set up (%d of them emergency calls), as of %s.", n.Up, n.SetUp, n.Urgent, n.Time.UTC().Format("15:04:05Z")))
+	if i.Signalling && n.OneWay > 0 {
+		out = append(out, fmt.Sprintf("%d of those that are up have a caller on TCP or TLS that may not be told when the other side hangs up after the restart.", n.OneWay))
+	}
+	return out
+}
+
 // changedLines counts the lines a diff adds or removes.
 func changedLines(d string) int {
 	n := 0
@@ -457,7 +564,7 @@ func (h *configHandlers) commit(c *Call) (any, error) {
 		}
 	}
 	retention := h.retentionDays()
-	v, err := h.cs.Commit(c.P.Name, req.Revision, time.Duration(req.ConfirmSeconds)*time.Second)
+	v, err := h.cs.Commit(c.P.Name, req.Revision, time.Duration(req.ConfirmSeconds)*time.Second, personsOptions(c, req.ConfirmRinging)...)
 	h.noteVersion(c, retention, v)
 	if err != nil {
 		if v.N != 0 { // live, but the state could not be written
@@ -466,7 +573,7 @@ func (h *configHandlers) commit(c *Call) (any, error) {
 		return nil, err
 	}
 	run, _ := h.cs.Running()
-	resp := CommitResponse{Version: v, Warning: commitWarning(c, v), Warnings: c.warningsOf(run)}
+	resp := c.commitResponse(v, run, h.cs.LostRole())
 	if p, ok := h.cs.Pending(); ok {
 		resp.ConfirmBy = &p.Deadline
 	}
@@ -501,7 +608,12 @@ func (h *configHandlers) audioAllowed(c *Call, to config.Config, said string) er
 	if !ok || c.srv.deps.AudioAtRisk == nil {
 		return nil
 	}
-	restarts := h.cutsAudio(run, to)
+	left := false // the relay was left on other files by an earlier change, and this one restarts it
+	if c.srv.deps.ServicesStale != nil {
+		_, relay := c.srv.deps.ServicesStale()
+		left = relay && render.LocalRelay(to)
+	}
+	restarts := left || h.cutsAudio(run, to)
 	if !restarts && !render.NarrowsMedia(run, to) {
 		return nil
 	}
@@ -512,6 +624,9 @@ func (h *configHandlers) audioAllowed(c *Call, to config.Config, said string) er
 	noteAudio(c, loss)
 	if !loss.Confirmed(said) {
 		why := "this change restarts the media relay, or changes the addresses of a heartbeat path (the pair is then on one path until the calls end)"
+		if left {
+			why = "the media relay does not run the installed files (alarm config.services.stale), and this change restarts it"
+		}
 		if !restarts {
 			why = "this change narrows where the media ports take audio from (media_networks, media_from_sip_addresses, proxy sets), for the calls that are up too: any of them whose audio comes from elsewhere loses it"
 		}
@@ -527,6 +642,21 @@ func (h *configHandlers) audioAllowed(c *Call, to config.Config, said string) er
 // which the role is handed over, and the standby cannot hold the media of the calls while it is on other addresses than this node.
 func (h *configHandlers) cutsAudio(from, to config.Config) bool {
 	return render.RelayRestarts(from, to) || from.HA != nil && to.HA != nil && (from.HA.Link != to.HA.Link || from.HA.Second != to.HA.Second)
+}
+
+// personsOptions are those of a commit or a rollback that a person asks for here, after audioAllowed: it restarts what an earlier one left on other files.
+func personsOptions(c *Call, said string) []cfgstore.Option {
+	return append(ringingAllowed(c, said), cfgstore.RestartLeftOver())
+}
+
+// ringingAllowed is what a person's phrase allows a commit or a rollback to do to a 911 call that is still ringing: cut it, with the phrase of the refusal and
+// nothing else. What was typed goes into the record only when it is that phrase.
+func ringingAllowed(c *Call, said string) []cfgstore.Option {
+	if said != keepcalls.CutRingingPhrase {
+		return nil
+	}
+	c.Note("confirmed_911", said)
+	return []cfgstore.Option{cfgstore.CutRinging()}
 }
 
 // noteAudio puts what an action costs in audio into its record.
@@ -559,7 +689,7 @@ func (h *configHandlers) rollback(c *Call) (any, error) {
 		}
 	}
 	retention := h.retentionDays()
-	v, err := h.cs.Rollback(c.P.Name, req.Version)
+	v, err := h.cs.Rollback(c.P.Name, req.Version, personsOptions(c, req.ConfirmRinging)...)
 	h.noteVersion(c, retention, v)
 	if err != nil {
 		if v.N != 0 {
@@ -568,7 +698,7 @@ func (h *configHandlers) rollback(c *Call) (any, error) {
 		return nil, err
 	}
 	run, _ := h.cs.Running()
-	return CommitResponse{Version: v, Warning: commitWarning(c, v), Warnings: c.warningsOf(run)}, nil
+	return c.commitResponse(v, run, h.cs.LostRole()), nil
 }
 
 func (h *configHandlers) versions(*Call) (any, error) {
@@ -576,7 +706,9 @@ func (h *configHandlers) versions(*Call) (any, error) {
 	if p, ok := h.cs.Pending(); ok {
 		out.Pending = &p
 	}
-	if err := h.cs.RevertError(); err != nil {
+	if why, waits := h.cs.RevertWaiting(); waits {
+		out.RevertError = why
+	} else if err := h.cs.RevertError(); err != nil {
 		// the command output and paths of the failure are in the audit record (audit.read), not for everyone who can read the history
 		out.RevertError = "the last automatic revert failed or was given up: see the audit log (config.revert.failed, config.revert.abandoned)"
 	}
@@ -593,6 +725,10 @@ func configError(err error) (*Error, bool) {
 		return errf(http.StatusPaymentRequired, "not_licensed", "%s", cleanMessage(err.Error(), maxMessage)), true
 	case errors.Is(err, render.ErrNotImplemented):
 		return errf(http.StatusNotImplemented, "not_implemented", "%s", cleanMessage(err.Error(), maxMessage)), true
+	case errors.As(err, new(*keepcalls.RingingError)):
+		var ringing *keepcalls.RingingError
+		errors.As(err, &ringing)
+		return errf(http.StatusConflict, "ringing_911", "%s", ringing.Error()), true
 	case errors.Is(err, cfgstore.ErrApply):
 		return errf(http.StatusUnprocessableEntity, "apply_failed", "%s", trim(cfgstore.ErrApply)), true
 	case errors.Is(err, cfgstore.ErrInvalid):
@@ -643,7 +779,7 @@ func AuditConfigEvents(cs *cfgstore.Store, log *audit.Log, logf func(string, ...
 // configEventResult is the result an audit record of a configuration event carries: a failure of any kind is an error.
 func configEventResult(kind string) string {
 	switch kind {
-	case "revert.failed", "revert.abandoned", "reapply.failed", "replica.failed", "replica.uncertain":
+	case "revert.waits", "revert.failed", "revert.abandoned", "reapply.failed", "replica.failed", "replica.uncertain":
 		return audit.ResultError
 	}
 	return audit.ResultOK

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
+	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
 	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
@@ -45,7 +46,7 @@ const (
 
 // signallingIDs are the alarms decided from the published status. They are managed only while that status is current: when it is not, what
 // they say is not known, and an alarm that was raised stays until a current status says it is over.
-var signallingIDs = []string{"signalling.down", "signalling.restarting", "media.relay.down", "media.relay.crashed", "emergency.refused", "invite.refused", "invite.ratelimited", "signalling.counters.unknown", "signalling.status.unknown", "signalling.memory.high", "signalling.memory.critical", "media.ports.high", "media.ports.critical", "media.reaper.stalled", "media.sessions.stuck", "media.sessions.unproven", "tls.cert.expiring", "tls.cert.expired", "tls.cert.notyet", "tls.cert.unreadable", "tls.cert.pair", "lost.unreachable", "lost.default_routing", "lost.unmapped_uri", "capture.feed_unreachable", "capture.feed_dropping", "msrp.text.declined", "calls.long", "calls.ringing.long", "calls.emergency.overlimit", "media.source.unexpected", "media.source.changed", "media.source.changed.emergency"}
+var signallingIDs = []string{"signalling.down", "signalling.restarting", "media.relay.down", "media.relay.crashed", "emergency.refused", "invite.refused", "invite.ratelimited", "signalling.counters.unknown", "signalling.status.unknown", "signalling.memory.high", "signalling.memory.critical", "media.ports.high", "media.ports.critical", "media.reaper.stalled", "signalling.calls.lost", "signalling.calls.silent", "signalling.calls.uncopied", "media.sessions.stuck", "media.sessions.unproven", "tls.cert.expiring", "tls.cert.expired", "tls.cert.notyet", "tls.cert.unreadable", "tls.cert.pair", "lost.unreachable", "lost.default_routing", "lost.unmapped_uri", "capture.feed_unreachable", "capture.feed_dropping", "msrp.text.declined", "calls.long", "calls.ringing.long", "calls.emergency.overlimit", "media.source.unexpected", "media.source.changed", "media.source.changed.emergency"}
 
 // The use of the relay's ports from which the alarms are raised.
 const (
@@ -56,10 +57,14 @@ const (
 	shmemGap      = 5
 	portsGap      = 5 // an alarm ends this far below its threshold
 
-	certStartGrace      = 2 * time.Minute     // a certificate that starts this far ahead or less is valid: the issuer's clock and this one differ a little
-	certWarnBefore      = 30 * 24 * time.Hour // a certificate that ends within this is an alarm
-	stuckHold           = 3 * time.Minute     // the state of the reaper is seen between two of its runs, which are a minute apart
-	dialogsStalledAfter = 5 * time.Minute     // no listing of the dialogs for this long is an alarm
+	certStartGrace = 2 * time.Minute     // a certificate that starts this far ahead or less is valid: the issuer's clock and this one differ a little
+	certWarnBefore = 30 * 24 * time.Hour // a certificate that ends within this is an alarm
+	stuckHold      = 3 * time.Minute     // the state of the reaper is seen between two of its runs, which are a minute apart
+	callsLostHold  = keepcalls.LossHold  // calls a restart lost keep their alarm this long after it
+	uncopiedAfter  = 5 * time.Minute     // no copy of the calls for this long is an alarm
+	// changingAfter is how long the signalling service may be stopping (keepcalls.LongestWait) or starting before that is taken for a fault.
+	changingAfter       = 3 * time.Minute
+	dialogsStalledAfter = 5 * time.Minute // no listing of the dialogs for this long is an alarm
 )
 
 // emergencyCounters are the counters of emergency calls the signalling service refused.
@@ -185,17 +190,19 @@ type sigTracker struct {
 	emergDetail string
 	refus       run
 	rate        run
-	capDown     run    // capture feeds that went down
-	capDrop     run    // capture feeds that drop copies
-	textDecl    run    // calls carried without their text
-	over        run    // emergency calls let in over a trunk's limit of calls
-	lostRoute   run    // calls that went to the default trunk because LoST could not answer
-	lostUnmap   run    // mappings that name no configured trunk
-	lostBad     int    // consecutive polls on which the sidecar was unreachable
-	lostGood    int    // consecutive polls on which it was not (while the alarm is raised)
-	lostRaised  bool   // lost.unreachable
-	lostSeen    bool   // the status had a LoST block (or an alarm of LoST was kept): its alarms are managed
-	lostWhy     string // the detail of lost.unreachable
+	capDown     run       // capture feeds that went down
+	capDrop     run       // capture feeds that drop copies
+	changingAt  time.Time // the last look at which the service was not between running and not running
+	copiedAt    time.Time // the last look that found a copy of the calls (or no service to copy them from)
+	textDecl    run       // calls carried without their text
+	over        run       // emergency calls let in over a trunk's limit of calls
+	lostRoute   run       // calls that went to the default trunk because LoST could not answer
+	lostUnmap   run       // mappings that name no configured trunk
+	lostBad     int       // consecutive polls on which the sidecar was unreachable
+	lostGood    int       // consecutive polls on which it was not (while the alarm is raised)
+	lostRaised  bool      // lost.unreachable
+	lostSeen    bool      // the status had a LoST block (or an alarm of LoST was kept): its alarms are managed
+	lostWhy     string    // the detail of lost.unreachable
 	missingFrom map[string]time.Time
 	dnsFrom     map[string]time.Time // since when the host name of a trunk does not resolve
 	dnsStall    time.Time            // since when the resolver has not finished a run
@@ -314,7 +321,14 @@ func (t *sigTracker) conditions(now time.Time, st sigstatus.Status, err error, t
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	managed = []string{"signalling.down", "signalling.restarting", "media.relay.down", "media.relay.crashed", "signalling.status.unknown", "signalling.counters.unknown", "calls.emergency.overlimit", "emergency.refused", "invite.refused", "invite.ratelimited", "capture.feed_unreachable", "capture.feed_dropping", "msrp.text.declined"}
-	if !st.Kamailio.Present || !st.Kamailio.Active {
+	// a planned restart waits for the calls that are being set up, and is no fault: it is one when it does not come to an end
+	if !st.Kamailio.Changing || t.changingAt.IsZero() {
+		t.changingAt = now
+	}
+	switch long := now.Sub(t.changingAt); {
+	case st.Kamailio.Changing && long >= changingAfter:
+		conds = append(conds, alarm.Condition{ID: "signalling.down", Detail: fmt.Sprintf("state %s for %s", st.Kamailio.State, long.Round(time.Minute))})
+	case !st.Kamailio.Serves():
 		conds = append(conds, alarm.Condition{ID: "signalling.down", Detail: "state " + st.Kamailio.State})
 	}
 	// a restart loop: the count of restarts systemd made rose, several times in a few minutes
@@ -338,7 +352,7 @@ func (t *sigTracker) conditions(now time.Time, st sigstatus.Status, err error, t
 		conds = append(conds, alarm.Condition{ID: "media.relay.down", Detail: "state " + st.Relay.State})
 	}
 	conds = append(conds, t.relayCrashed(now, st.Relay)...)
-	if !st.Kamailio.Present || !st.Kamailio.Active { // a service that is not running holds no memory: its alarms end (its being down is the alarm)
+	if !st.Kamailio.Serves() { // a service that is not running holds no memory: its alarms end (its being down is the alarm)
 		managed = append(managed, "signalling.memory.high", "signalling.memory.critical")
 		t.shmemLevel = 0
 	}
@@ -361,7 +375,7 @@ func (t *sigTracker) conditions(now time.Time, st sigstatus.Status, err error, t
 	}
 	// The listing of the dialogs is what keeps the reaper from releasing the sessions of live calls: when it stops, nothing is reaped and the ports
 	// fill. It is looked for only while there is a relay and the signalling service runs (which lists nothing when it does not).
-	if st.Relay.Present && st.Kamailio.Active {
+	if st.Relay.Present && st.Kamailio.Serves() {
 		managed = append(managed, "media.reaper.stalled")
 		if t.listedAt.IsZero() {
 			t.listedAt = now
@@ -374,6 +388,22 @@ func (t *sigTracker) conditions(now time.Time, st sigstatus.Status, err error, t
 		}
 	} else {
 		t.listedAt = time.Time{}
+	}
+	managed = append(managed, "signalling.calls.lost", "signalling.calls.silent", "signalling.calls.uncopied")
+	if r := st.Restored; r != nil && r.Problem != "" && now.Sub(r.Time) < callsLostHold {
+		conds = append(conds, alarm.Condition{ID: "signalling.calls.lost", Detail: fmt.Sprintf("%s were left out and %d were kept at the start of %s: %s", keepcalls.Lost(r.LeftOut, r.Unknown), r.Calls, r.Time.UTC().Format("15:04:05Z"), r.Problem)})
+	} else if r != nil && r.Earlier != nil && now.Sub(r.Earlier.Time) < callsLostHold {
+		e := r.Earlier
+		conds = append(conds, alarm.Condition{ID: "signalling.calls.lost", Detail: fmt.Sprintf("%s were left out at a start of %s: %s", keepcalls.Lost(e.LeftOut, e.Unknown), e.Time.UTC().Format("15:04:05Z"), e.Problem)})
+	}
+	if r := st.Restored; r != nil && r.Silent > 0 && now.Sub(r.Time) < callsLostHold {
+		conds = append(conds, alarm.Condition{ID: "signalling.calls.silent", Detail: fmt.Sprintf("%d of the calls kept at the start of %s go on without audio: nothing ends them", r.Silent, r.Time.UTC().Format("15:04:05Z"))})
+	}
+	if st.Calls != nil || !st.Kamailio.Active || t.copiedAt.IsZero() {
+		t.copiedAt = now
+	}
+	if now.Sub(t.copiedAt) >= uncopiedAfter {
+		conds = append(conds, alarm.Condition{ID: "signalling.calls.uncopied", Detail: "osbc-keepcalls.service has made no copy for some minutes"})
 	}
 	if st.CertsKnown { // the certificates the TLS configuration names: what ends soon, what has ended, what cannot be read
 		managed = append(managed, "tls.cert.expiring", "tls.cert.expired", "tls.cert.notyet", "tls.cert.unreadable", "tls.cert.pair")
@@ -441,7 +471,7 @@ func (t *sigTracker) conditions(now time.Time, st sigstatus.Status, err error, t
 			}
 		}
 	}
-	if st.Shmem != nil && st.Kamailio.Active { // unknown memory is neither an alarm nor an end of one
+	if st.Shmem != nil && st.Kamailio.Serves() { // unknown memory is neither an alarm nor an end of one
 		managed = append(managed, "signalling.memory.high", "signalling.memory.critical")
 		p := st.Shmem.Percent
 		switch {

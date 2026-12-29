@@ -21,6 +21,8 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/filesweb"
 	"github.com/tftsr-llc/tftsr-osbc/internal/freeze"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
+	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
+	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
 
 const hostDoc = `{"interfaces":[{"name":"eth0","kind":"ethernet","role":"management","addresses":["10.0.0.5/24"],"gateway":"10.0.0.1","default_route":true,"allowed_sources":["10.0.0.0/24"]},
@@ -563,6 +565,51 @@ func TestTheStateSaysThatAChangeIsNotFinished(t *testing.T) {
 	}
 	if st := state(); st.Unfinished {
 		t.Errorf("%+v", st)
+	}
+}
+
+// reporter is an applier that says what its restart did to the calls.
+type reporter struct{ countingApplier }
+
+func (*reporter) TakeRestartReport() *keepcalls.Report {
+	return &keepcalls.Report{Kept: 7, Cut: 2, CutUrgent: 1, WaitedSeconds: 60}
+}
+
+// A change of the console says what it does to the calls before it is made, and what it did, as the web interface does.
+func TestTheConsoleSaysWhatAChangeDoesToTheCalls(t *testing.T) {
+	run, d, ap := hostConfigDir(t)
+	seed(t, d, ap)
+	_, doc := run("", "export")
+	firstApplier = func(string) (cfgstore.Applier, error) { return &reporter{}, nil }
+	sig := filepath.Join(d, "signalling.json")
+	b, err := json.Marshal(sigstatus.Status{Version: 1, Time: time.Now(), Kamailio: sigstatus.Service{Active: true, State: "active"}, Calls: &keepcalls.Now{Time: time.Now(), Up: 9, SetUp: 2, Urgent: 1}})
+	if err == nil {
+		err = os.WriteFile(sig, b, 0o600)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"import"}, {"rollback", "-version", "1"}} {
+		n, out := run(ringing(doc), append(args, "-signalling-status", sig)...)
+		if n != 0 {
+			t.Fatal(args, n, out)
+		}
+		before := strings.Index(out, "9 calls are up, 2 are being set up (1 of them emergency calls)")
+		after := strings.Index(out, "7 calls that were up go on")
+		if before < 0 || after < before || !strings.Contains(out, "The signalling service restarts") || !strings.Contains(out, "2 calls that were being set up were cut") {
+			t.Errorf("%v: %s", args, out)
+		}
+	}
+	// what waits for a new login goes back, and says it too
+	if n, out := run("", "set-address", "-link", "eth0", "-address", "10.0.0.6/24", "-gateway", "10.0.0.1", "-wait"); n != 0 {
+		t.Fatal(n, out)
+	}
+	if n, out := run("", "back"); n != 0 || !strings.Contains(out, "7 calls that were up go on") {
+		t.Error(n, out)
+	}
+	// how many calls there are is not known when the helper does not run, and that keeps nothing away
+	if n, out := run(ringing(doc), "import", "-signalling-status", filepath.Join(d, "none")); n != 0 || !strings.Contains(out, "How many calls there are now is not known.") {
+		t.Error(n, out)
 	}
 }
 

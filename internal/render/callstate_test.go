@@ -49,7 +49,7 @@ func TestTheTableOfTheAnsweredCallsIsCopiedOnAPairOnly(t *testing.T) {
 		t.Error("a node without a peer has something of a pair")
 	}
 	k := callHead(7200, true)
-	if !strings.Contains(k, `"up=>size=14;dmqreplicate=1;"`) {
+	if !strings.Contains(k, "\"up=>size=14;"+keepTable("up")+"dmqreplicate=1;\"") {
 		t.Errorf("the entry does not stay as long as the call:\n%s", k)
 	}
 }

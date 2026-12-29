@@ -21,6 +21,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/deploy"
 	"github.com/tftsr-llc/tftsr-osbc/internal/freeze"
+	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
 	"github.com/tftsr-llc/tftsr-osbc/internal/maint"
 	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 	"github.com/tftsr-llc/tftsr-osbc/internal/upgrade"
@@ -236,6 +237,42 @@ func TestOnlyTheServicesOfTheSBCAreRestartedAndKamailioInACommandOfItsOwnLast(t 
 	r.errs["systemctl list-units"] = errors.New("no systemd")
 	if err := r.env(false).Restart(upgrade.Services{}); err == nil || r.idx("systemctl restart") >= 0 {
 		t.Errorf("services that cannot be listed: %v", err)
+	}
+}
+
+// The signalling service waits for the calls that are being set up, which need the relay.
+func TestTheRelayIsRestartedTogetherWithTheSignallingService(t *testing.T) {
+	r := newEnvRig(t)
+	r.outs["systemctl list-units"] = listing
+	r.outs["systemctl show osbc-relay-restart.service -p LoadState"] = "LoadState=loaded\n"
+	if err := r.env(false).Restart(upgrade.Services{}); err != nil {
+		t.Fatal(err)
+	}
+	a, b := r.idx("systemctl restart osbc-api.service osbc-ha.service osbc-msrp-setup.service"), r.idx("systemctl start osbc-relay-restart.service")
+	if c := r.idx("systemctl start kamailio.service rtpengine.service"); a < 0 || b < a || c < b || strings.Contains(r.log[a], "rtpengine") {
+		t.Errorf("%v", r.log)
+	}
+	r = newEnvRig(t)
+	r.outs["systemctl show osbc-relay-restart.service -p LoadState"] = "LoadState=loaded\n"
+	r.errs["systemctl start kamailio.service rtpengine.service"] = errors.New("failed")
+	if err := r.env(false).Restart(upgrade.Services{}); err == nil {
+		t.Error("a restart that failed was taken")
+	}
+}
+
+// The way back may lead to a release that has no such unit: it is asked for, and not taken for there.
+func TestAReleaseWithoutTheUnitOfBothRestartsThemOneByOne(t *testing.T) {
+	for _, says := range []string{"LoadState=not-found\n", "LoadState=masked\n", ""} {
+		r := newEnvRig(t)
+		r.outs["systemctl list-units"] = listing
+		r.outs["systemctl show osbc-relay-restart.service -p LoadState"] = says
+		if err := r.env(false).Restart(upgrade.Services{}); err != nil {
+			t.Fatal(err)
+		}
+		ask, media, sig := r.idx("systemctl show osbc-relay-restart.service -p LoadState"), r.idx("systemctl restart osbc-api.service osbc-ha.service osbc-msrp-setup.service rtpengine.service"), r.idx("systemctl restart kamailio.service")
+		if ask < 0 || media < ask || sig < media || r.idx("systemctl start osbc-relay-restart.service") >= 0 {
+			t.Errorf("%q: %v", says, r.log)
+		}
 	}
 }
 
@@ -848,5 +885,19 @@ func TestTheCallServicesStayDownWhileARepairFailed(t *testing.T) {
 	}
 	if left, _ := filepath.Glob(filepath.Join(r.root, "etc/systemd/system/*.service.d/*")); len(left) != 0 {
 		t.Errorf("left: %v", left)
+	}
+}
+
+// The restart of an upgrade starts the services on the installed files: what an earlier apply left on other ones is over.
+func TestTheRestartOfAnUpgradeClearsWhatWasLeft(t *testing.T) {
+	r := newEnvRig(t)
+	if err := keepcalls.MarkStale(r.root, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.env(false).Restart(upgrade.Services{}); err != nil {
+		t.Fatal(err)
+	}
+	if is, _ := keepcalls.Stale(r.root); is {
+		t.Error("the note stays")
 	}
 }

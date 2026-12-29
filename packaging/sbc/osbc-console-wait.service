@@ -6,7 +6,7 @@ Description=OSBC console: a change that has not come to its end
 [Service]
 Type=oneshot
 ExecStart=/usr/libexec/osbc-console-helper waits
-TimeoutStartSec=3600
+TimeoutStartSec=5400
 UMask=0077
 LimitCORE=0
 LockPersonality=yes

@@ -203,7 +203,8 @@ it, so a slow `nft` cannot hold a unit past its timeout. The budgets are 8 secon
 for `clear-rules` and `make-rules` and 20 seconds for `start`, `fallback` and
 `reset`. The unit timeouts are explicit: `TimeoutStartSec=30` for the forwarding
 unit, `TimeoutStartSec=60` and `TimeoutStopSec=60` for the daemon (replacing the
-base unit's `TimeoutSec=15s`). The paths are fixed in the scripts: the daemon's
+base unit's `TimeoutSec=15s`). On the SBC `osbc-boot.conf` gives the stop 25 seconds: one
+`fallback` and some room ([KEEP-CALLS.md](KEEP-CALLS.md#the-media-relay)). The paths are fixed in the scripts: the daemon's
 unit reads `/etc/sysconfig/rtpengine`, so nothing takes a path from the environment.
 
 The scripts signal no process. systemd stops the daemon (SIGTERM after `ExecStop`),

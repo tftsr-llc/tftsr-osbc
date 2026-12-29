@@ -55,18 +55,22 @@ func Reverted(vs []Version) (out []int) {
 	return out
 }
 
-// RevertNow takes back the commit that waits for its confirmation, as if its time were over.
-func (s *Store) RevertNow() error {
+// RevertNow takes back the commit that waits for its confirmation, as if its time were over, or puts right a change that did not come to its end.
+func (s *Store) RevertNow(opts ...Option) error {
 	s.mu.Lock()
-	if s.st.Pending == nil {
+	switch {
+	case s.st.Intent != nil: // a change that did not come to its end: tick puts the services back on the recorded configuration
+		s.retryAt = time.Time{}
+	case s.st.Pending == nil:
 		s.mu.Unlock()
 		return ErrNoPending
+	default:
+		p := *s.st.Pending
+		p.Deadline = time.Time{}
+		s.st.Pending, s.retryAt = &p, time.Time{}
 	}
-	p := *s.st.Pending
-	p.Deadline = time.Time{}
-	s.st.Pending, s.retryAt = &p, time.Time{}
 	s.mu.Unlock()
-	if !s.Tick() {
+	if !s.tick(opts...) {
 		if err := s.RevertError(); err != nil {
 			return err
 		}

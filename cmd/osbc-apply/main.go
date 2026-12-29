@@ -30,6 +30,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/crl"
 	"github.com/tftsr-llc/tftsr-osbc/internal/hostnet"
+	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
 	"github.com/tftsr-llc/tftsr-osbc/internal/license"
 	"github.com/tftsr-llc/tftsr-osbc/internal/render"
 )
@@ -111,6 +112,19 @@ func (l *limiter) ConfirmNetwork(tag string) error {
 	return errors.New("this host does not manage its network")
 }
 
+// Handle finds what an applier can do by these: the limiter passes on each, or a request is served as less than was asked. (Maintenance has a helper of its own.)
+var (
+	_ applyspool.CuttingApplier   = (*limiter)(nil)
+	_ applyspool.LeftOverApplier  = (*limiter)(nil)
+	_ applyspool.Reapplier        = (*limiter)(nil)
+	_ applyspool.SNMPApplier      = (*limiter)(nil)
+	_ applyspool.NetworkConfirmer = (*limiter)(nil)
+	_ interface {
+		TakeRestartReport() *keepcalls.Report
+		TakeJournalRestartFailed() bool
+	} = (*limiter)(nil)
+)
+
 // limiter refuses an apply that comes sooner than min after the one before (also a failed one: it restarted the service too). The time is
 // kept in a file of the helper's own directory, because the helper is started anew for every request.
 type limiter struct {
@@ -121,6 +135,25 @@ type limiter struct {
 }
 
 func (l *limiter) Apply(c config.Config) error { return l.limited(l.file, c, l.inner.Apply) }
+
+// ApplyCutting has the same limit. With an applier that cannot do it, it is an ordinary apply, which refuses as before.
+func (l *limiter) ApplyCutting(c config.Config) error {
+	if a, ok := l.inner.(applyspool.CuttingApplier); ok {
+		return l.limited(l.file, c, a.ApplyCutting)
+	}
+	return l.Apply(c)
+}
+
+// ApplyLeftOver has the same limit. With an applier that cannot do it, it is the apply that was asked for otherwise.
+func (l *limiter) ApplyLeftOver(c config.Config, cut bool) error {
+	if a, ok := l.inner.(applyspool.LeftOverApplier); ok {
+		return l.limited(l.file, c, func(c config.Config) error { return a.ApplyLeftOver(c, cut) })
+	}
+	if cut {
+		return l.ApplyCutting(c)
+	}
+	return l.Apply(c)
+}
 
 // Reapply has a limit of its own: a load must not keep a person's commit waiting, nor a commit the load that drops an ended list.
 func (l *limiter) Reapply(c config.Config) error {
@@ -143,7 +176,8 @@ func (l *limiter) limited(file string, c config.Config, apply func(config.Config
 		}
 	}
 	err := apply(c)
-	if l.min > 0 {
+	var ringing *keepcalls.RingingError
+	if l.min > 0 && !errors.As(err, &ringing) { // a refusal for a ringing call restarted nothing
 		_ = os.WriteFile(file, []byte(l.now().UTC().Format(time.RFC3339Nano)+"\n"), 0o600)
 	}
 	return err
@@ -155,6 +189,16 @@ func (l *limiter) ApplySNMP(c config.Config) error {
 		return a.ApplySNMP(c)
 	}
 	return errors.New("this host cannot set up the SNMPv3 agent alone")
+}
+
+// TakeRestartReport passes on what the applier says of the calls.
+func (l *limiter) TakeRestartReport() *keepcalls.Report {
+	if r, ok := l.inner.(interface {
+		TakeRestartReport() *keepcalls.Report
+	}); ok {
+		return r.TakeRestartReport()
+	}
+	return nil
 }
 
 // TakeJournalRestartFailed passes on what the applier says of journald.

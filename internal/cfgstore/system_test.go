@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -223,6 +224,103 @@ func TestAChangeOfMediaAddressRestartsTheRelayBeforeKamailio(t *testing.T) {
 	}
 	if got := strings.Join(order, ","); got != "rtpengine,kamailio" {
 		t.Errorf("a new media address restarted %s", got)
+	}
+}
+
+// The signalling service waits for the calls that are being set up before it stops, and they need the relay: a change of the relay's file restarts the two as one.
+func TestAChangeOfTheRelayRestartsTheTwoTogether(t *testing.T) {
+	a, st, root := newApplier(t)
+	var order []string
+	var fail []error
+	a.Restart = func(ctx context.Context) error { order = append(order, "kamailio"); return st.restart(ctx) }
+	a.RestartMedia = func(context.Context) error { order = append(order, "rtpengine"); return nil }
+	a.RestartBoth = func(context.Context) error {
+		order = append(order, "both")
+		if len(fail) == 0 {
+			return nil
+		}
+		err := fail[0]
+		fail = fail[1:]
+		return err
+	}
+	apply := func(want string, c config.Config, wantErr string) {
+		t.Helper()
+		order = nil
+		if err := a.Apply(c); (err != nil) != (wantErr != "") || err != nil && !strings.Contains(err.Error(), wantErr) {
+			t.Fatalf("%v", err)
+		}
+		if got := strings.Join(order, ","); got != want {
+			t.Errorf("restarted %s, want %s", got, want)
+		}
+	}
+	apply("both", cfg(5060), "")
+	apply("kamailio", cfg(5099), "")
+	before, _ := os.ReadFile(filepath.Join(root, "etc/rtpengine/rtpengine.conf")) //nolint:gosec // test path
+	c := cfg(5099)
+	c.RTPEngine.MediaAddresses = []string{"127.0.0.1", "192.0.2.77"}
+	fail = []error{errors.New("bad interface")}
+	apply("both,both", c, "bad interface")
+	if after, _ := os.ReadFile(filepath.Join(root, "etc/rtpengine/rtpengine.conf")); string(after) != string(before) { //nolint:gosec // test path
+		t.Error("the relay's file was not put back")
+	}
+	apply("both", c, "")
+	a.MediaDown = func(context.Context) bool { return true } // no call to wait for that has its audio: the relay on its own, as it may well not start
+	c.Trunks[0].Port = 5061
+	apply("rtpengine,kamailio", c, "")
+}
+
+// systemd stops in the reverse of the order in which it starts, and systemctl asks for the units one after the other.
+func TestTheSignallingServiceStopsBeforeTheRelay(t *testing.T) {
+	if got := strings.Join(restartBothCommand, " "); got != "/usr/bin/systemctl start osbc-relay-restart.service" {
+		t.Errorf("%s", got)
+	}
+	unit := func(name string) string {
+		b, err := os.ReadFile("../../packaging/sbc/" + name) //nolint:gosec // a path of this repository
+		if err != nil {
+			t.Fatal(err)
+		}
+		return regexp.MustCompile(`(?m)^#.*\n`).ReplaceAllString(string(b), "")
+	}
+	if !strings.Contains(unit("osbc-relay-restart.service"), `
+ExecStart=-/usr/bin/systemctl stop kamailio.service
+ExecStart=-/usr/bin/systemctl restart --no-block rtpengine.service
+ExecStopPost=/usr/bin/systemctl start --no-block kamailio.service
+`) {
+		t.Error("the unit does not stop the signalling service first, or does not start it in any case")
+	}
+	// the time of a relay that hangs is not time without signalling: 911 needs no relay to be answered
+	for _, f := range []string{"osbc-hardening.conf", "osbc-boot-kamailio.conf"} {
+		if strings.Contains(unit(f), "rtpengine") {
+			t.Errorf("%s ties the signalling service to the unit of the relay", f)
+		}
+	}
+	if stop, own := unitSeconds(t, "../../packaging/sbc/osbc-relay-restart.service", "TimeoutStartSec"), unitSeconds(t, "../../packaging/sbc/osbc-hardening.conf", "TimeoutStopSec"); stop <= own {
+		t.Errorf("the unit gives the signalling service %s to stop, which may need %s", stop, own)
+	}
+}
+
+// The unit only asks for the starts: an apply is over when both services are up, and has failed when one of them is not.
+func TestAnApplyWaitsForBothServices(t *testing.T) {
+	want := []string{"/usr/bin/systemctl start osbc-relay-restart.service", "/usr/bin/systemctl start kamailio rtpengine"}
+	for _, bad := range []int{-1, 0, 1} {
+		var got []string
+		err := restartBoth(t.Context(), func(_ context.Context, argv []string) error {
+			got = append(got, strings.Join(argv, " "))
+			if len(got)-1 == bad {
+				return errors.New("failed")
+			}
+			return nil
+		})
+		if (err != nil) != (bad >= 0) || !slices.Equal(got, want) {
+			t.Errorf("%d: %v, %v", bad, got, err)
+		}
+	}
+}
+
+// A relay that hangs at its stop is killed well before the time the signalling service's calls are given up, and not before the step that frees the kernel's table may end.
+func TestARelayThatHangsIsKilledSoon(t *testing.T) {
+	if got := unitSeconds(t, "../../packaging/sbc/osbc-boot-rtpengine.conf", "TimeoutStopSec"); got < 20*time.Second || got > 30*time.Second {
+		t.Errorf("TimeoutStopSec=%s", got)
 	}
 }
 

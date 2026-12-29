@@ -40,7 +40,7 @@ The first slice of the 911 work. It is a licensed feature: it needs the `nena` e
 
 ### The warnings of a configuration
 
-They are shown when a configuration is saved, before it is committed and in the answer of the commit, in the web interface, the CLI and the API, and by `osbc-render`. They never refuse anything. A **warning** asks for a change, and those of the running configuration stay on the overview until the change is made. A **note** is a fact that is as it should be at many sites, and is shown only where a configuration is reviewed. A configuration with fewer than two trunks has none: there is no choice to make.
+They are shown when a configuration is saved, before it is committed and in the answer of the commit, in the web interface, the CLI and the API, and by `osbc-render`. They never refuse anything. A **warning** asks for a change, and those of the running configuration stay on the overview until the change is made. A **note** is a fact that is as it should be at many sites, and is shown only where a configuration is reviewed. A configuration with fewer than two trunks has none of these: there is no choice to make. (One more warning is not about emergency calls: [CONFIG.md](CONFIG.md#warnings).)
 
 | `code` | Level | When | What to do |
 |---|---|---|---|
@@ -90,6 +90,8 @@ A call that is **marked** as an emergency by an eligible source and asks for an 
 5. to nobody: `404`. An ordinary call from the same trunk to the same number, one that is not marked, would not get through either.
 
 It stays an emergency call on the whole way: its own INVITE limits, the reserve, and everything else in this document. A `parallel` rule does not ring its trunks at once for such a call: they are tried one after another, in the order of `to`, and the call moves on at the replies of the 911 guarantee (`408`, `500`, `502`, `503`, `504`) or when a trunk does not answer. A call to 911 or to a number of `emergency.numbers` never comes to step 3 or 4.
+
+**A PSAP calls back.** A call with `Priority: psap-callback` (RFC 7090) from a trusted source is a regular call in everything in this document, with one exception: when the service is about to restart and refuses new calls, it is let in like a call to 911, and the restart waits for it as long ([KEEP-CALLS.md](KEEP-CALLS.md)). The mark gives no way around a limit.
 
 **Number rules.** A marked call that a rule or a route takes with the number as dialled keeps that number to the end: neither the inbound nor the outbound rules edit it. A call that only the last try got through goes out as an ordinary call does: the outbound rules of its trunk apply, also when it moves on to another trunk. The number rules never make an emergency number: the configuration check refuses a rule that could, and the script leaves such a number as it was dialled, so the call ends as an ordinary one to that number does.
 

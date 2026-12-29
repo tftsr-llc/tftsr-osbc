@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
+	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
 	"io"
 	"math/big"
 	"net"
@@ -266,6 +267,9 @@ func TestAnAdministratorMadeOnTheHostCanLogInOverHTTPSAndChangeThePassword(t *te
 		t.Fatal(errs)
 	}
 	cert, keyf, pool := selfSigned(t)
+	if err := os.Mkdir(filepath.Join(e.state, "root"), 0o750); err != nil { // the tree that a commit writes into
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	out, errb := &safeBuf{}, &safeBuf{}
 	done := make(chan int, 1)
@@ -343,8 +347,14 @@ func TestAnAdministratorMadeOnTheHostCanLogInOverHTTPSAndChangeThePassword(t *te
 	if st, m := call("PUT", "/v1/config/candidate", tok, map[string]any{"revision": 0, "config": cfgDoc}); st != 200 || m["revision"] != float64(1) {
 		t.Errorf("candidate: %d %v", st, m)
 	}
-	if st, m := call("POST", "/v1/config/commit", tok, map[string]any{"revision": 1}); st != 422 {
-		t.Errorf("commit without Kamailio: %d %v", st, m)
+	// The override is sent because on a host with systemd this unprivileged process cannot ask whether a 911 call rings, and the commit would be refused for
+	// that before Kamailio is looked at. The commands are the host's own, so nothing is committed on a host that has Kamailio: with the override it could
+	// restart the real service.
+	if _, err := os.Stat("/usr/sbin/kamailio"); err != nil {
+		st, m := call("POST", "/v1/config/commit", tok, map[string]any{"revision": 1, "confirm_ringing": keepcalls.CutRingingPhrase})
+		if st != 422 || !strings.Contains(fmt.Sprint(m), "kamailio check") {
+			t.Errorf("commit without Kamailio: %d %v", st, m)
+		}
 	}
 	if st, m := call("GET", "/v1/config/candidate", tok, nil); st != 200 || m["present"] != true {
 		t.Errorf("the candidate after a failed commit: %d %v", st, m)

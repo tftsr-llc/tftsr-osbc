@@ -484,7 +484,7 @@ func consequence(c command) string {
 	}
 	switch strings.Join(c.words, " ") {
 	case "commit", "rollback":
-		return "restarts the signalling service and drops the calls in progress"
+		return "can restart the signalling service, which cuts the calls that are being set up"
 	case "discard", "load running":
 		return "drops the edits"
 	case "config import":
@@ -525,9 +525,33 @@ func ReadLine(r *bufio.Reader) (string, error) {
 // allowAudio makes a request that the service refuses while it would cut live audio (audio_at_risk); at a terminal the phrase that the refusal names is asked for
 // and the request made again. A script is only told: nothing types it for a person.
 func (s *Shell) allowAudio(do func(phrase string) error) error {
+	return s.allowPhrase("audio_at_risk", do)
+}
+
+// allowCuts is allowAudio for a change of the configuration, which is also refused while it would cut a 911 call that is still ringing (ringing_911). Each phrase
+// is asked for when its refusal comes, and sent from then on.
+func (s *Shell) allowCuts(do func(audio, ringing string) error) error {
+	var audio string
+	return s.allowPhrase("ringing_911", func(ringing string) error {
+		if audio != "" { // typed already: sent with the next try, and asked for again only if it no longer covers what would be lost
+			err := do(audio, ringing)
+			var refused *APIError
+			if !errors.As(err, &refused) || refused.Code != "audio_at_risk" {
+				return err
+			}
+		}
+		return s.allowAudio(func(phrase string) error {
+			audio = phrase
+			return do(phrase, ringing)
+		})
+	})
+}
+
+// allowPhrase makes a request, and when it is refused with this code asks for the phrase that the refusal names, and makes it again.
+func (s *Shell) allowPhrase(code string, do func(phrase string) error) error {
 	err := do("")
 	var refused *APIError
-	if !s.Interactive || !errors.As(err, &refused) || refused.Code != "audio_at_risk" {
+	if !s.Interactive || !errors.As(err, &refused) || refused.Code != code {
 		return err
 	}
 	s.outln(safe(refused.Message))

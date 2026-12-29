@@ -1,0 +1,46 @@
+# Installed as /usr/lib/systemd/system/osbc-restart-guard.service. Started by the apply helper (osbc-apply) before a change of the configuration restarts the
+# signalling service; never enabled. While a 911 call rings it waits (60 s for the call, 150 s in all), and writes how many still ring to
+# /run/kamailio/osbc-guard.json: the change is refused then (docs/KEEP-CALLS.md). It does nothing to any call. It runs as the user of the signalling service,
+# whose control socket and folder of the calls it needs.
+[Unit]
+Description=OSBC look for ringing 911 calls before a restart
+Documentation=file:///usr/share/doc/osbc/KEEP-CALLS.md
+
+[Service]
+Type=oneshot
+User=kamailio
+Group=kamailio
+ExecStart=/usr/sbin/osbc-keepcalls guard
+RuntimeDirectory=osbc-calls
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+ReadWritePaths=/run/kamailio
+# the wait (keepcalls.LongestWait) and some room
+TimeoutStartSec=180
+UMask=0027
+# the listing of the calls is never to end in a core file
+LimitCORE=0
+
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+IPAddressDeny=any
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectClock=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native

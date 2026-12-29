@@ -235,3 +235,19 @@ func TestTheTCPClientTakesAnAnswerFramedAsANetstringToo(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The answer is one of the relay itself (mr26.3.1.5), without most of its numbers.
+func TestTheRelaySaysHowLongItRuns(t *testing.T) {
+	for answer, want := range map[string]time.Duration{
+		"d10:statisticsd17:currentstatisticsd11:sessionsowni0ee15:totalstatisticsd6:uptime3:12615:managedsessionsi0eee6:result2:oke": 126 * time.Second,
+		"d10:statisticsd15:totalstatisticsd6:uptimei7eee6:result2:oke":                                                               7 * time.Second,
+		"d10:statisticsd15:totalstatisticsd6:uptime1:xee6:result2:oke":                                                               -1,
+		"d6:result2:oke": -1,
+	} {
+		addr := answerer(t, answer)
+		c := &Client{Addr: addr}
+		if got, err := c.Uptime(t.Context()); (err != nil) != (want < 0) || err == nil && got != want {
+			t.Errorf("%s: %v, %v", answer, got, err)
+		}
+	}
+}

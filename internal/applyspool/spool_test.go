@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
 	"github.com/tftsr-llc/tftsr-osbc/internal/render"
 )
 
@@ -96,7 +97,11 @@ func TestAConfigurationGoesThroughTheSpoolAndTheAnswerComesBack(t *testing.T) {
 	if ap.n() != 1 || ap.got[0].Listen.UDPPort != 5060 {
 		t.Errorf("%+v", ap.got)
 	}
+	// the helper takes the request away right after its answer, which the client may have read by then
 	ents, _ := os.ReadDir(dir)
+	for end := time.Now().Add(10 * time.Second); len(ents) != 0 && time.Now().Before(end); ents, _ = os.ReadDir(dir) {
+		time.Sleep(5 * time.Millisecond)
+	}
 	if len(ents) != 0 {
 		t.Errorf("the spool is not empty after an apply: %v", ents)
 	}
@@ -426,8 +431,8 @@ func TestATimeoutAfterTheHelperTookTheRequestIsUncertainAndOneBeforeIsNot(t *tes
 	if !errors.As(err, &te) || !te.Uncertain() {
 		t.Errorf("the helper took it: the configuration may still go live: %v", err)
 	}
-	if DefaultTimeout < 10*time.Minute+30*time.Second {
-		t.Errorf("the client gives up before the helper's own limit (10 minutes): %s", DefaultTimeout)
+	if DefaultTimeout < 24*time.Minute+30*time.Second {
+		t.Errorf("the client gives up before the helper's own limit (24 minutes): %s", DefaultTimeout)
 	}
 }
 
@@ -477,6 +482,24 @@ func TestTheConfirmationOfTheNetworkGoesThroughTheSpoolWithItsTag(t *testing.T) 
 	ap.cerr = errors.New("no change with that tag is waiting")
 	if err := c.ConfirmNetwork("fedcba9876543210"); err == nil || !strings.Contains(err.Error(), "no change") {
 		t.Fatalf("a refusal of the helper is the error: %v", err)
+	}
+}
+
+// A confirmation is answered to a person who waits: it is not waited for as long as an apply.
+func TestAConfirmationIsNotWaitedForForEver(t *testing.T) {
+	old := confirmNetworkTimeout
+	confirmNetworkTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { confirmNetworkTimeout = old })
+	c := &Client{Dir: newSpool(t), Timeout: time.Minute, Poll: 5 * time.Millisecond} // no helper answers
+	said := make(chan error, 1)
+	go func() { said <- c.ConfirmNetwork("0123456789abcdef") }()
+	select {
+	case err := <-said:
+		if err == nil {
+			t.Error("taken for confirmed")
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("still waiting")
 	}
 }
 
@@ -569,6 +592,33 @@ func TestAJournalRestartThatFailedComesBackWithTheAnswer(t *testing.T) {
 	}
 	if err := c.Apply(cfg(5061)); err != nil || c.TakeJournalRestartFailed() {
 		t.Errorf("an apply with no failure reports one: %v", err)
+	}
+}
+
+type countingApplier struct {
+	fakeApplier
+	report *keepcalls.Report
+}
+
+func (c *countingApplier) TakeRestartReport() *keepcalls.Report {
+	r := c.report
+	c.report = nil
+	return r
+}
+
+func TestWhatARestartDidToTheCallsComesBackWithTheAnswer(t *testing.T) {
+	dir := newSpool(t)
+	want := keepcalls.Report{Kept: 40, Cut: 2, CutUrgent: 1, WaitedSeconds: 60}
+	runHelper(t.Context(), t, dir, &countingApplier{report: &want})
+	c := &Client{Dir: dir, Timeout: 10 * time.Second, Poll: 5 * time.Millisecond}
+	if err := c.Apply(cfg(5060)); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.TakeRestartReport(); got == nil || *got != want || c.TakeRestartReport() != nil {
+		t.Errorf("%+v", got)
+	}
+	if err := c.Apply(cfg(5061)); err != nil || c.TakeRestartReport() != nil {
+		t.Errorf("an apply without a restart reports one: %v", err)
 	}
 }
 

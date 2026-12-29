@@ -27,7 +27,9 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/configdoc"
 	"github.com/tftsr-llc/tftsr-osbc/internal/freeze"
+	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
 	"github.com/tftsr-llc/tftsr-osbc/internal/render"
+	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
 
 // hostConfirm is the time to confirm of a change of the network made on the host. It is confirmed as soon as the host has it: who types it there sees what it does.
@@ -57,7 +59,11 @@ func configCommand(ctx context.Context, args []string, stdin io.Reader, stdout, 
 	fl.StringVar(&h.haFile, "ha-status", "/run/osbc-ha/status.json", "the status file of the pair")
 	fl.StringVar(&h.haUser, "ha-user", "osbc-ha", "the user of the pair's service")
 	fl.StringVar(&h.haCtl, "ha-control-socket", "/run/osbc-ha-sync/control.sock", "the socket on which osbc-ha answers")
+	fl.StringVar(&h.sigFile, "signalling-status", sigstatus.DefaultFile, "the status file of the signalling service, for the number of calls")
 	fl.BoolVar(&h.wait, "wait", false, "a change of the network waits for config confirm, and goes back without it")
+	fl.BoolVar(&h.cut, "cut-ringing", false, "the change may cut a 911 call that is still ringing: the person at the console typed the phrase for it")
+	fl.BoolVar(&h.left, "restart-left-over", false, "rollback, import: restart also what an earlier change left on other files; the person at the console was asked about the audio")
+	fl.StringVar(&h.root, "run-root", "/", "the root of the file that says what was left on other files")
 	check := fl.Bool("check", false, "import: say only whether the document would be taken")
 	port := fl.Int("port", 0, "set-web: the port")
 	hostToo := fl.Bool("host-settings", false, "import: take the addresses of the document too")
@@ -82,7 +88,7 @@ func configCommand(ctx context.Context, args []string, stdin io.Reader, stdout, 
 	case "confirm":
 		err = h.settle(ctx, "confirm", func(cs *cfgstore.Store, actor string) error { return cs.Confirm(actor) })
 	case "back":
-		err = h.settle(ctx, "back", func(cs *cfgstore.Store, _ string) error { return cs.RevertNow() })
+		err = h.settle(ctx, "back", func(cs *cfgstore.Store, _ string) error { return cs.RevertNow(h.options()...) })
 	case "load-tls":
 		err = h.loadTLS(ctx)
 	case "rollback":
@@ -110,10 +116,12 @@ func configCommand(ctx context.Context, args []string, stdin io.Reader, stdout, 
 }
 
 type hostConfig struct {
-	state, key, dir, spool, files, haFile, haUser, haCtl string
-	wait, dry                                            bool
-	stdin                                                io.Reader
-	stdout, stderr                                       io.Writer
+	state, key, dir, spool, files, haFile, haUser, haCtl, sigFile string
+	wait, dry, cut                                                bool
+	left                                                          bool
+	root                                                          string
+	stdin                                                         io.Reader
+	stdout, stderr                                                io.Writer
 }
 
 var errNoConfig = errors.New("this SBC has no configuration yet")
@@ -277,11 +285,44 @@ func (h hostConfig) settle(ctx context.Context, what string, do func(cs *cfgstor
 	}
 	defer st.close()
 	defer func() { _ = cs.Close() }()
-	if err := record(st, ev, nil, do(cs, ev.Actor)); err != nil {
-		return err
+	var d map[string]string
+	if h.cut {
+		d = map[string]string{"confirmed_911": keepcalls.CutRingingPhrase}
+	}
+	if err := record(st, ev, d, do(cs, ev.Actor)); err != nil {
+		return ringingHint(ev.Action, err)
+	}
+	if r := cs.LastRestart(); r != nil {
+		h.say(r.Lines())
 	}
 	_, _ = fmt.Fprintln(h.stdout, map[string]string{"confirm": "The change is confirmed: it stays.", "back": "The change is taken back."}[what])
 	return nil
+}
+
+func (h hostConfig) say(lines []string) {
+	for _, l := range lines {
+		_, _ = fmt.Fprintln(h.stdout, l)
+	}
+}
+
+func isStale(root string) bool {
+	is, _ := keepcalls.Stale(root)
+	return is
+}
+
+// sayImpact says what the change does to the calls, and how many there are now. It refuses nothing.
+func (h hostConfig) sayImpact(from, to config.Config, relayLeft bool) {
+	i, err := cfgstore.ImpactOf(from, to)
+	if err != nil { // the commit says why, when it fails for that
+		h.say([]string{"What this does to the calls is not known: it can restart the signalling service."})
+		return
+	}
+	api.LeftOver(&i, relayLeft && render.LocalRelay(to))
+	var n *keepcalls.Now
+	if st, err := sigstatus.Read(h.sigFile, time.Now()); err == nil {
+		n = st.Calls
+	}
+	h.say(api.ImpactText(i, n))
 }
 
 // loadTLS has the signalling service read the certificates and keys of the running configuration again. Nothing is applied and nothing restarts, so no call is lost; files that do
@@ -312,6 +353,30 @@ func (h hostConfig) loadTLS(ctx context.Context) error {
 	return nil
 }
 
+// ringingHint adds how the console goes on when a change was refused for a ringing 911 call. Not every command of the console takes the word anyway.
+func ringingHint(action string, err error) error {
+	var ringing *keepcalls.RingingError
+	if !errors.As(err, &ringing) {
+		return err
+	}
+	const typed = "end the command with the word anyway, and type that phrase when it asks (after the phrase for the audio and \"; \", when that is asked too)"
+	switch strings.TrimPrefix(action, "cli.config.") {
+	case "import", "rollback":
+		return fmt.Errorf("%w\nIn the console of the SBC: "+typed, err)
+	case "back":
+		return fmt.Errorf("%w\nIn the console of the SBC, for network revert: "+typed, err)
+	}
+	return fmt.Errorf("%w\nThis command of the console cannot cut it: give it again once the call is answered or over", err)
+}
+
+// options are how the person at the console has a change made.
+func (h hostConfig) options() []cfgstore.Option {
+	if h.cut {
+		return []cfgstore.Option{cfgstore.CutRinging()}
+	}
+	return nil
+}
+
 // commit makes a new configuration of the running one and puts it into force.
 func (h hostConfig) commit(ctx context.Context, what, target string, change func(cs *cfgstore.Store, running config.Config) (config.Config, error)) error {
 	st, cs, ev, err := h.open(ctx, what, target)
@@ -326,6 +391,12 @@ func (h hostConfig) commit(ctx context.Context, what, target string, change func
 	}
 	c, err := change(cs, run)
 	same := err == nil && cfgstore.Digest(c) == cfgstore.Digest(run)
+	var relayLeft bool // the media relay was left on other files: this command, which asked about the audio, restarts it
+	if h.left {
+		_, relayLeft = keepcalls.Stale(h.root)
+	}
+	// a rollback to the version in force is how what was left is restarted, so it is made
+	restarts := same && h.left && strings.HasSuffix(ev.Action, "rollback") && isStale(h.root)
 	if err == nil && !same {
 		err = cs.MayCommit(c)
 	}
@@ -333,15 +404,30 @@ func (h hostConfig) commit(ctx context.Context, what, target string, change func
 	case err == nil && h.dry:
 		_, _ = fmt.Fprintln(h.stdout, "The configuration would be taken.")
 		return nil
-	case err == nil && same:
+	case err == nil && same && !restarts:
 		_, _ = fmt.Fprintln(h.stdout, "This is in force already: the configuration was not changed.")
 		return nil
 	case err != nil:
 		return record(st, ev, nil, err)
 	}
+	h.sayImpact(run, c, relayLeft)
 	wait := h.wait && !cfgstore.SameNetwork(c, run)
-	v, warn, err := put(cs, ev.Actor, c, wait)
+	opts := h.options()
+	if h.left {
+		opts = append(opts, cfgstore.RestartLeftOver())
+	}
+	var v cfgstore.Version
+	var warn string
+	if restarts {
+		n, _ := strconv.Atoi(target)
+		v, err = cs.Rollback(ev.Actor, n, opts...)
+	} else {
+		v, warn, err = put(cs, ev.Actor, c, wait, opts...)
+	}
 	d := map[string]string{}
+	if h.cut {
+		d["confirmed_911"] = keepcalls.CutRingingPhrase
+	}
 	if v.N != 0 {
 		d["version"] = strconv.Itoa(v.N)
 		if wait {
@@ -358,9 +444,15 @@ func (h hostConfig) commit(ctx context.Context, what, target string, change func
 		if v.N != 0 {
 			err = fmt.Errorf("the configuration is in force as version %d, but: %w", v.N, err)
 		}
-		return err
+		return ringingHint(ev.Action, err)
 	}
 	_, _ = fmt.Fprintf(h.stdout, "The configuration is in force as version %d.\n", v.N)
+	if v.Restart != nil {
+		h.say(v.Restart.Lines())
+	}
+	if cs.LostRole() {
+		h.say([]string{api.LostRoleText})
+	}
 	if v.FenceUnchecked {
 		_, _ = fmt.Fprintln(h.stdout, api.FenceUncheckedText)
 	}
@@ -371,12 +463,12 @@ func (h hostConfig) commit(ctx context.Context, what, target string, change func
 }
 
 // put commits c. What somebody is editing in the web interface is put back afterwards.
-func put(cs *cfgstore.Store, actor string, c config.Config, wait bool) (v cfgstore.Version, warn string, err error) {
+func put(cs *cfgstore.Store, actor string, c config.Config, wait bool, opts ...cfgstore.Option) (v cfgstore.Version, warn string, err error) {
 	edit, rev, had := cs.Candidate()
 	if rev, err = cs.SetCandidate(actor, rev, c); err != nil {
 		return v, "", err
 	}
-	v, err = cs.Commit(actor, rev, hostConfirm)
+	v, err = cs.Commit(actor, rev, hostConfirm, opts...)
 	if err != nil {
 		err = errors.Join(err, dropCandidate(cs, actor, rev))
 	} else if !wait {

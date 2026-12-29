@@ -175,11 +175,20 @@ func TestACallOlderThanMaxCallSecondsGoesOnAndIsReportedLong(t *testing.T) {
 	}
 }
 
+// notCopied takes the copy to the other node from one table of a node's configuration.
+func notCopied(t *testing.T, f Files, table string) {
+	re := regexp.MustCompile(`("` + table + `=>[^"\n]*?)dmqreplicate=1;`)
+	if !re.MatchString(f["kamailio.cfg"]) {
+		t.Errorf("the table %s is not one that is copied: this test does not test what it says", table)
+	}
+	f["kamailio.cfg"] = re.ReplaceAllString(f["kamailio.cfg"], "$1")
+}
+
 // A partner of a release that does not send what is known of a call: a call that needs none of it goes on, as it did.
 func TestACallFromAnOlderPartnerGoesOnAsBefore(t *testing.T) {
 	a, b := movedPairWith(t, func(*config.Config, string) {}, func(id int, f Files) {
 		if id == 1 {
-			f["kamailio.cfg"] = regexp.MustCompile(`("up=>size=14;)dmqreplicate=1;`).ReplaceAllString(f["kamailio.cfg"], "$1")
+			notCopied(t, f, "up")
 		}
 	})
 	takenOver(t, a, b, "moved-caller", "OK")

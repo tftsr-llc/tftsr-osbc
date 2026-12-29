@@ -222,18 +222,19 @@ func (s *Shell) cfgCommit(ctx context.Context, args []string, _ string) error {
 		if err := s.showDiff(ctx, nil, ""); err != nil {
 			return err
 		}
-		if err := s.confirm("This restarts the signalling service and drops the calls in progress."); err != nil {
+		if err := s.confirm(s.impact(ctx, "")); err != nil {
 			return err
 		}
 	}
 	var res api.CommitResponse
-	if err := s.allowAudio(func(phrase string) error {
-		return s.Client.Do(ctx, "POST", "/v1/config/commit", api.CommitRequest{Revision: s.cfg.rev, ConfirmSeconds: confirm, ConfirmAudio: phrase}, &res, nil)
+	if err := s.allowCuts(func(audio, ringing string) error {
+		return s.Client.Do(ctx, "POST", "/v1/config/commit", api.CommitRequest{Revision: s.cfg.rev, ConfirmSeconds: confirm, ConfirmAudio: audio, ConfirmRinging: ringing}, &res, nil)
 	}); err != nil {
 		return err
 	}
 	s.cfg.present, s.cfg.dirty = false, false
-	s.outf("committed as version %d (the signalling service was restarted: calls in progress were dropped)\n", res.Version.N)
+	s.outf("committed as version %d\n", res.Version.N)
+	s.outCalls(res.CallsText)
 	if res.ConfirmBy != nil {
 		s.outf("NOTICE: it reverts by itself at %s unless you run `confirm`\n", ts(*res.ConfirmBy))
 	}
@@ -242,6 +243,23 @@ func (s *Shell) cfgCommit(ctx context.Context, args []string, _ string) error {
 		s.outWarnings("", res.Warnings)
 	}
 	return nil
+}
+
+// impact is what a commit (or, with a query, a rollback) does to the calls, for the question before it. A service that cannot say it does not keep the
+// change from being made.
+func (s *Shell) impact(ctx context.Context, query string) string {
+	var res api.ImpactResponse
+	if err := s.Client.Do(ctx, "GET", "/v1/config/impact"+query, nil, &res, nil); err != nil || len(res.Text) == 0 {
+		return "What this does to the calls is not known: it can restart the signalling service."
+	}
+	return safe(strings.Join(res.Text, " "))
+}
+
+// outCalls prints what the restart did to the calls.
+func (s *Shell) outCalls(lines []string) {
+	for _, l := range lines {
+		s.outln("  " + safe(l))
+	}
 }
 
 func (s *Shell) cfgConfirm(ctx context.Context, args []string, _ string) error {
@@ -263,16 +281,17 @@ func (s *Shell) cfgRollback(ctx context.Context, args []string, _ string) error 
 	if err != nil {
 		return err
 	}
-	if err := s.confirm(fmt.Sprintf("Version %d becomes the running configuration: this restarts the signalling service and drops the calls in progress.", n)); err != nil {
+	if err := s.confirm(fmt.Sprintf("Version %d becomes the running configuration. %s", n, s.impact(ctx, fmt.Sprintf("?version=%d", n)))); err != nil {
 		return err
 	}
 	var res api.CommitResponse
-	if err := s.allowAudio(func(phrase string) error {
-		return s.Client.Do(ctx, "POST", "/v1/config/rollback", api.RollbackRequest{Version: n, ConfirmAudio: phrase}, &res, nil)
+	if err := s.allowCuts(func(audio, ringing string) error {
+		return s.Client.Do(ctx, "POST", "/v1/config/rollback", api.RollbackRequest{Version: n, ConfirmAudio: audio, ConfirmRinging: ringing}, &res, nil)
 	}); err != nil {
 		return err
 	}
 	s.outf("version %d is running again, as version %d\n", n, res.Version.N)
+	s.outCalls(res.CallsText)
 	s.commitWarning(res)
 	s.outWarnings("", res.Warnings)
 	return nil

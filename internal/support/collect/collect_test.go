@@ -28,6 +28,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/configdoc"
 	"github.com/tftsr-llc/tftsr-osbc/internal/console/spool"
+	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
 	"github.com/tftsr-llc/tftsr-osbc/internal/support"
 	"github.com/tftsr-llc/tftsr-osbc/internal/trace"
 )
@@ -396,6 +397,7 @@ var noSecrets = map[string]string{
 	"/etc/osbc-kamailio-packages": "a file: the list of the packages", "/etc/osbc-sbc-packages": "a file: the list of the packages",
 	"/etc/osbc-firewall": "rules made of the configuration, which holds no secret", "/etc/osbc-journal": "a number of days", "/etc/osbc-shutdown": "a number of seconds", "/run/osbc-shutdown": "times and a count of calls", "/etc/osbc-license": "the license file is signed, not secret; it is not in a bundle",
 	"/run/osbc": "the installer's medium, not on an SBC", "/run/osbc-installer": "the installer's lock, not on an SBC", "/run/osbc-crl": "the state of public lists", "/run/osbc-crl-installed": "the state of public lists",
+	"/run/osbc-apply": "one word: whether the services of the calls were left on other files", "/run/osbc-calls": "the saved calls, with the keys of SRTP: none of them is in a bundle, only the numbers of the last start",
 	"/run/osbc-dialog": "a socket", "/run/osbc-ha": "the published state", "/run/osbc-ha-sync": "sockets", "/run/osbc-i3log": "the published state", "/run/osbc-license": "the published state, without the key",
 	"/run/osbc-msrp": "the published state", "/run/osbc-reaper": "the list of the media sessions that stay (Call-IDs, ports and times), the published state of the watch over media and that of its last run (Call-IDs and addresses of media)", "/run/osbc-replica": "a socket", "/run/osbc-sigstatus": "the published state", "/run/osbc-siprec": "the published state", "/run/osbc-trace": "a socket",
 	"/run/osbc-upgrade": "the mounted medium of a release", "/run/osbc-snmp": "the state the agent answers with", "/run/osbc-snmp-agent": "the published state", "/run/osbc-support": "an empty folder: the helper works",
@@ -901,6 +903,29 @@ func TestABundleGoesAfterItsTimeOrByHand(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(h.state, tmpBundle)); err == nil {
 		t.Error("the half of one is still there")
+	}
+}
+
+// The folder of the kept calls holds what the callers sent, with the keys of SRTP. The bundle says what came of the calls, and takes none of them.
+func TestTheBundleHasTheNumbersOfTheKeptCallsAndNotTheCalls(t *testing.T) {
+	h := newHost(t)
+	for _, n := range []string{"dialog", "dialog_vars", "calls", "topo", "copy", "copy.new", "held.dialog", "aside.dialog", "drain"} {
+		h.put(keepcalls.StateDir+"/"+n, "SAVED-CALL a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIz\n")
+	}
+	h.put(keepcalls.StateFile, `{"start":"A","tries":1,"calls":[[3472,6037]]}`)
+	h.put(keepcalls.ResultFile, `{"calls":7,"left_out":2,"problem":"no room"}`)
+	h.put(keepcalls.DrainFile, `{"waited_seconds":3}`)
+	h.ask(nil)
+	got, _ := h.made()
+	for name, want := range map[string]string{"status/kept-calls.json": "no room", "status/kept-calls-wait.json": "waited_seconds", "status/kept-calls-state.json": "3472"} {
+		if !strings.Contains(got[name], want) {
+			t.Errorf("%s: %q", name, got[name])
+		}
+	}
+	for name, text := range got {
+		if strings.Contains(text, "SAVED-CALL") {
+			t.Errorf("%s holds a saved call", name)
+		}
 	}
 }
 

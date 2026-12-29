@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
 	"github.com/tftsr-llc/tftsr-osbc/internal/license"
 )
 
@@ -942,6 +943,42 @@ func (j *journalApplier) TakeJournalRestartFailed() bool { f := j.failed; j.fail
 func withRetention(c config.Config, days int) config.Config {
 	c.Logging = &config.Logging{RetentionDays: days}
 	return c
+}
+
+type countingApplier struct {
+	*fakeApplier
+	report *keepcalls.Report
+}
+
+func (c *countingApplier) TakeRestartReport() *keepcalls.Report {
+	r := c.report
+	c.report = nil
+	return r
+}
+
+func TestTheResultOfACommitSaysWhatTheRestartDidToTheCalls(t *testing.T) {
+	fa := &countingApplier{fakeApplier: &fakeApplier{}, report: &keepcalls.Report{Kept: 7, Cut: 1}}
+	s, err := Open(filepath.Join(t.TempDir(), "config"), fa)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	rev, _ := s.SetCandidate("alice", 0, cfg(5060))
+	v, err := s.Commit("alice", rev, 0)
+	if err != nil || v.Restart == nil || v.Restart.Kept != 7 {
+		t.Fatalf("%+v %v", v.Restart, err)
+	}
+	rev, _ = s.SetCandidate("alice", s.CandidateRevision(), cfg(5061))
+	if v, err := s.Commit("alice", rev, 0); err != nil || v.Restart != nil {
+		t.Errorf("the next commit still reports it: %+v %v", v.Restart, err)
+	}
+	fa.report = &keepcalls.Report{Kept: 2}
+	if v, err := s.Rollback("alice", 1); err != nil || v.Restart == nil || v.Restart.Kept != 2 {
+		t.Errorf("rollback: %+v %v", v.Restart, err)
+	}
+	if got := s.Versions()[0].Restart; got != nil {
+		t.Errorf("the history has it: %+v", got)
+	}
 }
 
 // What the store knows of the last apply: the audit record of a commit says whether journald took the new retention.

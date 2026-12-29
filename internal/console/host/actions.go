@@ -20,6 +20,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/console"
 	"github.com/tftsr-llc/tftsr-osbc/internal/console/spool"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
+	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
 	"github.com/tftsr-llc/tftsr-osbc/internal/maint"
 	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 	"github.com/tftsr-llc/tftsr-osbc/internal/shutdown"
@@ -445,11 +446,49 @@ func serviceRestart(ctx context.Context, j *job) error {
 	if !ok || !s.Restart {
 		return errors.New("this service is not restarted by hand")
 	}
-	if err := j.Run(ctx, Proc{Prog: "systemctl", Args: []string{"restart", s.Unit}, Out: j.out, Limit: 20 * time.Minute}); err != nil {
+	since := j.Now()
+	args := []string{"restart", s.Unit}
+	if s.Unit == relayUnit { // the calls are nothing without their audio: the signalling service ends them, once the relay is back
+		args = []string{"start", bothUnit}
+	}
+	if err := j.Run(ctx, Proc{Prog: "systemctl", Args: args, Out: j.out, Limit: restartLimit}); err != nil {
 		return fmt.Errorf("the service did not start: see show logs %s", s.Name)
 	}
 	// systemd is content with a unit that it leaves out because its condition is not met, and with a service that ends right after its start
 	j.pause(ctx, restartWait)
+	if s.Unit == relayUnit {
+		sip, _ := console.ServiceByName("signalling")
+		if err := errors.Join(j.runs(ctx, s, startWait), j.runs(ctx, sip, startWait)); err != nil {
+			return err
+		}
+	} else if err := j.runs(ctx, s, 0); err != nil {
+		return err
+	}
+	if s.Unit == relayUnit || s.Unit == sipUnit { // started on the installed files: what an earlier change left on other ones is over, for both or for this one
+		if err := keepcalls.Restarted(j.path("/"), s.Unit == relayUnit); err != nil {
+			j.say("%v", err)
+		}
+		if r := keepcalls.ReadReportIn(j.Root, since); r != nil {
+			for _, l := range r.Lines() {
+				j.say("%s", l)
+			}
+		}
+	}
+	return nil
+}
+
+const (
+	relayUnit = "rtpengine.service"
+	// bothUnit restarts the media relay and the signalling service, in their order (docs/KEEP-CALLS.md). It does not wait for the starts.
+	bothUnit = "osbc-relay-restart.service"
+	// restartLimit is longer than the longest stop of a service: the management service ends a commit first (TimeoutStopSec of its unit).
+	restartLimit = 36 * time.Minute
+	// startWait is how many seconds the two have for their starts, one behind the other.
+	startWait = 60
+)
+
+// runs says whether a service runs that was restarted. One that still starts is asked again, each second, so many times.
+func (j *job) runs(ctx context.Context, s console.Service, again int) error {
 	out, err := j.output(ctx, "systemctl", "show", "--property=ActiveState,ConditionResult", s.Unit)
 	u := map[string]string{}
 	for _, l := range strings.Split(out, "\n") {
@@ -462,6 +501,9 @@ func serviceRestart(ctx context.Context, j *job) error {
 	case state == "active" || state == "reloading":
 		j.say("%s is restarted", s.Name)
 		return nil
+	case again > 0 && ctx.Err() == nil && (state == "activating" || state == "deactivating"):
+		j.pause(ctx, time.Second)
+		return j.runs(ctx, s, again-1)
 	case u["ConditionResult"] == "no":
 		return fmt.Errorf("%s is not in use on this SBC: it is not set up, and was not started", s.Name)
 	}
@@ -852,7 +894,7 @@ func auditForwardAgain(ctx context.Context, j *job) error {
 
 // withoutAPI stops the management service, which owns the user store, the configuration and the audit log while it runs, and starts it again whatever happened.
 func (j *job) withoutAPI(ctx context.Context, f func() error) (err error) {
-	if err := j.Run(ctx, Proc{Prog: "systemctl", Args: []string{"stop", apiUnit}, Out: j.out, Limit: 20 * time.Minute}); err != nil {
+	if err := j.Run(ctx, Proc{Prog: "systemctl", Args: []string{"stop", apiUnit}, Out: j.out, Limit: restartLimit}); err != nil {
 		return errors.New("the web interface could not be stopped: nothing was changed")
 	}
 	defer func() {

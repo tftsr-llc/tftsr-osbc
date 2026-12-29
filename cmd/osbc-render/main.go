@@ -77,7 +77,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		out(stderr, "osbc-render:", err)
 		return 1
 	}
-	for _, w := range cfg.Warnings() {
+	for _, w := range append(cfg.Warnings(), cfg.KeptCallsWarning(0)...) { // how many calls the license allows is not known here
 		out(stderr, "osbc-render: "+w.Level+":", w)
 	}
 	if *dry {

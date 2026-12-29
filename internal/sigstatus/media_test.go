@@ -62,7 +62,7 @@ func TestTheStatusCarriesTheReportOnTheSourcesOfMedia(t *testing.T) {
 	if st := Collect(fakeRun(cmds, nil), now.Add(MaxMediaAge+time.Minute)); st.Media != nil {
 		t.Errorf("an old report: %+v", st.Media)
 	}
-	cmds["systemctl show rtpengine -p LoadState,ActiveState,NRestarts"] = "LoadState=not-found\nActiveState=inactive\nNRestarts=0\n"
+	cmds["systemctl show rtpengine -p LoadState,ActiveState,SubState,NRestarts"] = "LoadState=not-found\nActiveState=inactive\nNRestarts=0\n"
 	if st := Collect(fakeRun(cmds, nil), now); st.Media != nil {
 		t.Errorf("no relay here: %+v", st.Media)
 	}
