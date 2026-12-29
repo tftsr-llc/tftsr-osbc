@@ -1,5 +1,9 @@
 # OSBC: Opensource Session Border Controller
 
+[![Watch the OSBC video (72 seconds, with sound)](docs/media/osbc-ad-poster.jpg)](docs/media/osbc-ad.mp4)
+
+*A 72 second introduction. The footage is AI-generated; the dashboard in it is the web interface with example addresses.*
+
 OSBC (this repository, `tftsr-osbc`) is a TFTSR open-source virtual SBC: an AudioCodes Mediant VE-class session
 border controller built on Kamailio and RTPEngine, built toward a NENA i3 Border Control Function (BCF), with standard
 enterprise SBC features. It is meant for mission-critical sites such as 911 call centres.
