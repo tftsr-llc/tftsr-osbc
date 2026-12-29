@@ -12,6 +12,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
 	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
 )
 
@@ -118,7 +119,7 @@ func TestServicesOnOtherFilesAreAnAlarm(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := newHarnessWith(t, func(d *Deps) { d.Alarms, d.ServicesStale = e, func() bool { return stale } })
+	h := newHarnessWith(t, func(d *Deps) { d.Alarms, d.ServicesStale = e, func() (bool, bool) { return stale, false } })
 	for _, want := range []bool{true, false} {
 		stale = want
 		if err := h.srv.SyncAlarms(); err != nil {
@@ -133,5 +134,52 @@ func TestServicesOnOtherFilesAreAnAlarm(t *testing.T) {
 		if got != want {
 			t.Errorf("stale %v: the alarm %v", want, got)
 		}
+	}
+}
+
+type leftOverApplier struct {
+	recordingApplier
+	left int
+}
+
+func (a *leftOverApplier) ApplyLeftOver(c config.Config, _ bool) error {
+	a.left++
+	return a.Apply(c)
+}
+
+// A commit or a rollback restarts what an earlier one left on other files, the media relay too, although no file of it changes: that is asked about like any restart
+// of the relay.
+func TestARestartOfARelayThatWasLeftTakesTheAudioPhrase(t *testing.T) {
+	const phrase = "3 CALLS LOSE THEIR AUDIO"
+	la := &leftOverApplier{}
+	cs, err := cfgstore.Open(filepath.Join(t.TempDir(), "config"), la)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	relay := false
+	h := newHarnessWith(t, func(d *Deps) {
+		d.AudioAtRisk = func() ha.AudioLoss { return ha.AudioLoss{Calls: 3, Emergency: -1} }
+		d.ServicesStale = func() (bool, bool) { return true, relay }
+	}, ConfigRoutes(cs)...)
+	cs.SetClock(h.clk.now)
+	admin, op := h.login("alice"), h.login("oscar")
+	h.putCandidate(op, 0, 5060)
+	if r := h.do("POST", "/v1/config/commit", admin, CommitRequest{Revision: 1}); r.status != 200 || la.left != 1 {
+		t.Fatalf("the signalling alone keeps the calls: %d %s", r.status, r.body)
+	}
+	relay = true
+	h.putCandidate(op, 1, 5061)
+	running := cs.Versions()[len(cs.Versions())-1].N
+	for _, r := range []resp{h.do("POST", "/v1/config/commit", admin, CommitRequest{Revision: 2}), h.do("POST", "/v1/config/rollback", admin, RollbackRequest{Version: running})} {
+		if r.status != 409 || r.errCode(t) != "audio_at_risk" || !strings.Contains(string(r.body), phrase) || !strings.Contains(string(r.body), "does not run the installed") {
+			t.Fatalf("%d %s", r.status, r.body)
+		}
+	}
+	if la.left != 1 {
+		t.Fatalf("applied all the same: %d", la.left)
+	}
+	if r := h.do("POST", "/v1/config/rollback", admin, RollbackRequest{Version: running, ConfirmAudio: phrase}); r.status != 200 || la.left != 2 {
+		t.Fatalf("%d %s, %d", r.status, r.body, la.left)
 	}
 }

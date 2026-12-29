@@ -135,37 +135,6 @@ var snmpSetupCommand = []string{"/usr/bin/systemctl", "restart", "osbc-snmp-setu
 var i3SetupCommand = []string{"/usr/bin/systemctl", "restart", "osbc-i3log-setup.service"}
 
 // mediaActiveCommand succeeds when the media relay is running.
-// staleFile is there while the services of the calls may not run the installed files: written before they are restarted, removed when a restart went through. It
-// names the relay when its file changed too.
-const staleFile = "var/lib/osbc-apply/services-stale"
-
-// stale says whether an earlier apply left the services on other files, and whether the media relay is one of them.
-func (a *SystemApplier) stale() (is, relayToo bool) {
-	b, err := os.ReadFile(filepath.Join(a.Root, staleFile)) //nolint:gosec // a path of this package
-	return err == nil, strings.Contains(string(b), "relay")
-}
-
-func (a *SystemApplier) markStale(relayToo bool) {
-	what := "signalling\n"
-	if relayToo {
-		what = "signalling relay\n"
-	}
-	path := filepath.Join(a.Root, staleFile)
-	err := os.MkdirAll(filepath.Dir(path), 0o700)
-	if err == nil {
-		err = os.WriteFile(path, []byte(what), 0o600)
-	}
-	if err != nil {
-		log.Printf("cfgstore: it cannot be noted that the services are about to be restarted: %v", err)
-	}
-}
-
-func (a *SystemApplier) clearStale() {
-	if err := os.Remove(filepath.Join(a.Root, staleFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		log.Printf("cfgstore: %v", err)
-	}
-}
-
 var mediaActiveCommand = []string{"/usr/bin/systemctl", "is-active", "--quiet", "rtpengine"}
 
 var signallingActiveCommand = []string{"/usr/bin/systemctl", "is-active", "--quiet", "kamailio"}
@@ -366,8 +335,15 @@ func (a *SystemApplier) ApplyCutting(c config.Config) error {
 	return a.applyRun(c, &applyRun{cut: true})
 }
 
+// ApplyLeftOver is Apply, or with cut ApplyCutting, for a commit or a rollback that a person asks for. It also restarts the services that an earlier apply left on
+// other files, although no file changes: the restart of the media relay cuts the audio of answered calls, so the one who asks has been asked about that.
+func (a *SystemApplier) ApplyLeftOver(c config.Config, cut bool) error {
+	return a.applyRun(c, &applyRun{cut: cut, left: true})
+}
+
 // applyRun is one apply: whether it waits for the calls, whether it may cut one that rings, and whether it left a change of the network to confirm.
-type applyRun struct{ idle, cut, netPending bool }
+// left: a person asks for the change, so what an earlier one left on other files is restarted too (keepcalls.StaleFile).
+type applyRun struct{ idle, cut, left, netPending bool }
 
 // noneRinging is nil when no 911 call rings that a restart would cut.
 func (a *SystemApplier) noneRinging(look func(context.Context) (int, error)) error {
@@ -661,7 +637,10 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, r *applyR
 	if err != nil {
 		return err
 	}
-	stale, staleRelay := a.stale()
+	var stale, staleRelay bool // only for a person: an apply that the machine makes by itself restarts nothing for what an earlier one left
+	if r.left {
+		stale, staleRelay = keepcalls.Stale(a.Root)
+	}
 	// A 911 call that is ringing is not cut by a change: it is waited for, before the host's network or anything else is touched.
 	ask := a.Ringing != nil && !r.cut
 	if ask {
@@ -962,7 +941,12 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, r *applyR
 	// Forward: the relay first, and Kamailio (which probes the relay as it starts) only if the relay came up.
 	var rerr error
 	kamailioTried := false
-	a.markStale(media && !mediaDownOnly)
+	note := func(err error) {
+		if err != nil {
+			log.Printf("cfgstore: what the services run was not noted: %v", err)
+		}
+	}
+	note(keepcalls.MarkStale(a.Root, media && !mediaDownOnly))
 	if both {
 		rerr = restartBoth()
 	} else if media && !mediaDownOnly {
@@ -979,12 +963,12 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, r *applyR
 		}
 		// Back on the previous files: both are tried whatever the first one does, so that a relay that will not start on the old file
 		// cannot keep Kamailio (the signalling) down too.
-		var errs []error
+		var errs, aside []error // the services of the calls, and the sidecars, which say nothing about those
 		portFirst(i3Side.had)
 		for _, s := range sides {
 			if s.tried && undone {
 				if e := s.run(); e != nil {
-					errs = append(errs, e)
+					aside = append(aside, e)
 				}
 			}
 		}
@@ -1023,13 +1007,16 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, r *applyR
 			err = fmt.Errorf("%w; and they did not restart on the previous files either: %w", err, errors.Join(errs...))
 		}
 		if len(errs) == 0 && held == nil {
-			a.clearStale()
+			note(keepcalls.Restarted(a.Root, media || !localRelay)) // a relay on another host is not noted here
 		} else {
-			err = &keepcalls.StaleError{Err: err}
+			err = fmt.Errorf("%w; the signalling service may not run the installed configuration (alarm config.services.stale): a rollback to the running version restarts the services, and asks first where that costs audio", err)
+		}
+		if len(aside) > 0 {
+			err = fmt.Errorf("%w; and a helper service was not set up on the previous files either: %w", err, errors.Join(aside...))
 		}
 		return err
 	}
-	a.clearStale() // they run the installed files
+	note(keepcalls.Restarted(a.Root, media || !localRelay)) // they run the installed files (a relay on another host is not noted)
 	// A section that is gone: the signalling service no longer uses the sidecar, which is stopped. A failure is no reason to undo the change.
 	for _, s := range sides {
 		if !s.wanted && s.had {

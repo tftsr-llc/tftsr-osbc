@@ -5,7 +5,7 @@ package applyspool
 import (
 	"context"
 	"errors"
-	"strings"
+	"slices"
 	"testing"
 	"time"
 
@@ -15,7 +15,15 @@ import (
 
 type ringingHelper struct {
 	fakeApplier
-	cut int
+	cut  int
+	left []bool
+}
+
+func (r *ringingHelper) ApplyLeftOver(_ config.Config, cut bool) error {
+	r.mu.Lock()
+	r.left = append(r.left, cut)
+	r.mu.Unlock()
+	return nil
 }
 
 func (r *ringingHelper) ApplyCutting(c config.Config) error {
@@ -42,11 +50,6 @@ func TestARingingCallGoesThroughTheSpool(t *testing.T) {
 	if err := c.Apply(cfg(5060)); !errors.As(err, &r) || !r.Late {
 		t.Fatalf("that it was found after things were changed: %v", err)
 	}
-	ap.err = &keepcalls.StaleError{Err: errors.New("rtpengine did not start")}
-	var stale *keepcalls.StaleError
-	if err := c.Apply(cfg(5060)); !errors.As(err, &stale) || !strings.Contains(err.Error(), "rtpengine did not start") {
-		t.Fatalf("that the services were left on other files: %v", err)
-	}
 	ap.err = &keepcalls.RingingError{Calls: -1}
 	if err := c.Apply(cfg(5060)); !errors.As(err, &r) || r.Calls != -1 {
 		t.Fatalf("not known: %v", err)
@@ -58,9 +61,14 @@ func TestARingingCallGoesThroughTheSpool(t *testing.T) {
 	if err := c.ApplyCutting(cfg(5060)); err != nil {
 		t.Fatal(err)
 	}
+	for _, cuts := range []bool{false, true} {
+		if err := c.ApplyLeftOver(cfg(5060), cuts); err != nil {
+			t.Fatal(err)
+		}
+	}
 	ap.mu.Lock()
 	defer ap.mu.Unlock()
-	if ap.cut != 1 {
-		t.Errorf("cut %d", ap.cut)
+	if ap.cut != 1 || !slices.Equal(ap.left, []bool{false, true}) {
+		t.Errorf("cut %d, left over %v", ap.cut, ap.left)
 	}
 }

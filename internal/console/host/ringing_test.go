@@ -142,3 +142,50 @@ func TestNetworkRevertEndsAnUnfinishedChange(t *testing.T) {
 		t.Errorf("%v %+v", got, m.procs)
 	}
 }
+
+// The commands that ask about the audio pass on that a person asks, so what was left on other files is restarted by them. A command that does not ask, and the way
+// back that the console takes by itself, do not.
+func TestOnlyACommandThatAskedAboutTheAudioRestartsWhatWasLeft(t *testing.T) {
+	said := func(m *machine) (out []string) {
+		for _, p := range m.procs {
+			if p.Prog == "osbc-api" && len(p.Args) > 1 && p.Args[0] == "config" {
+				switch p.Args[1] {
+				case "rollback", "back", "web-allow", "import":
+					out = append(out, p.Args[1]+" "+strconv.FormatBool(slices.Contains(p.Args, "-restart-left-over")))
+				}
+			}
+		}
+		return out
+	}
+	ask := func(m *machine, line string) {
+		m.ask(t, console.Request{Words: strings.Fields(line), Confirmed: true, Source: "console tty1"})
+	}
+	m := newMachine(t)
+	m.store(t, nil)
+	ask(m, "config rollback 7")
+	if got := said(m); !slices.Equal(got, []string{"rollback true"}) {
+		t.Fatal(got)
+	}
+	m = newMachine(t)
+	m.store(t, nil)
+	ask(m, "network web-allow 10.0.0.0/8")
+	if got := said(m); len(got) == 0 || slices.ContainsFunc(got, func(s string) bool { return strings.HasSuffix(s, "true") }) {
+		t.Fatal(got)
+	}
+	m = newMachine(t)
+	m.store(t, nil)
+	m.api = func(a string) error {
+		if a != "10.0.0.5:8443" {
+			return errors.New("no answer")
+		}
+		if len(said(m)) == 1 {
+			return errors.New("no answer with the change")
+		}
+		return nil
+	}
+	ask(m, "config rollback 7")
+	got := said(m)
+	if len(got) < 2 || got[0] != "rollback true" || slices.ContainsFunc(got[1:], func(s string) bool { return strings.HasSuffix(s, "true") }) {
+		t.Fatalf("%v", got)
+	}
+}

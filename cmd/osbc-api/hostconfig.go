@@ -62,6 +62,8 @@ func configCommand(ctx context.Context, args []string, stdin io.Reader, stdout, 
 	fl.StringVar(&h.sigFile, "signalling-status", sigstatus.DefaultFile, "the status file of the signalling service, for the number of calls")
 	fl.BoolVar(&h.wait, "wait", false, "a change of the network waits for config confirm, and goes back without it")
 	fl.BoolVar(&h.cut, "cut-ringing", false, "the change may cut a 911 call that is still ringing: the person at the console typed the phrase for it")
+	fl.BoolVar(&h.left, "restart-left-over", false, "rollback, import: restart also what an earlier change left on other files; the person at the console was asked about the audio")
+	fl.StringVar(&h.root, "run-root", "/", "the root of the file that says what was left on other files")
 	check := fl.Bool("check", false, "import: say only whether the document would be taken")
 	port := fl.Int("port", 0, "set-web: the port")
 	hostToo := fl.Bool("host-settings", false, "import: take the addresses of the document too")
@@ -116,6 +118,8 @@ func configCommand(ctx context.Context, args []string, stdin io.Reader, stdout, 
 type hostConfig struct {
 	state, key, dir, spool, files, haFile, haUser, haCtl, sigFile string
 	wait, dry, cut                                                bool
+	left                                                          bool
+	root                                                          string
 	stdin                                                         io.Reader
 	stdout, stderr                                                io.Writer
 }
@@ -301,13 +305,19 @@ func (h hostConfig) say(lines []string) {
 	}
 }
 
+func isStale(root string) bool {
+	is, _ := keepcalls.Stale(root)
+	return is
+}
+
 // sayImpact says what the change does to the calls, and how many there are now. It refuses nothing.
-func (h hostConfig) sayImpact(from, to config.Config) {
+func (h hostConfig) sayImpact(from, to config.Config, relayLeft bool) {
 	i, err := cfgstore.ImpactOf(from, to)
 	if err != nil { // the commit says why, when it fails for that
 		h.say([]string{"What this does to the calls is not known: it can restart the signalling service."})
 		return
 	}
+	api.LeftOver(&i, relayLeft && render.LocalRelay(to))
 	var n *keepcalls.Now
 	if st, err := sigstatus.Read(h.sigFile, time.Now()); err == nil {
 		n = st.Calls
@@ -381,6 +391,12 @@ func (h hostConfig) commit(ctx context.Context, what, target string, change func
 	}
 	c, err := change(cs, run)
 	same := err == nil && cfgstore.Digest(c) == cfgstore.Digest(run)
+	var relayLeft bool // the media relay was left on other files: this command, which asked about the audio, restarts it
+	if h.left {
+		_, relayLeft = keepcalls.Stale(h.root)
+	}
+	// a rollback to the version in force is how what was left is restarted, so it is made
+	restarts := same && h.left && strings.HasSuffix(ev.Action, "rollback") && isStale(h.root)
 	if err == nil && !same {
 		err = cs.MayCommit(c)
 	}
@@ -388,15 +404,26 @@ func (h hostConfig) commit(ctx context.Context, what, target string, change func
 	case err == nil && h.dry:
 		_, _ = fmt.Fprintln(h.stdout, "The configuration would be taken.")
 		return nil
-	case err == nil && same:
+	case err == nil && same && !restarts:
 		_, _ = fmt.Fprintln(h.stdout, "This is in force already: the configuration was not changed.")
 		return nil
 	case err != nil:
 		return record(st, ev, nil, err)
 	}
-	h.sayImpact(run, c)
+	h.sayImpact(run, c, relayLeft)
 	wait := h.wait && !cfgstore.SameNetwork(c, run)
-	v, warn, err := put(cs, ev.Actor, c, wait, h.options()...)
+	opts := h.options()
+	if h.left {
+		opts = append(opts, cfgstore.RestartLeftOver())
+	}
+	var v cfgstore.Version
+	var warn string
+	if restarts {
+		n, _ := strconv.Atoi(target)
+		v, err = cs.Rollback(ev.Actor, n, opts...)
+	} else {
+		v, warn, err = put(cs, ev.Actor, c, wait, opts...)
+	}
 	d := map[string]string{}
 	if h.cut {
 		d["confirmed_911"] = keepcalls.CutRingingPhrase

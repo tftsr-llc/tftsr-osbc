@@ -52,3 +52,32 @@ func TestTheConsoleRefusesWhileA911CallRings(t *testing.T) {
 		t.Errorf("not recorded: %s", last)
 	}
 }
+
+type leftOverHost struct {
+	countingApplier
+	left int
+}
+
+func (r *leftOverHost) ApplyLeftOver(c config.Config, _ bool) error {
+	r.left++
+	return r.Apply(c)
+}
+
+// The console's rollback, which asked about the audio, restarts what was left on other files, also to the version that is in force.
+func TestTheConsoleRollbackRestartsWhatWasLeft(t *testing.T) {
+	run, d, ap := hostConfigDir(t)
+	seed(t, d, ap)
+	lh := &leftOverHost{}
+	firstApplier = func(string) (cfgstore.Applier, error) { return lh, nil }
+	root := t.TempDir()
+	if err := keepcalls.MarkStale(root, true); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"rollback", "-version", "1", "-run-root", root}
+	if n, out := run("", args...); n != 0 || !strings.Contains(out, "in force already") || lh.left != 0 {
+		t.Fatal(n, out, lh.left)
+	}
+	if n, out := run("", append(args, "-restart-left-over")...); n != 0 || lh.left != 1 {
+		t.Fatal(n, out, lh.left)
+	}
+}

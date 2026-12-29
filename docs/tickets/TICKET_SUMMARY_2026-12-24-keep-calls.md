@@ -99,7 +99,7 @@ Full integration run on `f90f7268`: every package passed but two tests of `inter
 
 ### Fifth review (of `2ea27e8c`)
 
-- Services that may not run the installed files (a failed restart that was not taken back) are noted on disk, raise `config.services.stale`, and are restarted by the next apply, which the management service makes by itself until one goes through.
+- Services that may not run the installed files (a failed restart that was not taken back) are noted, raise `config.services.stale`, and are restarted only by a person (commit, rollback, or a console restart), with the audio phrase where the media relay is restarted while calls are up.
 
 ## Testing Needed
 - On the lab pair: a commit while a 911 call rings (refused; forced with the phrase), a commit-confirm that runs out while one rings (`config.revert.waits`, goes back after the answer).
@@ -111,3 +111,13 @@ Full integration run on `f90f7268`: every package passed but two tests of `inter
 - SELinux enforcing on Rocky 9: the list in [KEEP-CALLS.md](../KEEP-CALLS.md#to-check-on-a-machine-with-selinux-enforcing).
 - The times at several thousand calls on the real hardware (measured only on an emulated processor).
 - TLS trunks and PBXs of customers: whether they listen at their Contact.
+
+### Sixth review
+
+The unattended retry of the fifth review restarted the media relay once no 911 call rang, which cuts the audio of answered calls. It is removed.
+
+- No apply that the machine makes by itself restarts anything because of the note.
+- A commit or a rollback by a person restarts what was left, and asks for the audio phrase first where the media relay is one of them.
+- The note is under `/run`, so a start of the machine clears it; the restart of an upgrade and a console service restart clear it too.
+- A sidecar that cannot be set up again no longer marks the services.
+- A rollback to the running version from the console now restarts them; before, it answered that the configuration was in force already and did nothing.

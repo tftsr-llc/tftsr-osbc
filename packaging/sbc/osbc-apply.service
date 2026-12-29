@@ -15,6 +15,11 @@ SupplementaryGroups=osbc osbc-ha ngcp-rtpengine osbc-lost osbc-i3log osbc-msrp o
 # the time of the last apply (the limit on how often the signalling service is restarted) is kept here
 StateDirectory=osbc-apply
 StateDirectoryMode=0700
+# the note of services that were left on other files than the installed ones (internal/keepcalls/left.go): the management service reads it for its alarm, and a
+# start of the machine clears it
+RuntimeDirectory=osbc-apply
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
 ExecStart=/usr/sbin/osbc-apply run -spool /var/spool/osbc-apply -owner osbc
 # the longest apply: the network (90 s), the check (30 s), the question whether the relay runs (10 s), the SNMPv3 agent (35 s), and twice, forward and back again on
 # the previous files: the firewall rules (30 s), the set-up of the four sidecars (60 s each at most), the media relay (90 s) and the signalling service (260 s, of

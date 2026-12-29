@@ -456,6 +456,10 @@ func (h *configHandlers) impact(c *Call) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if c.srv.deps.ServicesStale != nil { // as audioAllowed asks
+		_, relay := c.srv.deps.ServicesStale()
+		LeftOver(&i, relay)
+	}
 	resp := ImpactResponse{Restarts: i.Signalling, EndsCalls: i.EndsCalls()}
 	if c.srv.deps.Signalling != nil {
 		if st, err := c.srv.deps.Signalling(); err == nil {
@@ -464,6 +468,13 @@ func (h *configHandlers) impact(c *Call) (any, error) {
 	}
 	resp.Text = ImpactText(i, resp.Calls)
 	return resp, nil
+}
+
+// LeftOver adds to what a change does that it restarts the media relay, which an earlier change left on other files.
+func LeftOver(i *cfgstore.Impact, relay bool) {
+	if relay {
+		i.Media, i.Signalling = true, true
+	}
 }
 
 // ImpactText says in words what a change does to the calls; n is how many there are now (nil: not known).
@@ -553,7 +564,7 @@ func (h *configHandlers) commit(c *Call) (any, error) {
 		}
 	}
 	retention := h.retentionDays()
-	v, err := h.cs.Commit(c.P.Name, req.Revision, time.Duration(req.ConfirmSeconds)*time.Second, ringingAllowed(c, req.ConfirmRinging)...)
+	v, err := h.cs.Commit(c.P.Name, req.Revision, time.Duration(req.ConfirmSeconds)*time.Second, personsOptions(c, req.ConfirmRinging)...)
 	h.noteVersion(c, retention, v)
 	if err != nil {
 		if v.N != 0 { // live, but the state could not be written
@@ -597,7 +608,12 @@ func (h *configHandlers) audioAllowed(c *Call, to config.Config, said string) er
 	if !ok || c.srv.deps.AudioAtRisk == nil {
 		return nil
 	}
-	restarts := h.cutsAudio(run, to)
+	left := false // the relay was left on other files by an earlier change, and this one restarts it
+	if c.srv.deps.ServicesStale != nil {
+		_, relay := c.srv.deps.ServicesStale()
+		left = relay && render.LocalRelay(to)
+	}
+	restarts := left || h.cutsAudio(run, to)
 	if !restarts && !render.NarrowsMedia(run, to) {
 		return nil
 	}
@@ -608,6 +624,9 @@ func (h *configHandlers) audioAllowed(c *Call, to config.Config, said string) er
 	noteAudio(c, loss)
 	if !loss.Confirmed(said) {
 		why := "this change restarts the media relay, or changes the addresses of a heartbeat path (the pair is then on one path until the calls end)"
+		if left {
+			why = "the media relay does not run the installed files (alarm config.services.stale), and this change restarts it"
+		}
 		if !restarts {
 			why = "this change narrows where the media ports take audio from (media_networks, media_from_sip_addresses, proxy sets), for the calls that are up too: any of them whose audio comes from elsewhere loses it"
 		}
@@ -623,6 +642,11 @@ func (h *configHandlers) audioAllowed(c *Call, to config.Config, said string) er
 // which the role is handed over, and the standby cannot hold the media of the calls while it is on other addresses than this node.
 func (h *configHandlers) cutsAudio(from, to config.Config) bool {
 	return render.RelayRestarts(from, to) || from.HA != nil && to.HA != nil && (from.HA.Link != to.HA.Link || from.HA.Second != to.HA.Second)
+}
+
+// personsOptions are those of a commit or a rollback that a person asks for here, after audioAllowed: it restarts what an earlier one left on other files.
+func personsOptions(c *Call, said string) []cfgstore.Option {
+	return append(ringingAllowed(c, said), cfgstore.RestartLeftOver())
 }
 
 // ringingAllowed is what a person's phrase allows a commit or a rollback to do to a 911 call that is still ringing: cut it, with the phrase of the refusal and
@@ -665,7 +689,7 @@ func (h *configHandlers) rollback(c *Call) (any, error) {
 		}
 	}
 	retention := h.retentionDays()
-	v, err := h.cs.Rollback(c.P.Name, req.Version, ringingAllowed(c, req.ConfirmRinging)...)
+	v, err := h.cs.Rollback(c.P.Name, req.Version, personsOptions(c, req.ConfirmRinging)...)
 	h.noteVersion(c, retention, v)
 	if err != nil {
 		if v.N != 0 {

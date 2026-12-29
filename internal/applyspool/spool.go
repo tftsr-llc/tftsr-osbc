@@ -96,6 +96,8 @@ type Request struct {
 	Seen    string `json:"seen,omitempty"`
 	// CutRinging: a person has typed keepcalls.CutRingingPhrase, so the apply may cut a 911 call that is still ringing.
 	CutRinging bool `json:"cut_ringing,omitempty"`
+	// RestartLeftOver: a person asks for the change, so what an earlier one left on other files is restarted too (keepcalls.StaleFile).
+	RestartLeftOver bool `json:"restart_left_over,omitempty"`
 }
 
 // OpConfirmNetwork is the operation that confirms the change of the host's network that waits for it.
@@ -182,13 +184,16 @@ type Result struct {
 	Ringing *int `json:"ringing,omitempty"`
 	// RingingLate goes with it when the calls were found after things had been changed (keepcalls.RingingError.Late).
 	RingingLate bool `json:"ringing_late,omitempty"`
-	// Stale is set when the failed apply left the services running other files than the installed ones (keepcalls.StaleError).
-	Stale bool `json:"stale,omitempty"`
 }
 
 // CuttingApplier is what the helper's Applier offers to make a change although it cuts a ringing 911 call (cfgstore.SystemApplier).
 type CuttingApplier interface {
 	ApplyCutting(c config.Config) error
+}
+
+// LeftOverApplier is what the helper's Applier offers to restart what an earlier change left on other files (cfgstore.SystemApplier).
+type LeftOverApplier interface {
+	ApplyLeftOver(c config.Config, cut bool) error
 }
 
 // restartReporter is what the helper's Applier offers when it knows what its restart did to the calls (cfgstore.SystemApplier).
@@ -243,6 +248,11 @@ func (c *Client) Apply(cfg config.Config) error { return c.send("", cfg) }
 // ApplyCutting is Apply for a change that a person makes knowing that it cuts a ringing 911 call.
 func (c *Client) ApplyCutting(cfg config.Config) error {
 	return c.sendConfig(Request{CutRinging: true}, cfg)
+}
+
+// ApplyLeftOver is Apply, or with cut ApplyCutting, for a person who asks, which also restarts what an earlier change left on other files.
+func (c *Client) ApplyLeftOver(cfg config.Config, cut bool) error {
+	return c.sendConfig(Request{CutRinging: cut, RestartLeftOver: true}, cfg)
 }
 
 // Reapply asks the helper to load the TLS profile of the running configuration again (Apply restarts the signalling service, which ends every call).
@@ -363,9 +373,6 @@ func (c *Client) exchange(req Request, timeout, poll time.Duration) (Result, err
 				}
 				if res.Refused {
 					return res, &refusedError{text: res.Error}
-				}
-				if res.Stale { // the helper's text already says what that means
-					return res, &keepcalls.StaleError{Err: errors.New(res.Error)}
 				}
 				return res, errors.New(res.Error)
 			}
@@ -545,12 +552,15 @@ func Handle(dir string, ap Applier, owner int) (Result, error) {
 		return handleSNMP(root, ap, req)
 	}
 	apply := ap.Apply
-	if req.CutRinging {
+	if req.CutRinging || req.RestartLeftOver {
 		if req.Op != "" || req.Tag != "" {
 			return Result{}, errors.New("applyspool: the request is not a valid apply")
 		}
-		if a, ok := ap.(CuttingApplier); ok {
+		if a, ok := ap.(CuttingApplier); ok && req.CutRinging {
 			apply = a.ApplyCutting
+		}
+		if a, ok := ap.(LeftOverApplier); ok && req.RestartLeftOver {
+			apply = func(c config.Config) error { return a.ApplyLeftOver(c, req.CutRinging) }
 		}
 	}
 	if req.Op == OpReapply && req.Tag == "" {
@@ -589,10 +599,6 @@ func Handle(dir string, ap Applier, owner int) (Result, error) {
 	if aerr != nil {
 		res.Error = clip(aerr.Error())
 		res.NotLicensed = errors.Is(aerr, render.ErrNotLicensed)
-		var stale *keepcalls.StaleError
-		if errors.As(aerr, &stale) {
-			res.Stale, res.Error = true, clip(stale.Err.Error())
-		}
 		var ringing *keepcalls.RingingError
 		if errors.As(aerr, &ringing) {
 			res.Ringing, res.RingingLate = &ringing.Calls, ringing.Late

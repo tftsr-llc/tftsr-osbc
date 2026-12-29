@@ -464,7 +464,10 @@ func serviceRestart(ctx context.Context, j *job) error {
 	} else if err := j.runs(ctx, s, 0); err != nil {
 		return err
 	}
-	if s.Unit == relayUnit || s.Unit == sipUnit {
+	if s.Unit == relayUnit || s.Unit == sipUnit { // started on the installed files: what an earlier change left on other ones is over, for both or for this one
+		if err := keepcalls.Restarted(j.path("/"), s.Unit == relayUnit); err != nil {
+			j.say("%v", err)
+		}
 		if r := keepcalls.ReadReportIn(j.Root, since); r != nil {
 			for _, l := range r.Lines() {
 				j.say("%s", l)

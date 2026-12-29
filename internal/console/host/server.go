@@ -95,6 +95,8 @@ type job struct {
 	more   map[string]string // what the record at the end says besides
 	// cut: the person typed keepcalls.CutRingingPhrase for this command, so what it changes may cut a 911 call that is still ringing.
 	cut bool
+	// restartLeft: the command asked about the audio, so the change it makes also restarts what an earlier one left on other files (keepcalls.StaleFile).
+	restartLeft bool
 }
 
 // found puts what the command found into its record at the end.
@@ -116,6 +118,9 @@ func (j *job) run(ctx context.Context, prog string, args ...string) error {
 func (j *job) asService(ctx context.Context, stdin string, limit time.Duration, prog string, args ...string) error {
 	if j.cut && prog == "osbc-api" && len(args) > 1 && args[0] == "config" {
 		args = append(slices.Clone(args), "-cut-ringing")
+	}
+	if j.restartLeft && prog == "osbc-api" && len(args) > 1 && args[0] == "config" {
+		args = append(slices.Clone(args), "-restart-left-over")
 	}
 	return j.Run(ctx, Proc{Prog: prog, Args: args, Stdin: stdin, Out: j.out, User: "osbc", Actor: j.who.plain, Limit: limit})
 }
@@ -471,6 +476,10 @@ func (e *Env) answer(ctx context.Context, gone <-chan struct{}, q console.Reques
 		ctx = context.WithoutCancel(ctx) // an upgrade or a commit goes on to its end when the login is lost
 	}
 	j := &job{Env: e, args: call.Args, secret: q.Secret, paste: q.Paste, who: w, source: source, out: out, cut: cut}
+	switch c.Name { // those that commit or roll back, and ask for the phrase when calls would lose their audio (audio.go)
+	case "config rollback", "config import paste", "config import usb", "backup restore":
+		j.restartLeft = true
+	}
 	if j.left, err = j.ready(ctx, act); err == nil {
 		err = act.do(ctx, j)
 	}

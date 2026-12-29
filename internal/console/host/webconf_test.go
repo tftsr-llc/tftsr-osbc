@@ -330,7 +330,7 @@ func TestABackupGoesAndComesBack(t *testing.T) {
 	}
 	m.leftovers(t)
 	if !slices.ContainsFunc(m.procs, func(p Proc) bool {
-		return p.Prog == "osbc-api" && slices.Equal(p.Args, []string{"config", "import"}) && p.Stdin == `{"the":"configuration"}`
+		return p.Prog == "osbc-api" && slices.Equal(p.Args, []string{"config", "import", "-restart-left-over"}) && p.Stdin == `{"the":"configuration"}`
 	}) {
 		t.Error("the configuration did not come back")
 	}

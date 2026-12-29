@@ -21,6 +21,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/deploy"
 	"github.com/tftsr-llc/tftsr-osbc/internal/freeze"
+	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
 	"github.com/tftsr-llc/tftsr-osbc/internal/maint"
 	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 	"github.com/tftsr-llc/tftsr-osbc/internal/upgrade"
@@ -884,5 +885,19 @@ func TestTheCallServicesStayDownWhileARepairFailed(t *testing.T) {
 	}
 	if left, _ := filepath.Glob(filepath.Join(r.root, "etc/systemd/system/*.service.d/*")); len(left) != 0 {
 		t.Errorf("left: %v", left)
+	}
+}
+
+// The restart of an upgrade starts the services on the installed files: what an earlier apply left on other ones is over.
+func TestTheRestartOfAnUpgradeClearsWhatWasLeft(t *testing.T) {
+	r := newEnvRig(t)
+	if err := keepcalls.MarkStale(r.root, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.env(false).Restart(upgrade.Services{}); err != nil {
+		t.Fatal(err)
+	}
+	if is, _ := keepcalls.Stale(r.root); is {
+		t.Error("the note stays")
 	}
 }

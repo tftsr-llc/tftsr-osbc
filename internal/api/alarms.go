@@ -204,9 +204,9 @@ func (s *Server) SyncAlarms() error {
 		managed = append(managed, "config.revert.waits")
 	}
 	if s.deps.ServicesStale != nil {
-		if s.deps.ServicesStale() {
-			conds = append(conds, alarm.Condition{ID: "config.services.stale", Detail: "a restart failed and was not taken back: a rollback to the running version restarts the services now " +
-				"(config rollback VERSION anyway in the console of the SBC, over a ringing 911 call)"})
+		if is, _ := s.deps.ServicesStale(); is {
+			conds = append(conds, alarm.Condition{ID: "config.services.stale", Detail: "a restart failed and was not taken back, and nothing restarts the services by itself: " +
+				"a rollback to the running version does (config rollback VERSION in the console of the SBC). It asks first where that costs audio"})
 		}
 		managed = append(managed, "config.services.stale")
 	}

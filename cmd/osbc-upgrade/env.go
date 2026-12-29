@@ -25,6 +25,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/deploy"
 	"github.com/tftsr-llc/tftsr-osbc/internal/freeze"
+	"github.com/tftsr-llc/tftsr-osbc/internal/keepcalls"
 	"github.com/tftsr-llc/tftsr-osbc/internal/maint"
 	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
@@ -369,6 +370,9 @@ func newEnv(o options) upgrade.Env {
 			return fmt.Errorf("the signalling service did not restart: %w", err)
 		}
 		restarted = append(restarted, "rtpengine.service", "kamailio.service")
+		if err := keepcalls.Restarted(o.Root, true); err != nil { // both run the installed files
+			env.Audit("units-note-not-cleared", "error="+upgrade.CleanLine(err.Error(), 200))
+		}
 		// what helps the calls and does not carry them never decides whether a release stays, nor whether the way back succeeds: one may have been broken for long
 		again, start, err := enabledUnits(o)
 		if err != nil {

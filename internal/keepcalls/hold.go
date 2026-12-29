@@ -48,16 +48,6 @@ func (e *RingingError) Error() string {
 	return fmt.Sprintf("nothing was changed: %s, and the restart would cut it. Try again, or to cut it, confirm with %q", what, CutRingingPhrase)
 }
 
-// StaleError is an apply that failed and left the services running other files than the installed ones: a restart that failed had started them on new files, which
-// were taken back, and they were not restarted again (a 911 call rang, or that restart failed too). The next apply restarts them, whatever it changes.
-type StaleError struct{ Err error }
-
-func (e *StaleError) Error() string {
-	return e.Err.Error() + "; the signalling service does not run the installed configuration: it is restarted on it by itself once no 911 call rings, or at once by a rollback to the running version (console: config rollback VERSION anyway)"
-}
-
-func (e *StaleError) Unwrap() error { return e.Err }
-
 // Hold waits while an emergency call is being set up, as Drain does (UrgentWait from when it is seen, LongestWait in all), and says how many still ring at the end.
 // It does nothing to any call, and refuses no new one: that would not end the wait for a 911 call, and an automatic revert looks again and again for as long as
 // one rings. An error is that the service does not say.

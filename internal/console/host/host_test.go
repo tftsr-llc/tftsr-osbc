@@ -450,6 +450,17 @@ func TestTheRestartOfTheSignallingSaysWhatBecameOfTheCalls(t *testing.T) {
 	if code != exitOK || !strings.Contains(out, "7 calls that were up go on") || !strings.Contains(out, "2 calls that were being set up were cut, 1 of them emergency calls") {
 		t.Errorf("%d %s", code, out)
 	}
+	// the restart by a person ends what an earlier change left on other files: the signalling service's part alone, or both
+	for command, relayStays := range map[string]bool{"service restart signalling": true, "service restart media": false} {
+		m := newMachine(t)
+		if err := keepcalls.MarkStale(m.path("/"), true); err != nil {
+			t.Fatal(err)
+		}
+		m.line(t, command)
+		if is, _ := keepcalls.Stale(m.path("/")); is != relayStays {
+			t.Errorf("%s: noted %v", command, is)
+		}
+	}
 }
 
 // Each limit of the console is longer than what it waits for: it must not call a change failed that is still under way.
