@@ -24,3 +24,5 @@ dae077f1af2ceda9b79dc9e96a5120bd29d0ba86:internal/support/scrub_test.go:private-
 d848b241b6fa2e508f089f84f6d26a8ab126894b:internal/api/sshkeys_test.go:generic-api-key:118
 # The md5 of the Call-ID of a test, in a dialog as the signalling service saves it (the calls that survive a restart): no key.
 8b8c802ab93f73c9942f33c09f612ad0347abb02:internal/keepcalls/keepcalls_test.go:generic-api-key:35
+# FFmpeg's public release-signing key fingerprint, as published on ffmpeg.org (the transcoding test pins the source tarball to it).
+fb24652739d39aee2efd415c7d2bb796f4e851ef:internal/hygiene/transcoding_test.go:generic-api-key:21
